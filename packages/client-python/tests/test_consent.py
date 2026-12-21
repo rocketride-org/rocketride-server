@@ -131,9 +131,9 @@ async def test_answer_for_a_question_sends_back_each_use_the_person_may_answer_f
     ]
 
 
-def test_answer_for_sends_back_the_code_of_a_node_that_is_not_a_platform_node():
-    """An answer covers that code of the node alone: the question's version and digest go back with the use."""
-    custom = {**USE, 'provider': 'acme.store', 'platformNode': False, 'nodeVersion': 2, 'nodeSha256': 'a' * 64}
+def test_answer_for_sends_back_the_level_that_serves_a_node_that_is_not_a_platform_node():
+    """An answer covers the node the level serves: the question's level goes back with the use."""
+    custom = {**USE, 'provider': 'acme.store', 'platformNode': False, 'nodeLevel': '=team/team-1'}
     question: ConsentQuestion = {
         'subject': SUBJECT,
         'uses': [{**custom, 'level': 'user', 'answerable': True, 'granted': False}],
@@ -141,7 +141,7 @@ def test_answer_for_sends_back_the_code_of_a_node_that_is_not_a_platform_node():
 
     _, [use] = ConsentApi.answer_for(question)
 
-    assert (use.get('nodeVersion'), use.get('nodeSha256')) == (2, 'a' * 64)
+    assert use.get('nodeLevel') == '=team/team-1'
 
 
 @pytest.mark.asyncio

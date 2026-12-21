@@ -46,10 +46,11 @@ The subject asked about (:func:`subject_of`) is a pipeline publication (its regi
 id; every use its version records, every pipeline of it), or, for a pipeline the person sent, its project id. A
 use is covered (:func:`covered`) by a granted record of the connection's owner (``user``: the person;
 ``team``: their home team; ``org``: their organization) that lists the same connection type and id, either for
-this subject with settings equal or narrower (:func:`_within` says what wider is), or for the whole publisher; a
+this subject with settings equal or narrower (``consent.within`` says what wider is), or for the whole publisher; a
 trust of the publisher never covers a node that is not a platform node, and a grant for such a node covers that node
-alone, at the code the node store served when it was given (its content digest, :func:`_identified`): another
-upload of it asks again. The connection judged is the one the start found for the node (``control.credentials``),
+alone, as the node store knows it (:func:`node_level`): a new upload by the level that owns it keeps the grant, and
+the same name served from another level asks again. The connection judged is the one the start found for the node
+(``control.credentials``),
 never a second lookup. A connection the name now finds that is not the one granted is not covered, so the question
 comes again. A
 use that an earlier grant of this subject allowed with narrower settings carries those settings (``grantedSettings``,
@@ -88,6 +89,7 @@ from ai.credentials.consent import (
     iso_time,
     subject_key,
     use_key,
+    within,
 )
 from ai.credentials.keyring import AccountRef, keyring_backend
 
@@ -117,6 +119,22 @@ def _namespace(name: str) -> str:
     return namespace if dot else ''
 
 
+def publication_subject(org_id: str, name: str, version: Optional[int], *, kind: str = PIPELINE) -> ConsentSubject:
+    """
+    A publication as the subject consent asks about: a pipeline by its registry name, or an app by its id.
+
+    Args:
+        org_id: The publishing organization.
+        name: The registry name (``developerId.pipeId``) or the app's id.
+        version: The version, or None when none is meant.
+        kind: :data:`~ai.credentials.consent.PIPELINE` or :data:`~ai.credentials.consent.APP`.
+
+    Returns:
+        The subject: its kind, the publisher's org id, its developer id, the name and the version.
+    """
+    return ConsentSubject(kind=kind, publisher_org_id=org_id, publisher=_namespace(name), name=name, version=version)
+
+
 def subject_of(control: 'TaskControl') -> ConsentSubject:
     """
     What a run's person would allow, from what the server resolved for the run.
@@ -135,13 +153,7 @@ def subject_of(control: 'TaskControl') -> ConsentSubject:
         return origin_subject(origin)
     deployment = control.deployment
     if deployment is not None:
-        return ConsentSubject(
-            kind=PIPELINE,
-            publisher_org_id=deployment.org_id,
-            publisher=_namespace(deployment.project_id),
-            name=deployment.project_id,
-            version=control.version,
-        )
+        return publication_subject(deployment.org_id, deployment.project_id, control.version)
     return ConsentSubject(
         kind=PIPELINE,
         publisher_org_id=str(control.orgId or ''),
@@ -266,15 +278,64 @@ async def recorded_app_uses(ref: Any) -> Optional[List[Dict[str, Any]]]:
     return connection_uses.recorded_uses(entry)
 
 
+def node_level(row: Any) -> str:
+    """
+    Which node a use of a node that is not a platform node is, beside its provider: the level of the node store
+    that serves it.
+
+    The rule of consent for such a node: a node is its provider (its id, ``<developerId>.<name>``) and the level
+    whose publish row serves it (``node_deploy._node_of_row``'s ``audience``: ``=user/<uid>``, ``=team/<tid>``,
+    ``=org/<oid>``, or ``@public`` for the organization that owns the id's namespace). Its code is not part of it.
+    So a grant keeps covering every new upload of the node by the level that owns it, and nobody is asked again;
+    a member's own copy served from their personal level under the same name is another node, and so is one of
+    another team or another organization, and each asks. A node the store serves no row of (one the engine has
+    from its own sources) is ``''``.
+
+    Args:
+        row: The node store's row of the node (``node_store.resolve_kinds``), or None for none.
+
+    Returns:
+        The level, or ``''``.
+    """
+    level = row.get('audience') if isinstance(row, Mapping) else None
+    return level if isinstance(level, str) else ''
+
+
+async def node_levels(account_info: Any, providers: Iterable[str]) -> Dict[str, str]:
+    """
+    The level that serves each node to a person (:func:`node_level`), read from the node store as their run reads it.
+
+    Args:
+        account_info: The person whose levels serve the nodes.
+        providers: The nodes' providers.
+
+    Returns:
+        provider (lower case) -> its level; a node the store does not serve is left out. Empty when the store
+        cannot be read (logged by the error's type), so the uses name no level and a grant covers none of them.
+    """
+    # Imported here: the node store reads the account, which imports the task package
+    from . import node_store
+
+    named = sorted({str(provider) for provider in providers if provider})
+    if not named:
+        return {}
+    try:
+        published, seeded = await node_store.resolve_kinds(
+            account_info, {'components': [{'id': provider, 'provider': provider} for provider in named]}, strict=False
+        )
+    except Exception as exc:  # noqa: BLE001 - the uses then name no level, so a grant covers none of them
+        warning(f'The nodes a consent names were not read: {type(exc).__name__}')
+        return {}
+    return {str(name).lower(): node_level(row) for name, row in {**seeded, **published}.items()}
+
+
 def _identified(control: 'TaskControl', uses: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    The uses, each one of the run's own pipeline whose node is not a platform node carrying which code of it runs.
+    The uses, each whose node is not a platform node carrying which node it is (``nodeLevel``, :func:`node_level`).
 
     Read from the node versions the start resolved (``TaskControl.nodes`` and ``platform_nodes``, the node store's
-    rows): ``nodeVersion`` (None when the store serves no row of it, as for a node the engine has from its own
-    sources) and ``nodeSha256`` (its content digest, ``''`` then). A grant names the code it was given for, so a
-    new upload of the node is another node to its owner. A use of another pipeline of the run's app carries
-    neither: that pipeline's own start names its code.
+    rows). A node the start resolved no row of (one the engine has from its own sources, or one only another
+    pipeline of the run's app names) is ``''``.
 
     Args:
         control: The control, its nodes resolved.
@@ -283,25 +344,13 @@ def _identified(control: 'TaskControl', uses: List[Dict[str, Any]]) -> List[Dict
     Returns:
         New entries, in order.
     """
-    ref = control.by_reference
-    own_pipe = ref.path if ref is not None else None
     served = {str(name).lower(): row for name, row in {**control.platform_nodes, **control.nodes}.items()}
-    identified: List[Dict[str, Any]] = []
-    for use in uses:
-        if use.get('platformNode') or use.get('pipe') not in (None, own_pipe):
-            identified.append(dict(use))
-            continue
-        row = served.get(str(use.get('provider') or '').lower())
-        version = row.get('version') if isinstance(row, Mapping) else None
-        digest = row.get('sha256') if isinstance(row, Mapping) else None
-        identified.append(
-            {
-                **use,
-                'nodeVersion': version if isinstance(version, int) and not isinstance(version, bool) else None,
-                'nodeSha256': digest if isinstance(digest, str) else '',
-            }
-        )
-    return identified
+    return [
+        dict(use)
+        if use.get('platformNode')
+        else {**use, 'nodeLevel': node_level(served.get(str(use.get('provider') or '').lower()))}
+        for use in uses
+    ]
 
 
 async def _described_uses(control: 'TaskControl') -> List[Dict[str, Any]]:
@@ -312,8 +361,8 @@ async def _described_uses(control: 'TaskControl') -> List[Dict[str, Any]]:
         control: The control.
 
     Returns:
-        The entries, each naming its connection; an app's each with its ``pipe``; each of the run's own pipeline
-        whose node is not a platform node with the code that runs (:func:`_identified`).
+        The entries, each naming its connection; an app's each with its ``pipe``; each whose node is not a
+        platform node with which node it is (:func:`_identified`).
     """
     ref = control.by_reference
     if ref is not None:
@@ -377,39 +426,8 @@ async def _found(
 # ==== What covers a use =========================================================
 
 
-def _within(asked: Mapping[str, Any], granted: Mapping[str, Any]) -> bool:
-    """
-    Whether a use's settings are equal to or narrower than a grant's: every value it stores, the grant held.
-
-    A value is compared as it is stored: one value (a choice, a text, a number) must be among the granted values,
-    and each member of a list must be. So a different value, a value added to a list, and a number other than the
-    granted one (no range is compared) are wider. A setting the node stores that the grant was not given for is
-    wider, and so is a granted setting the node now leaves to its default: the default is not known to be among the
-    granted values.
-
-    Args:
-        asked: The settings the node stores, by setting.
-        granted: The settings the grant was given for.
-
-    Returns:
-        True when the node stores exactly the settings that were granted, and each of its values is among the
-        granted ones.
-    """
-    if any(setting not in asked for setting in granted):
-        return False
-    for setting, value in asked.items():
-        if setting not in granted:
-            return False
-        held = granted[setting]
-        allowed = list(held) if isinstance(held, (list, tuple)) else [held]
-        values = list(value) if isinstance(value, (list, tuple)) else [value]
-        if any(member not in allowed for member in values):
-            return False
-    return True
-
-
 def _same_node(use: Mapping[str, Any], granted: Mapping[str, Any]) -> bool:
-    """Whether a grant names the node of a use that is not a platform node: its provider, and the same code of it."""
+    """Whether a grant names the node of a use that is not a platform node: its provider and level (:func:`node_level`)."""
     return not granted.get('platformNode') and use_key(granted)[2:] == use_key(use)[2:]
 
 
@@ -428,7 +446,7 @@ def covered(
     Returns:
         True for a record of that owner, for the subject or (a platform node's use only) its publisher, listing
         the same type and connection id, and for this subject's grant settings equal or wider and, for a node
-        that is not a platform node, the same node at the same code (:func:`_same_node`).
+        that is not a platform node, the same node (:func:`_same_node`).
     """
     platform = bool(use.get('platformNode'))
     for record in records:
@@ -444,7 +462,7 @@ def covered(
                 continue
             if not platform and not _same_node(use, granted):
                 continue
-            if own and not _within(use.get('settings') or {}, granted.get('settings') or {}):
+            if own and not within(use.get('settings') or {}, granted.get('settings') or {}):
                 continue
             return True
     return False
@@ -457,7 +475,7 @@ def granted_before(
     The settings an earlier grant of this subject gave a use that now asks for more: what a screen shows as before.
 
     A grant of the connection's owner for this subject (a publisher's trust holds no settings), naming the same type
-    and connection id and, for a node that is not a platform node, the same node at the same code, whose settings do
+    and connection id and, for a node that is not a platform node, the same node, whose settings do
     not cover the use's (:func:`covered` refuses it for that reason alone).
 
     Args:
@@ -493,7 +511,7 @@ def requested_before(
     The request that waits for a use: one its owner's admins have not answered yet, whoever of the level asked.
 
     A waiting record of the connection's owner for this subject holding the same use (``use_key``: the type, the
-    connection id and, for a node that is not a platform node, the node and its code), whose settings take the use's:
+    connection id and, for a node that is not a platform node, which node it is), whose settings take the use's:
     an admin's answer to it would cover the use. A use that asks for more than the request did is not waited for.
 
     Args:
@@ -514,9 +532,64 @@ def requested_before(
         if (record.subject_kind, record.subject_name) != (subject.kind, subject.name):
             continue
         for asked in record.grants:
-            if use_key(asked) == use_key(use) and _within(use.get('settings') or {}, asked.get('settings') or {}):
+            if use_key(asked) == use_key(use) and within(use.get('settings') or {}, asked.get('settings') or {}):
                 return {'at': iso_time(record.updated_at), 'of': record.owner_kind}
     return None
+
+
+async def _granted(
+    backend: Any, org_id: str, owners: Sequence[Tuple[str, str]], subject: ConsentSubject
+) -> List[ConsentRecord]:
+    """The owners' granted records for a subject and its publisher (``ConsentBackend.covering``), read off the loop."""
+    return list(
+        await asyncio.to_thread(
+            backend.covering,
+            org_id=org_id,
+            owners=list(owners),
+            publisher_org_id=subject.publisher_org_id,
+            subject_kind=subject.kind,
+            subject_name=subject.name,
+        )
+    )
+
+
+async def already_granted(
+    pairs: Sequence[Tuple[Mapping[str, Any], AccountRef]],
+    *,
+    subject: ConsentSubject,
+    org_id: str,
+    levels: task_credentials.Levels,
+    account_info: Any,
+) -> List[bool]:
+    """
+    Whether a grant that exists now covers each use of a publication, judged as a run's start judges it.
+
+    Each use is described as the start describes it (its connection's id, and which node it is as the publisher's
+    levels serve it: :func:`node_levels`) and judged by :func:`covered` against the same records the start reads.
+
+    Args:
+        pairs: ``(use, connection)``: each use whose node is not a platform node, and the connection its name finds
+            at the publication's levels.
+        subject: What the publication's runs are.
+        org_id: The publishing organization.
+        levels: The publication's levels, each ``(kind, owner id)``.
+        account_info: The publisher, whose levels serve the nodes.
+
+    Returns:
+        One flag per pair, in order; all False on a server with no consent store.
+    """
+    backend = consent_backend()
+    if backend is None or not pairs:
+        return [False] * len(pairs)
+    owners_of = dict(levels)
+    served = await node_levels(account_info, [str(use.get('provider') or '') for use, _ in pairs])
+    judged: List[Tuple[Dict[str, Any], Tuple[str, str]]] = []
+    for use, account_ref in pairs:
+        level = served.get(str(use.get('provider') or '').lower(), '')
+        described = {**use, 'connectionId': account_ref.row_id, 'nodeLevel': level}
+        judged.append((described, (account_ref.scope, owners_of.get(account_ref.scope, ''))))
+    records = await _granted(backend, org_id, sorted({owner for _, owner in judged}), subject)
+    return [covered(described, owner, subject, records) for described, owner in judged]
 
 
 async def _waiting(org_id: str, owners: Iterable[Tuple[str, str]]) -> List[ConsentRecord]:
@@ -609,9 +682,9 @@ def use_answer(
             for any other.
 
     Returns:
-        ``{node, title, provider, type, label, name, level, connectionId, settings, platformNode, nodeVersion?,
-        nodeSha256?, pipe?, answerable, granted, grantedSettings?, requested?}``: ``nodeVersion`` and
-        ``nodeSha256`` for a node that is not a platform node of the run's own pipeline (:func:`_identified`).
+        ``{node, title, provider, type, label, name, level, connectionId, settings, platformNode, nodeLevel?,
+        pipe?, answerable, granted, grantedSettings?, requested?}``: ``nodeLevel`` for a node that is not a
+        platform node (:func:`_identified`).
     """
     answer: Dict[str, Any] = {
         'node': use.get('node'),
@@ -625,9 +698,8 @@ def use_answer(
         'settings': dict(use.get('settings') or {}),
         'platformNode': bool(use.get('platformNode')),
     }
-    if 'nodeSha256' in use:
-        answer['nodeVersion'] = use.get('nodeVersion')
-        answer['nodeSha256'] = use['nodeSha256']
+    if 'nodeLevel' in use:
+        answer['nodeLevel'] = use['nodeLevel']
     if use.get('pipe') is not None:
         answer['pipe'] = use['pipe']
     answer['answerable'] = answerable
@@ -710,14 +782,7 @@ async def require_consent(control: 'TaskControl', told: Any = None) -> None:
     # Step 4: what the owners granted for the subject and its publisher, and when it was read: a revoke after that
     # moment refuses the run at its registration (ConsentBasis)
     read_at = time.monotonic()
-    records = await asyncio.to_thread(
-        backend.covering,
-        org_id=org_id,
-        owners=owners,
-        publisher_org_id=subject.publisher_org_id,
-        subject_kind=subject.kind,
-        subject_name=subject.name,
-    )
+    records = await _granted(backend, org_id, owners, subject)
 
     # Step 5: each use, covered or not. Only the run's own person is asked, and never about a publisher the server
     # cannot name: an answer could not be written for it

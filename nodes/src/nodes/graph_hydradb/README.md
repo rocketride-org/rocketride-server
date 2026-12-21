@@ -86,11 +86,9 @@ agent passes it, it overrides both and is subject to the same clamp.
 The node has no API key or API URL field and holds no key. Its service declares
 a `hydradb` credential, so the key is the one held by an **Agent Connections**
 connection of the HydraDB type: add one in Settings > Agent Connections with
-your HydraDB API key, then choose it for the node (for yourself, your team or
-the workspace). The node fetches its key when the pipeline starts and sends it
+your HydraDB API key, then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the pipeline starts and sends it
 to HydraDB as a Bearer authorization header; its request-error messages never
-include request headers or bodies. A pipeline started with no connection chosen
-for the node is refused with `TASK_AUTH_REQUIRED` naming the node.
+include request headers or bodies. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node.
 
 The connection reaches HydraDB's public API, `https://api.hydradb.com`, unless
 its **Custom endpoint** names another, such as a private deployment at

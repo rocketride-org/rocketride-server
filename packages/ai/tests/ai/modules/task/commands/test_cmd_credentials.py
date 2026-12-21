@@ -2845,6 +2845,28 @@ async def test_a_signed_out_sign_in_connection_is_not_made_active_by_status_alon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'grant, after',
+    [
+        (json.dumps({**json.loads(_GRANT), 'signedOut': True}), 'auth_required'),
+        (None, 'auth_required'),
+        (_GRANT, 'active'),
+    ],
+    ids=['signed out', 'no grant', 'signed in'],
+)
+async def test_a_sign_in_connection_enabled_again_keeps_needing_a_sign_in(keyring, monkeypatch, grant, after):
+    """Disable, then enable: a connection that needed signing in again still does; one signed in is active."""
+    _serve_sign_in(keyring, monkeypatch, 'own-google', 'google', 'auth_required' if after != 'active' else 'active')
+    keyring.secrets['own-google'] = json.dumps({'grant': grant} if grant is not None else {})
+
+    await _call(_conn(), 'update', credentialId='own-google', status='disabled')
+    assert keyring.rows['own-google'].status == 'disabled'
+    body = await _call(_conn(), 'update', credentialId='own-google', status='active')
+
+    assert keyring.updated[-1].get('status') == after and body['status'] == after
+
+
+@pytest.mark.asyncio
 async def test_a_disabled_teams_connection_is_enabled_by_its_admin_and_shown_to_a_member_with_its_level(keyring):
     """A member sees it disabled, whose it is and that it is not theirs to change; their enable is refused, the
     team admin's goes through.

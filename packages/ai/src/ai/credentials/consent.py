@@ -32,8 +32,9 @@ a member's request waiting for that level's admins.
 - :class:`ConsentBackend`: what a store implements. The hosted account registers its database store; the
   open-source server registers none, and a server with none never asks (``task_consent``).
 - :func:`set_consent_backend` and :func:`consent_backend`: registration, read at the moment of each call.
-- :func:`subject_key`, :func:`use_key`, :func:`stored_use` and :func:`merged`: the one way every store keys a
-  record's subject, tells two uses apart and adds uses to a record, so two stores keep the same records.
+- :func:`subject_key`, :func:`use_key`, :func:`stored_use`, :func:`within`, :func:`merged` and :func:`without`: the
+  one way every store keys a record's subject, tells two uses apart, compares their settings and adds or takes uses,
+  so two stores keep the same records.
 - :func:`iso_time`: a record's time as the wire carries it.
 
 Every backend method is synchronous and may block on a database. Server code calls them off its event loop
@@ -69,8 +70,8 @@ OWNER_KINDS = ('user', 'team', 'org')
 
 #: The keys of one use a record keeps, as the server describes it (``task_consent``): the connection's type, its
 #: type's label and the name the node gives it, the connection's id, the scoped settings the node stores, the
-#: node's id, title and provider, whether it is a platform node, for a node that is not a platform node the version
-#: and content digest of its code as the node store served it, and, for an app, the pipeline file it is in.
+#: node's id, title and provider, whether it is a platform node, for a node that is not a platform node the level of
+#: the node store that serves it (``task_consent.node_level``), and, for an app, the pipeline file it is in.
 USE_KEYS = (
     'type',
     'label',
@@ -81,8 +82,7 @@ USE_KEYS = (
     'title',
     'provider',
     'platformNode',
-    'nodeVersion',
-    'nodeSha256',
+    'nodeLevel',
     'pipe',
 )
 
@@ -192,20 +192,21 @@ def iso_time(value: Any) -> Optional[str]:
 
 def use_key(use: Mapping[str, Any]) -> Tuple[str, str, str, str]:
     """
-    What tells two uses apart in one record: the connection's type and id, and, for a node that is not a platform
-    node, which node it is and which code of it (its content digest).
+    What tells two uses apart in one record, beside their settings: the connection's type and id, and, for a node
+    that is not a platform node, which node it is (``task_consent.node_level``: its provider and the node store's
+    level that serves it).
 
     Args:
         use: A use, as the server describes it or a record keeps it.
 
     Returns:
-        ``(type, connection id, provider, content digest)``; the provider and the digest are ``''`` for a platform
-        node, and the digest is ``''`` for a node the node store serves no row of.
+        ``(type, connection id, provider, node level)``; the provider and the level are ``''`` for a platform
+        node, and the level is ``''`` for a node the node store serves no row of.
     """
     platform = bool(use.get('platformNode'))
     provider = '' if platform else str(use.get('provider') or '')
-    digest = '' if platform else str(use.get('nodeSha256') or '')
-    return str(use.get('type') or ''), str(use.get('connectionId') or ''), provider, digest
+    level = '' if platform else str(use.get('nodeLevel') or '')
+    return str(use.get('type') or ''), str(use.get('connectionId') or ''), provider, level
 
 
 def stored_use(use: Mapping[str, Any]) -> Dict[str, Any]:
@@ -224,27 +225,71 @@ def stored_use(use: Mapping[str, Any]) -> Dict[str, Any]:
     return kept
 
 
+def within(asked: Mapping[str, Any], granted: Mapping[str, Any]) -> bool:
+    """
+    Whether a use's settings are equal to or narrower than a grant's: every value it stores, the grant held.
+
+    A value is compared as it is stored: one value (a choice, a text, a number) must be among the granted values,
+    and each member of a list must be. So a different value, a value added to a list, and a number other than the
+    granted one (no range is compared) are wider. A setting the node stores that the grant was not given for is
+    wider, and so is a granted setting the node now leaves to its default: the default is not known to be among the
+    granted values.
+
+    Args:
+        asked: The settings the node stores, by setting.
+        granted: The settings the grant was given for.
+
+    Returns:
+        True when the node stores exactly the settings that were granted, and each of its values is among the
+        granted ones.
+    """
+    if any(setting not in asked for setting in granted):
+        return False
+    for setting, value in asked.items():
+        if setting not in granted:
+            return False
+        held = granted[setting]
+        allowed = list(held) if isinstance(held, (list, tuple)) else [held]
+        values = list(value) if isinstance(value, (list, tuple)) else [value]
+        if any(member not in allowed for member in values):
+            return False
+    return True
+
+
+def _covers(wide: Mapping[str, Any], narrow: Mapping[str, Any]) -> bool:
+    """Whether one use covers another: the same :func:`use_key`, and settings equal or wider (:func:`within`)."""
+    return use_key(wide) == use_key(narrow) and within(narrow.get('settings') or {}, wide.get('settings') or {})
+
+
 def merged(held: Iterable[Mapping[str, Any]], given: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """
-    A record's uses after some are added: each given use replaces a held one of the same :func:`use_key`.
+    A record's uses after some are added: one use per settings variant, none that another variant covers.
+
+    A use approved with other settings than a held one of the same :func:`use_key` is kept beside it, so each
+    variant stays approved. A given use replaces each held one it covers (equal or narrower settings); a given use a
+    held or another given one covers is not kept.
 
     Args:
         held: The uses the record holds.
         given: The uses added.
 
     Returns:
-        The held uses not replaced, in their order, then the given ones, each once (:func:`stored_use`).
+        The held uses not covered, in their order, then the given ones not covered (:func:`stored_use` each).
     """
-    added: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+    added: List[Dict[str, Any]] = []
     for use in given:
-        added[use_key(use)] = stored_use(use)
-    kept = [stored_use(use) for use in held if use_key(use) not in added]
-    return [*kept, *added.values()]
+        kept = stored_use(use)
+        if any(_covers(other, kept) for other in added):
+            continue
+        added = [other for other in added if not _covers(kept, other)] + [kept]
+    kept_held = [stored_use(use) for use in held if not any(_covers(other, use) for other in added)]
+    added = [use for use in added if not any(_covers(other, use) for other in kept_held)]
+    return [*kept_held, *added]
 
 
 def without(held: Iterable[Mapping[str, Any]], taken: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """
-    A waiting request's uses once some are answered: those of the same :func:`use_key` go.
+    A waiting request's uses once some are answered: those an answered use covers go (equal or narrower settings).
 
     Args:
         held: The uses the request holds.
@@ -253,8 +298,8 @@ def without(held: Iterable[Mapping[str, Any]], taken: Iterable[Mapping[str, Any]
     Returns:
         The uses left, in their order.
     """
-    gone = {use_key(use) for use in taken}
-    return [stored_use(use) for use in held if use_key(use) not in gone]
+    answered = list(taken)
+    return [stored_use(use) for use in held if not any(_covers(other, use) for other in answered)]
 
 
 @runtime_checkable

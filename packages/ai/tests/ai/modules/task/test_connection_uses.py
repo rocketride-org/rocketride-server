@@ -37,6 +37,7 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
+from ai.credentials.consent import ConsentRecord, ConsentSubject, set_consent_backend
 from ai.credentials.keyring import AccountRef, name_key, set_keyring_backend
 from ai.modules.task import connection_uses, task_credentials
 from ai.modules.task.connection_uses import (
@@ -137,6 +138,30 @@ def test_a_scoped_setting_carries_the_value_the_pipeline_stores(services):
     assert [use['settings'] for use in uses_of(pipeline)] == [{'model': 'claude-haiku-4-5'}, {}]
 
 
+def test_a_model_typed_for_the_custom_choice_is_carried_as_typed(services, monkeypatch):
+    """What consent shows and keeps is the id the node uses, never the word naming the choice."""
+    typed = {
+        'name': 'model',
+        'path': 'model',
+        'type': 'string',
+        'enum': {
+            'claude-haiku-4-5': {'title': 'Claude Haiku 4.5'},
+            'custom': {
+                'title': 'Custom model',
+                'properties': [
+                    {'name': 'customModel', 'path': 'custom.customModel', 'type': 'string', 'required': True}
+                ],
+            },
+        },
+    }
+    monkeypatch.setattr(node_config, 'node_schema', lambda provider: {'properties': [typed], 'params': []})
+    config = {'connection': 'Anthropic', 'model': 'custom', 'customModel': 'my-own-model'}
+
+    [use] = uses_of(_pipe({'id': 'llm_1', 'provider': MODEL, 'config': config}))
+
+    assert use['settings'] == {'model': 'my-own-model'}
+
+
 def test_a_node_that_names_no_connection_is_listed_with_no_name_and_refused(services):
     pipeline = _pipe(
         {'id': 'llm_1', 'provider': MODEL, 'config': {}},
@@ -230,6 +255,12 @@ def ring():
 #: A version that uses one Anthropic connection named "Anthropic".
 USES = [{'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'settings': {}, 'platformNode': True}]
 
+#: The agent a publication's uses are judged for.
+SUBJECT = ConsentSubject(kind='pipeline', publisher_org_id=ORG, publisher='acme', name='acme.docs')
+
+#: What a publication is judged for: its agent, and the publisher whose levels serve its nodes.
+_FOR: Dict[str, Any] = {'subject': SUBJECT, 'account_info': None}
+
 
 def _lacking(reason: str) -> List[Dict[str, Any]]:
     """The version's one use, as ``unavailable`` lists it with the reason the start would give."""
@@ -241,7 +272,7 @@ async def test_a_team_publication_lacks_what_only_the_publisher_has(ring):
     ring.add('user', USER)
     levels = publication_levels('=team/team-2', org_id=ORG)
 
-    assert await unavailable_at(USES, org_id=ORG, levels=levels) == _lacking('name_not_found')
+    assert await unavailable_at(USES, org_id=ORG, levels=levels, **_FOR) == _lacking('name_not_found')
     # The publisher's own level was never read: a team's people do not have it
     assert ring.asked == [[('team', 'team-2'), ('org', ORG)]]
 
@@ -251,7 +282,7 @@ async def test_a_team_publication_lacks_what_only_the_publisher_has(ring):
 async def test_a_team_publication_lacks_nothing_the_team_or_the_workspace_has(ring, scope, owner):
     ring.add(scope, owner, name='anthropic')
 
-    assert await unavailable_at(USES, org_id=ORG, levels=publication_levels('=team/team-2', org_id=ORG)) == []
+    assert await unavailable_at(USES, org_id=ORG, levels=publication_levels('=team/team-2', org_id=ORG), **_FOR) == []
 
 
 @pytest.mark.asyncio
@@ -261,47 +292,118 @@ async def test_a_team_publication_lacks_nothing_the_team_or_the_workspace_has(ri
 async def test_a_disabled_or_signed_out_connection_provides_nothing_and_says_why(ring, status, reason):
     ring.add('org', ORG, status=status)
 
-    assert await unavailable_at(USES, org_id=ORG, levels=publication_levels('@public', org_id=ORG)) == _lacking(reason)
+    levels = publication_levels('@public', org_id=ORG)
+    assert await unavailable_at(USES, org_id=ORG, levels=levels, **_FOR) == _lacking(reason)
 
 
 @pytest.mark.asyncio
 async def test_a_use_that_names_no_connection_is_lacking_for_that_reason(ring):
     unnamed = [{**USES[0], 'name': None}]
 
-    assert await unavailable_at(unnamed, org_id=ORG, levels=(('org', ORG),)) == [
+    assert await unavailable_at(unnamed, org_id=ORG, levels=(('org', ORG),), **_FOR) == [
         {**unnamed[0], 'reason': 'no_connection_name'}
     ]
     # Nothing is looked up for it
     assert ring.asked == []
 
 
+#: A version's use of a node that is not a platform node, on the team's connection.
+CUSTOM_USES = [{**USES[0], 'node': 'llm_2', 'provider': 'acme.llm', 'platformNode': False}]
+
+
+class _Consents:
+    """A consent store holding granted records; ``covering`` answers an owner's records for one subject."""
+
+    def __init__(self, *records: ConsentRecord) -> None:
+        self.records = list(records)
+
+    def covering(self, *, org_id, owners, publisher_org_id, subject_kind, subject_name):
+        return [
+            record
+            for record in self.records
+            if (record.owner_kind, record.owner_id) in set(owners)
+            and record.publisher_org_id == publisher_org_id
+            and (record.subject_kind, record.subject_name) == (subject_kind, subject_name)
+        ]
+
+
+def _team_grant(node_level: str) -> ConsentRecord:
+    """The team admin's grant of the team's connection to ``acme.llm`` from one level, for :data:`SUBJECT`."""
+    use = {
+        'type': 'anthropic',
+        'name': 'anthropic',
+        'connectionId': 'team-team-2',
+        'settings': {},
+        'provider': 'acme.llm',
+        'platformNode': False,
+        'nodeLevel': node_level,
+    }
+    return ConsentRecord(
+        id='consent-1',
+        org_id=ORG,
+        owner_kind='team',
+        owner_id='team-2',
+        subject_kind='pipeline',
+        publisher_org_id=ORG,
+        publisher='acme',
+        subject_name='acme.docs',
+        version=1,
+        grants=(use,),
+    )
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The node store serves ``acme.llm`` from the team's level."""
+    from ai.modules.task import node_store
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        row = {'nodeId': 'acme.llm', 'version': 3, 'sha256': 'c' * 64, 'orgId': ORG, 'artifactPath': 'p'}
+        return {'acme.llm': {**row, 'audience': '=team/team-2'}}, {}
+
+    monkeypatch.setattr(node_store, 'resolve_kinds', resolve_kinds)
+
+
+async def _unavailable(uses, store) -> Any:
+    """What a team publication of :data:`SUBJECT` lacks, with ``store`` registered as the consent store."""
+    levels = publication_levels('=team/team-2', org_id=ORG)
+    set_consent_backend(store)
+    try:
+        return await unavailable_at(uses, org_id=ORG, levels=levels, subject=SUBJECT, account_info=object())
+    finally:
+        set_consent_backend(None)
+
+
 @pytest.mark.asyncio
-async def test_a_node_that_is_not_a_platform_node_waits_for_an_admins_consent_before_a_run_with_no_person(
-    ring, monkeypatch
-):
+async def test_a_node_that_is_not_a_platform_node_waits_for_an_admins_consent_before_a_run_with_no_person(ring, served):
     """The level provides the connection, but a run with no person hands it to a node that is not a platform node
     only once its owner allowed that node for the agent: the publisher learns it at publish.
     """
-    from ai.credentials.consent import set_consent_backend
-
     ring.add('team', 'team-2', name='anthropic')
-    custom = [{**USES[0], 'node': 'llm_2', 'provider': 'acme.llm', 'platformNode': False}]
-    levels = publication_levels('=team/team-2', org_id=ORG)
 
-    set_consent_backend(object())
-    try:
-        assert await unavailable_at([*USES, *custom], org_id=ORG, levels=levels) == [
-            {**custom[0], 'reason': 'admin_consent_needed'}
-        ]
-    finally:
-        set_consent_backend(None)
+    assert await _unavailable([*USES, *CUSTOM_USES], _Consents()) == [
+        {**CUSTOM_USES[0], 'reason': 'admin_consent_needed'}
+    ]
     # A server that keeps no consents never asks, so nothing waits
-    assert await unavailable_at([*USES, *custom], org_id=ORG, levels=levels) == []
+    assert await _unavailable([*USES, *CUSTOM_USES], None) == []
+
+
+@pytest.mark.asyncio
+async def test_publish_says_nothing_waits_for_a_use_an_existing_grant_already_covers(ring, served):
+    """The team's admin already allowed the team's node for this agent: a run with no person starts, so nothing
+    is said to wait. A grant for the node from another level covers nothing, so the use still waits.
+    """
+    ring.add('team', 'team-2', name='anthropic')
+
+    assert await _unavailable(CUSTOM_USES, _Consents(_team_grant('=team/team-2'))) == []
+    assert await _unavailable(CUSTOM_USES, _Consents(_team_grant('=user/user-a'))) == [
+        {**CUSTOM_USES[0], 'reason': 'admin_consent_needed'}
+    ]
 
 
 @pytest.mark.asyncio
 async def test_nothing_is_said_of_a_version_that_records_nothing(ring):
-    assert await unavailable_at(None, org_id=ORG, levels=(('org', ORG),)) is None
+    assert await unavailable_at(None, org_id=ORG, levels=(('org', ORG),), **_FOR) is None
     assert ring.asked == []
 
 

@@ -60,9 +60,11 @@ from .db_connection import (
     TRANSACTION_ENDED_BY_FAILURE,
     GeneratedQueryInTransactionError,
     PipeConnection,
+    ReadOnlyUnavailableError,
     TransactionAbortedError,
     exec_as_written,
 )
+from .logins import write_refused
 
 # ============================================================================
 # Errors
@@ -586,10 +588,23 @@ class EngineSqlSession(SqlSession):
         """Run one raw statement on the pipe's connection (``PipeConnection.execute``).
 
         A statement naming a database the node's connection does not allow is refused before anything is sent
-        (``DatabaseGlobalBase.check_databases``).
+        (``DatabaseGlobalBase.check_databases``). On a connection that may not write it runs where the database
+        refuses a write: a READ ONLY transaction on PostgreSQL, MySQL and MariaDB.
+
+        Raises:
+            CredentialRefused: The connection may not write, and a transaction the database cannot make read only
+                is open (``logins.write_refused``); nothing is sent.
         """
         self._glb.check_databases(sql)
-        return self.pipe_connection.execute(sql, params, row_mode, max_rows)
+        try:
+            return self.pipe_connection.execute(sql, params, row_mode, max_rows, read_only=self._read_only)
+        except ReadOnlyUnavailableError:
+            raise write_refused(self._glb.connection) from None
+
+    @property
+    def _read_only(self) -> bool:
+        """Whether the node's connection may not write (``DatabaseGlobalBase.may_write``)."""
+        return getattr(self._glb, 'may_write', True) is False
 
     def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
         """Run a generated SELECT on the pipe's connection, read-only and time-limited (``read_only_connection``).
@@ -751,7 +766,8 @@ class EngineSqlSession(SqlSession):
         """Open a transaction on the pipe's connection (``PipeConnection.begin``).
 
         The node's own connection takes the transaction's modes in its own words, as its first execute (``SET
-        TRANSACTION ISOLATION LEVEL ...``), so begin names none here.
+        TRANSACTION ISOLATION LEVEL ...``), so begin names none here. On a connection that may not write, MySQL and
+        MariaDB open it READ ONLY (``PipeConnection.begin``).
 
         Raises:
             ValueError: A mode was named, in words saying how to set it.
@@ -761,7 +777,7 @@ class EngineSqlSession(SqlSession):
                 'begin on this database takes no transaction mode: send SET TRANSACTION ISOLATION LEVEL ... (or '
                 'READ ONLY) with execute as the first statement of the transaction.'
             )
-        self.pipe_connection.begin()
+        self.pipe_connection.begin(read_only=self._read_only)
 
     def finish(self, *, commit: bool) -> None:
         """Commit or roll back the pipe's transaction (``PipeConnection.finish``)."""

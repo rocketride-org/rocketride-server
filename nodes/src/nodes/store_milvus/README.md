@@ -49,7 +49,7 @@ Configure the collection, the retrieval score and the tool-server name; where th
 
 ### Connection
 
-The node reaches Milvus through an Agent Connections connection of the `milvus` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no server and no key; a run whose node has no Milvus connection chosen is refused at start.
+The node reaches Milvus through an Agent Connections connection of the `milvus` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; when only one connection of the type is available, a new node names it without asking). The node's config holds no server and no key; a run whose node names no Milvus connection is refused at start.
 
 The connection holds:
 

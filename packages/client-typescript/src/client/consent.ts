@@ -58,10 +58,9 @@ export class ConsentApi {
 		for (const use of question.uses) {
 			if (!use.answerable || use.granted) continue;
 			const answer: ConsentUseAnswer = { type: use.type, name: use.name, connectionId: use.connectionId, settings: use.settings, node: use.node };
-			for (const key of ['title', 'label', 'provider', 'pipe', 'nodeSha256'] as const) {
+			for (const key of ['title', 'label', 'provider', 'pipe', 'nodeLevel'] as const) {
 				if (use[key] !== undefined) answer[key] = use[key];
 			}
-			if (use.nodeVersion !== undefined) answer.nodeVersion = use.nodeVersion;
 			answer.platformNode = use.platformNode;
 			uses.push(answer);
 		}

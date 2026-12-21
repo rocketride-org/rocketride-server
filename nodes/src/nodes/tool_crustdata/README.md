@@ -41,7 +41,7 @@ Keep it small when responses feed straight into an agent's context — raw Crust
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then choose it for the node (for yourself, your team or the workspace). The node fetches its key when the pipeline starts; every request also carries the `x-api-version: 2025-11-01` header, and the node reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its key when the pipeline starts; every request also carries the `x-api-version: 2025-11-01` header, and the node reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

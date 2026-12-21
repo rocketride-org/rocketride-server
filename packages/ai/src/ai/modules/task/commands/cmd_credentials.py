@@ -2188,6 +2188,13 @@ class CredentialsCommands(DAPConn):
             and not granted
         ):
             raise _refuse('status', _SIGN_IN_AGAIN)
+        # One an admin enables again is read once active: its grant says whether it still needs signing in (Step 5)
+        enabled_sign_in = (
+            changes.get('status') == 'active'
+            and row.status == 'disabled'
+            and signin.is_sign_in_type(row.provider)
+            and not granted
+        )
 
         # Only fields its type declares, under their paths: new fields replace
         # those held, so they hold the required ones; secret fields each replace
@@ -2382,6 +2389,10 @@ class CredentialsCommands(DAPConn):
         except ValueError as error:
             # A new name the store refuses or another connection has, among others
             raise _keyring_refusal(error) from None
+        # A disabled row's secret is not read (the keyrings open an active row's alone): enabled, a sign-in
+        # connection whose grant is gone or marked signed out goes back to needing a sign-in
+        if enabled_sign_in:
+            updated = await asyncio.to_thread(signin.mark_if_signed_out, backend, row.id, caller.org_id) or updated
 
         # Step 6: the receipt, as soon as the change stands (before anything
         # after it can fail): what was changed, by name, and what the

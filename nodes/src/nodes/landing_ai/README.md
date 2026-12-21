@@ -60,8 +60,7 @@ Neither service has an API key field or holds a key. Both declare the one
 Connections** connection of the Landing.ai type: add one in Settings → Agent
 Connections with your Landing.ai ADE key and its **region** (US, production,
 `https://api.va.landing.ai`; or EU, eu-west-1,
-`https://api.va.eu-west-1.landing.ai`, for EU data residency), then choose it
-for the node (for yourself, your team or the workspace). The node fetches its
+`https://api.va.eu-west-1.landing.ai`, for EU data residency), then name it in the node's settings (yours, your team's or the workspace's; when only one connection of the type is available, a new node names it without asking). The node fetches its
 key when the pipeline starts.
 
 Saving the node checks only its settings (and Extract's uploaded schema) and

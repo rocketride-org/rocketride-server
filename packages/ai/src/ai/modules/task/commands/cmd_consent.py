@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import warning
 
+from ai.account.audience import AUDIENCE_MAX_LENGTH
 from ai.common.dap import DAPConn, TransportBase
 from ai.credentials.consent import (
     APP,
@@ -78,8 +79,13 @@ SUBCOMMANDS = ('answer', 'request', 'list', 'revoke', 'refuse')
 #: The refusal of a record id the caller may not revoke or refuse: gone, another org's or another owner's alike.
 NOT_YOURS_TO_ANSWER = 'No consent with that id is yours to answer'
 
-#: The refusal of a change when the session changed while the request ran.
+#: The refusal of a read or a single change when the session changed while the request ran.
 SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed'
+
+#: The refusal of an answer or a request, one write per level, when the session changed between two writes.
+SESSION_CHANGED_PART_WAY = (
+    'The session changed while the request ran: what was written before the change stands, and nothing after it'
+)
 
 #: The refusal on a server that keeps no consents (it never asks).
 NO_CONSENT_STORE = 'This server asks for no consent, so it keeps none'
@@ -91,8 +97,8 @@ _MAX_TEXT = 256
 #: The longest developer id a subject's name may be in: the length a record keeps its publisher in.
 _MAX_DEVELOPER_ID = 64
 
-#: The length of a node's content digest (SHA-256, in hex).
-_DIGEST_LENGTH = 64
+#: The longest level a node is served from (``task_consent.node_level``): an audience.
+_LEVEL_LENGTH = AUDIENCE_MAX_LENGTH
 
 #: The two scopes an answer may have.
 _SCOPES = ('subject', PUBLISHER)
@@ -152,8 +158,7 @@ def _uses(args: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for ``uses`` that is not a list of 1 to 256 uses, each ``{type, name,
-            connectionId, settings?, node?, title?, label?, provider?, platformNode?, nodeVersion?, nodeSha256?,
-            pipe?}``.
+            connectionId, settings?, node?, title?, label?, provider?, platformNode?, nodeLevel?, pipe?}``.
     """
     given = args.get('uses')
     if not isinstance(given, list) or not given or len(given) > _MAX_USES:
@@ -176,13 +181,7 @@ def _uses(args: Mapping[str, Any]) -> List[Dict[str, Any]]:
             if use.get(key) is not None:
                 checked[key] = _text(use.get(key), f'uses.{key}', empty=True)
         if not checked['platformNode']:
-            version = use.get('nodeVersion')
-            if version is not None and (isinstance(version, bool) or not isinstance(version, int)):
-                raise _refuse('uses', "a use's nodeVersion is a whole number, or none")
-            checked['nodeVersion'] = version
-            checked['nodeSha256'] = _text(
-                use.get('nodeSha256', ''), 'uses.nodeSha256', empty=True, longest=_DIGEST_LENGTH
-            )
+            checked['nodeLevel'] = _text(use.get('nodeLevel', ''), 'uses.nodeLevel', empty=True, longest=_LEVEL_LENGTH)
         uses.append(checked)
     return uses
 
@@ -267,8 +266,8 @@ class ConsentCommands(DAPConn):
         The keys that pick what a grant covers (the connection's type, name and id, the settings, the node, its
         provider and whether it is a platform node, the pipe) are the member's: a wrong one gives a grant that covers
         nothing. What the admins are shown is the server's: the node's title from its service, the type's label,
-        and for a node that is not a platform node the code the node store serves the member (``nodeVersion``,
-        ``nodeSha256``, as their run is handed it; none when it serves them none).
+        and for a node that is not a platform node which node the node store serves the member (``nodeLevel``,
+        ``task_consent.node_level``, as their run is handed it; ``''`` when it serves them none).
 
         Args:
             uses: The uses as :func:`_uses` checked them.
@@ -278,6 +277,7 @@ class ConsentCommands(DAPConn):
         """
         # Imported here: the task package's modules import the commands
         from .. import node_store
+        from ..task_consent import node_level
         from ..task_credentials import _type_label, node_title
 
         providers = sorted(
@@ -291,7 +291,7 @@ class ConsentCommands(DAPConn):
                     self._account_info, {'components': components}, strict=False
                 )
                 served = {str(name).lower(): row for name, row in {**seeded, **published}.items()}
-            except Exception as exc:  # noqa: BLE001 - the request then names no code, so an answer covers none
+            except Exception as exc:  # noqa: BLE001 - the request then names no node, so an answer covers none
                 warning(f'The nodes of a consent request were not read: {type(exc).__name__}')
         described: List[Dict[str, Any]] = []
         with node_store.using(served):
@@ -304,12 +304,7 @@ class ConsentCommands(DAPConn):
                 if use.get('provider'):
                     kept['title'] = node_title({}, use['provider'])
                 if not use['platformNode']:
-                    row = served.get(str(use.get('provider') or '').lower()) or {}
-                    version = row.get('version')
-                    kept['nodeVersion'] = (
-                        version if isinstance(version, int) and not isinstance(version, bool) else None
-                    )
-                    kept['nodeSha256'] = str(row.get('sha256') or '')
+                    kept['nodeLevel'] = node_level(served.get(str(use.get('provider') or '').lower()))
                 described.append(kept)
         return described
 
@@ -403,7 +398,8 @@ class ConsentCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a malformed argument.
-            SessionChanged: The session changed while the request ran; no grant is written after the change.
+            SessionChanged: The session changed while the request ran; no grant is written after the change, and
+                each member whose request a grant written before it answered is still told.
         """
         subject = _subject(args)
         scope = args.get('scope', 'subject')
@@ -425,26 +421,29 @@ class ConsentCommands(DAPConn):
             else:
                 by_owner.setdefault((row.scope_kind, row.scope_id), []).append({**use, 'name': row.name})
 
-        # Step 2: each owner's grant written only while the session is still the caller's
+        # Step 2: each owner's grant written only while the session is still the caller's. Each member whose request
+        # a written grant answered is told, however the writing ends
         backend = consent_backend()
         grants: List[ConsentRecord] = []
-        for (kind, owner), owned in by_owner.items():
-            if not self._credentials_acts_for(caller):
-                raise SessionChanged(SESSION_CHANGED)
-            grants.append(
-                await asyncio.to_thread(
-                    backend.grant,
-                    org_id=caller.org_id,
-                    owner_kind=kind,
-                    owner_id=owner,
-                    subject=subject,
-                    scope=scope,
-                    uses=owned,
-                    by=caller.user_id,
+        try:
+            for (kind, owner), owned in by_owner.items():
+                if not self._credentials_acts_for(caller):
+                    raise SessionChanged(SESSION_CHANGED_PART_WAY)
+                grants.append(
+                    await asyncio.to_thread(
+                        backend.grant,
+                        org_id=caller.org_id,
+                        owner_kind=kind,
+                        owner_id=owner,
+                        subject=subject,
+                        scope=scope,
+                        uses=owned,
+                        by=caller.user_id,
+                    )
                 )
-            )
+        finally:
+            await self._consent_tell_askers(grants, caller)
         names = await self._consent_names(grants, caller)
-        await self._consent_tell_askers(grants, caller)
         body = {'grants': [self._consent_listed(record, caller, names) for record in grants], 'refused': refused}
         return self.build_response(request, body=body)
 
@@ -465,7 +464,8 @@ class ConsentCommands(DAPConn):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a malformed argument.
-            SessionChanged: The session changed while the request ran; no request is written after the change.
+            SessionChanged: The session changed while the request ran; no request is written after the change, and
+                those written before it stand.
         """
         subject = _subject(args)
         uses = await self._consent_described(_uses(args))
@@ -486,7 +486,7 @@ class ConsentCommands(DAPConn):
         requests: List[ConsentRecord] = []
         for (kind, owner), owned in by_owner.items():
             if not self._credentials_acts_for(caller):
-                raise SessionChanged(SESSION_CHANGED)
+                raise SessionChanged(SESSION_CHANGED_PART_WAY)
             requests.append(
                 await asyncio.to_thread(
                     backend.request,
@@ -608,7 +608,7 @@ class ConsentCommands(DAPConn):
             record: The grant, as it was before the revoke.
 
         Returns:
-            How many of this process's runs were ended, or None when no task server is attached (the reply then
+            How many of this process's runs are ending, or None when no task server is attached (the reply then
             carries no count). Never raises: the revoke stands either way, and a failure here is logged.
         """
         # Imported here: task_consent imports the task package's modules this one does
@@ -647,8 +647,8 @@ class ConsentCommands(DAPConn):
             args: ``id``.
 
         Returns:
-            ``{id, revoked: true, ended}``: ``ended`` the number of this process's runs ended (absent when no task
-            server is attached).
+            ``{id, revoked: true, ended}``: ``ended`` the number of this process's runs ending, their stops begun
+            and not waited for (absent when no task server is attached).
         """
         record = await self._consent_drop(args, GRANTED)
         body: Dict[str, Any] = {'id': record.id, 'revoked': True}

@@ -211,18 +211,18 @@ async def test_a_trust_of_the_publisher_is_refused_for_a_node_that_is_not_a_plat
 
 
 @pytest.mark.asyncio
-async def test_an_answer_for_a_node_that_is_not_a_platform_node_keeps_the_code_it_allows(
+async def test_an_answer_for_a_node_that_is_not_a_platform_node_keeps_the_level_that_owns_it(
     catalog, engines, nodes, ring, consents, roles, monkeypatch
 ):
-    """The answer sends the use back as the question gave it, code included: the next start of that code runs."""
+    """The answer sends the use back as the question gave it, the node's level included: the next start runs."""
     ring.add('row-2', 'user', USER, 'Notes')
-    harness._serve_custom(monkeypatch, 1, 'a' * 64)
+    harness._serve_custom(monkeypatch, 1, 'a' * 64, f'=team/{HOME}')
     pipeline = _stored(_node('store_2', CUSTOM, 'Notes'))
     asked = _asked(await harness._sent(_server(), pipeline))
 
     answered = await _call(_conn(USER), 'answer', scope='subject', **_back(asked))
 
-    assert [use.get('nodeSha256') for use in answered['grants'][0]['uses']] == ['a' * 64]
+    assert [use.get('nodeLevel') for use in answered['grants'][0]['uses']] == [f'=team/{HOME}']
     assert _ran(await harness._sent(_server(), pipeline))
 
 
@@ -321,25 +321,24 @@ async def test_a_waiting_request_names_who_asked_by_their_display_name(
 async def test_a_request_keeps_the_servers_description_of_each_use_never_the_members(
     catalog, engines, nodes, ring, consents, roles, monkeypatch
 ):
-    """The admin reads and answers the stored request: its node's title, its type's label and the code of a node
-    that is not a platform node are the server's, whatever the member sent.
+    """The admin reads and answers the stored request: its node's title, its type's label and the level that owns a
+    node that is not a platform node are the server's, whatever the member sent.
     """
     from ai.modules.task import task_credentials
 
     ring.add('row-team', 'team', HOME, 'Notes')
-    harness._serve_custom(monkeypatch, 1, 'a' * 64)
+    harness._serve_custom(monkeypatch, 1, 'a' * 64, f'=team/{HOME}')
     asked = _asked(await harness._sent(_server(), _stored(_node('store_2', CUSTOM, 'Notes')), user=MEMBER))
     back = _back(asked)
-    back['uses'][0].update(title='OpenAI Chat', label='OpenAI', nodeVersion=9, nodeSha256='f' * 64)
+    back['uses'][0].update(title='OpenAI Chat', label='OpenAI', nodeLevel=f'=user/{MEMBER}')
 
     requested = await _call(_conn(MEMBER), 'request', **back)
 
     [use] = requested['requests'][0]['uses']
-    assert (use.get('title'), use.get('label'), use.get('nodeVersion'), use.get('nodeSha256')) == (
+    assert (use.get('title'), use.get('label'), use.get('nodeLevel')) == (
         task_credentials.node_title({}, CUSTOM),
         'Qdrant',
-        1,
-        'a' * 64,
+        f'=team/{HOME}',
     )
 
 
@@ -710,6 +709,30 @@ async def test_an_answer_writes_no_owners_grant_after_the_session_changes(
 
     assert isinstance(refused, PermissionError)
     assert len(consents.records) == 1
+    # The grant written before the change stands, and the refusal says so
+    assert 'nothing was changed' not in str(refused) and 'before' in str(refused)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cut_short_by_a_session_change_still_tells_the_member_whose_request_it_answered(
+    catalog, engines, nodes, ring, consents, roles
+):
+    """The first owner's grant answered the member's request and stands: the member hears of it."""
+    ring.add('row-team', 'team', HOME)
+    ring.add('row-org', 'org', ORG, 'Notes')
+    ts = _server()
+    pushed = _pushes(ts)
+    asked = _asked(await _published(ts, _stored(_node(), _node('store_2', connection='Notes')), user=MEMBER))
+    requests = (await _call(_on(ts, MEMBER), 'request', **_back(asked)))['requests']
+    assert len(requests) == 2
+    conn = _on(ts, ADMIN)
+    _changes_after_first(conn, consents, 'grant')
+
+    uses = [use for record in requests for use in record['uses']]
+    refused = await _outcome(_call(conn, 'answer', scope='subject', subject={**requests[0]['subject']}, uses=uses))
+
+    assert isinstance(refused, PermissionError)
+    assert pushed == [MEMBER]
 
 
 @pytest.mark.asyncio
@@ -726,6 +749,8 @@ async def test_a_request_writes_no_owners_request_after_the_session_changes(
 
     assert isinstance(refused, PermissionError)
     assert len(consents.records) == 1
+    # The request written before the change stands, and the refusal says so
+    assert 'nothing was changed' not in str(refused) and 'before' in str(refused)
 
 
 @pytest.mark.asyncio

@@ -87,6 +87,10 @@ SERVED_MEMBERS = ('access_token', 'expiry_date', 'scope', 'token_type', 'hd', 'e
 #: The status a connection takes when its grant is refused
 AUTH_REQUIRED = 'auth_required'
 
+#: The member a refused grant is kept with, in the sealed secret: the connection needs signing in again whatever
+#: status an admin gives it later (disabled, then enabled). A new sign-in replaces the grant, and the mark with it
+SIGNED_OUT = 'signedOut'
+
 #: A token endpoint's ``error`` that says the grant is no longer valid, so only a new sign-in helps:
 #: ``invalid_grant`` (RFC 6749 section 5.2; Google: "the token may have expired or has been invalidated",
 #: developers.google.com/identity/protocols/oauth2/web-server; Microsoft: learn.microsoft.com/entra/identity-platform/
@@ -289,12 +293,12 @@ def _lock_for(row_id: str) -> threading.Lock:
 
 
 def _parse(text: Any) -> Optional[Dict[str, Any]]:
-    """A grant's text as a mapping, or None when it is not a JSON object."""
+    """A grant's text as a mapping, or None when it is not a JSON object or is marked signed out (:data:`SIGNED_OUT`)."""
     try:
         grant = json.loads(str(text or ''))
     except ValueError:
         return None
-    return grant if isinstance(grant, dict) else None
+    return grant if isinstance(grant, dict) and grant.get(SIGNED_OUT) is not True else None
 
 
 def _held(backend: Any, row_id: str) -> Optional[str]:
@@ -322,9 +326,36 @@ def _while_held(held_text: Optional[str], given: Optional[str] = None) -> Secret
     return SecretEdit.of({}, clear=(GRANT_FIELD,), expect=expect)
 
 
-def _mark_signed_out(backend: Any, row_id: str, org_id: str, held_text: Optional[str]) -> None:
+def mark_if_signed_out(backend: Any, row_id: str, org_id: str) -> Any:
+    """
+    Store ``auth_required`` on an active sign-in row that holds no grant it can be served from: none, an unreadable
+    one, or one marked :data:`SIGNED_OUT`.
+
+    Blocking (keyring reads and a write): run it off the event loop.
+
+    Args:
+        backend: The keyring.
+        row_id: The connection's keyring row, active.
+        org_id: The org the row lives in.
+
+    Returns:
+        The row as the write left it; None when its grant can be served, or a new sign-in landed meanwhile.
+    """
+    held_text = _held(backend, row_id)
+    if _parse(held_text) is not None:
+        return None
+    try:
+        return _mark_signed_out(backend, row_id, org_id, held_text)
+    except SecretChanged:
+        return None
+
+
+def _mark_signed_out(backend: Any, row_id: str, org_id: str, held_text: Optional[str]) -> Any:
     """
     Store ``auth_required`` on the row while it still holds the grant that was refused: a run on it is refused until someone signs in again.
+
+    The grant is kept marked :data:`SIGNED_OUT` in the same write, so the row still needs a sign-in after an admin
+    disables and enables it.
 
     Args:
         backend: The keyring.
@@ -332,10 +363,18 @@ def _mark_signed_out(backend: Any, row_id: str, org_id: str, held_text: Optional
         org_id: The org the row lives in.
         held_text: The grant's text the row held when it was read; None when it held none.
 
+    Returns:
+        The row as the write left it.
+
     Raises:
         SecretChanged: The row holds another grant now (a new sign-in): nothing was written.
     """
-    backend.update(row_id, org_id=org_id, status=AUTH_REQUIRED, secret_edit=_while_held(held_text))
+    try:
+        held = json.loads(str(held_text or ''))
+    except ValueError:
+        held = None
+    marked = json.dumps({**held, SIGNED_OUT: True}) if isinstance(held, dict) else None
+    return backend.update(row_id, org_id=org_id, status=AUTH_REQUIRED, secret_edit=_while_held(held_text, marked))
 
 
 def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:

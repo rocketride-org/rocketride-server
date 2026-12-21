@@ -103,10 +103,10 @@ class ConsentUseAnswer(TypedDict):
         label: The type's display name.
         provider: The node's provider.
         platformNode: Whether the node is a platform node; one that is not receives the key itself.
-        nodeVersion: For a node that is not a platform node: the version of its code the node store served; None
-            when it serves no row of it.
-        nodeSha256: For a node that is not a platform node: the content digest of its code; an answer covers that
-            code alone, so another upload asks again. Send it back as the question gave it.
+        nodeLevel: For a node that is not a platform node: the node store's level that serves it (``=user/<uid>``,
+            ``=team/<tid>``, ``=org/<oid>`` or ``@public``; empty when it serves no row of it). An answer covers the
+            node from that level, its new uploads included; a copy served from another level asks again. Send it
+            back as the question gave it.
         pipe: For an app: the pipeline file the node is in.
     """
 
@@ -119,8 +119,7 @@ class ConsentUseAnswer(TypedDict):
     label: NotRequired[str]
     provider: NotRequired[str]
     platformNode: NotRequired[bool]
-    nodeVersion: NotRequired[Optional[int]]
-    nodeSha256: NotRequired[str]
+    nodeLevel: NotRequired[str]
     pipe: NotRequired[str]
 
 
