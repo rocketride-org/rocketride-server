@@ -511,7 +511,12 @@ def fires(request, rungs, monkeypatch):
     scheduler = task_scheduler.TaskScheduler(rungs.ts)
 
     async def fire(audience=ME):
-        store.deployments[('org-1', audience, NAME)]['schedules'] = {'prompt_1': {'cron': '* * * * *', 'ttl': 600}}
+        place = ('org-1', audience, NAME)
+        # The fake keeps a store listing apart from the pointers: the fire reads its pointer row, for the fire only
+        listing = store.publics.get(('org-1', NAME)) if audience == PUBLIC else None
+        if listing is not None:
+            store.deployments[place] = {'teamId': PUBLIC, 'version': listing['version'], 'state': listing['state']}
+        store.deployments[place]['schedules'] = {'prompt_1': {'cron': '* * * * *', 'ttl': 600}}
         before = set(rungs.ts._task_control)
         if request.param == 'run now':
             conn = _make_conn(_account_info(user_id='user-a'), scheduler=scheduler)
@@ -522,6 +527,8 @@ def fires(request, rungs, monkeypatch):
             record = {**store.deployments[('org-1', audience, NAME)], 'projectId': NAME}
             scheduler.sync('org-1', record)
             await scheduler._start_run(scheduler._entries[(audience, NAME, 'prompt_1')])
+        if listing is not None:
+            del store.deployments[place]
         (started,) = set(rungs.ts._task_control) - before
         return rungs.ts._task_control[started]
 
@@ -589,7 +596,9 @@ async def test_a_callers_own_team_run_is_apart_from_the_fired_one(rungs, fires):
     assert (fired.version, fired.live, mine.version) == (1, True, 2)
 
 
-async def test_on_a_server_with_one_user_a_fired_store_run_is_in_the_way_too(rungs):
+# Fired by the scheduler, through its own code: deploy.run on @public needs an org admin, which the fixture's caller is not
+@pytest.mark.parametrize('fires', ['schedule'], indirect=True)
+async def test_on_a_server_with_one_user_a_fired_store_run_is_in_the_way_too(rungs, fires):
     """
     The one user's id is the org's too (on such a server all are 'local'): their own @public run and the fired one
     are the same run, so a newer version is refused by name, as on @me. Another caller is served beside it
@@ -598,7 +607,7 @@ async def test_on_a_server_with_one_user_a_fired_store_run_is_in_the_way_too(run
     one_user = _caller('org-1', org='org-1')
     one_user.organization['permissions'] = ['org.admin']  # the one user administers the one org
     rungs.publish(PUBLIC, 1)
-    control = await _fire(rungs, audience=PUBLIC)
+    control = await fires(PUBLIC)
     rungs.publish(PUBLIC, 2)
 
     with pytest.raises(TaskError) as refused:
