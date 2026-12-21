@@ -193,10 +193,12 @@ relative to the README and laid out as the files sit relative to the pipe (a rea
 Nothing unreferenced is packed; two pipes in one folder are two pipes and may share files.
 A declared or referenced file that is missing, or whose real location is outside the pipe
 file's directory tree, fails the pack with an error naming it; an undeclared readme is only
-a warning, and an undeclared icon is not reported at all. Caps: readme 1 MiB, icon 256 KiB,
-each referenced file 10 MiB. The server holds a packed file that is the readme or the icon
-under another spelling (another letter case, `./`, `//`) to that file's cap: a store that
-folds names writes it as that file.
+a warning, and an undeclared icon is not reported at all. The README must be UTF-8 text: one
+in another encoding (Latin-1, UTF-16) or with a NUL character is refused by name before
+anything is sent. Caps: readme 1 MiB, icon 256 KiB, each referenced file 10 MiB. The
+server holds a packed file that is the readme or the icon under another spelling (another
+letter case, `./`, `//`) to that file's cap: a store that folds names writes it as that
+file.
 
 ---
 

@@ -60,6 +60,7 @@ import time
 import socket
 import hashlib
 import secrets
+import re
 import shlex
 import signal
 from collections import deque
@@ -185,6 +186,12 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
+# Characters of a failed start's error the engine's line keeps and masks: an
+# error that quotes what a task wrote while it started (at most 4000 characters
+# and a few words) fits whole, unless repr escapes most of those characters as
+# control characters
+CONST_STARTUP_FAILURE_KEPT = 16000
+
 # How many times one event's run-log writers are resolved while one of them,
 # another engine's, closes during the resolution (TaskEngine._forward_task_event
 # Step 3). Each pass after the first opens the stream's next writer, so a
@@ -271,6 +278,47 @@ def cap_status_message(message: Any) -> Any:
     tail = room // 2
     cut = len(message) - head - tail
     return f'{message[:head]}\n[... {cut} characters cut ...]\n{message[len(message) - tail :]}'
+
+
+def abnormal_end_reason(errors: Any, warnings: Any) -> Optional[str]:
+    """
+    The reason the server log gives for a run that ended abnormally: what the run last said.
+
+    A run that refuses itself (its nodes could not be fetched or installed) warns ``Refusing to run: ...``, naming
+    the node, after the errors of the failure behind it (an installer's ``Failed to compile constraints: ...``).
+    That warning is the reason when there is one; otherwise the last error, else the last warning.
+
+    Args:
+        errors: The run's status errors.
+        warnings: The run's status warnings.
+
+    Returns:
+        The message as the status holds it, or None when the run said nothing.
+    """
+    refusals = [w for w in warnings or [] if isinstance(w, str) and 'Refusing to run:' in w]
+    said = (refusals or errors or warnings or [None])[-1]
+    return said or None
+
+
+def named_by_node(text: str, providers: Iterable[str]) -> str:
+    """
+    ``text`` with each node's folder name (``rocketride__x``) written as the node's id (``rocketride.x``).
+
+    A run names a node by the folder it unpacks it into (``node_deploy.module_of``: the id with ``__`` for each
+    ``.``); the server log names nodes by id. Only the run's own nodes are rewritten, and only whole names.
+
+    Args:
+        text: What the run said.
+        providers: The ids of the run's nodes.
+
+    Returns:
+        The text, each of those folder names replaced by its id.
+    """
+    for provider in {str(p) for p in providers if p}:
+        module = provider.replace('.', '__')
+        if module != provider:
+            text = re.sub(rf'(?<![\w.]){re.escape(module)}(?!\w)', lambda _: provider, text)
+    return text
 
 
 if TYPE_CHECKING:
@@ -1896,7 +1944,7 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     control. A ``${...}`` is text like any other: nothing expands it, so the
     identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
-    the one rule for what a source is (the schedule rule reads the same);
+    the one rule for a source's kind (the schedule rule reads the same);
     the key reads it for the entry source only (a ``request`` source shares
     by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
     and a service that declares none is a ``scan``. The key itself is computed
@@ -3741,6 +3789,16 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
+    def masked_cut_text(self, text: Any) -> Any:
+        """
+        As :meth:`masked_log_line`, for what a task or its runtime's CLI wrote while the task started.
+
+        That text may begin inside a value (only its last bytes are kept) or end inside one (a CLI killed while it
+        passed the task's output on, a read cut short): a head that ends a held value and a tail that begins one are
+        masked too (``credential_scrub.mask_cut``).
+        """
+        return credential_scrub.mask_cut(text, self.masking_keys())
+
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
         lingering = self._lingering_controls()
@@ -4184,9 +4242,13 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
-                reason = f': {said}' if said else ''
+                said = abnormal_end_reason(self._status.errors, self._status.warnings)
+                reason = f': {named_by_node(str(said), {*self.platform_nodes, *self.nodes})}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
+                # On the server log at its default level as well, so a refused start is not silent there
+                warning(
+                    self.masked_log_line(f'Task {self.id} terminated abnormally with exit code {exit_code}{reason}')
+                )
             self._status.state = TASK_STATE.CANCELLED.value
 
             # A crash after the run confirmed running leaves the holders
@@ -6344,7 +6406,7 @@ class TaskEngine(DAPBase):
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
-        stopwatch, inside its open's frame: it is in the window's unmeasured
+        step, inside its open's frame: it is in the window's unmeasured
         remainder, split by share (R101).
 
         Returns:
@@ -6643,6 +6705,7 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     env_dir=env_dir,
+                    scrub=self.masked_cut_text,
                 )
             )
             # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
@@ -6768,8 +6831,22 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
+            # the error's first characters, so the mask's work on the loop stays small however large the error is
+            said = repr(e)
+            if len(said) > CONST_STARTUP_FAILURE_KEPT:
+                kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
+                more = len(said) - CONST_STARTUP_FAILURE_KEPT
+                # The mask masks a value's start the cut leaves from MIN_TAIL characters: a shorter one is left out
+                if kept != credential_scrub.WITHHELD and not kept.endswith(credential_scrub.MASK):
+                    short = credential_scrub.MIN_TAIL - 1
+                    kept, more = kept[:-short], more + short
+                said = f'{kept}... ({more} more characters not shown)'
+            else:
+                said = self.masked_log_line(said)
+            failure = f'Task startup failed: {said}'
             await self._terminated()
-            self.debug_message(f'Task startup failed: {e!r}')
+            self.debug_message(failure)
             raise
 
     def _cancel_launching(self) -> None:
