@@ -263,13 +263,26 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, disa
 // =============================================================================
 
 /**
+ * The type a scalar control inside an array edits. A constant is edited as the
+ * kind of its value, so what is typed is stored as the constant is written
+ * (128000, not "128000"): the one value the engine takes on it.
+ *
+ * @param descriptor - The item or row field.
+ * @returns The descriptor's type, or the kind of a constant's value.
+ */
+export function scalarControlType(descriptor: ServiceProperty): string {
+	if (descriptor.type === 'constant') return typeof descriptor.default === 'number' ? 'number' : typeof descriptor.default === 'boolean' ? 'boolean' : 'string';
+	return typeof descriptor.type === 'string' ? descriptor.type : 'string';
+}
+
+/**
  * Renders one scalar control inside an array (item or object-item child).
  * Items carry no `path`, so they are addressed by position / short name. An
  * absent child key still MEANS the child's default, so a choice control shows
  * that default without writing it into the item.
  */
 function renderScalar(id: string, descriptor: ServiceProperty, value: unknown, onChange: (next: unknown) => void, disabled: boolean | undefined, label?: string): ReactElement {
-	const type = typeof descriptor.type === 'string' ? descriptor.type : 'string';
+	const type = scalarControlType(descriptor);
 	const absent = value === undefined || value === null;
 	const shown = absent ? descriptor.default : value;
 	const required = isFlagged(descriptor, 'required');

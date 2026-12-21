@@ -289,4 +289,15 @@ test('a value stored on a constant is refused unless it is the constant, as the 
 	const listed = { type: 'array', item: { type: 'constant', default: 'v1' } };
 	assert.equal(validateLeafValue(listed, ['v1', null, 'v1']), null);
 	assert.equal(validateLeafValue(listed, ['v1', 'v2']), 'item 2 is fixed by the node at "v1" and cannot be set; remove it');
+	// A list of lists recurses into its own item, as the engine does (before: never checked here)
+	const nested = { type: 'array', item: { type: 'array', item: { type: 'constant', default: 'v1' } } };
+	assert.equal(validateLeafValue(nested, [['v1'], [], ['v1', null]]), null);
+	assert.equal(validateLeafValue(nested, [['v1'], ['v1', 'v2']]), 'item 2 item 2 is fixed by the node at "v1" and cannot be set; remove it');
+	assert.equal(validateLeafValue({ type: 'array', item: { type: 'array', item: { type: 'integer', minimum: 0 } } }, [[1], [2, -1]]), 'item 2 item 2 must be >= 0');
+	assert.notEqual(validateLeafValue(nested, ['v1']), null);
+	// The fields of a list's rows are still left to the engine
+	assert.equal(validateLeafValue({ type: 'array', item: { type: 'object', properties: [{ name: 'v', type: 'constant', default: 'v1' }] } }, [{ v: 'v2' }]), null);
+	// A stored member is matched by its own keys only: "__proto__" read from JSON is not the constant's prototype
+	assert.deepEqual(problems({ shape: JSON.parse('{"__proto__": {}}') }), ['shape: is fixed by the node at {"a":1} and cannot be set; remove it']);
+	assert.deepEqual(problems({ shape: JSON.parse('{"toString": 1}') }), ['shape: is fixed by the node at {"a":1} and cannot be set; remove it']);
 });

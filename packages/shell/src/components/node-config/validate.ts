@@ -143,7 +143,9 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		if (typeof descriptor.minItems === 'number' && list.length < descriptor.minItems) return `must have at least ${descriptor.minItems} items`;
 		if (typeof descriptor.maxItems === 'number' && list.length > descriptor.maxItems) return `must have at most ${descriptor.maxItems} items`;
 		const item = arrayItem(descriptor as ServiceProperty);
-		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
+		// A list's elements are checked against a scalar item, and a list item recurses into its own item, as the
+		// engine checks them; the fields of a list's rows (an object item) are left to the engine
+		if (item && typeof item.type === 'string' && item.type !== 'object') {
 			for (let index = 0; index < list.length; index++) {
 				// A list of constants: each element is held to the constant, as the engine holds it
 				const problem = item.type === 'constant' ? constantProblem(item as Record<string, unknown>, list[index]) : validateLeafValue(item, list[index]);
@@ -184,7 +186,7 @@ function sameValue(one: unknown, other: unknown): boolean {
 	if (one !== null && other !== null && typeof one === 'object' && typeof other === 'object') {
 		const mine = Object.keys(one as object);
 		const theirs = other as Record<string, unknown>;
-		return mine.length === Object.keys(theirs).length && mine.every((key) => key in theirs && sameValue((one as Record<string, unknown>)[key], theirs[key]));
+		return mine.length === Object.keys(theirs).length && mine.every((key) => Object.prototype.hasOwnProperty.call(theirs, key) && sameValue((one as Record<string, unknown>)[key], theirs[key]));
 	}
 	return one === other;
 }
