@@ -80,6 +80,9 @@ class _Files:
             raise FileNotFoundError(path)
         return self.files[path]
 
+    async def write_bytes(self, path, data):
+        self.files[path] = bytes(data)
+
     async def list_files(self, prefix=''):
         """Every file under the prefix, by its path in the store, as the real stores list them."""
         self.listed.append(prefix)
@@ -407,6 +410,7 @@ async def test_tampered_dist_requirement_files_fall_back_to_verified_package(sto
 
     assert found == {'requirements.txt': 'requests>=2\n'}
     assert package_reads == [node['nodeId']]
+    assert any('NODE_REQUIREMENTS_DIGEST_MISMATCH' in w for w in store['warnings'])
 
 
 @pytest.mark.asyncio
@@ -439,6 +443,61 @@ async def test_tampered_package_digest_is_refused_on_fallback(store, monkeypatch
     with pytest.raises(node_packages.NodePackageInvalid, match='rocketride.provider_x'):
         await node_store.requirement_files(node)
     assert node_store._requirements == {}
+
+
+@pytest.mark.asyncio
+async def test_an_uploads_dist_requirement_files_match_the_digest_its_upload_records(store, monkeypatch):
+    """R08-C05-08-b1: what the upload writes to dist/ verifies against the digest the upload records, nested files too."""
+    import io
+    import zipfile
+
+    files = {
+        'services.json': b'{}',
+        'requirements.txt': b'requests>=2\r\n',
+        'gpu/requirements-gpu.txt': b'torch\n',
+        'sub/overrides.txt': b'numpy<2\n',
+    }
+    node = _uploaded(sha=node_packages.content_digest(files))
+    package = node_packages.pack(node['module'], files)
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        # The digest inspect_package records, from the same files it reads
+        node['requirementsSha256'] = node_packages.requirements_digest(
+            node_packages.node_files(archive, node['module'])
+        )
+    await node_deploy.write_requirement_files(node, node['module'], package)
+    package_reads = _packages(monkeypatch, {})
+
+    assert await node_store.requirement_files(node) == {
+        'requirements.txt': 'requests>=2\r\n',
+        'gpu/requirements-gpu.txt': 'torch\n',
+        'sub/overrides.txt': 'numpy<2\n',
+    }
+    assert package_reads == []
+    assert store['warnings'] == []
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_versions_dist_requirement_files_match_the_digest_its_seed_records(store, monkeypatch):
+    """R08-C05-08-b1: the requirement files a seed serves from dist/ verify against the digest the seed records."""
+    from ai.account import seed_nodes
+
+    files = {
+        'services.json': b'{}',
+        'IGlobal.py': b'pass\n',
+        'requirements.txt': b'httpx\n',
+        'a/overrides.txt': b'x<2\n',
+    }
+    node = {
+        **_seeded(sha=node_packages.content_digest(files)),
+        'requirementsSha256': node_packages.requirements_digest(files),
+    }
+    for rel, data in seed_nodes.served_files({'services': 'services.json'}, files).items():
+        store['files'].files[_dist(node, rel)] = data
+    package_reads = _packages(monkeypatch, {})
+
+    assert await node_store.requirement_files(node) == {'requirements.txt': 'httpx\n', 'a/overrides.txt': 'x<2\n'}
+    assert package_reads == []
+    assert store['warnings'] == []
 
 
 # ==== The requirement files a run is handed =============================================
