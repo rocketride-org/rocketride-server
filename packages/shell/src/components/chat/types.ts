@@ -108,11 +108,6 @@ export interface IChatViewProps {
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
-	/**
-	 * Hides the composer (it stays mounted, so its text survives): for an empty
-	 * thread whose `emptySlot` brings its own prompt box.
-	 */
-	composerHidden?: boolean;
 }
 
 // =============================================================================

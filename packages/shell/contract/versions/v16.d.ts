@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T02:00:20.182Z
-// Source commit: b8200009ff9cce72086af3a91e30ee57077f6b70
+// Generated:     2026-12-21T18:43:47.509Z
+// Source commit: 021a04ed16ad0642086dea1f662f188d992e467b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -17885,11 +17885,6 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
-    /**
-     * Hides the composer (it stays mounted, so its text survives): for an empty
-     * thread whose `emptySlot` brings its own prompt box.
-     */
-    composerHidden?: boolean;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {

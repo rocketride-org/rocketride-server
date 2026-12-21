@@ -174,24 +174,13 @@ export interface ChatInputFieldProps {
 	autoFocus?: boolean;
 }
 
-/** The composer's props as ChatView uses them: ChatInputFieldProps plus `hidden`, which only ChatView passes. */
-export interface ChatComposerProps extends ChatInputFieldProps {
-	/**
-	 * The composer stays mounted but is not displayed (ChatView's
-	 * `composerHidden`). When it shows again it takes up the held draft, which
-	 * another prompt box may have changed meanwhile, and sizes itself afresh
-	 * (a hidden textarea measures 0).
-	 */
-	hidden?: boolean;
-}
-
 /**
  * Renders the composer row.
  *
- * @param props - {@link ChatComposerProps}.
+ * @param props - {@link ChatInputFieldProps}.
  * @returns The composer element.
  */
-export const ChatComposer: React.FC<ChatComposerProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, controlsRow, turn, allowEmpty = false, hint, autoFocus = false, hidden = false }) => {
+export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, controlsRow, turn, allowEmpty = false, hint, autoFocus = false }) => {
 	const draft = turn?.draft;
 	// Starts from the chat's held draft, so a composer drawn again keeps a half-typed message.
 	const [value, setValue] = useState(() => draft?.get() ?? '');
@@ -201,24 +190,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ onSend, disabled = f
 	const applied = useRef(turn?.returned?.id ?? null);
 	const returned = turn?.returned;
 
-	// Shown again: take up the held draft before painting. Another box may have
-	// written it while this one was hidden, and the stale text here must not
-	// show, nor overwrite the draft on the next keystroke.
-	const wasHidden = useRef(hidden);
-	useLayoutEffect(() => {
-		const shown = wasHidden.current && !hidden;
-		wasHidden.current = hidden;
-		if (shown && draft) setValue(draft.get());
-	}, [hidden, draft]);
-
 	// The textarea sizes itself from its value, so handed-back text grows it like
-	// typed text. A hidden textarea measures 0, so it is sized when shown instead.
+	// typed text.
 	useLayoutEffect(() => {
 		const el = textareaRef.current;
-		if (!el || hidden) return;
+		if (!el) return;
 		el.style.height = 'auto';
 		el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
-	}, [value, hidden]);
+	}, [value]);
 
 	useEffect(() => draft?.set(value), [draft, value]);
 
@@ -327,11 +306,3 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ onSend, disabled = f
 		</div>
 	);
 };
-
-/**
- * Renders the composer row.
- *
- * @param props - {@link ChatInputFieldProps}.
- * @returns The composer element.
- */
-export const ChatInputField: React.FC<ChatInputFieldProps> = ChatComposer;
