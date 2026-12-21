@@ -55,10 +55,16 @@ The actual task execution and management is delegated to the TaskServer.
 from typing import TYPE_CHECKING, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.app_deploy import _developer_id_of, namespace_of
-from ai.account.audience import deploy_scope_of
+from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.base import AccountBase
-from ai.account.roots import KIND_ME, KIND_TEAM, format_root
-from ai.modules.task.address import build_address
+from ai.account.roots import KIND_ME, KIND_ORG, KIND_PUBLIC, KIND_TEAM, format_root
+from ai.modules.task.address import (
+    TEAM_OPTION_RETIRED_START,
+    TEAM_OPTION_RETIRED_TOKEN,
+    build_address,
+    refuse_team_option,
+    validate_pipe_name,
+)
 from ai.account.models import home_team, resolve_run_permissions, run_view
 from ai.account.node_deploy import begin_rail_reads, end_rail_reads
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
@@ -161,7 +167,8 @@ class TaskCommands(DAPConn):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
                 ``appId`` that is not an app's registry name, and for the
-                by-reference refusals ``resolve_app_pipe`` names
+                by-reference refusals ``resolve_app_pipe`` names;
+                (``field='team'``) for the retired ``team`` option
             PermissionError: ``app`` names a version the caller is not served;
                 ``SessionChanged`` when the session was replaced before the
                 run started (while the org was resolved or the app's pipe
@@ -173,6 +180,8 @@ class TaskCommands(DAPConn):
         rail_reads = begin_rail_reads()
         try:
             args = request.get('arguments') or {}
+            # The retired team option names no team here: ignored, the run would start on the caller's own rung
+            refuse_team_option(args, TEAM_OPTION_RETIRED_START)
 
             # ONE snapshot of the session for the whole handler, with no await
             # before it: a second `auth` on this connection replaces
@@ -639,25 +648,38 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - args (Dict[str, Any]): Additional arguments for the request
-                    - projectId (str)): The project id
+                    - projectId (str): The pipe's short id, in the caller's own
+                      namespace, or its registry name
+                      (``developerId.pipeId``), as a deployment row has it
                     - source (str): The source id
                     - teamId (str, optional): A deployment row's audience
                       passed back unchanged, or a team id: a team's
                       audience (or id) roots the lookup at that team's
                       rung (``=team/<tid>/...``), the caller's own
-                      ``=user/<uid>`` at ``@me/...``; absent walks the
-                      caller's rungs
+                      ``=user/<uid>`` at ``@me/...``, an organization's
+                      at ``=org/<oid>/...`` and the store's at
+                      ``@public/...``; that rung alone is looked at.
+                      Absent walks the caller's rungs
 
         Returns:
             Dict[str, Any]: DAP response with token
                 - token (str): The control id of the caller's control
                 - address (str): Its address
         Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) for the
+                retired ``team`` option
+            ValueError: ``projectId`` or ``source`` is missing, or ``teamId``
+                is no audience and no team id, or is another user's space
+            PermissionError: the caller has no task right, none on the team
+                ``teamId`` names (a text with no ``@`` or ``=`` in front is a
+                team id), or it names another organization
             Exception: If task does not exist
         """
         try:
             # Get the arguments
             args = request.get('arguments', {})
+            # The retired team option names no team here: ignored, the caller's own run would answer for it
+            refuse_team_option(args, TEAM_OPTION_RETIRED_TOKEN)
             project_id = args.get('projectId', None)
             source = args.get('source', None)
             team_id = str(args.get('teamId') or '')
@@ -672,18 +694,25 @@ class TaskCommands(DAPConn):
             epoch = getattr(self, '_session_epoch', 0)
 
             # A deployment row's audience passed back unchanged (plan 2.5): a
-            # team's run, or the caller's own personal one (the @me rung)
-            root = ''
+            # team's run, the caller's own personal one (the @me rung), or one
+            # on the org's or the store's rung. Any other text is a team id
+            root_kind = root_id = ''
             if team_id.startswith(('@', '=')):
-                team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
-                root = '' if team_id else '@me'
+                audience = parse_audience(team_id)
+                if audience.kind in (KIND_ORG, KIND_PUBLIC):
+                    root_kind, root_id, team_id = audience.kind, audience.id, ''
+                else:
+                    team_id, _kind = deploy_scope_of(team_id, str(info.userId or ''))
+                    root_kind = '' if team_id else KIND_ME
 
             # The credential's own scope for the requested scope: the named
             # team for a team lookup, the caller's grants otherwise. task.data
             # is enough here: whose control answers is decided below by the
             # resolver, whose task.monitor asks run_view (the caller's own
             # control, an org run's included; a run with no caller only for
-            # whoever sees it)
+            # whoever sees it). The org's and the store's rung ask it too: a
+            # credential that carries neither right receives no event of any
+            # run (_credential_admits), so it gets no run's id here either
             if team_id:
                 try:
                     self.verify_team_permission(team_id, 'task.monitor')
@@ -695,18 +724,23 @@ class TaskCommands(DAPConn):
                 except PermissionError:
                     self.verify_permission('task.data')
 
-            # ONE resolver (plan 3.2): the address is the caller's developer
-            # id, the short pipe id and the source, rooted at the scope the
-            # row named; the rungs decide whose control answers, registered
-            # controls only, and a key's endpoints scope is enforced inside
-            developer_id = _developer_id_of(self)
+            # ONE resolver (plan 3.2): the address is the pipe's registry name
+            # and the source, rooted at the scope the row named; the rungs
+            # decide whose control answers, registered controls only, and a
+            # key's endpoints scope is enforced inside. A full name carries
+            # its publisher's namespace (a run of another publisher's store
+            # pipe is under it); a short id is in the caller's own
+            if '.' in str(project_id):
+                developer_id, pipe_id, _ = validate_pipe_name(project_id, 'projectId')
+            else:
+                developer_id, pipe_id = _developer_id_of(self), project_id
             if not developer_id:
                 raise ValueError('Your organization has no developer id yet; an address cannot be formed')
-            address = build_address(developer_id, project_id, source)
+            address = build_address(developer_id, pipe_id, source)
             if team_id:
                 target = format_root(KIND_TEAM, team_id, True, address)
-            elif root:
-                target = format_root(KIND_ME, rest=address)
+            elif root_kind:
+                target = format_root(root_kind, root_id, bool(root_id), address)
             else:
                 target = address
             resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)

@@ -165,20 +165,20 @@ def test_a_key_prefix_the_node_refuses_fails_the_start(monkeypatch):
 
     The refusal is the resolver's now rather than the node's: the leaf carries the form in its
     schema, and a config is resolved before `beginGlobal` reads it. The words are the same ones the
-    node used, because the leaf carries them as its `patternDescription`. The node's own rule is
-    still what refuses an EMPTY prefix, which is absence to the resolver -- the case below.
+    node used, because the leaf carries them as its `patternDescription`. An EMPTY prefix is refused
+    the same way -- the case below.
     """
     with pytest.raises(ConfigError, match=r'"key_prefix" must be 1 to 128 literal ASCII characters'):
         control_for(monkeypatch, {'key_prefix': 'bad*:'})
 
 
 def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace(monkeypatch):
-    """An empty namespace is refused at start by the node's own rule, not read as the default or as every key; no pool is built."""
+    """An empty namespace is refused at start by the resolver, not read as the default or as every key; no pool is built."""
     built = []
     monkeypatch.setattr(global_module, 'create_client', lambda settings: built.append(settings))
     control = IGlobal()
     control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='rocketride.tool_redis', id='redis_1')
-    with pytest.raises(RedisNodeError, match='key_prefix must be'):
+    with pytest.raises(ConfigError, match='"key_prefix" must be'):
         control.beginGlobal()
     assert built == [], 'a pool was built for a namespace the node refuses'
 
