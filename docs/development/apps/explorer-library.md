@@ -63,8 +63,8 @@ keeps the user's list in one server-store file per app (SQL:
 
 - `createSidebarBridge(ctx)`: the controller. It publishes the retained
   `connections` state once the list is ready and on every change, follows
-  `active` and `openError`, serves the app's ops (saves among them), and has
-  `dispose()`. Open failures reach `subscribeError` as an
+  `active` and `openError`, and serves the app's ops (saves among them).
+  Open failures reach `subscribeError` as an
   `ExplorerOpenFailure` with `connId: null` and `chooseConnections: false`;
   in the shell the frame handles an authorization refusal itself.
 - `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies
@@ -94,11 +94,9 @@ Statement traffic never goes through the controller.
 `createActiveKeyStore()` holds which endpoint's document has focus.
 `activeEndpointKey(state, readKey)` derives that key from a Documents
 store's state: the active group's active editor, read with the app's URI
-reader, or null. `editorDocKey` and `parseEditorDocKey` handle the
-`edit:<id>` / `edit:*new*` docKey family. `createEndpointUriReader({
-verbatim, suffixed })` reads the endpoint key from `<scheme>:<key>` or
-`<scheme>:<key>:<segment>`; it strips exactly one trailing segment, so every
-suffix must be colon-free (percent-encode names).
+reader (SQL: `endpointKeyFromAnyUri` in `apps/sql-ui/src/docs.ts`), or null.
+`editorDocKey` and `parseEditorDocKey` handle the `edit:<id>` / `edit:*new*`
+docKey family.
 
 `routeDocKey(docKey, { parseEditor, parseNode })` routes a dev-tool frame's
 docKey to an `ExplorerDocRoute`: no key is `landing`; an editor key is

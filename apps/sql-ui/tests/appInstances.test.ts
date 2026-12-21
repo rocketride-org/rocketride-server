@@ -137,11 +137,10 @@ describe('the app saved connections', () => {
 			// The owner realm loads the file; a frame's save is committed there once.
 			const owner = ownerClient([PIPE]);
 			await loadSavedConnections(owner.client);
-			const controller = createSidebarToolBridge({ channel });
+			createSidebarToolBridge({ channel });
 			const detachFrame = attachSqlDocumentHost({ channel });
 			await sendConnectionSave({ channel }, DIRECT);
 			detachFrame();
-			controller.dispose();
 			assert.deepEqual(owner.writes, [[PATH, BOTH]]);
 			assert.deepEqual(getSavedConnections(), [PIPE, DIRECT]);
 		} finally {
