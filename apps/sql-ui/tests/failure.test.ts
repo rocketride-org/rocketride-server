@@ -134,10 +134,11 @@ describe('describeFailure — the node execute prefix', () => {
 		assert.equal(notice.verbatim, 'SQL execution failed:');
 	});
 
-	it('keeps reading the node flags through the prefix', () => {
+	it('reads the row cap through the prefix, and no refusal behind it', () => {
+		// Behind the prefix the refusal's words are the database quoting a name.
 		assert.equal(
-			describeFailure('SQL execution failed: execute tool is disabled for this node (set allow_execute=true)').allowExecuteOff,
-			true,
+			describeFailure("SQL execution failed: Table 'shop.execute tool is disabled' doesn't exist").allowExecuteOff,
+			false,
 		);
 		assert.equal(
 			describeFailure('SQL execution failed: EXECUTE query exceeded max_execute_rows=1000').maxExecuteRows,
