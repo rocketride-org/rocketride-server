@@ -87,7 +87,15 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
+const {
+	parseNmSymbols,
+	definedFunctions,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+	takenOverSystemSymbols,
+} = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -102,7 +110,7 @@ const ROCKETLIB_DIR = path.join(PACKAGES_DIR, 'rocketlib');
 // The JRE and the jars the engine loads are built from here
 const JAVA_DIR = path.join(PACKAGES_DIR, 'java');
 
-// An engine bundle packed here: untested first, moved once aptest and engtest passed on it
+// An engine bundle packed here: untested first, moved once every suite of the engine passed on it (ENGINE_SUITES)
 const ENGINE_UNTESTED_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine-untested');
 const ENGINE_BUNDLE_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine');
 
@@ -119,6 +127,12 @@ const ENGINE_INPUT_FILES = ['CMakeLists.txt', 'vcpkg.json'];
 // signature has to change when the tests do, or an edit to a test alone would
 // reuse the proof of the tests as they were
 const ENGINE_INPUT_EXCLUDE = ['version.h', 'version.rc'];
+
+// Never an input of a C++ node's folder: the target/ an IDE builds its pom into, and its README.md.
+// nodes:docs-generate rewrites every node README during a build on main, stage and develop, so a README in the
+// signature made every such build change the signature it had downloaded its engine by. No library is compiled
+// from a README, and none is in the engine bundle: nodes:sync seeds it from the checkout on every build
+const NODE_INPUT_EXCLUDE = ['target', 'README.md'];
 
 // The vcpkg.json a node installs from too, and our ports and triplets
 const VCPKG_DIRS = {
@@ -187,8 +201,9 @@ const ENGINE_CACHE_PREFIX = `${ENGINE_CACHE_TAG}_rocketride-engine-`;
  * The engine's sources and CMake files with their test trees (the tests a
  * cached engine is taken to have passed), the vcpkg manifest, ports, triplets
  * and version, the Java sources behind the jars and the Java version the JRE
- * is downloaded by, and the whole folder of every C++ node (a folder under the
- * node sources with a CMakeLists.txt: found, not listed). Python is no part of it,
+ * is downloaded by, and the folder of every C++ node (a folder under the
+ * node sources with a CMakeLists.txt: found, not listed) but for its README.md
+ * (NODE_INPUT_EXCLUDE). Python is no part of it,
  * so a change to rocketlib, ai or a Python node keeps the signature, and the
  * engine built from it.
  *
@@ -226,7 +241,10 @@ async function engineSignature(task) {
 	// Read when called: the nodes module reads this one's exports as it loads
 	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
 	for (const { name, dir } of CPP_NODE_DIRS) {
-		const digest = await cachedContentHash(dir, `engine.inputs.node-${name}`, { task, exclude: ['target'] });
+		const digest = await cachedContentHash(dir, `engine.inputs.node-${name}`, {
+			task,
+			exclude: NODE_INPUT_EXCLUDE,
+		});
 		parts.push(`node/${name}=${digest}`);
 	}
 
@@ -245,9 +263,8 @@ const ENGINE_DIGEST_DIST = path.join(DIST_DIR, ENGINE_DIGEST_NAME);
 // The same record as the compile wrote it, before anything was compiled
 const ENGINE_DIGEST_BUILD = path.join(BUILD_ROOT, 'engine-digest.json');
 
-// How many differing files one report names, and how many lines of git's account per folder
+// How many differing files one report names
 const DIGEST_REPORT_FILES = 25;
-const DIGEST_REPORT_GIT_LINES = 5;
 
 /**
  * Every input of the engine signature, read file by file: the record a compile
@@ -265,8 +282,7 @@ const DIGEST_REPORT_GIT_LINES = 5;
  * engineSignature uses, so the two agree unless a file changed without its
  * size or time changing.
  *
- * @returns {Promise<{signature: string, inputs: Object, files: Object, dirs: Object}>}
- *   `dirs` maps each input's name to its folder here, for reports; it is not written.
+ * @returns {Promise<{signature: string, inputs: Object, files: Object}>}
  */
 async function engineDigest() {
 	const crypto = require('crypto');
@@ -301,7 +317,7 @@ async function engineDigest() {
 
 	const { CPP_NODE_DIRS } = require('../../../nodes/scripts/tasks');
 	for (const { name, dir } of CPP_NODE_DIRS) {
-		parts.push(`node/${name}=${await tree(`node/${name}`, dir, ['target'])}`);
+		parts.push(`node/${name}=${await tree(`node/${name}`, dir, NODE_INPUT_EXCLUDE)}`);
 	}
 
 	// The record is no input of its own: it would change the signature it records
@@ -316,13 +332,13 @@ async function engineDigest() {
 		}
 	}
 
-	return { signature: crypto.createHash('sha256').update(parts.join('\n')).digest('hex'), inputs, files, dirs };
+	return { signature: crypto.createHash('sha256').update(parts.join('\n')).digest('hex'), inputs, files };
 }
 
 /**
  * What differs between two engine digests, in words: the signatures, the
  * inputs that are no file, then each file added, removed or changed with both
- * hashes, and what git says of each folder a differing file is in.
+ * hashes. The hashes are read from disk: git is not asked.
  *
  * @param {Object} recorded - The digest that was written
  * @param {Object} current - The digest of the sources as they are (engineDigest)
@@ -353,38 +369,6 @@ function digestDifferences(recorded, current) {
 	if (changed.length) lines.push(`${changed.length} file(s) differ:`);
 	for (const { line } of changed.slice(0, DIGEST_REPORT_FILES)) lines.push(`  ${line}`);
 	if (changed.length > DIGEST_REPORT_FILES) lines.push(`  ... and ${changed.length - DIGEST_REPORT_FILES} more`);
-
-	// git as a second witness: the hashes are read from disk, never from git
-	const { execFileSync } = require('child_process');
-	const keys = [
-		...new Set(
-			changed.map(({ name }) => Object.keys(current.dirs ?? {}).find((key) => name.startsWith(`${key}/`)))
-		),
-	];
-	for (const key of keys.filter(Boolean).sort()) {
-		for (const args of [
-			['status', '--short', '--ignored', '--', '.'],
-			['diff', '--stat', '--', '.'],
-		]) {
-			let out;
-			try {
-				out = execFileSync('git', ['-C', current.dirs[key], ...args], {
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-				})
-					.split('\n')
-					.filter((line) => line.trim());
-			} catch (err) {
-				out = [`not available (${String(err.message).split('\n')[0]})`];
-			}
-			if (!out.length) out = ['nothing'];
-			for (const line of out.slice(0, DIGEST_REPORT_GIT_LINES))
-				lines.push(`  git ${args[0]} ${key}: ${line.trimEnd()}`);
-			if (out.length > DIGEST_REPORT_GIT_LINES) {
-				lines.push(`  git ${args[0]} ${key}: ... and ${out.length - DIGEST_REPORT_GIT_LINES} more lines`);
-			}
-		}
-	}
 
 	return lines;
 }
@@ -1213,14 +1197,19 @@ function makeSetupRuntimeLibsAction(options = {}) {
 // operator new and delete, libc++abi's __cxa_* and the unwinder's _Unwind_*
 const RUNTIME_SYMBOL = /^(_ZNSt|_ZNKSt|_ZSt|_ZTISt|_ZTVSt|_ZTSSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|_Unwind_)/;
 
-// The dynamic symbols of an ELF file, defined or undefined, from nm -D
-async function dynamicSymbols(nm, file, undefinedOnly) {
+// The nm -D output of an ELF file: its imports or its definitions
+async function nmDynamic(nm, file, undefinedOnly) {
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
 	const args = ['-D', undefinedOnly ? '--undefined-only' : '--defined-only', file];
 	const { stdout } = await promisify(execFile)(nm, args, { maxBuffer: 256 * 1024 * 1024 });
+	return stdout;
+}
+
+// The dynamic symbols of an ELF file, defined or undefined, from nm -D
+async function dynamicSymbols(nm, file, undefinedOnly) {
 	// A weak import (w, v) is one the loader leaves unresolved without failing: never required
-	return parseNmSymbols(stdout, undefinedOnly);
+	return parseNmSymbols(await nmDynamic(nm, file, undefinedOnly), undefinedOnly);
 }
 
 // A binutils tool that runs here: binutils' own (gcc is a build dependency on
@@ -1251,7 +1240,9 @@ async function findBinutil(name) {
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
 // by one of those files themselves. The loader resolves them lazily, so a
 // missing one passes every load and kills the process the first time a node
-// reaches it (the azure and msservices nodes' exception_ptr)
+// reaches it (the azure and msservices nodes' exception_ptr). Also: neither the
+// engine nor a library it loads at start takes over a function of libc.so.6
+// or a symbol the runtime imports from the system (see takenOverSystemSymbols)
 async function checkRuntimeLibs() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 
@@ -1295,15 +1286,19 @@ async function checkRuntimeLibs() {
 	// What resolves: the runtime trio's definitions, what the importers define
 	// themselves (a node may take a template instance from libengine), and the
 	// system libraries the engine links: glibc defines __cxa_atexit and
-	// __cxa_finalize, which match the runtime pattern but are libc's
+	// __cxa_finalize, which match the runtime pattern but are libc's.
+	// ldd also lists the libraries in dist the engine loads at start
+	const engine = path.join(DIST_DIR, getExecName('engine'));
 	const systemLibs = [];
+	const startLibs = [];
 	try {
-		const { stdout } = await promisify(execFile)('ldd', [path.join(DIST_DIR, getExecName('engine'))]);
+		const { stdout } = await promisify(execFile)('ldd', [engine]);
 		for (const line of stdout.split('\n')) {
 			const match = line.match(/=>\s+(\/\S+)/);
 			if (!match) continue;
 			const lib = match[1];
-			if (!runtimeNames.includes(path.basename(lib)) && !lib.startsWith(DIST_DIR)) systemLibs.push(lib);
+			if (runtimeNames.includes(path.basename(lib))) continue;
+			(lib.startsWith(DIST_DIR) ? startLibs : systemLibs).push(lib);
 		}
 	} catch (error) {
 		const reason = `Cannot list the engine's system libraries with ldd: ${error.message}`;
@@ -1311,8 +1306,43 @@ async function checkRuntimeLibs() {
 		throw new Error(reason);
 	}
 	const defined = new Set();
+	const runtimeDefined = new Set();
+	const definitionsOf = new Map();
 	for (const file of [...runtime, ...importers, ...systemLibs]) {
-		for (const name of await dynamicSymbols(nm, file, false)) defined.add(name);
+		const names = await dynamicSymbols(nm, file, false);
+		definitionsOf.set(file, names);
+		for (const name of names) defined.add(name);
+		if (runtime.includes(file)) for (const name of names) runtimeDefined.add(name);
+	}
+
+	// Only what the loader maps at start can take over a function of libc.so.6
+	// or the runtime's imports: a node library is opened later with
+	// dlopen(RTLD_LAZY), in its own scope. The runtime trio is read for the
+	// functions of libc.so.6 only: it defines what it imports from itself
+	const startDefinitions = new Map();
+	for (const file of [engine, ...runtime, ...startLibs]) {
+		const names = definitionsOf.get(file) || (await dynamicSymbols(nm, file, false));
+		startDefinitions.set(path.relative(DIST_DIR, file), names);
+	}
+	const runtimeImports = [];
+	for (const file of runtime) runtimeImports.push(await nmDynamic(nm, file, true));
+	const libc = systemLibs.find((lib) => path.basename(lib) === 'libc.so.6');
+	if (!libc) throw new Error(`ldd lists no libc.so.6 for ${engine}: its functions cannot be read`);
+	const libcFunctions = definedFunctions(await nmDynamic(nm, libc, false));
+	const takenOver = takenOverSystemSymbols(
+		runtimeImports.join('\n'),
+		runtimeDefined,
+		startDefinitions,
+		libcFunctions
+	);
+	if (takenOver.length) {
+		throw new Error(
+			`The engine or a library it loads at start defines ${takenOver.length} symbol(s) that libc.so.6 ` +
+				'defines as functions or the staged C++ runtime takes from the system. Such a definition can come ' +
+				"before libc.so.6, as libengine.so's do, and then replaces glibc's in the whole process (a " +
+				'do-nothing __cxa_thread_atexit_impl left every thread_local destructor unrun): remove it from ' +
+				`the file.\n  ${takenOver.join('\n  ')}`
+		);
 	}
 
 	const missing = [];
@@ -1338,14 +1368,16 @@ function makeCheckRuntimeLibsAction() {
 		run: async (ctx, task) => {
 			const result = await checkRuntimeLibs();
 			task.output = result.checked
-				? `Every C++ runtime symbol of ${result.importers} libraries resolves against the staged runtime`
+				? `Every C++ runtime symbol of ${result.importers} libraries resolves against the staged runtime, ` +
+					'and neither the engine nor a library it loads at start takes over a function of libc.so.6 ' +
+					'or what the runtime imports from the system'
 				: result.reason;
 		},
 	};
 }
 
-// The embedded Python's direct binding, checked in the staged engine (see
-// embeddedPythonProblems)
+// The embedded Python's direct binding and its ThinLTO build, checked in the
+// staged engine (see embeddedPythonProblems and embeddedPythonBuildProblems)
 async function checkEmbeddedPython() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 	const engineLib = path.join(DIST_DIR, 'libengine.so');
@@ -1362,6 +1394,7 @@ async function checkEmbeddedPython() {
 		throw new Error(reason);
 	}
 
+	const fs = require('fs');
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
 	const read = async (flag) => {
@@ -1370,17 +1403,35 @@ async function checkEmbeddedPython() {
 		return stdout;
 	};
 	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
-	if (problems.length) {
-		throw new Error(`${engineLib} does not bind its embedded Python directly:\n  ${problems.join('\n  ')}`);
+	// The current version's dir: staging keeps an old version's dir after a Python bump
+	const pythonLib = await getPythonLibDest();
+	const sysconfig = await glob('_sysconfigdata_*.py', { cwd: pythonLib, absolute: true, nodir: true });
+	const staged =
+		sysconfig.length === 1
+			? embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8'))
+			: [`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`];
+	problems.push(...staged);
+	if (!problems.length) return { checked: true };
+
+	let next = '';
+	// A compiled engine is marked built only after its Python is staged (engine:mark-built).
+	// One whose staged Python fails here was marked by a build from before that step, or the
+	// Python was changed by hand: unmark it, so the next build stages again instead of
+	// skipping to this check
+	if (staged.length && !(await getState('server.downloadHash'))) {
+		await setState('server.buildHash', null);
+		next = `\n  The engine in ${DIST_DIR} is now marked as not built: the next build stages its Python again`;
 	}
-	return { checked: true };
+	throw new Error(`The embedded Python staged in ${DIST_DIR} fails the check:\n  ${problems.join('\n  ')}${next}`);
 }
 
 function makeCheckEmbeddedPythonAction() {
 	return {
 		run: async (ctx, task) => {
 			const result = await checkEmbeddedPython();
-			task.output = result.checked ? 'libengine.so binds its embedded Python directly' : result.reason;
+			task.output = result.checked
+				? 'libengine.so binds its embedded Python directly; the Python is built with ThinLTO'
+				: result.reason;
 		},
 	};
 }
@@ -1521,14 +1572,29 @@ function makeCompileEngineAction(options = {}) {
 			await requireEngineDigest(digest, 'before the compile');
 			await syncFile(ENGINE_DIGEST_BUILD, ENGINE_DIGEST_DIST, packed);
 
-			// Save the signature after successful compilation
-			await setState('server.buildHash', ctx.engineSignature);
+			// Marked as built by engine:mark-built, once what the engine needs is staged
+			ctx.engineCompiled = ctx.engineSignature;
 			// A local compile supersedes any prior downloaded-engine marker;
 			// clear it so `server:test` doesn't read a stale `downloadHash` and
 			// wrongly skip the test block for a freshly-compiled engine.
 			await setState('server.downloadHash', null);
 
 			task.output = `Compiled v${version}`;
+		},
+	};
+}
+
+/**
+ * Marks dist/server's engine as built from the signature engine:compile compiled
+ * (engine:mark-built). engine:fetch takes an engine marked so as ready and skips
+ * every step that stages what it needs, so this runs after them.
+ */
+function makeMarkBuiltAction() {
+	return {
+		run: async (ctx, task) => {
+			if (!ctx.engineCompiled) throw new Error('No engine was compiled in this run: nothing to mark as built');
+			await setState('server.buildHash', ctx.engineCompiled);
+			task.output = `Engine marked as built (${ctx.engineCompiled.slice(0, 16)})`;
 		},
 	};
 }
@@ -1583,7 +1649,12 @@ function makeCompileTestsAction(options = {}) {
 	};
 }
 
-/** Builds aptest and engtest, the two binaries an engine bundle is tested with (engine:compile-tests). */
+/**
+ * Builds aptest, engtest and nodetest, the binaries an engine bundle is tested with (engine:compile-tests).
+ *
+ * One build of the three: each is a precompiled header and one unity source, so a build of one target has a
+ * single compile running at a time, and three builds in a row leave the other cores idle.
+ */
 function makeCompileEngineTestsAction(options = {}) {
 	return {
 		locks: ['cmake'],
@@ -1591,14 +1662,12 @@ function makeCompileEngineTestsAction(options = {}) {
 			const cmakeConfig = options.cmakeConfig || 'Release';
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
-			for (const target of ['aptest', 'engtest']) {
-				task.output = `Building ${target}...`;
-				await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target }), {
-					task,
-					env,
-					verbose: options.verbose,
-				});
-			}
+			task.output = `Building ${ENGINE_TEST_BINARIES.join(', ')}...`;
+			await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target: ENGINE_TEST_BINARIES }), {
+				task,
+				env,
+				verbose: options.verbose,
+			});
 
 			task.output = 'Engine test executables compiled';
 		},
@@ -1819,8 +1888,23 @@ function makeRunAptestAction(options = {}) {
 	};
 }
 
-/** The two suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). */
-const ENGINE_SUITES = ['aptest', 'engtest'];
+/**
+ * The C++ test programs of the engine: each is a CMake target, a binary of that name, and a suite an engine has
+ * to pass. nodetest is one of them because what it tests ships in the bundle (engine-mod and the C++ nodes).
+ */
+const ENGINE_TEST_BINARIES = ['aptest', 'engtest', 'nodetest'];
+
+/**
+ * The Java suites of the engine, by the action that builds and runs each: the engine's own jars (packages/java)
+ * and the parse node's jar. Both are in the engine's signature and ship in its bundle.
+ */
+const ENGINE_JAR_SUITES = { javatest: 'java:submodule-test', parsetest: 'parse:submodule-test' };
+
+/**
+ * The suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). An engine taken
+ * from the cache runs none of them again, so every test of what the bundle holds is one of them.
+ */
+const ENGINE_SUITES = [...ENGINE_TEST_BINARIES, ...Object.keys(ENGINE_JAR_SUITES)];
 
 /**
  * Notes that one of the engine's suites passed in this invocation, on the engine
@@ -1832,7 +1916,7 @@ const ENGINE_SUITES = ['aptest', 'engtest'];
  * it has just seen from one it is only told about.
  *
  * @param {object} ctx - The invocation's shared context.
- * @param {string} suite - 'aptest' or 'engtest'.
+ * @param {string} suite - One of ENGINE_SUITES.
  * @param {object} options - Builder options (catch).
  */
 async function recordSuitePassed(ctx, suite, options = {}) {
@@ -1867,8 +1951,8 @@ function makeRunNodetestAction(options = {}) {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
 			// The one copy of this invocation may have run before nodetest was
-			// compiled: engine:test stages aptest and engtest first, and server:test
-			// compiles nodetest after it. Its own binary only, which nothing else runs
+			// compiled (server:copy-test-data, then server:compile-tests, in one
+			// invocation). Its own binary only, which nothing else runs
 			await stageTestBinary({
 				name: getExecName('nodetest'),
 				dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
@@ -1881,8 +1965,30 @@ function makeRunNodetestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'nodetest', options);
 		},
 	};
+}
+
+/**
+ * Runs one of the engine's Java suites and notes its pass (engine:run-javatest, engine:run-parsetest).
+ *
+ * The suite's own module builds and runs it (ENGINE_JAR_SUITES); this is the engine's name for it, and where the
+ * pass is noted for engine:mark-tested. A step that fails ends the action before the note.
+ *
+ * @param {string} suite - A key of ENGINE_JAR_SUITES.
+ * @returns {function(object): object} The action factory.
+ */
+function makeRunJarSuiteAction(suite) {
+	return (options = {}) => ({
+		steps: [
+			ENGINE_JAR_SUITES[suite],
+			{
+				name: `engine:note-${suite}`,
+				action: () => ({ run: async (ctx) => recordSuitePassed(ctx, suite, options) }),
+			},
+		],
+	});
 }
 
 /** The engine itself, downloaded or compiled, with what it needs to start (engine:build-core). */
@@ -1903,6 +2009,9 @@ function makeEngineBuildCoreAction() {
 					parallel(['engine:setup-python', 'engine:setup-jre'], 'Setup dependencies'),
 					parallel(['engine:setup-runtime-libs', 'engine:setup-samba'], 'Setup runtime'),
 					'java:submodule-build',
+					// Last: a ready engine skips every step above, so a build stopped
+					// before here leaves the engine to be staged again
+					'engine:mark-built',
 				],
 			}),
 		],
@@ -1940,14 +2049,17 @@ function makeBuildAction() {
 				['nodes:submodule-build', 'pipelines:sync', 'ai:sync', 'client-python:sync-source'],
 				'Sync modules'
 			),
-			// The engine and every node library are in dist now, compiled or
+			// The engine and its libraries are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
-			// the staged libc++, or the build fails here rather than a node dying
-			// at its first use in a run
+			// the staged libc++, or the build fails here rather than the process
+			// dying at its first use in a run; and neither the engine nor a
+			// library it loads at start may define a function of libc.so.6 or
+			// what that runtime takes from the system, which would replace
+			// glibc's in the whole process
 			'server:check-runtime-libs',
 			// Linux: the engine's Python calls its own functions and reads its
-			// thread state directly. A lost setting only makes it slower, so
-			// nothing else would fail
+			// thread state directly, and is built with ThinLTO. A lost setting
+			// only makes it slower, so nothing else would fail
 			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
@@ -2053,7 +2165,8 @@ function makeBuildAllAction() {
 function makeCompileAction() {
 	return {
 		description: 'Compiling server',
-		steps: ['engine:configure', 'engine:setup-python', 'engine:compile'],
+		// The Python is staged after the compile, whose CMake run can reinstall it
+		steps: ['engine:configure', 'engine:compile', 'engine:setup-python', 'engine:mark-built'],
 	};
 }
 
@@ -2069,36 +2182,10 @@ function makeTestAction() {
 		description: 'Testing server',
 		steps: [
 			'server:build',
-			// aptest and engtest, unless this engine already passed them (a
-			// downloaded one did, before it was published)
+			// Every suite of the engine (the C++ ones, its jars' and the parse
+			// node's), unless this engine already passed them (a downloaded one
+			// did, before it was published)
 			'engine:test',
-			whenNot({
-				name: 'downloaded',
-				// `ctx.serverDownloaded` only reflects a download that happened in THIS
-				// process. In CI the engine is downloaded during the `build` step and
-				// the `test` step is a separate invocation where `server:build` is
-				// skipped, so the flag is lost and we'd fall through to compiling tests
-				// against a downloaded engine that has no configured CMake build dir
-				// (server:compile-tests -> "not a CMake build directory"). Fall back to
-				// the persisted download marker so a downloaded (non-compiled) engine
-				// still skips the test-compile block across step boundaries.
-				condition: async (ctx) => ctx.serverDownloaded || Boolean(await getState('server.downloadHash')),
-				then: [
-					// Build modules needed for tests. mcp-widgets:build must complete before
-					// ai:build — see makeBuildAllAction for the full rationale.
-					parallel(
-						[
-							'nodes:build',
-							sequence(['mcp-widgets:build', 'ai:build'], 'ai (with widgets)'),
-							'client-python:build',
-						],
-						'Build modules'
-					),
-					'server:compile-tests',
-					'server:copy-test-data',
-					parallel(['java:submodule-test', 'parse:submodule-test', 'server:run-nodetest'], 'Run tests'),
-				],
-			}),
 			// rocketlib is no input of the engine's signature, so a downloaded
 			// engine says nothing about it: its tests run on every tree
 			'server:run-rocketlib-test',
@@ -2277,9 +2364,10 @@ function makeEnginePackageAction(options = {}) {
 }
 
 /**
- * Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested).
+ * Records that the engine's suites (ENGINE_SUITES) passed on this engine, and releases its bundle
+ * (engine:mark-tested).
  *
- * It records what this invocation saw, never what it is told: both suites have to
+ * It records what this invocation saw, never what it is told: every suite has to
  * have run whole and passed here, on the engine that is in dist/server now
  * (recordSuitePassed). Asked for by itself it is refused. After a filtered run
  * (--catch) it records nothing and releases nothing, and says so: such a run is
@@ -2329,11 +2417,13 @@ function makeEngineMarkTestedAction(options = {}) {
 /**
  * Builds the engine, packs it, then tests it (engine:test).
  *
- * The bundle is packed first, from the compile's own file list. What the two
- * test binaries need around the engine comes next: engtest builds pipelines,
- * and a pipeline imports rocketlib, the ai modules and the nodes, so the rest
- * of the server build is staged as server:build stages it. A bundle that
- * passes is released for publishing.
+ * The bundle is packed first, from the compile's own file list. What the test
+ * binaries (aptest, engtest, nodetest) need around the engine comes next:
+ * engtest and nodetest build pipelines, and a pipeline imports rocketlib, the
+ * ai modules and the nodes, so the rest of the server build is staged as
+ * server:build stages it. The Java suites follow, of the engine's jars and of
+ * the parse node's jar. A bundle that passes all five is released for
+ * publishing.
  *
  * An engine that came from the cache passed before it was published, and one
  * that passed here at this signature has nothing new to show: neither runs
@@ -2350,9 +2440,27 @@ function makeEngineTestAction() {
 				then: [
 					'engine:package',
 					'server:build',
+					// What nodetest and the Java suites ran after when server:test ran
+					// them. mcp-widgets:build must complete before ai:build — see
+					// makeBuildAllAction for the full rationale.
+					parallel(
+						[
+							'nodes:build',
+							sequence(['mcp-widgets:build', 'ai:build'], 'ai (with widgets)'),
+							'client-python:build',
+						],
+						'Build modules'
+					),
 					'engine:compile-tests',
 					'server:copy-test-data',
 					parallel(['engine:run-aptest', 'engine:run-engtest'], 'Run engine tests'),
+					// After the two, and beside the Java suites, as the three ran before
+					// they were the engine's suites: nothing has shown nodetest runs
+					// safely beside engtest
+					parallel(
+						['engine:run-javatest', 'engine:run-parsetest', 'engine:run-nodetest'],
+						'Run node and Java tests'
+					),
 					'engine:mark-tested',
 				],
 			}),
@@ -2429,9 +2537,13 @@ const engineModule = {
 		{ name: 'engine:setup-runtime-libs', action: makeSetupRuntimeLibsAction },
 		{ name: 'engine:setup-samba', action: makeSetupSambaAction },
 		{ name: 'engine:compile', action: makeCompileEngineAction },
+		{ name: 'engine:mark-built', action: makeMarkBuiltAction },
 		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
 		{ name: 'engine:run-aptest', action: makeRunAptestAction },
 		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
+		{ name: 'engine:run-nodetest', action: makeRunNodetestAction },
+		{ name: 'engine:run-javatest', action: makeRunJarSuiteAction('javatest') },
+		{ name: 'engine:run-parsetest', action: makeRunJarSuiteAction('parsetest') },
 		{ name: 'engine:package', action: makeEnginePackageAction },
 		{ name: 'engine:mark-tested', action: makeEngineMarkTestedAction },
 
@@ -2458,7 +2570,6 @@ const serverModule = {
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
 		{ name: 'server:copy-test-data', action: makeCopyTestDataAction },
-		{ name: 'server:run-nodetest', action: makeRunNodetestAction },
 		{ name: 'server:run-rocketlib-test', action: makeRocketlibPythonTestAction },
 		{ name: 'server:clean-run', action: makeCleanServerAction },
 		{

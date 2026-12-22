@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -42,6 +43,7 @@ import pytest
 from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
+from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
@@ -49,16 +51,19 @@ from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
+    CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     SHARED_EXIT_CRASHED,
     SHARED_EXIT_START_FAILED,
     SHARED_EXIT_STOPPED,
     TaskEngine,
+    abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
     filter_subprocess_env,
     merge_status_notes,
+    named_by_node,
     presenting_credential,
     saas_pipeline_violation,
 )
@@ -3184,30 +3189,36 @@ def test_task_rejects_unknown_run_classifications():
         TaskEngine(**common, trigger='cron')
 
 
+def _starting_task(launcher):
+    """An engine about to start on ``launcher``, with what start_task and stop_task read; its end sets the final state."""
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
+    t.source = 'src'
+    t._status = SimpleNamespace(name='', state=TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock(side_effect=lambda: setattr(t._status, 'state', TASK_STATE.CANCELLED.value))
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._launcher = launcher
+    return t
+
+
 @pytest.mark.asyncio
 async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monkeypatch):
     """A stop that lands while start_task builds the child's environment finds no
     process yet; the start then ends through _terminated() instead of
     launching the engine.
     """
-    import ai.modules.task.task_engine as engine
-
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
-    t.source = 'src'
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=AsyncMock()))
 
     async def build_while_stopping():
         t._stop_reason = 'user'  # what stop_task records when it arrives now
         return {'PATH': '/usr/bin'}
 
     t._build_subprocess_env = build_while_stopping
-    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._launch_args = {}
-    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
-    t._is_debugging = lambda: False
-    t._task_file_bytes = MagicMock(return_value=b'{}')
-    t._send_status_update = AsyncMock()
-    t._terminated = AsyncMock()
-    t._launcher = MagicMock(task_data_path='/opt/data', start=AsyncMock())
 
     with pytest.raises(RuntimeError, match='stopped before it started'):
         await TaskEngine.start_task(t)
@@ -3221,24 +3232,13 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     yet; the start then ends the task it was given and goes through
     _terminated() instead of leaving it running.
     """
-    import ai.modules.task.task_engine as engine
-
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
-    t.source = 'src'
-    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._launch_args = {}
-    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
-    t._is_debugging = lambda: False
-    t._task_file_bytes = MagicMock(return_value=b'{}')
-    t._send_status_update = AsyncMock()
-    t._terminated = AsyncMock()
     launch = MagicMock()
 
     async def start_while_stopping(spec):
         t._stop_reason = 'user'  # what stop_task records when it arrives now
         return launch
 
-    t._launcher = MagicMock(task_data_path='/opt/data', start=start_while_stopping)
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_while_stopping))
 
     with pytest.raises(RuntimeError, match='stopped before it started'):
         await TaskEngine.start_task(t)
@@ -3254,18 +3254,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     Nothing else would end it: it would stay STARTING for good, and a stop that arrived meanwhile would wait for
     an end that never comes.
     """
-    import ai.modules.task.task_engine as engine
-
     # A start whose runtime never comes back with the task
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
-    t.source = 'src'
-    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._launch_args = {}
-    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
-    t._is_debugging = lambda: False
-    t._task_file_bytes = MagicMock(return_value=b'{}')
-    t._send_status_update = AsyncMock()
-    t._terminated = AsyncMock()
     reached = asyncio.Event()
 
     async def start_that_never_returns(spec):
@@ -3273,7 +3262,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
         reached.set()
         await asyncio.Event().wait()
 
-    t._launcher = MagicMock(task_data_path='/opt/data', start=start_that_never_returns)
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_never_returns))
 
     # The start is cancelled while the runtime starts the task: the run is ended, then the cancellation goes on.
     # A start that never gets there is joined, its own error raised
@@ -3281,8 +3270,314 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     await _reach_or_join(reached, start)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await start
+        await asyncio.wait_for(start, timeout=5)
     t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_as_the_runtime_brings_the_task_ends_that_task():
+    """The runtime's start comes back with the task just as the start is cancelled (the server stopping) (#3503).
+
+    The launch is the engine's to kill, as its own, and its teardown gives back what the launch holds: a pod, a
+    container, or a task file with its secrets and a port. Dropped, it would run on.
+    """
+    launch = MagicMock(returncode=None)
+    start = None
+
+    async def start_cancelled_as_it_returns(spec):
+        """The runtime has started the task; the cancel lands before start_task reads what it brought."""
+        asyncio.get_running_loop().call_soon(start.cancel)
+        return launch
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_cancelled_as_it_returns))
+    start = asyncio.ensure_future(TaskEngine.start_task(t))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(start, timeout=5)
+    assert t._launch is launch
+    assert t._process_killed
+    launch.kill.assert_called_once_with()
+    t._terminated.assert_awaited_once()
+
+
+async def _until_let(let_end, ended):
+    """Wait until the test lets it end: ``ended`` gets 'done', or 'cut short' when a cancel came first (#3503)."""
+    try:
+        await let_end.wait()
+    except asyncio.CancelledError:
+        ended.append('cut short')
+        raise
+    ended.append('done')
+
+
+def _start_that_ends_when_let(reached, let_end, ended, brings=None):
+    """
+    A runtime's start of the task: it runs until cancelled, then removes what it made, which ends once ``let_end`` is
+    set (#3503).
+
+    Args:
+        reached: Set once the start runs.
+        let_end: Lets the removal end.
+        ended: Gets 'done' when the removal ended, 'cut short' when a second cancel came first.
+        brings: The task the start brings once the removal ended, as a start that had started it just then; None
+            ends the start by the cancel.
+
+    Returns:
+        The start, for the launcher's ``start``.
+    """
+
+    async def start(spec):
+        try:
+            reached.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await _until_let(let_end, ended)
+            if brings is not None:
+                return brings
+            raise
+
+    return start
+
+
+@contextlib.asynccontextmanager
+async def _joined(work, let_end=None):
+    """``work`` in a task of its own; on the way out what it waits for is let end, and the task joined."""
+    task = asyncio.ensure_future(work)
+    try:
+        yield task
+    finally:
+        if let_end is not None:
+            let_end.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _running_start(t, let_end=None):
+    """start_task of ``t`` in a task of its own, joined on the way out (``_joined``)."""
+    return _joined(TaskEngine.start_task(t), let_end)
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_made_lets_that_finish(monkeypatch):
+    """A stop cancelled the runtime's start, and the server then cancels the start itself (#3503).
+
+    The runtime's start is not cancelled a second time: that would cut short the removal of what it made in a runtime
+    that does not guard its own (this fake), and the Job or the container would stay until the next start's sweep.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    reached, let_remove, removal = asyncio.Event(), asyncio.Event(), []
+    t = _starting_task(
+        MagicMock(task_data_path='/opt/data', start=_start_that_ends_when_let(reached, let_remove, removal))
+    )
+    async with _running_start(t, let_remove) as start:
+        await _reach_or_join(reached, start)
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=5)
+        start.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        # The start waits for the removal
+        assert not start.done() and removal == []
+        let_remove.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=5)
+    assert removal == ['done']
+    t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('brings_the_task', [False, True], ids=['removes what it made', 'brings the task'])
+async def test_a_start_cancelled_twice_waits_for_the_runtime_start_it_cancelled(brings_the_task):
+    """The server's shutdown cancels a listener restart's start twice: stop_listener_restarts, then the cancel of
+    every pending task (#3503).
+
+    The second cancel does not cut short the wait for the runtime's start, which still removes what it made: the run
+    ends only once that start has ended, and a launch it brings then is killed instead of dropped.
+    """
+    reached, let_end, ended = asyncio.Event(), asyncio.Event(), []
+    launch = MagicMock(returncode=None)
+    runtime_start = _start_that_ends_when_let(reached, let_end, ended, brings=launch if brings_the_task else None)
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=runtime_start))
+    async with _running_start(t, let_end) as start:
+        await _reach_or_join(reached, start)
+        for _ in range(2):
+            start.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        # Still waiting for the runtime's start: the run has not ended
+        assert not start.done() and t._launching is not None
+        t._terminated.assert_not_awaited()
+        let_end.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(start, timeout=5)
+    assert ended == ['done']
+    t._terminated.assert_awaited_once()
+    if brings_the_task:
+        assert t._launch is launch and t._process_killed
+        launch.kill.assert_called_once_with()
+
+
+async def _stop_while_starting(launcher, reached, monkeypatch):
+    """
+    Start an engine on ``launcher`` and stop it once ``reached`` says the runtime is starting the task (#3503).
+
+    The stop's bound is 5 s, not its 30: a stop that can only wait for the start to come back gives up, and the engine
+    is left running. A shorter bound would fail on a host that is only busy.
+
+    Returns:
+        The engine.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 5.0)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _starting_task(launcher)
+    async with _running_start(t) as start:
+        await _reach_or_join(reached, start)
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+        assert not t.left_running
+        with pytest.raises(RuntimeError, match='stopped before it started'):
+            await asyncio.wait_for(start, timeout=5)
+    t._terminated.assert_awaited_once()
+    return t
+
+
+class _MadeLate:
+    """
+    A fake runtime under a fake CLI: what a create asks for is made whatever comes to its CLI (#3503), as the docker
+    daemon (measured on Linux) and the API server (measured on k3s) do.
+
+    By default it is made 0.2 s after the create came, and the CLI answers once it is. With ``timeout`` the CLI's own
+    timeout cuts the create short, that error raised, and the thing is made before it, after the rollback's first
+    removal, or never (``when``). A removal by name forgets it. ``reached`` is set once a create came.
+    """
+
+    def __init__(self, cli, created, removed, timeout=None, when='', answer=None):
+        """
+        Args:
+            cli: The fake CLI, whose ``run`` this wraps.
+            created: The name a command's args and stdin create, or None.
+            removed: The names a command's args remove.
+            timeout: The CLI's timeout error, raised for the create; None: the create answers.
+            when: With ``timeout``: 'before the timeout', 'after the first removal' or 'never'.
+            answer: A removal's answer from the names it removes and those it found made; None: the fake CLI's own.
+        """
+        self.reached, self._removal = asyncio.Event(), asyncio.Event()
+        self._made, self._making = set(), []
+        run = cli.run
+
+        async def made_late(args, **kwargs):
+            result = await run(args, **kwargs)
+            name = created(args, kwargs.get('stdin'))
+            if name is not None:
+                self.reached.set()
+                if timeout is None:
+                    self._making.append(asyncio.ensure_future(self._make(name, asyncio.sleep(0.2))))
+                    await asyncio.shield(self._making[-1])
+                    return result
+                if when == 'before the timeout':
+                    self._made.add(name)
+                elif when == 'after the first removal':
+                    self._making.append(asyncio.ensure_future(self._make(name, self._after_removal())))
+                raise timeout
+            names = removed(args)
+            if names:
+                found = [n for n in names if n in self._made]
+                self._made.difference_update(names)
+                self._removal.set()
+                if answer is not None:
+                    return answer(names, found)
+            return result
+
+        cli.run = made_late
+
+    async def _after_removal(self):
+        """Until just after the rollback's first removal, which finds nothing yet; made all the same after 5 s with
+        no removal, so that left() names it instead of waiting for ever.
+        """
+        try:
+            await asyncio.wait_for(self._removal.wait(), 5)
+        except asyncio.TimeoutError:
+            return
+        await asyncio.sleep(0.05)
+
+    async def _make(self, name, wait):
+        """The runtime's own create: a kill of the CLI does not reach it."""
+        await wait
+        self._made.add(name)
+
+    async def left(self):
+        """What is left made, once every create the runtime was making has ended."""
+        await asyncio.gather(*self._making)
+        return self._made
+
+
+class _HeldCommand:
+    """
+    A fake CLI's command that ends only when the test lets it (#3503).
+
+    ``reached`` is set once it runs; ``ended`` gets 'done' when it ended, 'cut short' when a cancel ended it first.
+    """
+
+    def __init__(self, cli, matches):
+        """
+        Args:
+            cli: The fake CLI, whose ``run`` this wraps.
+            matches: Whether a command's args are the one held.
+        """
+        self.reached, self.let_end, self.ended = asyncio.Event(), asyncio.Event(), []
+        run = cli.run
+
+        async def held(args, **kwargs):
+            if matches(args):
+                self.reached.set()
+                await _until_let(self.let_end, self.ended)
+            return await run(args, **kwargs)
+
+        cli.run = held
+
+
+async def _stop_while_rolling_back(start, removal, failure, match=None):
+    """
+    Cancel a runtime's start once, as a stop does, while its rollback's ``removal`` runs; then let the removal end.
+
+    The start must wait for the removal, then raise its own failure (#3503).
+
+    Args:
+        start: The runtime's start, not awaited yet.
+        removal: The ``_HeldCommand`` of the rollback's removal.
+        failure: The start's own failure.
+        match: What its message says, if checked.
+    """
+    async with _joined(start, removal.let_end) as start:
+        await asyncio.wait_for(removal.reached.wait(), timeout=5)
+        # TaskEngine._cancel_launching: the stop's one cancel
+        start.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not start.done() and removal.ended == []
+        removal.let_end.set()
+        with pytest.raises(failure, match=match):
+            await asyncio.wait_for(start, timeout=5)
+    assert removal.ended == ['done']
+
+
+@pytest.mark.asyncio
+async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monkeypatch):
+    """The first stop gave up while the runtime still removes what its cancelled start made: a later stop waits for
+    that again and does not cancel it a second time, which would leave a container or a Job behind.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    reached, removing, removal = asyncio.Event(), asyncio.Event(), []
+    t = _starting_task(
+        MagicMock(task_data_path='/opt/data', start=_start_that_ends_when_let(reached, removing, removal))
+    )
+    async with _running_start(t, removing) as start:
+        await _reach_or_join(reached, start)
+        for reason in ('user', 'ttl'):
+            await asyncio.wait_for(TaskEngine.stop_task(t, reason=reason), timeout=5)
+        removing.set()
+        with pytest.raises(RuntimeError, match='stopped before it started'):
+            await asyncio.wait_for(start, timeout=5)
+    assert removal == ['done']
 
 
 def test_an_engine_has_no_values_for_placeholders():
@@ -4080,6 +4375,7 @@ class _LingeringProcess:
     """Output closed, but the process only exits once it is killed."""
 
     lost = None
+    ended_before_kill = False
 
     def __init__(self):
         self.returncode = None
@@ -4175,6 +4471,130 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
     t._server.engine_crashed.assert_called_once_with(t)
 
 
+_RESOLVER = 'Error*Failed to compile constraints: × No solution found when resolving dependencies*depends.py:1'
+_REFUSAL = 'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+
+
+@pytest.mark.parametrize(
+    'errors, warnings, said',
+    [
+        # A refused start: the resolver's error comes first, the refusal naming the node after it
+        ([_RESOLVER], [_REFUSAL], _REFUSAL),
+        ([_RESOLVER, 'Error*later*x:1'], ['Warning*other*x:1', _REFUSAL, 'Warning*after*x:1'], _REFUSAL),
+        # Two refusals: the last one is what the run last said
+        (
+            [],
+            [_REFUSAL, 'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3'],
+            'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3',
+        ),
+        # No refusal: the last error, else the last warning, as before
+        (['Error*first*x:1', 'Error*last*x:1'], ['Warning*w*x:1'], 'Error*last*x:1'),
+        ([], ['Warning*one*x:1', 'Warning*two*x:1'], 'Warning*two*x:1'),
+        ([], [], None),
+        (None, None, None),
+    ],
+)
+def test_the_abnormal_end_reason_prefers_the_runs_refusal(errors, warnings, said):
+    assert abnormal_end_reason(errors, warnings) == said
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_is_logged_at_the_default_level_naming_the_refusal(monkeypatch):
+    """A refused start is a warning on the server log, whose reason is the refusal naming the node."""
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.debug_task_message = MagicMock()
+    t._status.errors = [_RESOLVER]
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 1: {_REFUSAL}']
+    t.debug_task_message.assert_any_call(f'terminated abnormally with exit code 1: {_REFUSAL}')
+
+
+@pytest.mark.parametrize(
+    'text, providers, named',
+    [
+        # The run's node, by the folder it unpacks it into, is named by its id
+        (_REFUSAL, ['rocketride.qa'], _REFUSAL.replace('rocketride__qa', 'rocketride.qa')),
+        # Only whole names: a longer folder of another node keeps its own id, a node the run lacks is untouched
+        (
+            'a rocketride__qa_x and rocketride__qa then acme__b',
+            ['rocketride.qa', 'rocketride.qa_x'],
+            'a rocketride.qa_x and rocketride.qa then acme__b',
+        ),
+        ('xrocketride__qa', ['rocketride.qa'], 'xrocketride__qa'),
+        # An id with no dot is its own folder; no node, no change
+        ('llm_x cannot be installed', ['llm_x'], 'llm_x cannot be installed'),
+        (_REFUSAL, [], _REFUSAL),
+    ],
+)
+def test_a_runs_node_folder_is_logged_as_the_nodes_id(text, providers, named):
+    assert named_by_node(text, providers) == named
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_names_the_node_by_its_id(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: '
+        'Warning*Refusing to run: rocketride.qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_that_said_nothing_is_logged_with_its_exit_code(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(3, was_running=False)
+    await TaskEngine._terminated(t)
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 3']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['completed', 'stopped', 'crashed'])
+async def test_other_ends_add_no_abnormal_end_warning(monkeypatch, kind):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(0 if kind == 'completed' else 1)
+    t._status.warnings = [_REFUSAL]
+    if kind == 'stopped':
+        t._stop_reason = 'user'
+    if kind == 'crashed':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    assert not [w for w in warned if 'terminated abnormally' in w]
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_is_masked(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t._status.warnings = ['Warning*Refusing to run: key sk-secret-value leaked*node.py:2']
+    t.masked_log_line = lambda text: text.replace('sk-secret-value', '***')
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: Warning*Refusing to run: key *** leaked*node.py:2'
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
@@ -4222,9 +4642,9 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
 
 @pytest.mark.asyncio
 async def test_a_stop_that_lets_go_while_the_launch_starts_leaves_the_engine_running(monkeypatch):
-    """The runtime's start outlasts the stop's bound (a pod may wait its start timeout): there is no launch to signal yet.
+    """The runtime's cancelled start outlasts the stop's bound while it removes what it made: no launch to signal yet.
 
-    The engine is left running, so the server keeps its key, until the launch the start brings, which the start's
+    The engine is left running, so the server keeps its key, until a launch the start still brings, which the start's
     guard kills, has ended.
     """
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
@@ -5888,6 +6308,88 @@ async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_it
         assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
     else:
         assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_a_runtime_masks_with_the_engine_and_a_failed_start_is_logged_masked(monkeypatch):
+    """
+    The runtime is handed the engine's own mask (LaunchSpec.scrub); the engine's line of a failed start is masked too.
+
+    The runtime's mask also masks a tail that begins a held value: what it read may end inside one. The engine's line
+    is masked before the teardown, which stops masking the values of a control that let go during the start.
+    """
+    held, left = 'placeholder-held-000001', 'placeholder-left-000002'
+    credential_scrub.register_values('ctl-held', [held])
+    credential_scrub.register_values('ctl-left', [left])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._lingering = {'ctl-left'}
+        t._terminated = AsyncMock(side_effect=t._lingering.clear)
+        t._launcher = SimpleNamespace(
+            isolated=True,
+            name='docker',
+            task_data_path='/data',
+            start=AsyncMock(side_effect=RuntimeError(f'the task wrote {held} and {left}')),
+        )
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+        spec = t._launcher.start.call_args.args[0]
+        assert spec.scrub == t.masked_cut_text
+        assert spec.scrub(f'the task wrote {held} and {held[:17]}') == 'the task wrote *** and ***'
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert "Task startup failed: RuntimeError('the task wrote *** and ***')" in lines
+        assert not [line for line in lines if held in line or left in line]
+    finally:
+        credential_scrub.release_control('ctl-held')
+        credential_scrub.release_control('ctl-left')
+
+
+@pytest.mark.parametrize(
+    ('into', 'masked'),
+    [(8, True), (2, False)],
+    ids=['a-start-long-enough-to-mask', 'a-start-too-short-to-mask'],
+)
+async def test_a_failed_start_masks_only_the_first_characters_of_its_error(monkeypatch, into, masked):
+    """
+    The engine's line of a failed start masks only the error's first ``CONST_STARTUP_FAILURE_KEPT`` characters.
+
+    The mask runs before the teardown, on the loop that serves every other request, so its work stays small however
+    large the error is (a runtime's diagnostic it passes on whole). The line says how much more there was, and a value
+    the cut splits never shows: a start of it of ``MIN_TAIL`` characters or more is masked, a shorter one is left out
+    with the characters before it.
+    """
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock()
+        before = 'x' * (CONST_STARTUP_FAILURE_KEPT - len("RuntimeError('") - into)
+        error = RuntimeError(f'{before}{held}{"y" * 50000}')
+        first = f"RuntimeError('{before}{held[:into]}"
+        if masked:
+            shown, more = f"RuntimeError('{before}{credential_scrub.MASK}", len(repr(error)) - len(first)
+        else:
+            left_out = credential_scrub.MIN_TAIL - 1
+            shown, more = first[:-left_out], len(repr(error)) - len(first) + left_out
+        start = AsyncMock(side_effect=error)
+        t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+        read = []
+
+        def spy(real):
+            return lambda text, keys: read.append(len(text)) or real(text, keys)
+
+        monkeypatch.setattr(credential_scrub, 'mask', spy(credential_scrub.mask))
+        monkeypatch.setattr(credential_scrub, 'mask_cut', spy(credential_scrub.mask_cut))
+
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert f'Task startup failed: {shown}... ({more} more characters not shown)' in lines
+        assert max(read) <= CONST_STARTUP_FAILURE_KEPT
+    finally:
+        credential_scrub.release_control('ctl-held')
 
 
 async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):

@@ -558,21 +558,36 @@ def test_run_executes_on_bridge_loop(bridge):
 
 
 @pytest.fixture
-def delayed_bridge(bridge, monkeypatch):
+def delayed_bridge():
     allow_start = threading.Event()
     original_run_loop = IGlobal._run_loop
 
-    def delayed_run_loop(glb):
+    def delayed_run_loop(glb, loop, owner):
         if allow_start.wait(timeout=5):
-            original_run_loop(glb)
+            original_run_loop(glb, loop, owner)
 
-    monkeypatch.setattr(IGlobal, '_run_loop', delayed_run_loop)
-    glb = bridge()
+    glb = IGlobal()
+    glb._closing = False
+    glb._pending = set()
+    glb._pending_lock = threading.Lock()
+    glb._connect_lock = threading.Lock()
+    glb._loop = asyncio.new_event_loop()
+    glb._loop_started = threading.Event()
+    glb._loop.call_soon(glb._loop_started.set)
+    glb._loop_owner = threading.Lock()
+    glb._loop_thread = threading.Thread(
+        target=delayed_run_loop,
+        args=(glb, glb._loop, glb._loop_owner),
+        name='tool_laserdata_memory-loop',
+        daemon=True,
+    )
+    glb._loop_thread.start()
     running = threading.Event()
     glb._loop.call_soon_threadsafe(running.set)
     yield glb, allow_start
     allow_start.set()
     assert running.wait(timeout=2)
+    glb.endGlobal()
 
 
 def test_first_dispatch_waits_for_bridge_loop(delayed_bridge, monkeypatch):
@@ -810,6 +825,65 @@ def test_end_global_closes_and_clears(bridge, monkeypatch):
     assert glb._laser is None and glb._loop is None
     assert loop.is_closed()
     glb.endGlobal()  # idempotent
+
+
+@pytest.mark.parametrize('starts', ['after the cleanup', 'during the cleanup'])
+def test_a_bridge_loop_that_does_not_start_in_time_fails_the_start(monkeypatch, starts):
+    """A loop whose thread has not started in time fails beginGlobal; the thread, however late, ends and the loop is closed."""
+    monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
+    monkeypatch.setattr(IGlobalMod, '_START_TIMEOUT', 0.1)
+    monkeypatch.setattr(IGlobalMod, '_CLOSE_TIMEOUT', 0.1)
+    glb = IGlobal()
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_laserdata_memory',
+        connConfig=_conn_config({'connection_string': 'iggy:laser@localhost:8090'}),
+    )
+    gate = threading.Event()
+    late = {}
+
+    def slow_thread(fn, *args, name=None, daemon=True):
+        # The thread is started, but its body runs only once the test opens the gate
+        def body():
+            gate.wait()
+            try:
+                late['returned'] = fn(*args)
+            except BaseException as exc:
+                late['raised'] = exc
+
+        started = threading.Thread(target=body, name=name, daemon=daemon)
+        started.start()
+        late['loop'] = glb._loop
+        return started
+
+    monkeypatch.setattr(type(glb.process), 'thread', lambda _self, fn, *a, **k: slow_thread(fn, *a, **k))
+    if starts == 'during the cleanup':
+        # The thread takes the loop after the wait gave up, before the cleanup decides who closes it
+        end = glb.endGlobal
+
+        def end_once_the_thread_took_the_loop():
+            gate.set()
+            deadline = time.monotonic() + 5
+            while not glb._loop_owner.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            end()
+
+        monkeypatch.setattr(glb, 'endGlobal', end_once_the_thread_took_the_loop)
+    with pytest.raises(IGlobalMod.LaserdataError, match='did not start'):
+        glb.beginGlobal()
+    assert glb._loop is None and glb._loop_thread is None
+
+    async def noop():
+        return 1
+
+    with pytest.raises(RuntimeError, match='not open'):
+        glb.run(noop(), timeout=30)
+    gate.set()
+    deadline = time.monotonic() + 5
+    while 'returned' not in late and 'raised' not in late and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late.get('raised') is None
+    assert 'returned' in late
+    assert late['loop'].is_closed()
 
 
 # ---------------------------------------------------------------------------

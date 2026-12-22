@@ -35,7 +35,7 @@ import abc
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
@@ -46,6 +46,8 @@ from hosting import (
     OAUTH_BROKER_FLAG,
     SHARED_HOST_FLAG,
 )
+
+T = TypeVar('T')
 
 # Task subprocesses of a hosted engine get these flags on their command line
 # (see the hosting module): --hosted and --shared-host, whatever the runtime
@@ -129,6 +131,11 @@ def is_secret_egress_key(name: str) -> bool:
     return 'token' in lower or 'secret' in lower or 'key' in lower
 
 
+def as_written(text: str) -> str:
+    """The text as it is: the scrub of a launch whose engine masks nothing."""
+    return text
+
+
 @dataclass
 class LaunchLine:
     """
@@ -205,6 +212,10 @@ class LaunchSpec:
     # packages and unpacks its nodes there, so no two launches share either. The runtime tells the task
     # with RR_ENV_DIR. None leaves the task as it was started before launches had one
     env_dir: Optional[str] = None
+    # Masks what the task, or the runtime's CLI attached to it, wrote while the task started, for the log and the
+    # start's error, with the values the engine masks in the task's output (TaskEngine.masked_cut_text); it gets the
+    # text the runtime read, before the 4000-character cut
+    scrub: Callable[[str], str] = field(default=as_written, repr=False, compare=False)
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -302,6 +313,44 @@ def task_argv(
     return args
 
 
+async def wait_through_cancels(future: asyncio.Future[Any]) -> None:
+    """
+    Wait for ``future`` to end, through every cancel of the caller meanwhile.
+
+    For a caller that must not end before what it started has ended: a
+    runtime's start that removes what it made, a create the runtime answers.
+    The caller's cancels are taken here, not raised: it raises its own.
+
+    Args:
+        future: What to wait for.
+    """
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError:
+            pass
+
+
+async def finish_through_cancels(work: Awaitable[T]) -> T:
+    """
+    Run ``work`` to its end in a task of its own, through every cancel of the caller meanwhile.
+
+    For a rollback: a stop cancels a start once, and one that comes while a
+    start that failed undoes what it made would cut that short, with nothing
+    left to give back what stays. The cancels are taken here; the caller
+    raises its own failure after.
+
+    Args:
+        work: What to run, not started yet.
+
+    Returns:
+        Its result; its own error is raised.
+    """
+    running = asyncio.ensure_future(work)
+    await wait_through_cancels(running)
+    return running.result()
+
+
 class Launch(abc.ABC):
     """One started task, shaped like ``asyncio.subprocess.Process``.
 
@@ -345,6 +394,14 @@ class Launch(abc.ABC):
         """Whether the kernel's out-of-memory killer ended the task, as only a container's runtime can tell.
 
         Asked only of a task that ended by SIGKILL without reporting it.
+        """
+        return False
+
+    @property
+    def ended_before_kill(self) -> bool:
+        """Whether the task had ended by itself when the engine's kill came, so its exit code is its own.
+
+        Only a runtime that looks before it kills can tell; the others say no.
         """
         return False
 

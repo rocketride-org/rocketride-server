@@ -60,6 +60,7 @@ import time
 import socket
 import hashlib
 import secrets
+import re
 import shlex
 import signal
 from collections import deque
@@ -148,7 +149,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -183,6 +184,12 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # little headroom for the marker fields themselves — an over-cap payload
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
+
+# Characters of a failed start's error the engine's line keeps and masks: an
+# error that quotes what a task wrote while it started (at most 4000 characters
+# and a few words) fits whole, unless repr escapes most of those characters as
+# control characters
+CONST_STARTUP_FAILURE_KEPT = 16000
 
 # How many times one event's run-log writers are resolved while one of them,
 # another engine's, closes during the resolution (TaskEngine._forward_task_event
@@ -270,6 +277,47 @@ def cap_status_message(message: Any) -> Any:
     tail = room // 2
     cut = len(message) - head - tail
     return f'{message[:head]}\n[... {cut} characters cut ...]\n{message[len(message) - tail :]}'
+
+
+def abnormal_end_reason(errors: Any, warnings: Any) -> Optional[str]:
+    """
+    The reason the server log gives for a run that ended abnormally: what the run last said.
+
+    A run that refuses itself (its nodes could not be fetched or installed) warns ``Refusing to run: ...``, naming
+    the node, after the errors of the failure behind it (an installer's ``Failed to compile constraints: ...``).
+    That warning is the reason when there is one; otherwise the last error, else the last warning.
+
+    Args:
+        errors: The run's status errors.
+        warnings: The run's status warnings.
+
+    Returns:
+        The message as the status holds it, or None when the run said nothing.
+    """
+    refusals = [w for w in warnings or [] if isinstance(w, str) and 'Refusing to run:' in w]
+    said = (refusals or errors or warnings or [None])[-1]
+    return said or None
+
+
+def named_by_node(text: str, providers: Iterable[str]) -> str:
+    """
+    ``text`` with each node's folder name (``rocketride__x``) written as the node's id (``rocketride.x``).
+
+    A run names a node by the folder it unpacks it into (``node_deploy.module_of``: the id with ``__`` for each
+    ``.``); the server log names nodes by id. Only the run's own nodes are rewritten, and only whole names.
+
+    Args:
+        text: What the run said.
+        providers: The ids of the run's nodes.
+
+    Returns:
+        The text, each of those folder names replaced by its id.
+    """
+    for provider in {str(p) for p in providers if p}:
+        module = provider.replace('.', '__')
+        if module != provider:
+            text = re.sub(rf'(?<![\w.]){re.escape(module)}(?!\w)', lambda _: provider, text)
+    return text
 
 
 if TYPE_CHECKING:
@@ -1895,7 +1943,7 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     control. A ``${...}`` is text like any other: nothing expands it, so the
     identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
-    the one rule for what a source is (the schedule rule reads the same);
+    the one rule for a source's kind (the schedule rule reads the same);
     the key reads it for the entry source only (a ``request`` source shares
     by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
     and a service that declares none is a ``scan``. The key itself is computed
@@ -2096,6 +2144,9 @@ class TaskEngine(DAPBase):
     # The stop the teardown settled for this launch's end, as a 1-tuple, from then until the next launch: how a
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
+
+    # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
+    _launching: Optional[asyncio.Task] = None
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -3731,6 +3782,16 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
+    def masked_cut_text(self, text: Any) -> Any:
+        """
+        As :meth:`masked_log_line`, for what a task or its runtime's CLI wrote while the task started.
+
+        That text may begin inside a value (only its last bytes are kept) or end inside one (a CLI killed while it
+        passed the task's output on, a read cut short): a head that ends a held value and a tail that begins one are
+        masked too (``credential_scrub.mask_cut``).
+        """
+        return credential_scrub.mask_cut(text, self.masking_keys())
+
     def _unlinger(self, control_key: str) -> None:
         """Stop masking this engine's text with the control's values: nothing more of the control's prints here."""
         lingering = self._lingering_controls()
@@ -3851,6 +3912,9 @@ class TaskEngine(DAPBase):
                     await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                 except (ProcessLookupError, asyncio.TimeoutError):
                     pass
+                # The kill found the task ended (a pod's end the watch showed late): its code is its own, an OOM's too
+                if engine.ended_before_kill:
+                    self._process_killed = False
         return engine.returncode
 
     async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
@@ -4171,9 +4235,13 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = (self._status.errors or self._status.warnings or [None])[-1]
-                reason = f': {said}' if said else ''
+                said = abnormal_end_reason(self._status.errors, self._status.warnings)
+                reason = f': {named_by_node(str(said), {*self.platform_nodes, *self.nodes})}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
+                # On the server log at its default level as well, so a refused start is not silent there
+                warning(
+                    self.masked_log_line(f'Task {self.id} terminated abnormally with exit code {exit_code}{reason}')
+                )
             self._status.state = TASK_STATE.CANCELLED.value
 
             # A crash after the run confirmed running leaves the holders
@@ -5818,8 +5886,8 @@ class TaskEngine(DAPBase):
     def left_running(self) -> bool:
         """True from a stop's give-up until the launch has an exit code or the engine has ended.
 
-        A give-up while the launch was still starting counts: the launch the start brings, which the
-        start's guard kills, is the one left running.
+        A give-up while the launch was still starting counts: its cancelled start may still be removing
+        what the runtime made.
         """
         if self.state is not EngineState.STOPPING or not self._gave_up:
             return False
@@ -6321,7 +6389,7 @@ class TaskEngine(DAPBase):
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
-        stopwatch, inside its open's frame: it is in the window's unmeasured
+        step, inside its open's frame: it is in the window's unmeasured
         remainder, split by share (R101).
 
         Returns:
@@ -6598,7 +6666,7 @@ class TaskEngine(DAPBase):
                 env_dir = os.path.join(subprocess_runtime.envs_root(), str(self.engine_id))
 
             # The one place the runtimes differ: a child process or a container
-            self._launch = await self._launcher.start(
+            starting = self._launcher.start(
                 LaunchSpec(
                     task_id=self.id,
                     task_file=task_file,
@@ -6616,8 +6684,29 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     env_dir=env_dir,
+                    scrub=self.masked_cut_text,
                 )
             )
+            # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
+            self._launching = asyncio.create_task(starting)
+            try:
+                # Shielded: a cancel of this start reaches the runtime's only through _cancel_launching, once
+                self._launch = await asyncio.shield(self._launching)
+            except asyncio.CancelledError:
+                if not asyncio.current_task().cancelling():
+                    raise RuntimeError('the task was stopped before it started') from None
+                # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
+                self._cancel_launching()
+                # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
+                # and a launch it brings is killed, only once the runtime's start has ended
+                await wait_through_cancels(self._launching)
+                if not self._launching.cancelled() and self._launching.exception() is None:
+                    self._launch = self._launching.result()
+                    self._process_killed = True
+                    self._launch.kill()
+                raise
+            finally:
+                self._launching = None
             del task_file
 
             # A stop that arrived while the runtime started the task found
@@ -6721,9 +6810,28 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
+            # the error's first characters, so the mask's work on the loop stays small however large the error is
+            said = repr(e)
+            if len(said) > CONST_STARTUP_FAILURE_KEPT:
+                kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
+                more = len(said) - CONST_STARTUP_FAILURE_KEPT
+                # The mask masks a value's start the cut leaves from MIN_TAIL characters: a shorter one is left out
+                if kept != credential_scrub.WITHHELD and not kept.endswith(credential_scrub.MASK):
+                    short = credential_scrub.MIN_TAIL - 1
+                    kept, more = kept[:-short], more + short
+                said = f'{kept}... ({more} more characters not shown)'
+            else:
+                said = self.masked_log_line(said)
+            failure = f'Task startup failed: {said}'
             await self._terminated()
-            self.debug_message(f'Task startup failed: {e!r}')
+            self.debug_message(failure)
             raise
+
+    def _cancel_launching(self) -> None:
+        """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
+        if self._launching is not None and not self._launching.cancelling():
+            self._launching.cancel()
 
     async def stop_task(self, reason: str = 'user') -> None:
         """
@@ -6732,7 +6840,8 @@ class TaskEngine(DAPBase):
         Returns when the run has ended, or ``CONST_STOP_WAIT_TIMEOUT`` after
         the signals when its runtime did not take them: the engine then stays
         stopping (``left_running``), the task runs on, and a later stop signals
-        it again.
+        it again. A launch still starting is cancelled, once: its runtime
+        removes what it made, and the start ends the run.
 
         Args:
             reason: WHY the stop happens — 'user' (explicit request) or
@@ -6751,6 +6860,8 @@ class TaskEngine(DAPBase):
                 self._stop_count += 1
                 self._stop_reason = reason
                 self._is_terminating = True
+
+                self._cancel_launching()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:

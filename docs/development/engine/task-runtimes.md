@@ -441,8 +441,14 @@ Get-CimInstance Win32_Process -Filter "Name='engine.exe'" |
   Where-Object CommandLine -like '*node.py*' | Select-Object ProcessId, ParentProcessId, CommandLine
 ```
 
-**docker.** Every task container carries two labels: `rocketride.task` (the
-task id) and `rocketride.eas` (the engine instance).
+**docker.** Every task container is named `rr-<task id>-<12 hex>`, a name
+chosen before `docker create` runs, so a create timed out on its way is
+removed by that name: the rollback looks for it for another 60 s, as the
+daemon may make it after its CLI is killed. One made later still is never
+started, and stays until the engine's next start sweeps it. A start stopped
+during the create waits for the create's answer, then removes the container.
+It carries two labels: `rocketride.task` (the task id) and `rocketride.eas`
+(the engine instance).
 
 ```bash
 docker ps --filter label=rocketride.task
@@ -462,13 +468,19 @@ deserve a run; a Linux engine inside a WSL distribution gives the second.
 `docker logs` is empty unless the server was started with
 `RR_DOCKER_LOG_DRIVER=json-file`.
 
-**k8s.** A task is a Job named `rr-<task id>-<6 hex>` and its one pod. Both
+**k8s.** A task is a Job named `rr-<task id>-<12 hex>` and its one pod. Both
 carry the same two labels, cut to what a label allows; a value that had to
 change, or that already ends in `-` and 8 hex, ends in 8 hex of a hash of the
 whole value, so two instances do not share one: select by the value the
 `rocketride.eas` column shows, not by the instance id. The Job's
 annotations `rocketride.task-id` and `rocketride.eas-instance` hold the values
-as they were.
+as they were. A start stopped during `kubectl create` waits for the create's
+answer, then deletes the Job: the API server makes it even when its kubectl
+is killed. A create timed out on its way is looked for the same way, for
+another 60 s, and its Job deleted; the API server gives up a request after
+60 s by default, and a Job it makes later still is left to the engine's
+next start sweep. A create refused because a Job of that name exists
+deletes nothing: that Job is another run's.
 
 ```bash
 kubectl -n rocketride-tasks get jobs,pods -l rocketride.task -L rocketride.task,rocketride.eas
@@ -528,7 +540,7 @@ settings, secrets included, so delete them.
 | `the kubectl context <name> reaches <host> through the proxy in <variable>`               | The context rule: kubectl takes that proxy from its environment, and the cluster behind it can be on another machine. Add the host itself to `NO_PROXY` (a CIDR does not count), or unset the variable: in your environment or in `dist/server/.env`.                                                                                                                                                                                       |
 | `the namespace rocketride-tasks does not exist in <context>`                              | `kubectl --context <context> create namespace rocketride-tasks`.                                                                                                                                                                                                                                                                                                                                                                            |
 | `... names this host by a loopback address ...`                                           | Under k8s, a model server or database at a loopback address needs `RR_K8S_HOST_ALIAS`.                                                                                                                                                                                                                                                                                                                                                      |
-| A docker or k8s task fails: `... needs to be downloaded from a registry`                  | `RR_DOCKER_UV_OFFLINE` or `RR_K8S_UV_OFFLINE` is `true`, so the task installs from the image's wheel cache alone (`UV_OFFLINE=1`), and the cache lacks the package, such as torch for a model node. Start the server with `--modelserver`, or set the variable back to `false`, its default, so that the task consults the package index (see [Node packages](../../public/product/operate/self-hosting/task-containers.md#node-packages)). |
+| A docker or k8s task fails: `... needs to be downloaded from a registry`                  | `RR_DOCKER_UV_OFFLINE` or `RR_K8S_UV_OFFLINE` is `true`, so the task installs from the image's wheel cache alone (`UV_OFFLINE=1`), and the cache lacks the package, such as torch for a model node, or torch's CUDA packages for a node that needs another version of one of the engine's packages. Start the server with `--modelserver`, or set the variable back to `false`, its default (or `uv_offline` under the `docker` or `k8s` key of the engine's `config`, which wins over the variable), so that the task consults the package index (see [Node packages](../../public/product/operate/self-hosting/task-containers.md#node-packages)). |
 | On Windows, a test run fails while installing, with access denied on a `.pyd` or a `.dll` | A running `engine.exe` holds the file. `Get-Process engine`, stop the one you started, and run again. If it still happens with no engine running, add `--pytest-parallel=off`.                                                                                                                                                                                                                                                              |
 | `git status` shows files you did not edit after a builder run                             | The builder regenerates some tracked files: `packages/client-typescript/src/client/constants.ts`, `packages/ai/src/ai/modules/mcp/credentials.json`, sometimes `pnpm-lock.yaml`. Check with `git diff <file>` that the change is the builder's alone, then `git checkout -- <file>`: it discards every unstaged change to that file, yours included.                                                                                        |
 
