@@ -1841,6 +1841,36 @@ class TestPublicDeploy:
         assert [call.args for call in changed.await_args_list] == [('org-1',)] * 4
 
     @pytest.mark.asyncio
+    async def test_a_moved_binding_refreshes_the_actors_manifest_and_the_public_pages(self, monkeypatch):
+        # The pipe door's deploy, enable, disable and remove announce as the app door's do (R12-C01-10-b1,
+        # R12-C02-08-b2): the actor's sessions get the rebuilt manifest, and the page map follows at once
+        import ai.account.manifest_push as manifest_push
+        import ai.modules.shell.public_pages as public_pages
+
+        refresh, pages = AsyncMock(), MagicMock()
+        monkeypatch.setattr(manifest_push, 'push_refresh', refresh)
+        monkeypatch.setattr(public_pages, 'app_changed', pages)
+        monkeypatch.setattr(cmd_mod, 'release_deployment_holds', AsyncMock())
+        monkeypatch.setattr(cmd_mod, 'broadcast_deploy_changed', AsyncMock())
+        conn = _make_conn(_account_info())
+
+        for action in ('schedule', 'source_config', 'run', 'add', 'delete'):
+            await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', action)
+        refresh.assert_not_awaited()
+        pages.assert_not_called()
+
+        for action in ('deploy', 'enabled', 'disabled', 'removed'):
+            await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', action)
+        assert [c.kwargs['source'] for c in refresh.await_args_list] == [
+            'deploy-deploy',
+            'deploy-enabled',
+            'deploy-disabled',
+            'deploy-removed',
+        ]
+        assert refresh.await_args.args[1] == 'user-1'
+        assert [c.args for c in pages.call_args_list] == [('acme.proj-1',)] * 4
+
+    @pytest.mark.asyncio
     async def test_a_version_not_on_the_rail_is_refused_by_name(self, account_stub):
         account_stub.deployments_versions.return_value = []
         with pytest.raises(ValueError, match='version 1 is not published for acme.proj-1'):

@@ -663,10 +663,27 @@ class _DeployBase(DAPConn):
         # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
         # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
         # source's configuration and a run are a pipeline's and move no binding: they read nothing again
-        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
+        moved = action in ('deploy', 'enabled', 'disabled', 'removed')
+        if team_id == PUBLIC_AUDIENCE and moved:
             from .. import node_store
 
             await node_store.public_binding_changed(org_id)
+        if moved:
+            # A moved binding changes what is reachable, as the app door's _binding_changed says: the actor's
+            # manifest goes to every session of theirs (a desktop tile taken down leaves their other sessions too),
+            # and an app's public pages follow at once rather than at the page map's backstop
+            try:
+                from ai.account.manifest_push import push_refresh
+
+                await push_refresh(self._server, self._account_info.userId, source=f'deploy-{action}')
+            except Exception as e:
+                debug(f'[DEPLOY] {project_id}: refresh push failed: {e}')
+            try:
+                from ai.modules.shell.public_pages import app_changed
+
+                app_changed(project_id)
+            except Exception as e:
+                debug(f'[DEPLOY] {project_id}: public-page rebuild scheduling failed: {e}')
         await broadcast_deploy_changed(self._server, org_id, team_id, project_id, action)
 
     async def _dispatch_deploy(self, request: Dict[str, Any], handlers: Dict[str, Any], label: str) -> Dict[str, Any]:
