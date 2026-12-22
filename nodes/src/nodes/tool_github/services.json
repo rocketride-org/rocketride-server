@@ -30,7 +30,9 @@
 		"github.appId": {
 			"type": "string",
 			"title": "App ID",
-			"description": "For a GitHub App: the numeric App ID from your GitHub App's settings page. Leave empty for a personal access token."
+			"description": "For a GitHub App: the numeric App ID from your GitHub App's settings page. Leave empty for a personal access token.",
+			"patternDescription": "must be greater than 0 when it is a number (a client ID such as Iv1.abc123 is also taken)",
+			"pattern": "^(?![\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([+-]?0+|-[0-9]+)[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(\\n|[^\\n])*$"
 		},
 		"github.privateKey": {
 			"type": "upload",
@@ -45,7 +47,9 @@
 			"type": "string",
 			"title": "Installation ID",
 			"description": "For a GitHub App, optional: the installation ID for the org/account where the App is installed (found in the installation's settings URL). Leave empty to find the installation per repository (GET /repos/{owner}/{repo}/installation), so one pipeline can reach repositories in every organization where the App is installed.",
-			"default": ""
+			"default": "",
+			"patternDescription": "must be a number greater than 0, or empty to find the installation per repository",
+			"pattern": "^[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(0*[1-9][0-9]*)?[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
 		},
 		"github.defaultRepo": {
 			"param": true,
@@ -53,7 +57,9 @@
 			"title": "Default Repository",
 			"description": "Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value.",
 			"default": "",
-			"optional": true
+			"optional": true,
+			"patternDescription": "must be a repository in owner/repo form (letters, digits, _, . and -, one slash, neither part . or ..), or empty",
+			"pattern": "^[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*((?!\\.\\.?/)[A-Za-z0-9_.-]+/(?!\\.\\.?[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)[A-Za-z0-9_.-]+)?[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
 		},
 		"github.readOnly": {
 			"type": "boolean",

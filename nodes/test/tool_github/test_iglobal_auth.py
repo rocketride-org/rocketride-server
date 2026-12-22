@@ -156,15 +156,31 @@ def test_begin_global_app_corrupt_pem_upload_raises(rsa_private_key_pem, upload)
 
 
 @pytest.mark.parametrize(
-    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456']
+    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456', '0', '000', ' 0 ']
 )
-def test_begin_global_app_non_numeric_installation_id_raises(rsa_private_key_pem, installation_id):
+def test_begin_global_app_installation_id_the_node_refuses_raises(rsa_private_key_pem, installation_id):
+    """The connection's field: refused at start, before any request; the connection screen's pattern refuses it at save."""
     with scoped_stubs(_app_config(rsa_private_key_pem, installationId=installation_id)):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='installation ID must be numeric'):
-            glb.beginGlobal()
+        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
+            with pytest.raises(ValueError, match='installation ID must be (numeric|greater than zero)'):
+                glb.beginGlobal()
+        mock_mint.assert_not_called()
+
+
+@pytest.mark.parametrize('app_id', ['0', '000', '-1', '+0', ' 0 '])
+def test_begin_global_app_id_of_zero_or_less_raises(rsa_private_key_pem, app_id):
+    """The connection's field: refused at start, before any request; the connection screen's pattern refuses it at save."""
+    with scoped_stubs(_app_config(rsa_private_key_pem, appId=app_id)):
+        from tool_github.IGlobal import IGlobal
+
+        glb = _make_global(IGlobal)
+        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
+            with pytest.raises(ValueError, match='numeric App ID must be greater than zero'):
+                glb.beginGlobal()
+        mock_mint.assert_not_called()
 
 
 def test_begin_global_app_valid_does_not_call_network(rsa_private_key_pem):

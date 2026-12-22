@@ -43,6 +43,7 @@ import pytest
 from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
+from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
@@ -50,16 +51,19 @@ from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
+    CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     SHARED_EXIT_CRASHED,
     SHARED_EXIT_START_FAILED,
     SHARED_EXIT_STOPPED,
     TaskEngine,
+    abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
     filter_subprocess_env,
     merge_status_notes,
+    named_by_node,
     presenting_credential,
     saas_pipeline_violation,
 )
@@ -4557,6 +4561,130 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
     t._server.engine_crashed.assert_called_once_with(t)
 
 
+_RESOLVER = 'Error*Failed to compile constraints: × No solution found when resolving dependencies*depends.py:1'
+_REFUSAL = 'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+
+
+@pytest.mark.parametrize(
+    'errors, warnings, said',
+    [
+        # A refused start: the resolver's error comes first, the refusal naming the node after it
+        ([_RESOLVER], [_REFUSAL], _REFUSAL),
+        ([_RESOLVER, 'Error*later*x:1'], ['Warning*other*x:1', _REFUSAL, 'Warning*after*x:1'], _REFUSAL),
+        # Two refusals: the last one is what the run last said
+        (
+            [],
+            [_REFUSAL, 'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3'],
+            'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3',
+        ),
+        # No refusal: the last error, else the last warning, as before
+        (['Error*first*x:1', 'Error*last*x:1'], ['Warning*w*x:1'], 'Error*last*x:1'),
+        ([], ['Warning*one*x:1', 'Warning*two*x:1'], 'Warning*two*x:1'),
+        ([], [], None),
+        (None, None, None),
+    ],
+)
+def test_the_abnormal_end_reason_prefers_the_runs_refusal(errors, warnings, said):
+    assert abnormal_end_reason(errors, warnings) == said
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_is_logged_at_the_default_level_naming_the_refusal(monkeypatch):
+    """A refused start is a warning on the server log, whose reason is the refusal naming the node."""
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.debug_task_message = MagicMock()
+    t._status.errors = [_RESOLVER]
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 1: {_REFUSAL}']
+    t.debug_task_message.assert_any_call(f'terminated abnormally with exit code 1: {_REFUSAL}')
+
+
+@pytest.mark.parametrize(
+    'text, providers, named',
+    [
+        # The run's node, by the folder it unpacks it into, is named by its id
+        (_REFUSAL, ['rocketride.qa'], _REFUSAL.replace('rocketride__qa', 'rocketride.qa')),
+        # Only whole names: a longer folder of another node keeps its own id, a node the run lacks is untouched
+        (
+            'a rocketride__qa_x and rocketride__qa then acme__b',
+            ['rocketride.qa', 'rocketride.qa_x'],
+            'a rocketride.qa_x and rocketride.qa then acme__b',
+        ),
+        ('xrocketride__qa', ['rocketride.qa'], 'xrocketride__qa'),
+        # An id with no dot is its own folder; no node, no change
+        ('llm_x cannot be installed', ['llm_x'], 'llm_x cannot be installed'),
+        (_REFUSAL, [], _REFUSAL),
+    ],
+)
+def test_a_runs_node_folder_is_logged_as_the_nodes_id(text, providers, named):
+    assert named_by_node(text, providers) == named
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_names_the_node_by_its_id(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: '
+        'Warning*Refusing to run: rocketride.qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_that_said_nothing_is_logged_with_its_exit_code(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(3, was_running=False)
+    await TaskEngine._terminated(t)
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 3']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['completed', 'stopped', 'crashed'])
+async def test_other_ends_add_no_abnormal_end_warning(monkeypatch, kind):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(0 if kind == 'completed' else 1)
+    t._status.warnings = [_REFUSAL]
+    if kind == 'stopped':
+        t._stop_reason = 'user'
+    if kind == 'crashed':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    assert not [w for w in warned if 'terminated abnormally' in w]
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_is_masked(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t._status.warnings = ['Warning*Refusing to run: key sk-secret-value leaked*node.py:2']
+    t.masked_log_line = lambda text: text.replace('sk-secret-value', '***')
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: Warning*Refusing to run: key *** leaked*node.py:2'
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
@@ -6290,6 +6418,88 @@ async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_it
         assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
     else:
         assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_a_runtime_masks_with_the_engine_and_a_failed_start_is_logged_masked(monkeypatch):
+    """
+    The runtime is handed the engine's own mask (LaunchSpec.scrub); the engine's line of a failed start is masked too.
+
+    The runtime's mask also masks a tail that begins a held value: what it read may end inside one. The engine's line
+    is masked before the teardown, which stops masking the values of a control that let go during the start.
+    """
+    held, left = 'placeholder-held-000001', 'placeholder-left-000002'
+    credential_scrub.register_values('ctl-held', [held])
+    credential_scrub.register_values('ctl-left', [left])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._lingering = {'ctl-left'}
+        t._terminated = AsyncMock(side_effect=t._lingering.clear)
+        t._launcher = SimpleNamespace(
+            isolated=True,
+            name='docker',
+            task_data_path='/data',
+            start=AsyncMock(side_effect=RuntimeError(f'the task wrote {held} and {left}')),
+        )
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+        spec = t._launcher.start.call_args.args[0]
+        assert spec.scrub == t.masked_cut_text
+        assert spec.scrub(f'the task wrote {held} and {held[:17]}') == 'the task wrote *** and ***'
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert "Task startup failed: RuntimeError('the task wrote *** and ***')" in lines
+        assert not [line for line in lines if held in line or left in line]
+    finally:
+        credential_scrub.release_control('ctl-held')
+        credential_scrub.release_control('ctl-left')
+
+
+@pytest.mark.parametrize(
+    ('into', 'masked'),
+    [(8, True), (2, False)],
+    ids=['a-start-long-enough-to-mask', 'a-start-too-short-to-mask'],
+)
+async def test_a_failed_start_masks_only_the_first_characters_of_its_error(monkeypatch, into, masked):
+    """
+    The engine's line of a failed start masks only the error's first ``CONST_STARTUP_FAILURE_KEPT`` characters.
+
+    The mask runs before the teardown, on the loop that serves every other request, so its work stays small however
+    large the error is (a runtime's diagnostic it passes on whole). The line says how much more there was, and a value
+    the cut splits never shows: a start of it of ``MIN_TAIL`` characters or more is masked, a shorter one is left out
+    with the characters before it.
+    """
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock()
+        before = 'x' * (CONST_STARTUP_FAILURE_KEPT - len("RuntimeError('") - into)
+        error = RuntimeError(f'{before}{held}{"y" * 50000}')
+        first = f"RuntimeError('{before}{held[:into]}"
+        if masked:
+            shown, more = f"RuntimeError('{before}{credential_scrub.MASK}", len(repr(error)) - len(first)
+        else:
+            left_out = credential_scrub.MIN_TAIL - 1
+            shown, more = first[:-left_out], len(repr(error)) - len(first) + left_out
+        start = AsyncMock(side_effect=error)
+        t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+        read = []
+
+        def spy(real):
+            return lambda text, keys: read.append(len(text)) or real(text, keys)
+
+        monkeypatch.setattr(credential_scrub, 'mask', spy(credential_scrub.mask))
+        monkeypatch.setattr(credential_scrub, 'mask_cut', spy(credential_scrub.mask_cut))
+
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert f'Task startup failed: {shown}... ({more} more characters not shown)' in lines
+        assert max(read) <= CONST_STARTUP_FAILURE_KEPT
+    finally:
+        credential_scrub.release_control('ctl-held')
 
 
 async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):

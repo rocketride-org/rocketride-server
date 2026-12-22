@@ -91,10 +91,11 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         server: The DAP server (``broadcast_server_event`` provider).
         org_id: The org whose connections receive the event (the scope).
         team_id: The mutated deployment's audience (plan 2.5; '' for
-            registry-only actions such as publish). It rides the event as
+            registry-only actions: a pipeline's add and delete, an app's build
+            and review changes). It rides the event as
             ``teamId``, the wire's name for it, and again as ``audience``.
         project_id: The mutated deployment's registry name.
-        action: What changed ('publish', 'deploy', 'run', 'errored',
+        action: What changed ('add', 'delete', 'deploy', 'run', 'errored',
             a state name, ...) — advisory; receivers re-fetch either way.
     """
     try:
