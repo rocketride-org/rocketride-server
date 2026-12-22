@@ -75,7 +75,7 @@ const styles = {
 		border: '1px solid var(--rr-border)',
 		borderRadius: 6,
 		padding: '6px 8px',
-		boxShadow: '0 1px 4px rgba(0,0,0,.08)',
+		boxShadow: '0 1px 4px var(--rr-shadow-widget)',
 	} as CSSProperties,
 
 	toolbarInfo: {
