@@ -2659,7 +2659,7 @@ class TestStoreIntegration:
         await asyncio.wait_for(asyncio.gather(write_task, delete_task), 5.0)
         full_path = store._get_full_path('fenced.bin')
         assert not full_path.exists()
-        assert full_path not in filesystem._PATH_WRITE_FENCES
+        assert store._fence_key(full_path) not in filesystem._PATH_WRITE_FENCES
 
     @pytest.mark.asyncio
     async def test_delete_file_cancel_holds_lock_until_fenced_unlink_finishes(self, temp_dir, monkeypatch):
@@ -2712,7 +2712,7 @@ class TestStoreIntegration:
         await asyncio.wait_for(successor_write, 5.0)
 
         assert await store.read_file('cancel-del.bin') == 'successor'
-        assert store._get_full_path('cancel-del.bin') not in filesystem._PATH_WRITE_FENCES
+        assert store._fence_key(store._get_full_path('cancel-del.bin')) not in filesystem._PATH_WRITE_FENCES
 
     @pytest.mark.asyncio
     async def test_cancelled_queued_write_object_releases_fence_reference(self, temp_dir, monkeypatch):
@@ -2746,19 +2746,79 @@ class TestStoreIntegration:
         try:
             queued_write = asyncio.create_task(store.write_object('queued.bin', b'never-started'))
             await asyncio.sleep(0)
-            assert full_path in filesystem._PATH_WRITE_FENCES
+            assert store._fence_key(full_path) in filesystem._PATH_WRITE_FENCES
 
             # Cancel while still queued: fence reference must be released immediately
             queued_write.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await queued_write
-            assert full_path not in filesystem._PATH_WRITE_FENCES
+            assert store._fence_key(full_path) not in filesystem._PATH_WRITE_FENCES
         finally:
             release_worker.set()
             await blocker
             pool.shutdown(wait=True)
 
         assert not full_path.exists()
+
+    @staticmethod
+    def _hold_whole_writes(monkeypatch):
+        """Hold every whole-file write before it starts; returns (entered, release) events."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_replace_whole = filesystem._replace_whole
+
+        def held(*args, **kwargs):
+            entered.set()
+            release.wait(10)
+            return real_replace_whole(*args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_replace_whole', held)
+        return entered, release
+
+    @pytest.mark.asyncio
+    async def test_a_write_fenced_out_by_a_delete_fails_instead_of_reporting_success(self, temp_dir, monkeypatch):
+        """A write_object a delete_file invalidates before it commits stores nothing and raises: no false acknowledgement."""
+        store = FilesystemStore(f'filesystem://{temp_dir}')
+        await store.write_object('rejected.bin', b'initial')
+        entered, release = self._hold_whole_writes(monkeypatch)
+
+        write_task = asyncio.create_task(store.write_object('rejected.bin', b'in-flight'))
+        await asyncio.to_thread(entered.wait, 10)
+        await store.delete_file('rejected.bin')
+        release.set()
+
+        with pytest.raises(StorageError, match='superseded'):
+            await asyncio.wait_for(write_task, 5.0)
+        # The delete stands: the fenced-out write neither recreated the file nor left a temporary
+        assert not store._get_full_path('rejected.bin').exists()
+        assert [p.name for p in Path(temp_dir).iterdir() if p.name.endswith('.bin')] == []
+
+    @pytest.mark.asyncio
+    async def test_a_delete_in_another_letter_case_fences_an_in_flight_write(self, temp_dir, monkeypatch):
+        """'a.json' and 'A.JSON' meet at one fence: the delete of one invalidates an in-flight write of the other."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        store = FilesystemStore(f'filesystem://{temp_dir}')
+        lower, upper = store._get_full_path('alias.json'), store._get_full_path('ALIAS.JSON')
+        assert store._fence_key(lower) == store._fence_key(upper)
+        # Both spellings exist: one file on a case-insensitive volume, two on a case-sensitive one
+        await store.write_object('ALIAS.JSON', b'initial')
+        await store.write_object('alias.json', b'initial')
+        entered, release = self._hold_whole_writes(monkeypatch)
+
+        write_task = asyncio.create_task(store.write_object('alias.json', b'resurrected'))
+        await asyncio.to_thread(entered.wait, 10)
+        assert store._fence_key(lower) in filesystem._PATH_WRITE_FENCES
+        await store.delete_file('ALIAS.JSON')
+        release.set()
+
+        with pytest.raises(StorageError, match='superseded'):
+            await asyncio.wait_for(write_task, 5.0)
+        # The in-flight bytes never land (before, the deleted file came back holding them)
+        assert not lower.exists() or lower.read_bytes() == b'initial'
+        assert store._fence_key(lower) not in filesystem._PATH_WRITE_FENCES
 
 
 if __name__ == '__main__':

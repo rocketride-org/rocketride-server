@@ -567,6 +567,7 @@ def _replace_whole(
     Raises:
         _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
         OSError: If the write or the replace fails.
+        _CommitRejected: ``should_commit`` said no under ``commit_lock``; the target is left as it was.
     """
     replaced = None
     if keep_mode and os.name != 'nt':
@@ -589,7 +590,9 @@ def _replace_whole(
         if commit_lock is not None:
             with commit_lock:
                 if should_commit is not None and not should_commit():
-                    return
+                    # Fenced out by a later write or a delete of this path: nothing was stored, so the
+                    # caller is told so (a silent return acknowledged a write whose bytes never landed)
+                    raise _CommitRejected('superseded by a later write or delete of the same path; not stored')
                 if _replace_or_write_in_place(temporary, target, in_place):
                     temporary = None
         elif _replace_or_write_in_place(temporary, target, in_place):
@@ -603,12 +606,18 @@ def _replace_whole(
             _remove_temporary(temporary)
 
 
+class _CommitRejected(OSError):
+    """A fenced whole-file write that a later write or delete of its path invalidated before it committed."""
+
+
 # Per-path write serialization & stale-write fence for ``write_object``.
 # When a caller cancels ``write_object`` mid-flight (e.g., a bounded handoff
 # timeout), ``asyncio.to_thread`` cannot stop the worker thread; fencing the
 # final replace step with a per-path lock and monotonic generation guarantees
 # the cancelled worker can never overwrite a successor's write or resurrect a
-# deleted file.
+# deleted file. The table is keyed by the store path folded to one spelling
+# (``FilesystemStore._fence_key``, the fold ``_lock_path`` uses), so 'a.json'
+# and 'A.JSON' on a case-insensitive volume meet at one fence.
 class _PathWriteFence:
     __slots__ = ('lock', 'gen', 'active')
 
@@ -618,11 +627,11 @@ class _PathWriteFence:
         self.active = 0
 
 
-_PATH_WRITE_FENCES: dict[Path, _PathWriteFence] = {}
+_PATH_WRITE_FENCES: dict[str, _PathWriteFence] = {}
 _PATH_WRITE_FENCES_LOCK = threading.Lock()
 
 
-def _enter_path_write_fence(target: Path) -> tuple[_PathWriteFence, int]:
+def _enter_path_write_fence(target: str) -> tuple[_PathWriteFence, int]:
     """Claim a new write generation for ``target`` and increment its active refcount."""
     with _PATH_WRITE_FENCES_LOCK:
         fence = _PATH_WRITE_FENCES.get(target)
@@ -634,7 +643,7 @@ def _enter_path_write_fence(target: Path) -> tuple[_PathWriteFence, int]:
         return fence, fence.gen
 
 
-def _exit_path_write_fence(target: Path, fence: _PathWriteFence) -> None:
+def _exit_path_write_fence(target: str, fence: _PathWriteFence) -> None:
     """Release an active write reference, pruning the table entry once idle."""
     with _PATH_WRITE_FENCES_LOCK:
         fence.active -= 1
@@ -642,7 +651,7 @@ def _exit_path_write_fence(target: Path, fence: _PathWriteFence) -> None:
             _PATH_WRITE_FENCES.pop(target, None)
 
 
-def _invalidate_path_write_fence(target: Path) -> Optional[_PathWriteFence]:
+def _invalidate_path_write_fence(target: str) -> Optional[_PathWriteFence]:
     """Bump any active write fence for ``target`` so older workers cannot commit over a delete/mutation."""
     with _PATH_WRITE_FENCES_LOCK:
         fence = _PATH_WRITE_FENCES.get(target)
@@ -1254,11 +1263,13 @@ class FilesystemStore(IStore):
                 # Delete file while holding lock, fencing out any in-flight write_object worker
                 # without blocking the event loop on fence.lock. Runs to its end so a cancel
                 # never releases the OS lock under an unlink worker still running.
+                fence_key = self._fence_key(full_path)
+
                 def _fenced_unlink() -> None:
-                    fence = _invalidate_path_write_fence(full_path)
+                    fence = _invalidate_path_write_fence(fence_key)
                     if fence is not None:
                         with fence.lock:
-                            _invalidate_path_write_fence(full_path)
+                            _invalidate_path_write_fence(fence_key)
                             full_path.unlink()
                     else:
                         full_path.unlink()
@@ -1369,15 +1380,21 @@ class FilesystemStore(IStore):
         the file short; the temporary, the whole new content, is then kept
         beside it and named in the error.
 
+        A later ``write_object`` or ``delete_file`` of the same path (in any
+        letter case the volume folds) that comes before this one commits
+        fences it out: nothing is stored, and this call fails instead of
+        acknowledging bytes that never landed.
+
         Args:
             filename: Relative path to the file.
             data: The file's whole content.
 
         Raises:
-            StorageError: If the write fails.
+            StorageError: If the write fails, or a later write or delete of the path fenced it out.
         """
         full_path = self._get_full_path(filename)
-        fence, my_gen = _enter_path_write_fence(full_path)
+        fence_key = self._fence_key(full_path)
+        fence, my_gen = _enter_path_write_fence(fence_key)
         claimed = False
 
         def _fenced_replace() -> None:
@@ -1394,7 +1411,7 @@ class FilesystemStore(IStore):
                     should_commit=lambda: fence.gen == my_gen,
                 )
             finally:
-                _exit_path_write_fence(full_path, fence)
+                _exit_path_write_fence(fence_key, fence)
 
         try:
             await asyncio.to_thread(_fenced_replace)
@@ -1403,8 +1420,8 @@ class FilesystemStore(IStore):
                 if not claimed:
                     claimed = True
                     fence.active -= 1
-                    if fence.active <= 0 and _PATH_WRITE_FENCES.get(full_path) is fence:
-                        _PATH_WRITE_FENCES.pop(full_path, None)
+                    if fence.active <= 0 and _PATH_WRITE_FENCES.get(fence_key) is fence:
+                        _PATH_WRITE_FENCES.pop(fence_key, None)
             if isinstance(e, Exception):
                 raise StorageError(f'Failed to write file {filename}: {e}') from e
             raise
@@ -1918,6 +1935,18 @@ class FilesystemStore(IStore):
             raise StorageError(f'Path traversal detected: {path}') from exc
 
         return full_path
+
+    def _fence_key(self, full_path: Path) -> str:
+        """
+        The key of one store path in the write-fence table: the store root, then the path folded as ``_lock_path`` folds it.
+
+        On a case-insensitive volume 'a.json' and 'A.JSON' are one file, and the resolved path keeps the caller's
+        spelling, so an unfolded key let ``delete_file('A.JSON')`` miss an in-flight ``write_object('a.json')``,
+        whose commit then brought the deleted file back. On a case-sensitive volume two files that fold alike share
+        a fence: a delete of one can only fence out (fail) a concurrent write of the other, never lose a byte.
+        """
+        relative = fold_path(full_path.relative_to(self._root_path).as_posix())
+        return f'{self._root_path}\0{relative}'
 
     def _lock_path(self, full_path: Path) -> Path:
         """
