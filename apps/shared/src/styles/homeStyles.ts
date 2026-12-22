@@ -20,7 +20,8 @@
 // Colours: theme tokens (var(--rr-*)) everywhere. Literal colours only in the rules marked "Art: …" (marketing
 // art, illustrations of other products, brand marks, print), each block saying what it draws and why no token
 // carries it, and in the style objects below, each with its comment. Buttons take the theme's button
-// foreground (--rr-fg-button) as their ink.
+// foreground (--rr-fg-button) as their ink; the Desktop frame, which follows the
+// person's theme, draws its ink from --rr-text-primary (the button foreground is a label on the brand fill).
 //
 // Rules that need real CSS (hover, focus, media queries, keyframes, print) are in the sheet strings; the class
 // names they use are the constants HC / FC, the same constants the JSX writes, so no class name is typed twice.
@@ -1531,12 +1532,12 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrIconBtn} { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; background: transparent; color: var(--rr-text-secondary); }`,
 	`.${FC.rrFrIconBtn}:hover { background: var(--rr-bg-toolbar-hover); color: var(--rr-text-primary); }`,
 	// Buttons and links inside the frame's boxes
-	`.${FC.rrFrBtn} { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rr-border-hover); background: var(--rr-bg-card); color: var(--rr-fg-button); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; }`,
+	`.${FC.rrFrBtn} { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rr-border-hover); background: var(--rr-bg-card); color: var(--rr-text-primary); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; }`,
 	`.${FC.rrFrLayer} .${FC.rrFrBtn} { border: 1px solid var(--rr-border-hover); }`,
 	`.${FC.rrFrBtn} > * + * { margin-left: 6px; }`,
 	`.${FC.rrFrBtn}:hover { background: var(--rr-bg-panel); }`,
 	`.${FC.rrFrBtn}:active { transform: scale(0.97); }`,
-	`.${FC.rrFrBtn}.${FC.isInk} { background: var(--rr-fg-button); color: var(--rr-bg-default); border-color: var(--rr-fg-button); }`,
+	`.${FC.rrFrBtn}.${FC.isInk} { background: var(--rr-text-primary); color: var(--rr-bg-default); border-color: var(--rr-text-primary); }`,
 	`.${FC.rrFrBtn}.${FC.isInk}:hover { opacity: 0.88; }`,
 	`.${FC.rrFrLink} { display: inline-block; padding-bottom: 1px; border-bottom: 1px solid currentColor; color: var(--rr-text-primary); font-weight: 600; line-height: 1.2; text-decoration: none; }`,
 	`.${FC.rrFrLink}:hover { opacity: 0.75; }`,
@@ -1568,7 +1569,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrAgPanel}.${FC.isIn} > :nth-child(n+5) { animation-delay: 110ms; }`,
 	`@keyframes rr-fr-ag-in { from { opacity: 0; transform: translateX(var(--rr-fr-ag-dx, 10px)); } to { opacity: 1; transform: none; } }`,
 	// ------------------------------------------------------------ the bottom pill
-	`.${FC.rrFrPill} { position: absolute; z-index: 5; left: 50%; bottom: 22px; display: inline-flex; align-items: center; height: 46px; min-width: 136px; padding: 0 18px 0 14px; border-radius: 999px; background: var(--rr-fg-button); color: var(--rr-bg-default); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; justify-content: center; box-shadow: 0 10px 30px -10px var(--rr-shadow-widget), 0 0 0 4px var(--rr-bg-default); transform: translateX(-50%); transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1), visibility 0s; }`,
+	`.${FC.rrFrPill} { position: absolute; z-index: 5; left: 50%; bottom: 22px; display: inline-flex; align-items: center; height: 46px; min-width: 136px; padding: 0 18px 0 14px; border-radius: 999px; background: var(--rr-text-primary); color: var(--rr-bg-default); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; justify-content: center; box-shadow: 0 10px 30px -10px var(--rr-shadow-widget), 0 0 0 4px var(--rr-bg-default); transform: translateX(-50%); transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1), visibility 0s; }`,
 	`.${FC.rrFrPill} > svg { margin-right: 8px; }`,
 	'@supports (color: color-mix(in srgb, currentColor 50%, transparent)) {',
 		`.${FC.rrFrPill} { box-shadow: 0 10px 30px -10px var(--rr-shadow-widget), 0 0 0 4px color-mix(in srgb, var(--rr-bg-default) 70%, transparent); }`,

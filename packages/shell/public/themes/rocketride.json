@@ -47,7 +47,7 @@
 	"--rr-accent": "#00b9ec",
 	"--rr-accent-faded": "rgba(0, 185, 236, 0.5)",
 	"--rr-bg-button": "#00b9ec",
-	"--rr-fg-button": "#ffffff",
+	"--rr-fg-button": "#0a0a0a",
 	"--rr-btn-sm-height": "16px",
 	"--rr-btn-sm-padding": "0 6px",
 	"--rr-btn-sm-font-size": "9px",
