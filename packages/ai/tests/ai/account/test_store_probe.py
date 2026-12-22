@@ -721,6 +721,29 @@ def test_filesystem_constructor_rejects_nul_bytes(tmp_path):
         FilesystemStore(f'filesystem://{bad_root}')
 
 
+def test_filesystem_drive_relative_root_takes_its_drive_directory_at_construction():
+    """A Windows ``C:store`` root is anchored to drive C's current directory, with ``..`` kept, not left unanchored."""
+    import ntpath
+
+    drive_dirs = {'C:': 'C:\\work'}
+    nt = SimpleNamespace(
+        isabs=ntpath.isabs,
+        splitdrive=ntpath.splitdrive,
+        join=ntpath.join,
+        abspath=lambda drive: drive_dirs[drive],
+    )
+    # The process's current directory is on another drive: joining with it would keep 'C:store' as given
+    assert ntpath.join('D:\\other', 'C:store') == 'C:store'
+    assert filesystem_module._anchor_root('C:store\\..\\x', path=nt, getcwd=lambda: 'D:\\other') == (
+        'C:\\work\\store\\..\\x'
+    )
+    # An absolute root is kept as given; a plain relative one joins the process's current directory
+    assert filesystem_module._anchor_root('C:\\abs', path=nt, getcwd=lambda: 'D:\\other') == 'C:\\abs'
+    assert filesystem_module._anchor_root('rel\\..\\x', path=nt, getcwd=lambda: 'D:\\other') == (
+        'D:\\other\\rel\\..\\x'
+    )
+
+
 def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
     """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
     if sys.platform == 'win32':

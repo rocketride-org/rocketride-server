@@ -90,6 +90,31 @@ _REPLACE_RETRY_SECONDS = 0.025
 _A_READER_REFUSES_A_REPLACE = os.name == 'nt'
 
 
+def _anchor_root(raw: str, path=os.path, getcwd: Callable[[], str] = os.getcwd) -> str:
+    """Anchor a relative store root to the current directory now, without resolving it or collapsing ``..``.
+
+    A Windows drive-relative root (``C:store``) names the current directory of its own drive, which
+    ``os.path.join`` with the process's current directory keeps unanchored when that directory is on
+    another drive; the drive's current directory is taken here, at construction, so a later change of
+    that drive's directory cannot move the root before it is first resolved.
+
+    Args:
+        raw: The path after ``filesystem://``.
+        path: The path module (``os.path``; ``ntpath`` in tests).
+        getcwd: The process's current directory.
+
+    Returns:
+        str: The root, absolute (``..`` kept for the later symlink-aware resolve).
+    """
+    if path.isabs(raw):
+        return raw
+    drive, rest = path.splitdrive(raw)
+    if drive:
+        # abspath of a bare drive is that drive's current directory (GetFullPathName)
+        return path.join(path.abspath(drive), rest)
+    return path.join(getcwd(), raw)
+
+
 def _is_temporary(path: Path) -> bool:
     """
     Whether a name is one of this store's own temporary files (a write in flight, or left by a crash).
@@ -846,8 +871,7 @@ class FilesystemStore(IStore):
         # store path on disk or collapsing '..' ahead of symlink resolution; defer
         # Path.resolve() until first use (or probe() on its worker thread) so
         # construction never blocks on a hung network mount.
-        anchored = raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)
-        self._raw_root = Path(anchored)
+        self._raw_root = Path(_anchor_root(raw))
         self._resolved_root: Optional[Path] = None
         self._root_lock = threading.Lock()
         self._sweep_needed = False
