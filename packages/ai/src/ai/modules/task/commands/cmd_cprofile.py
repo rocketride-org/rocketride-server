@@ -310,6 +310,7 @@ class CProfileCommands(DAPConn):
             # error naming that session's owner, R14-C04-04-b1) leaves the record
             if action == 'stop':
                 stop_body = subprocess_response.get('body') if stop_ended else None
+                # cprofile_manager.stop sets ``owner`` only when another control holds the session
                 refused = (
                     isinstance(stop_body, dict) and stop_body.get('status') == 'error' and bool(stop_body.get('owner'))
                 )

@@ -381,7 +381,7 @@ async def test_a_started_session_is_recorded_on_the_engine_and_a_refused_one_is_
 @pytest.mark.asyncio
 @pytest.mark.parametrize('fails', [False, True], ids=['answered', 'failed'])
 async def test_a_stop_from_any_connection_ends_the_engines_session(fails):
-    """The engine holds one session and any stop ends it, from another connection too, also when it failed on the way."""
+    """A stop on the control ends the engine's session, from another connection too, also when it failed on the way."""
     control = _running_control()
     control.task.profiling = 'user-1'
     if fails:
@@ -395,6 +395,73 @@ async def test_a_stop_from_any_connection_ends_the_engines_session(fails):
         await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
 
     assert control.task.profiling is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_refused_because_another_control_holds_the_session_leaves_the_record():
+    """A stop the engine refused naming another control's session keeps who profiles it, so the run stays watched."""
+    control = _running_control()
+    control.task.profiling = 'user-1'
+    control.task._send_data = AsyncMock(
+        return_value={
+            'body': {
+                'status': 'error',
+                'message': 'Session owned by control:other, not control:mine',
+                'owner': 'control:other',
+            }
+        }
+    )
+    conn = _make_conn(account_info=_account_info(), server=_server_for(control), connection_id=8)
+
+    resp = await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+
+    assert resp['body']['owner'] == 'control:other'
+    assert control.task.profiling == 'user-1'
+
+
+@pytest.mark.asyncio
+async def test_a_stop_error_naming_no_owner_ends_the_record():
+    """An error without ``owner`` (no session open) is not a refusal: nobody profiles the engine after it."""
+    control = _running_control()
+    control.task.profiling = 'user-1'
+    control.task._send_data = AsyncMock(
+        return_value={'body': {'status': 'error', 'message': 'No active profiling session'}}
+    )
+    conn = _make_conn(account_info=_account_info(), server=_server_for(control))
+
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+
+    assert control.task.profiling is None
+
+
+@pytest.mark.asyncio
+async def test_releasing_the_confirmed_session_clears_who_profiles_the_engine():
+    """release_profiler on the control whose session is confirmed sets ``profiling`` to None."""
+    engine = _make_engine(holds=['ctrl-a', 'ctrl-b'], send_return={'body': {'status': 'released'}})
+    gen, _ = engine.claim_profiler('ctrl-a')
+    assert engine.confirm_profiler('ctrl-a', gen)
+    engine.profiling = 'user-1'
+
+    assert await engine.release_profiler('ctrl-a') is True
+
+    assert engine.profiling is None
+
+
+@pytest.mark.asyncio
+async def test_releasing_another_control_leaves_who_profiles_the_engine():
+    """release_profiler on a control that does not hold the confirmed session leaves ``profiling`` alone."""
+    engine = _make_engine(holds=['ctrl-a', 'ctrl-b'], send_return={'body': {'status': 'released'}})
+    gen, _ = engine.claim_profiler('ctrl-a')
+    assert engine.confirm_profiler('ctrl-a', gen)
+    engine.profiling = 'user-1'
+
+    # ctrl-b has only a provisional claim, and ctrl-c none (a forced release)
+    engine.claim_profiler('ctrl-b')
+    assert await engine.release_profiler('ctrl-b') is True
+    assert await engine.release_profiler('ctrl-c', force=True) is True
+
+    assert engine.profiling == 'user-1'
+    assert 'ctrl-a' in engine._profile_confirmed
 
 
 def test_a_closing_connection_ends_only_the_servers_own_session_and_tells_no_engine(monkeypatch):
