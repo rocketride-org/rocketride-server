@@ -691,13 +691,12 @@ class ConnectionMixin(DAPClient):
         if isinstance(resolved, str):
             resolved = resolved.strip()
 
-        # URI change → detach + re-attach
+        # URI change → detach; the ensure-attached step below opens the new address
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
                 await self.detach()
                 self._set_uri(normalised)
-                await self._internal_attach(timeout)
 
         # Ensure attached. A detach meanwhile cancels this login, as in TypeScript
         detaches = self._detach_requests

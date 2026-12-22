@@ -254,8 +254,8 @@ class _SlowHandshakeSocket(_ServerSocket):
         self._connected = True
 
 
-@pytest.mark.parametrize('call', ['login', 'connect'])
-def test_a_disconnect_during_the_handshake_cancels_the_login(call):
+@pytest.mark.parametrize('call, kwargs', [('login', {}), ('connect', {}), ('login', {'uri': 'http://localhost:5566'})])
+def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs):
     """
     A disconnect() that returns while a login's socket is still connecting leaves the client detached.
 
@@ -268,7 +268,7 @@ def test_a_disconnect_during_the_handshake_cancels_the_login(call):
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _SlowHandshakeSocket):
-            login = asyncio.ensure_future(getattr(client, call)())
+            login = asyncio.ensure_future(getattr(client, call)(**kwargs))
             await asyncio.sleep(0.01)
             await client.disconnect()
             with pytest.raises(ConnectionError, match='Disconnected by request'):
