@@ -34,8 +34,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppManifestEntry } from 'shell';
 
+import { connectionOf, installConnectionStandIns, store } from '../../tools/pipelines/connectionStandIns.testkit';
 import { AppDetailPanel } from './AppDetailPanel';
+import { ConnectionUseLines } from './ConnectionUses';
 import { SHELL_PALETTE } from './palette';
+
+installConnectionStandIns();
 
 /**
  * The README section of the panel, open on an entry whose description is
@@ -79,4 +83,96 @@ test("a raw <img> whose path hides another host behind a tab is refused, not fet
 	assert.doesNotMatch(html, /<img\b/);
 	assert.doesNotMatch(html, /tracker\.example/);
 	assert.match(html, />tab<\/span>/);
+});
+
+/** The panel, open on an entry with a README description and the record given. */
+function panelWith(uses: AppManifestEntry['uses']): string {
+	const app = { id: 'acme.steak', moduleId: 'acme_steak', name: 'Steak company info', description: 'Ask about steakhouse chains.', kind: 'pipe', pipe: 'acme.steak', uses } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Open" onCta={() => {}} />);
+}
+
+test('"What this agent uses" follows the README, drawn from the record, with whether the reader has each', () => {
+	store.connections = [connectionOf({ id: 'c1', name: 'Claude' })];
+	const html = panelWith([
+		{ node: 'llm_1', title: 'Claude', provider: 'rocketride.llm_anthropic', type: 'anthropic', label: 'Anthropic', name: 'Claude', settings: { model: 'claude-sonnet-4-6' }, platformNode: true },
+		{ node: 'db_1', title: 'Orders', provider: 'rocketride.mysql', type: 'mysql', label: 'MySQL', name: 'Sales DB', settings: { database: 'sales' }, platformNode: true },
+	]);
+	const readme = html.indexOf('Description</h3>');
+	const section = html.indexOf('What this agent uses</h3>');
+	assert.ok(readme >= 0 && section > readme, 'the section comes after the README');
+	const part = html.slice(section);
+	assert.match(part, /Added by RocketRide from the agent itself\. The publisher cannot edit this part\./);
+	assert.match(part, /<b>Claude<\/b> · Anthropic<span[^>]*>model claude-sonnet-4-6<\/span><\/div><span[^>]*>you have one<\/span>/);
+	assert.match(part, /<b>Sales DB<\/b> · MySQL<span[^>]*>database sales<\/span><\/div><span[^>]*>you have none<\/span>/);
+});
+
+test('a connection whose name is its type label is said once, followed by "connection"', () => {
+	store.connections = [];
+	const html = panelWith([{ node: 'llm_1', title: 'Chat', provider: 'rocketride.llm_openai_api', type: 'openai_api', label: 'OpenAI-compatible server', name: 'openai-compatible server', settings: { model: 'mock-model' }, platformNode: true }]);
+	const part = html.slice(html.indexOf('What this agent uses</h3>'));
+	assert.doesNotMatch(part, /OpenAI-compatible server · OpenAI-compatible server/i);
+	assert.match(part, /<b>openai-compatible server<\/b> connection<span/);
+});
+
+test('a version that recorded nothing says so after the README', () => {
+	const html = panelWith(undefined);
+	assert.match(html, /What this agent uses<\/h3>.*What this agent uses was not recorded for this version\./s);
+});
+
+test('"you have none" has Add… beside it, which opens the connection screen for that type and name', () => {
+	store.connections = [];
+	const html = panelWith([{ node: 'db_1', title: 'Orders', provider: 'rocketride.mysql', type: 'mysql', label: 'MySQL', name: 'Sales DB', settings: { database: 'sales' }, platformNode: true }]);
+	const part = html.slice(html.indexOf('What this agent uses</h3>'));
+	assert.match(part, /you have none<\/span>.*<button[^>]*>Add…<\/button>/s);
+});
+
+test('the Add… beside a connection the reader lacks asks for the screen to add that type under that name', () => {
+	const added: unknown[] = [];
+	const lines = ConnectionUseLines({
+		uses: [{ node: 'db_1', title: 'Orders', provider: 'rocketride.mysql', type: 'mysql', label: 'MySQL', name: 'Sales DB', settings: {}, platformNode: true }],
+		connections: [],
+		onAdd: (request) => void added.push(request),
+	} as Parameters<typeof ConnectionUseLines>[0]) as React.ReactElement;
+	const html = renderToStaticMarkup(lines);
+	assert.match(html, /Add…/);
+	const walk = (node: React.ReactNode): React.ReactElement | undefined => {
+		if (Array.isArray(node)) return node.map(walk).find(Boolean);
+		if (!React.isValidElement(node)) return undefined;
+		const props = node.props as { children?: React.ReactNode; onClick?: () => void };
+		if (props.children === 'Add…' && props.onClick) return node;
+		return walk(props.children);
+	};
+	(walk(lines)!.props as { onClick: () => void }).onClick();
+	assert.deepEqual(added, [{ mode: 'add', type: 'mysql', name: 'Sales DB' }]);
+});
+
+/** The panel open on a neutral entry with `fields` over it, as the drawer unless `more` says otherwise. */
+function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string } = {}, more: Record<string, unknown> = {}): string {
+	const app = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', description: 'Talk.', publisher: 'acme', ...fields } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} {...more} />);
+}
+
+test('an open request draws its action disabled with Cancel request under it; a live action has neither', () => {
+	const open = panelHtml({}, { ctaLabel: 'Requested · 20 Dec', ctaQuiet: true, onCancelRequest: () => {} });
+	assert.match(open, /<button\b[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Requested · 20 Dec/);
+	assert.match(open, />Cancel request<\/button>/);
+	const live = panelHtml({}, { ctaLabel: 'Request permission' });
+	assert.doesNotMatch(live, /disabled=""|Cancel request/);
+});
+
+test('the publisher line shows the public name and the developer id, or the id once', () => {
+	assert.match(panelHtml({ publisherName: 'Acme Tools' }), />Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
+	assert.equal((panelHtml({ id: 'zeta.notes', publisher: 'zeta' }).match(/>zeta</g) ?? []).length, 1);
+});
+
+test('the listing page has no cost stat and ends with About the publisher; the drawer is the reverse', () => {
+	const fields = { costPer1k: { tokens: 1200, cents: 3, period: 202611 }, publisherName: 'Acme Tools' } as Partial<AppManifestEntry>;
+	const more = { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' };
+	const page = panelHtml(fields, { ...more, variant: 'page' });
+	assert.doesNotMatch(page, /Cost per 1,000 requests/);
+	assert.match(page, />About the publisher</);
+	assert.match(page, />Report this listing<\/a>/);
+	const drawer = panelHtml(fields, { ...more, variant: 'drawer' });
+	assert.match(drawer, /Cost per 1,000 requests/);
+	assert.doesNotMatch(drawer, /About the publisher|Report this listing/);
 });

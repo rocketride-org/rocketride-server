@@ -179,20 +179,29 @@ own beside `message`, so a client never reads them out of the prose:
 	"request_seq": 3,
 	"command": "execute",
 	"success": false,
-	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)",
+	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: no OpenAI connection called \"OpenAI\" is available to you)",
 	"code": "TASK_AUTH_REQUIRED",
 	"missing": [
 		{
 			"node": "llm_openai_1",
 			"type": "openai",
-			"reason": "none_chosen",
-			"scopes": [],
-			"text": "\"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)"
+			"label": "OpenAI",
+			"name": "OpenAI",
+			"reason": "name_not_found",
+			"text": "no OpenAI connection called \"OpenAI\" is available to you"
 		}
 	],
-	"trace": { "file": "task_credentials.py", "lineno": 2609 }
+	"authUrl": "https://<your RocketRide web address>/..."
 }
 ```
+
+A `TASK_AUTH_REQUIRED` reply lists every node that cannot run on the connection
+it names (`"connection": "<name>"` in the node's config, in the pipeline file),
+one `missing` entry each: `{ node, type, label, name?, reason, level?, credentialId?, scopes?, text }`.
+`authUrl` opens the Agent Connections page (absent on a server with no public web
+address). `reason` at the top level is set only when no node is to blame:
+`publisher_left`, with an empty `missing`. The reason codes and their fixes are
+in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
 
 | `code` | Meaning |
 | --- | --- |
@@ -202,6 +211,7 @@ own beside `message`, so a client never reads them out of the prose:
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
+| `TASK_AUTH_REQUIRED` | One or more nodes cannot run on the connection they name; `missing` lists each, with its reason and sentence. |
 
 These codes ride command replies. A task key rejected while the connection is
 still being established — on the HTTP request or the WebSocket upgrade — is
@@ -309,9 +319,18 @@ returns the config as submitted, not normalized; a full pipeline gets only its
 
 A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
 nothing fills it, and its setting takes it as it takes any other text (a setting
-that must be a number refuses it). Choose a
-connection for the node for a secret, and write any other value in the node's
-setting.
+that must be a number refuses it). A secret is a field of the connection the
+node names (`"connection": "<name>"`), and any other value is written in the
+node's setting.
+
+The reply carries `credentials`: one entry per node that takes a connection with
+its config as it is, `{ node, type, label, name, status, reason?, message?, level?, connection?, missing? }`,
+with `status` `bound` (the name finds an active connection that allows what the
+node asks for), `insufficient` (`not_allowed` or `connection_mismatch`),
+`unchecked` (`no_keyring`) or `unbound` (any other reason). Validation writes
+nothing, needs no project id, and checks a `{version, component}` payload the
+same way as a full pipeline. A deprecated setting or choice is reported under
+`warnings`.
 
 ### Events
 

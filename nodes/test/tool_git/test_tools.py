@@ -14,12 +14,10 @@ Only those optional smoke tests are skipped when the variable is unset.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import importlib.util
 import os
 import re
 import socket
-import ssl
 import stat
 import runpy
 import sys
@@ -1740,20 +1738,18 @@ def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
 
 
 @pytest.mark.usefixtures('areas_in_tmp_path')
-def test_a_failed_clone_of_the_configured_url_is_an_error_without_credentials() -> None:
-    """A configured clone that fails reports the URL without its credentials, and its area still goes."""
-    # Step 1: the library's error echoes the configured URL, credentials and all, as libgit2's errors can
-    glb = _git_global('https://alice:secrettoken@example.com/acme/tools.git')
+def test_a_failed_clone_of_the_configured_url_is_an_error_naming_it() -> None:
+    """A configured clone that fails reports the URL and the library's reason, and its area still goes."""
+    # Step 1: the library's error echoes the configured URL
+    glb = _git_global('https://example.com/acme/tools.git')
     inst = _request(glb)
-    echoed = 'unable to access https://alice:secrettoken@example.com/acme/tools.git/'
+    echoed = 'unable to access https://example.com/acme/tools.git/'
     with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError(echoed)):
         message = _err(_invoke(inst, 'git.ls_files', {}))
 
-    # Step 2: the node names the repository and passes the library's reason on, its URL redacted, neither
-    # with the credentials
+    # Step 2: the node names the repository and passes the library's reason on
     assert 'failed to clone' in message and "'https://example.com/acme/tools.git'" in message
-    assert 'unable to access https://<redacted>@example.com/acme/tools.git/' in message
-    assert 'secrettoken' not in message and 'alice' not in message
+    assert 'unable to access https://example.com/acme/tools.git/' in message
 
     # Step 3: the end of the request deletes the area the clone was given
     area = inst._work_dir
@@ -1832,7 +1828,7 @@ def test_nothing_of_a_caller_is_left_on_the_global() -> None:
             _ok(_invoke(inst, 'git.init', {'path': 'scratch'}))
             inst.endInstance()
     assert vars(glb) == before
-    assert set(vars(glb)) == {'config', 'repo_path', 'auth_type', 'username', 'token', 'ssh_key', 'ssh_passphrase'}
+    assert set(vars(glb)) == {'config', 'repo_path', 'auth_type'}
 
 
 def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
@@ -1945,11 +1941,10 @@ def test_init_never_reopens_the_configured_clone() -> None:
     inst.endInstance()
 
 
-@pytest.mark.parametrize('auth', ['none', 'token'])
-def test_a_branch_the_remote_refuses_fails_the_push(auth: str) -> None:
-    """A reference the remote refuses (a hook, a protected branch) is an error, whatever the authentication."""
+def test_a_branch_the_remote_refuses_fails_the_push() -> None:
+    """A reference the remote refuses (a hook, a protected branch) is an error."""
     # Step 1: a repository on main whose remote reports each reference through the push callbacks
-    wrapper = GitRepo(repo_path='', auth_type=auth, username='u', token='t')
+    wrapper = GitRepo(repo_path='')
     repo = wrapper._repo = MagicMock()
     repo.head_is_unborn = False
     repo.head.shorthand = 'main'
@@ -1968,30 +1963,42 @@ def test_a_branch_the_remote_refuses_fails_the_push(auth: str) -> None:
     assert wrapper.push(remote='origin') == {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
 
 
-def test_end_global_lets_go_of_the_credentials() -> None:
-    """Once the node ends, its IGlobal holds no token, SSH key or passphrase."""
-    # Step 1: a token configuration and an SSH one, as beginGlobal reads them
+@pytest.mark.parametrize(
+    'repo_path',
+    [
+        'https://user:t0ken-typed@example.com/org/repo.git',
+        'https://t0ken-typed@example.com/org/repo.git',
+        'git://user:t0ken-typed@example.com/org/repo.git',
+        'ssh://git:t0ken-typed@example.com/org/repo.git',
+    ],
+    ids=['https-user-and-token', 'https-token-only', 'git-scheme', 'ssh-password'],
+)
+@pytest.mark.parametrize('auth_type', ['none', 'connection'])
+def test_a_repository_url_that_carries_a_login_is_refused_saying_to_use_a_git_connection(repo_path, auth_type) -> None:
+    """Red on the code that started with the token in the pipeline's plain Repository Path and cloned with it."""
+    glb = type('_Global', (IGlobal,), {'config': None, 'server': None})()
+    glb.config = _Cfg(repoPath=repo_path, authType=auth_type)
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    said = str(refused.value)
+    assert said.startswith('tool_git: the Repository Path holds a login') and 'Git connection' in said
+    assert 't0ken-typed' not in said and 'example.com' not in said
+
+
+@pytest.mark.parametrize(
+    'repo_path',
+    ['git@example.com:org/repo.git', 'ssh://git@example.com/org/repo.git', 'C:/Users/me@corp/repo', '/srv/a@b/repo'],
+    ids=['ssh-short-user', 'ssh-url-user', 'windows-path', 'posix-path'],
+)
+def test_an_ssh_user_name_or_a_local_path_with_an_at_sign_is_no_login(repo_path) -> None:
+    """An SSH remote names its user (``git@``), which is no secret; a local path is opened in place."""
     glb = type('_Global', (IGlobal,), {'config': None})()
-    glb.config = _Cfg(repoPath='', authType='token', username='u', token='t0ken', sshKey='KEY', sshPassphrase='pw')
+    glb.config = _Cfg(repoPath=repo_path, authType='none')
     glb.beginGlobal()
-    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('t0ken', 'KEY', 'pw')
-
-    # Step 2: endGlobal clears every secret
-    glb.endGlobal()
-    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('', '', '')
-
-
-def test_end_global_lets_go_of_a_repository_url_that_carries_a_token() -> None:
-    """A remote URL with a user name and token in it is a credential too: endGlobal clears it and the user name."""
-    glb = type('_Global', (IGlobal,), {'config': None})()
-    glb.config = _Cfg(
-        repoPath='https://user:t0ken@example.com/org/repo.git', authType='token', username='user', token='t0ken'
-    )
-    glb.beginGlobal()
-    assert glb.repo_path == 'https://user:t0ken@example.com/org/repo.git'
+    assert glb.repo_path == repo_path
 
     glb.endGlobal()
-    assert (glb.repo_path, glb.username, glb.token) == ('', '', '')
+    assert glb.repo_path == ''
 
 
 def test_the_node_passes_its_lints() -> None:
@@ -2005,26 +2012,13 @@ def test_the_node_passes_its_lints() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The configured credentials go only to the configured repository's host
+# A clone asks its callbacks for credentials, as libgit2 does
 # ---------------------------------------------------------------------------
 
 #: The credential types offered to the callbacks: both, so the URL alone decides what they give
 _ANY_CREDENTIAL = _tool_git.git_repo._GIT_CREDENTIAL_USERPASS_PLAINTEXT | _tool_git.git_repo._GIT_CREDENTIAL_SSH_KEY
 
-_TOKEN = 's3cret-token'
-_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----\n'
 _HTTPS_CONFIGURED = 'https://git.example.com/acme/tools.git'
-_SSH_CONFIGURED = 'git@git.example.com:acme/tools.git'
-
-
-def _auth_global(repo_path: str, auth_type: str) -> IGlobal:
-    """An IGlobal after beginGlobal, configured with ``repo_path`` and a token or an SSH key."""
-    glb = type('_Global', (IGlobal,), {'config': None})()
-    glb.config = _Cfg(
-        repoPath=repo_path, authType=auth_type, username='alice', token=_TOKEN, sshKey=_KEY, sshPassphrase=''
-    )
-    glb.beginGlobal()
-    return glb
 
 
 def _clone_asking_for_credentials(given: list):
@@ -2050,17 +2044,6 @@ def _clone_asking_for_credentials(given: list):
     return clone_repository
 
 
-def _fetch_asking_for_credentials(url: str):
-    """A stand-in for Remote.fetch that hands its callbacks the fetch options, as pygit2 does, and asks for ``url``."""
-
-    def fetch(refspecs: Any, callbacks: Any) -> Any:
-        """Hand over the fetch options, then ask for credentials for ``url``."""
-        callbacks.fetch_options = SimpleNamespace()
-        return callbacks.credentials(url, None, _ANY_CREDENTIAL)
-
-    return fetch
-
-
 def _clone_with(glb: IGlobal, url: str) -> tuple:
     """The agent's clone of ``url`` on ``glb``: the tool's result, what the callbacks gave, and the credential calls."""
     given: list = []
@@ -2075,378 +2058,15 @@ def _clone_with(glb: IGlobal, url: str) -> tuple:
     return result, given, user_pass, keypair
 
 
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize(
-    'url',
-    [
-        'https://elsewhere.example/acme/tools.git',
-        'http://git.example.com/acme/tools.git',
-        'https://git.example.com:8443/acme/tools.git',
-        'https://git.example.com@elsewhere.example/acme/tools.git',
-        'https://git.example.com.elsewhere.example/acme/tools.git',
-        'ssh://git@git.example.com/acme/tools.git',
-        'file:///srv/git/tools.git',
-        '/srv/git/tools.git',
-    ],
-)
-def test_the_token_is_not_given_to_a_clone_url_on_another_host(url: str) -> None:
-    """A clone URL whose scheme, host or port is not the configured repository's gets no token."""
-    result, given, user_pass, _keypair = _clone_with(_auth_global(_HTTPS_CONFIGURED, 'token'), url)
-    assert user_pass.call_count == 0
-    assert len(given) == 1 and isinstance(given[0], GitError)
-    assert 'only to the configured repository' in _err(result) and _TOKEN not in _err(result)
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-def test_a_token_configured_for_a_sharp_s_host_is_never_given_to_the_ss_host() -> None:
-    # Failing first: Python's IDNA 2003 codec maps 'ß' to 'ss', so faß.de and fass.de were one endpoint and the token
-    # configured for one went to the other. The HTTP clients and libgit2 send faß.de as xn--fa-hia.de
-    configured = 'https://faß.de/acme/tools.git'
-    result, given, user_pass, _keypair = _clone_with(_auth_global(configured, 'token'), 'https://fass.de/acme/x.git')
-    assert user_pass.call_count == 0
-    assert len(given) == 1 and isinstance(given[0], GitError)
-    assert _TOKEN not in _err(result)
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-def test_a_token_configured_for_a_sharp_s_host_is_given_to_its_punycode_spelling() -> None:
-    configured = 'https://faß.de/acme/tools.git'
-    result, given, user_pass, _keypair = _clone_with(
-        _auth_global(configured, 'token'), 'https://xn--fa-hia.de/acme/other.git'
-    )
-    _ok(result)
-    user_pass.assert_called_once_with('alice', _TOKEN)
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize(
-    'configured, url',
-    [
-        (_HTTPS_CONFIGURED, 'https://git.example.com/acme/other.git'),
-        (_HTTPS_CONFIGURED, 'https://GIT.Example.COM/acme/other.git'),
-        (_HTTPS_CONFIGURED, 'https://git.example.com:443/acme/other.git'),
-        (_HTTPS_CONFIGURED, 'https://bob@git.example.com/acme/other.git'),
-        ('https://alice:t0ken@git.example.com/acme/tools.git', 'https://git.example.com/acme/other.git'),
-        ('https://b\u00fccher.example/acme/tools.git', 'https://xn--bcher-kva.example/acme/other.git'),
-    ],
-)
-def test_the_token_is_still_given_to_the_configured_host(configured: str, url: str) -> None:
-    """A clone URL on the configured repository's scheme, host and port gets the configured token."""
-    result, given, user_pass, _keypair = _clone_with(_auth_global(configured, 'token'), url)
-    _ok(result)
-    user_pass.assert_called_once_with('alice', _TOKEN)
-    assert given == [user_pass.return_value]
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize(
-    'url',
-    [
-        'git@elsewhere.example:acme/tools.git',
-        'elsewhere.example:acme/tools.git',
-        'ssh://git@git.example.com:2222/acme/tools.git',
-        'ssh://git@elsewhere.example/acme/tools.git',
-        'https://git.example.com/acme/tools.git',
-        'file:///srv/git/tools.git',
-        'C:/srv/git/tools.git',
-    ],
-)
-def test_the_ssh_key_is_not_given_to_a_clone_url_on_another_host(url: str) -> None:
-    """A clone URL whose scheme, host or port is not the configured repository's gets no SSH key."""
-    result, given, _user_pass, keypair = _clone_with(_auth_global(_SSH_CONFIGURED, 'ssh'), url)
-    assert keypair.call_count == 0
-    assert len(given) == 1 and isinstance(given[0], GitError)
-    assert 'only to the configured repository' in _err(result)
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize(
-    'url',
-    [
-        'git@git.example.com:acme/other.git',
-        'git@GIT.example.com:acme/other.git',
-        'ssh://git@git.example.com/acme/other.git',
-        'ssh://deploy@git.example.com:22/acme/other.git',
-    ],
-)
-def test_the_ssh_key_is_still_given_to_the_configured_host(url: str) -> None:
-    """A clone URL on the configured repository's SSH host and port gets the configured key."""
-    result, given, _user_pass, keypair = _clone_with(_auth_global(_SSH_CONFIGURED, 'ssh'), url)
-    _ok(result)
-    assert keypair.call_count == 1 and given == [keypair.return_value]
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize('auth', ['token', 'ssh'])
-def test_with_no_configured_remote_no_clone_url_gets_the_credentials(auth: str) -> None:
-    """With no remote URL configured there is no host the credentials are for, so no clone URL gets them."""
-    url = _HTTPS_CONFIGURED if auth == 'token' else _SSH_CONFIGURED
-    result, _given, user_pass, keypair = _clone_with(_auth_global('', auth), url)
-    assert user_pass.call_count == 0 and keypair.call_count == 0
-    assert 'only to the configured repository' in _err(result)
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-def test_fetch_in_a_clone_of_another_host_gets_no_token() -> None:
-    """A later fetch in the agent's clone of another host gets no token either: its remote is that host."""
-    # Step 1: the agent clones a public repository on another host, which asks for nothing
-    url = 'https://elsewhere.example/acme/tools.git'
-    clones: list = []
-    inst = _request(_auth_global(_HTTPS_CONFIGURED, 'token'))
-    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
-        _ok(_invoke(inst, 'git.clone', {'url': url}))
-
-    # Step 2: its remote asks for credentials on fetch; the callbacks give none
-    remote = inst._git._repo.remotes.__getitem__.return_value
-    remote.fetch.side_effect = _fetch_asking_for_credentials(url)
-    with patch.object(_pygit2_stub, 'UserPass') as user_pass:
-        assert 'only to the configured repository' in _err(_invoke(inst, 'git.fetch', {}))
-    assert user_pass.call_count == 0
-    inst.endInstance()
-
-
-def test_a_configured_local_repository_still_fetches_from_its_remote_with_the_token(tmp_path: Path) -> None:
-    """A local repoPath's own remotes are the configured hosts: a fetch from its origin gets the token."""
-    # Step 1: a local repository whose origin is on a host; no remote URL is configured
-    origin = MagicMock(url='https://git.example.com/acme/tools.git', push_url=None)
-    local = MagicMock()
-    local.remotes.__iter__.side_effect = lambda: iter([origin])
-    local.remotes.__getitem__.return_value = origin
-    origin.fetch.side_effect = _fetch_asking_for_credentials(origin.url)
-    inst = _request(_auth_global(str(tmp_path), 'token'))
-
-    # Step 2: the fetch asks for credentials for the origin's URL and gets the token
-    with (
-        patch.object(_pygit2_stub, 'Repository', return_value=local),
-        patch.object(_pygit2_stub, 'UserPass') as user_pass,
-    ):
-        _ok(_invoke(inst, 'git.fetch', {}))
-    user_pass.assert_called_once_with('alice', _TOKEN)
-    inst.endInstance()
-
-
 # ---------------------------------------------------------------------------
-# A redirect from the configured host to another host carries no credentials
+# Stand-in servers on the loopback addresses
 # ---------------------------------------------------------------------------
-
-
-def _self_signed_localhost(folder: Path) -> tuple:
-    """A certificate and key for ``localhost``, written into ``folder``; the paths of both."""
-    x509 = pytest.importorskip('cryptography.x509')
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-
-    # Step 1: a key and a one-day certificate naming localhost
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, 'localhost')])
-    now = datetime.datetime.now(datetime.timezone.utc)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
-        .sign(key, hashes.SHA256())
-    )
-
-    # Step 2: both as PEM files
-    cert_path, key_path = folder / 'localhost.pem', folder / 'localhost.key'
-    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    )
-    return str(cert_path), str(key_path)
-
-
-class _DualStackServer(ThreadingHTTPServer):
-    """A stand-in server on every loopback address, IPv6 and IPv4, so ``localhost`` reaches it either way."""
-
-    address_family = socket.AF_INET6
-    daemon_threads = True
-
-    def server_bind(self) -> None:
-        """Accept IPv4 on the IPv6 socket too, then bind."""
-        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
 
 
 class _LoopbackServer(ThreadingHTTPServer):
     """A stand-in server on 127.0.0.1."""
 
     daemon_threads = True
-
-
-def _stand_in(name: str, seen: list, answer) -> type:
-    """A request handler that records each GET as (server, Authorization header) and answers with ``answer``."""
-
-    class Handler(BaseHTTPRequestHandler):
-        """Records the request, then sends the status and headers ``answer`` gives for it."""
-
-        def log_message(self, *_args: Any) -> None:
-            """Keep the test output quiet."""
-
-        def do_GET(self) -> None:
-            """Record the request and answer it, with no body."""
-            auth = self.headers.get('Authorization')
-            seen.append((name, auth))
-            status, headers = answer(self.path, auth)
-            self.send_response(status)
-            for header, value in headers.items():
-                self.send_header(header, value)
-            self.send_header('Content-Length', '0')
-            self.end_headers()
-
-    return Handler
-
-
-@contextlib.contextmanager
-def _redirect_to_another_host(folder: Path, ask_first: bool):
-    """The configured host, on http://127.0.0.1, redirecting every request to another host, https://localhost.
-
-    With ``ask_first`` the configured host asks for credentials (401) until a request carries them, and only
-    then redirects; otherwise it redirects at once and the other host asks. The other host asks for
-    credentials until a request carries them, then answers 404. Yields the configured URL, the other host's
-    URL and the list of (server, Authorization header) for every request either received.
-    """
-    seen: list = []
-    basic = {'WWW-Authenticate': 'Basic realm="git"'}
-
-    # Step 1: the other host, over TLS with a certificate of its own; IPv4 only where IPv6 is not there
-    def other_answer(_path: str, auth: Optional[str]) -> tuple:
-        return (404, {}) if auth else (401, basic)
-
-    handler = _stand_in('other', seen, other_answer)
-    try:
-        other = _DualStackServer(('::', 0), handler)
-    except OSError:
-        other = _LoopbackServer(('127.0.0.1', 0), handler)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(*_self_signed_localhost(folder))
-    other.socket = context.wrap_socket(other.socket, server_side=True)
-    other_url = f'https://localhost:{other.server_address[1]}'
-
-    # Step 2: the configured host, redirecting to the same path on the other host
-    def configured_answer(path: str, auth: Optional[str]) -> tuple:
-        return (401, basic) if ask_first and not auth else (302, {'Location': other_url + path})
-
-    configured = _LoopbackServer(('127.0.0.1', 0), _stand_in('configured', seen, configured_answer))
-
-    # Step 3: both serve until the test ends
-    threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (configured, other)]
-    for thread in threads:
-        thread.start()
-    try:
-        yield f'http://127.0.0.1:{configured.server_address[1]}/repo.git', other_url, seen
-    finally:
-        for server in (configured, other):
-            server.shutdown()
-            server.server_close()
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize('ask_first', [True, False], ids=['redirect-after-credentials', 'redirect-before-credentials'])
-@pytest.mark.parametrize('operation', ['clone', 'fetch', 'push'])
-def test_a_redirect_to_another_host_carries_no_credentials(
-    tmp_path, real_git_modules, monkeypatch, operation: str, ask_first: bool
-) -> None:
-    """A redirect from the configured host to another host is not followed with the token, by clone, fetch or push."""
-    pygit2_module, module = real_git_modules
-
-    # Step 1: the other host's certificate is taken as valid, as a public host's would be; every credential
-    # the callbacks give is recorded with the URL they gave it for
-    monkeypatch.setattr(module._Callbacks, 'certificate_check', lambda *_args: True, raising=False)
-    given: list = []
-    ask = module._TokenCallbacks.credentials
-
-    def recorded(self: Any, url: str, username_from_url: Optional[str], allowed_types: int) -> Any:
-        credential = ask(self, url, username_from_url, allowed_types)
-        given.append(url)
-        return credential
-
-    monkeypatch.setattr(module._TokenCallbacks, 'credentials', recorded)
-
-    with _redirect_to_another_host(tmp_path, ask_first) as (configured_url, other_url, seen):
-        # Step 2: the operation on the configured repository, with its token; it fails, as nothing is served
-        if operation == 'clone':
-            wrapper = module.GitRepo(
-                repo_path='', auth_type='token', username='alice', token=_TOKEN, credential_url=configured_url
-            )
-            with pytest.raises(module.GitError):
-                wrapper.clone(url=configured_url, path=str(tmp_path / 'work'))
-        else:
-            repo, _ = _temporary_repo(pygit2_module, tmp_path / 'local')
-            repo.remotes.create('origin', configured_url)
-            wrapper = module.GitRepo(
-                repo_path=str(tmp_path / 'local'), auth_type='token', username='alice', token=_TOKEN
-            )
-            with pytest.raises(module.GitError):
-                getattr(wrapper, operation)(remote='origin')
-        wrapper.close()
-
-    # Step 3: the other host received no Authorization header, and no credential was given for its URL
-    assert [auth for server, auth in seen if server == 'other' and auth] == []
-    assert all(not url.startswith(other_url) for url in given)
-    assert ('configured', None) in seen
-
-
-# ---------------------------------------------------------------------------
-# A call whose options do not refuse redirects to another host is refused
-# ---------------------------------------------------------------------------
-
-#: The configured repository's endpoints, as the callbacks hold them
-_CONFIGURED_HOSTS = frozenset({('https', 'git.example.com', 443), ('ssh', 'git.example.com', 22)})
-
-
-class _NoRedirectSetting:
-    """Options from a pygit2 with no redirect setting: an assignment to one fails, as a C struct's unknown field does."""
-
-    __slots__ = ('proxy_opts',)
-
-
-class _RedirectSettingIgnored:
-    """Options that take an assignment to the redirect setting and still read back as following redirects."""
-
-    @property
-    def follow_redirects(self) -> int:
-        """Follow redirects to another host, whatever was assigned."""
-        return 0
-
-    @follow_redirects.setter
-    def follow_redirects(self, _value: Any) -> None:
-        """Ignore the assignment."""
-
-
-def _credential_callbacks(auth: str) -> Any:
-    """Token or SSH callbacks for the configured repository, as ``GitRepo`` builds them for one call."""
-    if auth == 'token':
-        return _tool_git.git_repo._TokenCallbacks('alice', _TOKEN, _CONFIGURED_HOSTS)
-    return _tool_git.git_repo._SshCallbacks(_KEY, '', _CONFIGURED_HOSTS)
-
-
-@pytest.mark.parametrize('stand_in', [_NoRedirectSetting, _RedirectSettingIgnored], ids=['missing', 'ignored'])
-@pytest.mark.parametrize('options', ['fetch_options', 'push_options'])
-def test_options_that_do_not_refuse_redirects_refuse_the_call(options: str, stand_in: type) -> None:
-    """Options whose redirect setting is missing or does not read back as off refuse the call before it connects."""
-    callbacks = _credential_callbacks('token')
-    with pytest.raises(GitError, match='The remote call is refused'):
-        setattr(callbacks, options, stand_in())
-
-
-@pytest.mark.parametrize('auth', ['token', 'ssh'])
-def test_no_credential_is_given_in_a_call_whose_options_never_came(auth: str) -> None:
-    """A credential asked for in a call whose fetch or push options never reached the callbacks is refused."""
-    callbacks = _credential_callbacks(auth)
-    url = _HTTPS_CONFIGURED if auth == 'token' else _SSH_CONFIGURED
-    with (
-        patch.object(_pygit2_stub, 'UserPass') as user_pass,
-        patch.object(_pygit2_stub, 'Keypair') as keypair,
-        pytest.raises(GitError, match='The remote call is refused'),
-    ):
-        callbacks.credentials(url, None, _ANY_CREDENTIAL)
-    assert user_pass.call_count == 0 and keypair.call_count == 0
 
 
 @pytest.mark.integration
@@ -2532,7 +2152,7 @@ _NOT_PLAIN_URLS = {
 @pytest.mark.parametrize('url', list(_NOT_PLAIN_URLS.values()), ids=list(_NOT_PLAIN_URLS))
 def test_a_repository_url_whose_host_part_is_not_plain_is_refused(url: str) -> None:
     """Such a clone URL is refused before anything connects, no credential is asked for, and it has no endpoint."""
-    result, given, user_pass, keypair = _clone_with(_auth_global(_HTTPS_CONFIGURED, 'token'), url)
+    result, given, user_pass, keypair = _clone_with(_git_global(_HTTPS_CONFIGURED), url)
     assert 'The repository URL is refused' in _err(result)
     assert given == [] and user_pass.call_count == 0 and keypair.call_count == 0
     assert _tool_git.git_repo._endpoint(url) is None
@@ -2678,17 +2298,6 @@ def test_a_url_password_never_appears_in_an_error(url: str) -> None:
     inst = _make_instance()
     inst._git.fetch.side_effect = _pygit2_stub.GitError(f'unable to access {url}')
     assert 'hunter2' not in _err(_invoke(inst, 'git.fetch', {}))
-
-
-@pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize('url', _PASSWORD_URLS[:2])
-def test_a_failed_clone_of_a_configured_ssh_url_is_an_error_without_its_password(url: str) -> None:
-    """A configured ssh:// clone that fails reports neither the user nor the password the URL carries."""
-    inst = _request(_git_global(url))
-    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError(f'cannot reach {url}')):
-        message = _err(_invoke(inst, 'git.ls_files', {}))
-    assert 'failed to clone' in message and 'hunter2' not in message and 'deploy' not in message
-    inst.endInstance()
 
 
 @pytest.mark.parametrize(

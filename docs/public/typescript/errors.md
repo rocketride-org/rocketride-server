@@ -113,24 +113,9 @@ context (mirroring Python's `dap_result`), plus two fields:
   there is none. Kept out of `message` so an application can show the message
   to an end user without the developer checklist.
 
-A `TASK_AUTH_REQUIRED` refusal (a run whose nodes have no connection they may
-use) also carries `missing`, one `MissingCredential` per node (read it as
-`err.missing ?? []`), with `pipelineKey` naming the agent and `authUrl` the
-page where its connections are chosen. Each entry has `node`, `type`, `reason`
-and `scopes`. When the node's chosen connection does not allow what it needs,
-the entry also has `credentialId`, that connection's id, and `scopes` is what
-the connection is missing. `credentialId` is absent when the connection chosen
-for the node is not one the person can view (their credentials `list` does not
-show it, or the run is another person's). `scopes` is then everything the node
-needs, read from the pipeline. `text` is the node's sentence, as the refusal's
-message words it (absent from an older server). A per-call node's `scopes` can
-hold `/per-call`: a marker for any target its connection lists, never a name to
-allow (the credentials `allow` command refuses it). For a connection the person
-can view that lists no target, it is the whole of `scopes`: the connection must
-list a target, or another be chosen. `authUrl` is absent on a server with no
-public web address (`RR_APP_URL` unset), where a client opens its own connection
-settings instead; `pipelineKey` is absent when the refusal names no agent, and
-`authUrl` then opens the Agents page.
+A `TASK_AUTH_REQUIRED` refusal (a run whose nodes cannot run on the connections
+they name) also carries `missing`, `reason` and `authUrl`; see
+[Connection refusals](#connection-refusals).
 
 ```typescript
 try {
@@ -148,3 +133,59 @@ a `PipeException`; argument errors are plain `Error` — write handlers that cat
 the specific classes above first and fall back to `Error`. `ExecutionException` and
 `ValidationException` exist and are exported but the SDK does not currently throw
 them; don't write handlers that rely on them.
+
+## Connection refusals
+
+A node names the connection it runs on in its config, in the pipeline file
+(`"connection": "<name>"`); see [Connections](/clients/typescript/credentials).
+A run whose nodes cannot run on the connections they name is refused with `code`
+`TASK_AUTH_REQUIRED`. The exception carries:
+
+- `missing`: one `MissingCredential` per node, so all of them can be fixed at
+  once. Read it as `err.missing ?? []`; it is empty for any other failure.
+- `reason`: set only when no node is to blame. `publisher_left`: the publisher of
+  a personal publication's run with no person behind it (a schedule, a webhook,
+  run-now) is not a member of the organization. `missing` is then empty.
+- `authUrl`: opens the Agent Connections page. Absent on a server with no public
+  web address (`RR_APP_URL` unset), where a client opens Settings > Agent
+  Connections itself.
+
+Each `missing` entry is `{ node, type, label, name?, reason, level?, credentialId?, scopes?, text }`:
+
+- `node`: the node's id in the pipeline; `type` and `label`: the connection type
+  it takes and its label.
+- `name`: the name the node gives; absent for `no_connection_name`.
+- `level`: `user`, `team` or `org` when a connection was found.
+- `credentialId`: the connection found, only when you may see it.
+- `scopes`: for `not_allowed`, what is not allowed, as `[{ field, value }]`.
+- `text`: the sentence. The message reads
+  `The pipeline needs a credential for "<node>" (<type>: <text>)`.
+
+| `reason` | `text` | Fix |
+| --- | --- | --- |
+| `no_connection_name` | `has no connection yet: pick one in its settings, or add one` | Add `"connection": "<name>"` to the node's config. |
+| `name_not_found` | `no <Label> connection called "<name>" is available to you` | Add a connection of that type with that name (your own, or ask an admin for the team or workspace), or name one you have. |
+| `connection_disabled` | `<name> (<whose>) is disabled` | Its owner enables it, or add your own of that name (an override). |
+| `sign_in_needed` | `<name> (<whose>) needs signing in again` | Its owner signs in again on the connection screen. |
+| `not_allowed` | `<name> (<whose>) does not allow <what>` | Pick a value the connection allows, or its owner allows the value (`update` with `scopes`). |
+| `connection_mismatch` | `<name> (<whose>) is for the <field> "<wanted>", not "<held>"` (or `is for another <field>`) | Name a connection for that value, or set the node to the connection's value. |
+| `no_keyring` | `no keyring on this server` | The server has no keyring, or it did not answer: ask its operator. |
+| `unavailable` | `the node has no connection of this type in this run` | The run is another person's; its owner fixes it. |
+| `consent_needed` | `<name> (<whose>) has not been allowed for this agent` | Answer the consent question (allow this agent or trust this publisher). |
+| `admin_consent_needed` | `<name> (<whose>) needs an admin's approval for this agent` | Send the request to the admins, or override with your own connection. |
+
+`<whose>` is `yours`, `your team's` or `the organization's`. For the two consent
+reasons, see [Consent](/clients/typescript/credentials#consent).
+
+```typescript
+import { CommandException } from 'rocketride';
+
+try {
+	await client.use({ filepath: './pipeline.pipe' });
+} catch (err) {
+	if (!(err instanceof CommandException) || err.code !== 'TASK_AUTH_REQUIRED') throw err;
+	if (err.reason === 'publisher_left') console.log('The publisher of this pipeline left the organization.');
+	for (const entry of err.missing ?? []) console.log(`${entry.node}: ${entry.text}`);
+	if (err.authUrl) console.log('Set up connections at', err.authUrl);
+}
+```

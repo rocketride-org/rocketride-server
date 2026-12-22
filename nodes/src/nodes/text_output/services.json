@@ -66,29 +66,34 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The SMB share settings live in the
-	//     "parameters" group, which is where IEndpoint reads them. The
-	//     password is a secret stored with the pipeline beside its user
-	//     name and server; it names no environment variable, so no value
-	//     set on the server is offered for it.
+	//     Local property definitions. The SMB server and the login are the
+	//     node's SMB share connection's: the text_output_connection.*
+	//     fields, which only the credentials block below uses. The store
+	//     path and the anonymize switch stay the node's, in the
+	//     "parameters" group. No field names an environment variable, so no
+	//     value set on the server is offered for one.
 	//
 	"propertyDefinitions": {
-		"text_output.server": {
+		"text_output_connection.server": {
 			"type": "string",
 			"title": "Server Name",
-			"description": "Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12."
+			"description": "Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12. The node sends the login only to this server.",
+			"required": true
 		},
-		"text_output.username": {
+		"text_output_connection.username": {
 			"type": "string",
 			"title": "User Name",
-			"description": "User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account."
+			"description": "User name used to authenticate against the SMB share, with its domain prefix (DOMAIN\\user). A user name and password are both required; the node never connects with the engine's own account.",
+			"required": true
 		},
-		"text_output.password": {
+		"text_output_connection.password": {
 			"type": "string",
 			"title": "Password",
 			"description": "Password for the SMB user name above. Required.",
 			"secret": true,
-			"maxLength": 127
+			"trim": false,
+			"maxLength": 127,
+			"required": true
 		}
 	},
 	//
@@ -101,9 +106,6 @@
 			"name": "parameters",
 			"properties": [
 				"storePath",
-				"text_output.server",
-				"text_output.username",
-				"text_output.password",
 				{
 					"base": "anonymize",
 					"hidden": false
@@ -111,5 +113,19 @@
 			]
 		},
 		"target.mode"
-	]
+	],
+	//
+	// Optional:
+	//     The node's SMB share connection, which it always takes: the SMB
+	//     server and the user name and password it signs in with. The node
+	//     fetches it when it starts, with self.server.credentials('smb'), and
+	//     sends the login only to that server; the store path stays the
+	//     node's.
+	//
+	"credentials": {
+		"type": "smb",
+		"label": "SMB share",
+		"description": "An SMB file server: its host name or address, with a domain user name and password the node signs in with. The node sends the login only to that server.",
+		"properties": ["text_output_connection.server", "text_output_connection.username", "text_output_connection.password"]
+	}
 }

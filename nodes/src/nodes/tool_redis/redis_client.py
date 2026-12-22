@@ -19,7 +19,7 @@ MAX_KEY_BYTES = 256
 MAX_TTL_SECONDS = 2**31 - 1
 MAX_DATABASE_INDEX = 2**31 - 1
 _MAX_REDIS_INTEGER = 2**63 - 1
-# The spaces the Host setting's schema pattern refuses anywhere in a host
+# The spaces the connection's host pattern (tool_redis_connection.host) refuses anywhere in a host
 _SPACES = ' \t\n\r\f\v'
 # The characters no Redis host holds once a rediss:// URL is read: a URL's slashes, a query, a fragment, a login, spaces,
 # brackets; and a colon, outside an IPv6 address (a port belongs in the Port field)
@@ -29,7 +29,7 @@ _NOT_IN_HOST = frozenset('/?#@[]' + _SPACES)
 def _is_ipv6(text: str) -> bool:
     """
     Whether ``text`` is an IPv6 address as the resolver reads one: hexadecimal, an IPv4 tail (``::ffff:10.0.0.1``)
-    and a zone (``fe80::1%en0``) included. The Host setting's pattern holds the same forms.
+    and a zone (``fe80::1%en0``) included. The connection's host pattern holds the same forms.
     """
     try:
         ipaddress.IPv6Address(text)
@@ -90,7 +90,7 @@ class Settings:
             if name in cfg and type(cfg[name]) is not bool:
                 raise RedisNodeError('invalid_input', f'{name} must be a boolean.')
         host = cfg.get('host', 'localhost')
-        # A host is printable ASCII, as the Host setting's pattern holds it: a space or a control character is no
+        # A host is printable ASCII, as the connection's host pattern holds it: a space or a control character is no
         # part of one, and an international name is written in its xn-- form
         if isinstance(host, str) and not all('!' <= character <= '~' for character in host):
             raise RedisNodeError(
@@ -101,7 +101,7 @@ class Settings:
             try:
                 parsed = urlsplit(host)
                 # urlsplit also takes a bracketed "future" address ("[v1.name]") and returns the name inside it; the
-                # only bracketed host Redis can use is an IPv6 address, as the Host setting's pattern holds it
+                # only bracketed host Redis can use is an IPv6 address, as the connection's host pattern holds it
                 if (
                     not parsed.hostname
                     or ('[' in parsed.netloc and not _is_ipv6(parsed.hostname))
@@ -125,7 +125,7 @@ class Settings:
                 ) from None
         result = cls(**cfg)
         # A host is a name or an address: a scheme (its "//"), a path, a query, a fragment, a login or a space in
-        # one would never reach Redis. The Host setting's schema pattern refuses the same characters.
+        # one would never reach Redis. The connection's host pattern refuses the same characters.
         if (
             not isinstance(result.host, str)
             or not result.host.strip()

@@ -1145,6 +1145,8 @@ def _instance_over(exc):
     inst.IGlobal = SimpleNamespace(
         read_only_connection=read_only_connection,
         engine=create_engine('sqlite://', poolclass=NullPool),
+        read_engine=None,
+        check_databases=lambda _sql: None,
         _generated_sql_refusal=lambda _conn, _query: None,
     )
     return inst

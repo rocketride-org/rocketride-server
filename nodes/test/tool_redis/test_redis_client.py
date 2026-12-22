@@ -307,7 +307,7 @@ def test_tls_url_and_prefix_rules():
             Settings.from_config({'key_prefix': prefix})
 
 
-# -- the Host setting's schema pattern says what the node accepts -------------------------------
+# -- the connection's host pattern says what the node accepts ----------------------------------
 
 
 HOSTS = [
@@ -486,14 +486,15 @@ def test_the_node_and_the_pattern_take_exactly_the_ipv6_addresses_python_reads()
 def _host_pattern() -> str:
     text = (Path(__file__).parents[2] / 'src' / 'nodes' / 'tool_redis' / 'services.json').read_text(encoding='utf-8')
     definition = json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
-    return definition['propertyDefinitions']['tool_redis.host']['pattern']
+    return definition['propertyDefinitions']['tool_redis_connection.host']['pattern']
 
 
 @pytest.mark.parametrize('host', HOSTS)
 def test_the_host_pattern_takes_exactly_the_hosts_the_node_takes(host):
-    """Validate, publish and a start refuse by the pattern, the first call by the node: they must agree on every host.
+    """The connection's form refuses by the pattern, the start by the node: they must agree on every host.
 
-    The one value they read differently is empty text, which the resolver reads as no value; the node refuses it.
+    The one value they read differently is empty text, which the form refuses as a required field left empty and
+    the pattern takes; the node refuses it.
     """
     try:
         Settings.from_config({'host': host})
@@ -503,7 +504,7 @@ def test_the_host_pattern_takes_exactly_the_hosts_the_node_takes(host):
     assert (re.search(_host_pattern(), host) is not None) is accepted
 
 
-# -- hosts the client connects with are taken (they connected before the Host pattern) ------------
+# -- hosts the client connects with are taken (they connected before the host pattern) ------------
 
 
 @pytest.mark.parametrize(
@@ -517,7 +518,7 @@ def test_the_host_pattern_takes_exactly_the_hosts_the_node_takes(host):
     ],
 )
 def test_a_host_the_client_connects_with_is_taken_by_the_node_and_the_pattern(host, expected):
-    """socket.getaddrinfo takes each of these, so each one connected before the Host pattern; both still take it."""
+    """socket.getaddrinfo takes each of these, so each one connected before the host pattern; both still take it."""
     assert Settings.from_config({'host': host}).host == expected
     assert re.search(_host_pattern(), host) is not None
 

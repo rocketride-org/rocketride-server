@@ -39,8 +39,8 @@ disable/remove/pointer-move or schedule pause between ticks always wins, a
 version whose deploy failed never runs (the deployment is marked errored), and
 the artifact is sha256-verified before it runs. Its source must still take a
 schedule (``interfaces.schedule_refusal``: no request source, a listener only
-with a run window); one that no longer does is paused, the publication left
-serving.
+with a run window, nothing that is no source); one that no longer does is
+paused, the publication left serving.
 
 Caller responsibilities:
   • Call scheduler.sync(org_id, deployment) after every mutation
@@ -444,7 +444,8 @@ class TaskScheduler:
 
             # The version the pointer names now may have changed the source:
             # a schedule it no longer takes (a request source, a listener's
-            # with no run window) is paused, and the publication keeps serving
+            # with no run window, a component that is no source) is paused, and
+            # the publication keeps serving
             # The source's node as the rail serves it with no caller (the run has none): the public binding
             refusal = await schedule_refusal(
                 pipeline, source_id, services_catalog.lookup_for(None), window=sched.get('ttl')
@@ -505,7 +506,7 @@ class TaskScheduler:
                     return
                 # A run refused for credentials (the unattended run's own
                 # connections) refuses the same way every tick until a person
-                # chooses or fixes a connection: this schedule is paused, with
+                # adds or fixes a connection: this schedule is paused, with
                 # the refusal's own sentence as the reason. The deployment
                 # keeps serving: a caller's run reads the caller's connections
                 await self._record_refusal(entry.key, org_id, dep, str(e))
