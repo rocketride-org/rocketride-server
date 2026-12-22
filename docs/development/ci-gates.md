@@ -303,6 +303,41 @@ frozen floors check out with LF line endings on every platform
 (`.gitattributes`), and both freeze scripts compare them with line endings
 normalized.
 
+#### Two branches froze the same shell-api version
+
+Two branches cut from the same base can each freeze the next version, say
+v16, with different surfaces. `git merge` reports an add/add conflict on
+`packages/shell/contract/versions/v16.d.ts`; the derived files (`index.ts`,
+`latest.ts`, `apiver.ts`, `contract-check.generated.ts`) usually merge on
+their own. Do not resolve it with `./builder shell:freeze`: that keeps one
+side's v16 and appends v17, so one release carries two versions. While the
+surface has moved past an unreleased version, `shell:check` names
+`shell:remint` for this reason. The second branch to land does this instead:
+
+1. Resolve every other conflict first.
+2. If v16 is not on `origin/develop` or `origin/main` and no build that
+   carries either side's v16 has been deployed:
+   1. `git checkout --ours packages/shell/contract/versions/v16.d.ts` (either
+      side will do; the re-mint rewrites it).
+   2. `./builder shell:remint`, never the script on its own: the builder
+      rebuilds the TypeScript SDK from the merged source first, without which
+      the pre-check fails on types the other side added. The re-mint fetches
+      `origin/develop` and `origin/main` and refuses if v16 is on either. v16
+      now holds both sides' surface; the version number does not change. Its
+      `Source commit:` line names the merging branch's HEAD before the merge.
+3. Otherwise v16 is fixed: resolve the file to the side that was released or
+   deployed (`git checkout --theirs` or `--ours`), then run
+   `./builder shell:freeze`, which appends v17 with the other side's members.
+4. Check: `./builder shell:check` reports "Up to date", the
+   `shell:regen-derived` diff above is empty, and the shell, shared and
+   rocket-ui type-checks and `./builder shell:test` pass.
+5. The re-mint and the freeze stage nothing: `git add` the version file and
+   the four derived files, then commit the merge.
+
+`shellApiVersion` in an app's manifest entry is only the number, and the
+shell refuses only a newer one, so builds from the two branches must not be
+deployed together while both still say v16 with different surfaces.
+
 ### Helm — `helm-lint` (blocking, `deploy/helm/**` PRs only)
 
 ```bash

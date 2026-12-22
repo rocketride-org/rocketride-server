@@ -1277,7 +1277,7 @@ function makeTestImageAction(options = {}) {
 				task,
 				verbose: options.verbose,
 			});
-			task.output = `${node}: engine probe and offline installs passed`;
+			task.output = `${node}: engine probe, offline installs and tiktoken's encodings passed`;
 		},
 	};
 }
