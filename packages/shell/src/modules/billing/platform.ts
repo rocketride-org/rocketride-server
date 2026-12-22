@@ -45,6 +45,18 @@ export function isPlatformAppId(appId: string | undefined | null): boolean {
 	return !!appId && appId.startsWith(`${PLATFORM_DEVELOPER_ID}.`);
 }
 
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
+	/** The tokens the plan gives each period. */
+	tokens: number;
+	/** When the current period started (ISO), or null when no grant is on record. */
+	periodStart: string | null;
+	/** The period's length in days. */
+	periodDays: number;
+	/** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+	interval?: 'month' | 'year' | null;
+}
+
 /** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
 export interface PlatformPlan {
 	/** The app that sells the plans. */
@@ -53,6 +65,23 @@ export interface PlatformPlan {
 	status: string;
 	/** The plan's name, or null. */
 	plan: string | null;
+	/** What the plan gives each period, where the server sends it. */
+	allowance?: PlanAllowance | null;
+}
+
+/** The status a reply gives the plan when the server could not read it; the org is then treated as holding none. */
+export const PLAN_UNREAD = 'unknown';
+
+/**
+ * The plan the Desktop's plan box shows: none on a server that sells no
+ * plans, and none while the server could not read the org's plan (a guess
+ * would offer a paying org the Free plan's checkout).
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns The plan, or undefined.
+ */
+export function shownPlan(plan: PlatformPlan | undefined | null): PlatformPlan | undefined {
+	return plan && plan.status !== PLAN_UNREAD ? plan : undefined;
 }
 
 /** The subscription statuses under which an org holds its plan. */

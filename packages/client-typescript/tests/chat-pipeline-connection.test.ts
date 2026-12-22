@@ -26,12 +26,13 @@
  * The live chat tests' LLM node runs on a keyring connection, never a config key — no server required.
  *
  * The converted LLM schemas refuse a config `apikey`: the chat pipeline
- * carries none, and `connectChatLLM` makes a connection from the env key and
- * chooses it for the node under the run's `dev:<project id>` key. The Python
- * side is `tests/test_chat_pipeline_connection.py`.
+ * carries none. `connectChatLLM` makes a connection of the caller's own from
+ * the env key, under a name of its own, and the pipeline's LLM node names it
+ * (`"connection": "<name>"`). The Python side is
+ * `tests/test_chat_pipeline_connection.py`.
  */
 
-import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import type { RocketRideClient } from '../src/client';
 import { connectChatLLM, getChatPipeline } from './chat.pipeline';
 
@@ -42,17 +43,12 @@ const DUMMY = 'sk-test-dummy'; // gitleaks:allow
 const VARIABLES = ['ROCKETRIDE_OPENAI_KEY', 'ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_GEMINI_KEY', 'ROCKETRIDE_OLLAMA_HOST'];
 
 /** A client whose `credentials` records what it was asked. */
-function makeClient(refuseChoose = false, refuseDelete = false): { client: RocketRideClient; calls: unknown[][] } {
+function makeClient(refuseDelete = false): { client: RocketRideClient; calls: unknown[][] } {
 	const calls: unknown[][] = [];
 	const credentials = {
 		create: async (params: Record<string, unknown>) => {
 			calls.push(['create', params]);
 			return { id: 'cred-1' };
-		},
-		choose: async (agentKey: string, nodeId: string, changes: unknown) => {
-			calls.push(['choose', agentKey, nodeId, changes]);
-			if (refuseChoose) throw new Error('That level is not yours to choose for');
-			return { teams: {} };
 		},
 		delete: async (credentialId: string) => {
 			calls.push(['delete', credentialId]);
@@ -81,65 +77,39 @@ describe('the chat pipeline LLM connection', () => {
 		['ROCKETRIDE_OPENAI_KEY', 'openai', 'llm_openai_1'],
 		['ROCKETRIDE_ANTHROPIC_KEY', 'anthropic', 'llm_anthropic_1'],
 		['ROCKETRIDE_GEMINI_KEY', 'gemini', 'llm_gemini_1'],
-	])('makes a %s connection of type %s and chooses it for %s', async (variable, type, node) => {
+	])('makes a %s connection of type %s, which %s names', async (variable, type, node) => {
 		process.env[variable] = DUMMY;
-		const llm = getChatPipeline().components.find((component) => component.id === node);
-		expect(llm?.config).not.toHaveProperty('apikey');
+		expect(getChatPipeline().components.find((component) => component.id === node)?.config).not.toHaveProperty('apikey');
 
 		const { client, calls } = makeClient();
-		const disconnect = await connectChatLLM(client, 'ts-chat-1234');
+		const llm = await connectChatLLM(client);
+		expect(calls).toHaveLength(1);
 		expect(calls[0][0]).toBe('create');
-		expect(calls[0][1]).toMatchObject({ type, scope: 'user', secretFields: { apikey: DUMMY } });
-		expect(calls[1]).toEqual(['choose', 'dev:ts-chat-1234', node, [{ level: { kind: 'user' }, connectionId: 'cred-1' }]]);
+		expect(calls[0][1]).toMatchObject({ type, scope: 'user', name: llm.connection, secretFields: { apikey: DUMMY } });
 
-		await disconnect();
-		expect(calls[2]).toEqual(['delete', 'cred-1']);
-	});
+		// The node names the connection; nothing else of the pipeline changes
+		const named = getChatPipeline(llm.connection).components.find((component) => component.id === node);
+		expect(named?.config).toMatchObject({ connection: llm.connection });
+		expect(named?.config).not.toHaveProperty('apikey');
 
-	it('removes a connection that could not be chosen, and rethrows', async () => {
-		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
-		const { client, calls } = makeClient(true);
-		await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
-		expect(calls.map((call) => call[0])).toEqual(['create', 'choose', 'delete']);
-		expect(calls[2]).toEqual(['delete', 'cred-1']);
+		await llm.disconnect();
+		expect(calls[1]).toEqual(['delete', 'cred-1']);
 	});
 
 	it('raises a removal that fails in teardown', async () => {
 		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
-		const { client } = makeClient(false, true);
-		const disconnect = await connectChatLLM(client, 'ts-chat-1234');
-		await expect(disconnect()).rejects.toThrow('keyring unavailable');
+		const { client } = makeClient(true);
+		const llm = await connectChatLLM(client);
+		await expect(llm.disconnect()).rejects.toThrow('keyring unavailable');
 	});
 
-	it('keeps the choose error when the rollback removal fails too, and names the connection left, never the key', async () => {
-		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
-		const { client } = makeClient(true, true);
-		const logged: string[] = [];
-		const log = jest.spyOn(console, 'log').mockImplementation((message: unknown) => {
-			logged.push(String(message));
-		});
-		try {
-			await expect(connectChatLLM(client, 'ts-chat-1234')).rejects.toThrow('not yours to choose');
-		} finally {
-			log.mockRestore();
-		}
-		expect(logged.some((line) => line.includes('cred-1') && line.includes('delete it by hand'))).toBe(true);
-		expect(logged.some((line) => line.includes(DUMMY))).toBe(false);
-	});
-
-	it("keeps the choice under the run's token, which the server makes the spec's project_id, never the pipeline's own", async () => {
-		process.env.ROCKETRIDE_OPENAI_KEY = DUMMY;
-		const { client, calls } = makeClient();
-		await connectChatLLM(client, 'ts-chat-1234');
-		const choose = calls.find((call) => call[0] === 'choose')!;
-		expect(choose[1]).toBe('dev:ts-chat-1234');
-		expect(choose[1]).not.toBe(`dev:${getChatPipeline().project_id}`);
-	});
-
-	it('makes no connection for Ollama', async () => {
+	it('makes no connection for Ollama, whose node names none', async () => {
 		process.env.ROCKETRIDE_OLLAMA_HOST = 'http://localhost:11434';
 		const { client, calls } = makeClient();
-		await (await connectChatLLM(client, 'ts-chat-1234'))();
+		const llm = await connectChatLLM(client);
+		await llm.disconnect();
 		expect(calls).toEqual([]);
+		expect(llm.connection).toBeUndefined();
+		expect(getChatPipeline(llm.connection).components.find((component) => component.id === 'llm_ollama_1')?.config).not.toHaveProperty('connection');
 	});
 });

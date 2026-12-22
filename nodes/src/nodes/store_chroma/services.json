@@ -79,10 +79,11 @@
 		// The connection the test adds to the keyring and chooses for the
 		// node (the node's config names none): the local test Chroma, which
 		// takes no token, so the connection holds none, and its one tenant
-		// and database, which the node's defaults name
+		// and database, which the node uses since its config names none
 		//
 		"connection": {
-			"fields": { "url": "http://localhost:8000", "scopes": ["default_tenant", "default_database"] }
+			"fields": { "url": "http://localhost:8000" },
+			"scopes": { "tenant": ["default_tenant"], "database": ["default_database"] }
 		},
 		"cases": [
 			{
@@ -170,13 +171,6 @@
 			"format": "textarea",
 			"role": "ca"
 		},
-		"chroma.scopes": {
-			"type": "array",
-			"title": "Tenants and databases",
-			"description": "The tenants and databases this connection may reach: a node's tenant and its database must both be listed (default_tenant and default_database on a server that has no others). With none listed it reaches none. Every collection in a listed database is reachable.",
-			"item": { "name": "scope", "type": "string", "title": "Tenant or database" },
-			"default": []
-		},
 		"chroma.score": {
 			"base": "vector.score",
 			"default": 0.5,
@@ -199,17 +193,13 @@
 		},
 		"chroma.tenant": {
 			"title": "Tenant",
-			"description": "The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must list it.",
-			"type": "string",
-			"default": "default_tenant",
-			"minLength": 1
+			"description": "The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one tenant the connection allows.",
+			"type": "string"
 		},
 		"chroma.database": {
 			"title": "Database",
-			"description": "The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must list it.",
-			"type": "string",
-			"default": "default_database",
-			"minLength": 1
+			"description": "The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one database the connection allows.",
+			"type": "string"
 		},
 		"chroma.serverName": {
 			"type": "string",
@@ -235,7 +225,7 @@
 		"type": "chroma",
 		"label": "Chroma",
 		"description": "A Chroma server over its HTTP API: Chroma Cloud (https://api.trychroma.com) or your own (such as http://localhost:8000), its token if it takes one, and the tenants and databases the connection may reach. The connection reaches every collection in a listed database that its token can.",
-		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate", "chroma.scopes"],
-		"scopes": [{ "field": "tenant" }, { "field": "database" }]
+		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate"],
+		"scopes": [{ "field": "tenant", "segment": true }, { "field": "database", "segment": true }]
 	}
 }

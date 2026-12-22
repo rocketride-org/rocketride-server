@@ -66,12 +66,13 @@
 	"test": {
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node: the fields of the node's connection form, as
-		// rrext_credentials create takes them
+		// node: the fields of the node's connection form and what it allows,
+		// as rrext_credentials create takes them
 		//
 		"connection": {
 			// No key: the local test Qdrant takes none, and the node sends none
-			"fields": { "url": "http://localhost:6333", "scopes": ["ROCKETRIDE"] }
+			"fields": { "url": "http://localhost:6333" },
+			"scopes": { "collection": ["ROCKETRIDE"] }
 		},
 		"cases": [
 			{
@@ -140,13 +141,6 @@
 			"base": "vector.apikey",
 			"description": "The cluster's database API key (Qdrant Cloud, or a server with an api_key set). Leave it empty for a Qdrant that takes no key: the node then sends none."
 		},
-		"qdrant.scopes": {
-			"type": "array",
-			"title": "Collections",
-			"description": "The collections this connection may reach. With none listed it reaches none.",
-			"item": { "name": "collection", "type": "string", "title": "Collection" },
-			"default": []
-		},
 		"qdrant.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
@@ -178,7 +172,7 @@
 		"type": "qdrant",
 		"label": "Qdrant",
 		"description": "A Qdrant cluster: its URL with the port it answers REST on (Qdrant Cloud answers on 443 or 6333; your own server on 6333 unless you changed it; a URL with no port is reached on 6333, as the Qdrant node always did, so a Qdrant behind 443 needs :443 in its URL), its API key if it takes one, and the collections the connection may reach.",
-		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.scopes", "qdrant.caCertificate"],
-		"scopes": [{ "field": "collection", "perCall": true }]
+		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.caCertificate"],
+		"scopes": [{ "field": "collection", "segment": true }]
 	}
 }

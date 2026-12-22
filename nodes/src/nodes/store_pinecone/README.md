@@ -58,12 +58,12 @@ Choose the profile that matches the target index and name the collection; the AP
 
 ### Connection
 
-The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no key; a run whose node has no Pinecone connection chosen is refused at start. The connection holds:
+The node reaches Pinecone through an Agent Connections connection of the `pinecone` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node's config holds no key; a run whose node names no Pinecone connection is refused at start. The connection holds:
 
 - **API key**: the Pinecone project's API key. Pinecone's client finds each index's host from the key, so the connection names no URL.
 - **Collections**: the collections (indexes) the connection may reach. With none listed it reaches none.
 
-The collection is a parameter: a call may name another one, as long as the connection lists it. A call naming a collection the connection does not list is refused before anything is sent, with "This connection does not cover the collection '<name>': it covers ..." followed by the collections it lists.
+The collection is a parameter: a call may name another one, as long as the connection allows it. A call naming a collection the connection does not allow is refused before anything is sent, with "<connection> (<whose>) does not allow <collection>".
 
 A pipeline saved before the key moved to the connection, which still stores `apikey` in the node's config, is refused at validate and at start with `unknown config key "apikey"`. Nothing converts it: remove the `apikey` field from the node's config and choose a Pinecone connection for the node.
 
@@ -80,7 +80,7 @@ existing index's deployment type.
 
 ### Collection
 
-The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index; the node's connection must list that index among its collections. A validation warning flags a name that cannot be used by the configured service.
+The collection is the Pinecone index name and defaults to `rocketride`. Validation requires lowercase letters, numbers, and hyphens only; it rejects leading or trailing hyphens, consecutive hyphens, and names over 45 characters. Choose a name that identifies the one index this node will use. Change it to direct the node to a different Pinecone index, not to split a corpus inside one index; the node's connection must allow that index among its collections. A validation warning flags a name that cannot be used by the configured service.
 
 ### Similarity and retrieval score
 

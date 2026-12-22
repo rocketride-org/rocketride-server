@@ -77,15 +77,17 @@
 	"test": {
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node (the node's config names none), its fields and secret fields
-		// as rrext_credentials create takes them. Its scopes allow the write
-		// tier and the node's default database. The cases run on the psycopg2
+		// node (the node's config names none), its fields, what it allows and
+		// its secret fields as rrext_credentials create takes them. It may
+		// write, and allows one database, which the node uses since its config
+		// names none. The cases run on the psycopg2
 		// mock (nodes/test/mocks), so the login never reaches a database: the
 		// password only has to be one, since a connection's secret fields are
 		// never empty
 		//
 		"connection": {
-			"fields": { "host": "localhost", "port": 5432, "user": "postgres", "scopes": ["write", "postgres"] },
+			"fields": { "host": "localhost", "port": 5432, "user": "postgres", "mayWrite": true },
+			"scopes": { "database": ["postgres"] },
 			"secretFields": { "password": "mock-password" } // gitleaks:allow
 		},
 		"cases": [
@@ -160,7 +162,7 @@
 		"postgres.user": {
 			"type": "string",
 			"title": "User",
-			"description": "The database user this connection logs in as to read and write.",
+			"description": "The database user this connection logs in as to read and write, when it may write.",
 			"required": true
 		},
 		"postgres.password": {
@@ -173,7 +175,7 @@
 		"postgres.readUser": {
 			"type": "string",
 			"title": "Read-only user",
-			"description": "A database user that can only read. A node allowed to read and not write logs in as this user, never as the one above; without it, such a node cannot log in."
+			"description": "A database user that can only read. When it is given, nodes read as this user; without it, they read as the user above."
 		},
 		"postgres.readPassword": {
 			"type": "string",
@@ -181,6 +183,13 @@
 			"description": "The read-only user's password.",
 			"secret": true,
 			"trim": false
+		},
+		"postgres.mayWrite": {
+			"type": "boolean",
+			"title": "May write",
+			"description": "Nodes may write through this connection, as the user above. Off, every write is refused before it is sent. Changing it needs no password.",
+			"default": true,
+			"sending": false
 		},
 		"postgres.sslmode": {
 			"type": "string",
@@ -242,18 +251,10 @@
 				["prefer-standby", "Prefer standby"]
 			]
 		},
-		"postgres.scopes": {
-			"type": "array",
-			"title": "Access and databases",
-			"description": "What this connection may do, read and/or write (read logs in as the read-only user, write as the user), and the databases it may log in to. With none listed it logs in as no one.",
-			"item": { "name": "scope", "type": "string", "title": "Access or database" },
-			"default": []
-		},
 		"postgres.database": {
 			"type": "string",
 			"title": "Database",
-			"description": "Name of the database. The node's connection must allow it.",
-			"default": "postgres"
+			"description": "Name of the database. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
 		"postgres.collection": {
 			"base": "vector.collection",
@@ -299,10 +300,10 @@
 		"type": "postgres",
 		"label": "PostgreSQL",
 		"description": "A PostgreSQL database server: where it runs, the user to log in as, and an optional read-only user.",
-		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"],
+		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.mayWrite", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs"],
 		// The vector store needs pgvector in its database: its connection's Test,
 		// run for this node, fails a database without it (as its save-time probe did)
 		"needs": ["pgvector"],
-		"scopes": ["write", { "field": "database" }]
+		"scopes": [{ "field": "database" }]
 	}
 }

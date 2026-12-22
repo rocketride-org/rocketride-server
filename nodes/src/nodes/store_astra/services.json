@@ -81,11 +81,12 @@
 	"test": {
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node (the node's config names none): its fields and secret fields,
-		// as rrext_credentials create takes them
+		// node (the node's config names none): its fields, what it allows and
+		// its secret fields, as rrext_credentials create takes them
 		//
 		"connection": {
-			"fields": { "url": "http://localhost:8080", "scopes": ["ROCKETRIDE"] },
+			"fields": { "url": "http://localhost:8080" },
+			"scopes": { "collection": ["ROCKETRIDE"] },
 			"secretFields": { "applicationToken": "test-token" } // gitleaks:allow (a dummy token: the local test Data API's)
 		},
 		"cases": [
@@ -158,13 +159,6 @@
 			"secret": true,
 			"required": true
 		},
-		"astra.scopes": {
-			"type": "array",
-			"title": "Collections",
-			"description": "The collections this connection may reach. With none listed it reaches none.",
-			"item": { "name": "collection", "type": "string", "title": "Collection" },
-			"default": []
-		},
 		"astra_db.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -189,7 +183,7 @@
 		"type": "astra",
 		"label": "Astra DB",
 		"description": "An Astra DB database's Data API, or your own Data API server: its API endpoint, an application token, and the collections the connection may reach.",
-		"properties": ["astra.url", "astra.applicationToken", "astra.scopes"],
-		"scopes": [{ "field": "collection", "perCall": true }]
+		"properties": ["astra.url", "astra.applicationToken"],
+		"scopes": [{ "field": "collection", "segment": true }]
 	}
 }

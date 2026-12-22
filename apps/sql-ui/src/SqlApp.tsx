@@ -26,33 +26,34 @@
 //
 // The app follows the rocket-ui document model: an app-owned Documents
 // instance renders DocTabs per editor group, and this component routes each
-// document URI to its view — one workbench doc per open connection plus its
-// query/table/designer/diagram documents. Connections are added and opened
-// from the SIDEBAR (saved-connection list + New Connection modal); there is
-// no landing document any more (2026-10-14). A direct-mode connection's temp
+// document URI to its view — one workbench doc per open database plus its
+// query/table/designer/diagram documents. Databases are added and opened
+// from the SIDEBAR (the list of saved databases and its editor); there is
+// no landing document any more (2026-10-14). A direct-mode database's temp
 // tool pipeline is stopped when its last document closes.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { DevToolProps, ShellAppProps } from 'shell';
-import { Button, DocTabs, DocSplitLayout, AppLayout, useShellConnection, useWorkspace } from 'shell';
-import type { Documents } from 'shell';
+import { ConnectionPane, ConsentDialog, DocTabs, DocSplitLayout, AppLayout, useShellConnection, useWorkspace } from 'shell';
+import type { ConnectionPaneRequest, Documents } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 import { EmptyState } from 'shell';
 import { commonStyles } from 'shell';
-import { CHOOSE_CONNECTIONS, isAuthRequiredRefusal } from 'shared/tools/pipelines/authRequired';
-import { closeDocumentByUri, connectionEditorDocKey, connectionEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isConnectionEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, parseConnectionEditorDocKey } from './docs';
+import { closeDocumentByUri, databaseEditorDocKey, databaseEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isDatabaseEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, parseDatabaseEditorDocKey } from './docs';
 import type { QueryDocPayload } from './docs';
-import { setActiveConnection } from './navigation';
-import { connectionNeed, loadSavedConnections, resetSavedConnections, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import { setActiveDatabase } from './navigation';
+import { directNodeId, loadSavedDatabases, openRefusalOf, resetSavedDatabases, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useOutdatedDatabases, useSavedDatabases, useSavedDatabasesStatus, watchLevelChange } from './connect';
 import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
-import type { SavedSqlConnection } from './connect';
+import type { OpenRefusal, SavedDatabase } from './connect';
 import { createSqlOpsClient } from './ops';
-import { attachSqlDocumentHost, localSidebarBridge, sendConnectionSave } from './sqlBridge';
+import { attachSqlDocumentHost, localSidebarBridge, sendDatabaseSave } from './sqlBridge';
 import { SqlEnvProvider, createLocalSqlEnv, createRemoteSqlEnv, useSqlEnv } from './sqlEnv';
 import type { SqlEndpoint } from './connect';
-import ConnectionView from './views/ConnectionView';
-import NewConnectionModal from './components/NewConnectionModal';
+import DatabaseView from './views/DatabaseView';
+import DatabaseEditor from './components/DatabaseEditor';
+import RefusalActions from './components/RefusalActions';
 import QueryView from './views/QueryView';
 import TableDataView from './views/TableDataView';
 import TableDesignView from './views/TableDesignView';
@@ -117,6 +118,27 @@ const styles = {
 		alignItems: 'center',
 		justifyContent: 'center',
 	} as CSSProperties,
+
+	// A refused open: the empty state, its actions under it.
+	refused: {
+		display: 'flex',
+		flex: 1,
+		flexDirection: 'column',
+		alignItems: 'center',
+		justifyContent: 'center',
+		gap: 12,
+	} as CSSProperties,
+
+	// A host document's root: the containing block of the connection screen.
+	documentRoot: {
+		position: 'relative',
+		display: 'flex',
+		flexDirection: 'column',
+		flex: 1,
+		minWidth: 0,
+		minHeight: 0,
+		height: '100%',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -125,7 +147,7 @@ const styles = {
 
 /**
  * SQL Explorer — client area. Initialises the app-owned Documents instance
- * (all documents are static), auto-opens the Connections landing document,
+ * (all documents are static), auto-opens the Databases landing document,
  * and renders the DocTabs + editor-group layout.
  *
  * @param _props - Shell-injected props (unused; connection comes from hooks).
@@ -137,7 +159,7 @@ const SqlApp: React.FC<ShellAppProps> = (_props) => {
 
 	// The app the user has open rides every temp pipeline this realm starts
 	// (use()'s appId). Declared first so it is set before the Documents
-	// instance exists and any connection can be opened.
+	// instance exists and any database can be opened.
 	useEffect(() => {
 		setDirectAppId(activeAppId);
 		return () => setDirectAppId(undefined);
@@ -148,17 +170,17 @@ const SqlApp: React.FC<ShellAppProps> = (_props) => {
 		createDocs();
 		setReady(true);
 		return () => {
-			resetSavedConnections();
+			resetSavedDatabases();
 			destroyDocs();
 			setReady(false);
 		};
 	}, []);
 
-	// Load the saved-connection list from the connected server's user store —
+	// Load the saved-database list from the connected server's user store —
 	// per-user-per-server, so every host (app, preview, VS Code tool) sees
 	// the same list. Reconnects re-load against the new server.
 	useEffect(() => {
-		if (isConnected && client) void loadSavedConnections(client);
+		if (isConnected && client) void loadSavedDatabases(client);
 	}, [isConnected, client]);
 
 	// Sidebar node memoized once: SqlSidebar takes no props and reads all its
@@ -182,101 +204,126 @@ const SqlApp: React.FC<ShellAppProps> = (_props) => {
 };
 
 // =============================================================================
-// DEV-TOOL FRAME — one host document per CONNECTION (no inner tab strip)
+// DEV-TOOL FRAME — one host document per DATABASE (no inner tab strip)
 // =============================================================================
 
 /**
- * One connection's workbench as a host document: resolves the saved
- * connection named by the doc key (direct mode materialises its temp tool
- * pipeline), then renders the paged ConnectionView — Overview / Insights /
+ * One database's workbench as a host document: resolves the saved
+ * database named by the doc key (direct mode materialises its temp tool
+ * pipeline), then renders the paged DatabaseView — Overview / Insights /
  * Diagram, plus Query / Data / Design as they are used. No inner documents.
- * A direct record with no connection it can use, or a run refused with
- * `TASK_AUTH_REQUIRED`, offers the record's editor, where its connection is
- * chosen or created.
+ * A refused open shows the server's sentence for the node with what can be
+ * done about it: the connection screen, opened in this document; the consent
+ * dialog, when the start waits only for its uses' answers, after which the
+ * record opens again (Cancel opens nothing); or, when the record's name now
+ * finds another owner's connection, continuing on it or picking another. A
+ * name found moved while the document is open stops it the same way.
  *
- * @param props.connId - The saved connection's id (the host document key).
- * @param props.onChooseConnection - Opens a record's connection editor.
+ * @param props.databaseId - The saved database's id (the host document key).
+ * @param props.onPickAnother - Opens a record's database editor.
+ * @param props.commit - Saves a record in the owner realm, settling with the write.
  */
-const SqlConnectionDocument: React.FC<{ connId: string; onChooseConnection: (conn: SavedSqlConnection) => void }> = ({ connId, onChooseConnection }) => {
+const SqlDatabaseDocument: React.FC<{ databaseId: string; onPickAnother: (db: SavedDatabase) => void; commit: (db: SavedDatabase) => Promise<void> }> = ({ databaseId, onPickAnother, commit }) => {
 	const env = useSqlEnv();
-	const status = useSavedConnectionsStatus();
-	const connections = useSavedConnections();
-	const conn = connections.find((c) => c.id === connId);
+	const status = useSavedDatabasesStatus();
+	const databases = useSavedDatabases();
+	const db = databases.find((c) => c.id === databaseId);
 	const [endpoint, setEndpoint] = useState<SqlEndpoint | null>(null);
-	const [resolveError, setResolveError] = useState<{ message: string; chooseConnections: boolean } | null>(null);
-	// This realm does not list the keyring, so only what the record itself
-	// shows counts here: no connection named, or a password still held.
-	const need = conn ? connectionNeed(conn, null) : 'ready';
+	const [resolveError, setResolveError] = useState<OpenRefusal | null>(null);
+	// Bumped to open the record again once something that refused it changed
+	const [attempt, setAttempt] = useState(0);
+	// The connection screen a refusal's button opened, or null
+	const [pane, setPane] = useState<ConnectionPaneRequest | null>(null);
+	// The consent dialog a refusal's button opened, or null
+	const [consent, setConsent] = useState<ConsentQuestion | null>(null);
 
-	// Resolve the endpoint whenever the record (or the connection) changes.
+	// Resolve the endpoint whenever the record (or the server connection) changes.
 	// In a dev-tool frame this is a controller op — the temp pipeline (and
-	// its revival) lives in the CONTROLLER realm, never here. A record that
-	// needs a connection is not started: it could only be refused.
+	// its revival) lives in the CONTROLLER realm, never here.
 	useEffect(() => {
-		if (!env.ready || !conn || need !== 'ready') return;
+		if (!env.ready || !db) return;
 		let alive = true;
 		setResolveError(null);
-		env.resolveEndpoint(conn)
+		env.resolveEndpoint(db)
 			.then((ep) => { if (alive) setEndpoint(ep); })
 			.catch((err: unknown) => {
-				// The refusal's code, not its words, decides the offer
-				if (alive) setResolveError({ message: err instanceof Error ? err.message : String(err), chooseConnections: isAuthRequiredRefusal(err) });
+				// The refusal's code, not its words, decides what is offered
+				if (alive) setResolveError(openRefusalOf(err, db.mode === 'direct' ? directNodeId(db.provider) : undefined));
 			});
 		return () => { alive = false; };
-	}, [env, conn, need]);
+	}, [env, db, attempt]);
 
-	// Publish the active connection for the sidebar's schema tree, and stop a
-	// direct connection's temp pipeline when its document closes (the 15-min
+	// A level change found while the document is open (its run ended and a
+	// revival between two statements got another owner's connection): the
+	// document stops as an open does, with the same two buttons
+	useEffect(() => {
+		if (!endpoint || db?.mode !== 'direct') return;
+		const nodeId = directNodeId(db.provider);
+		return watchLevelChange(endpoint.key, (err) => {
+			setEndpoint(null);
+			setResolveError(openRefusalOf(err, nodeId));
+		});
+	}, [endpoint, db]);
+
+	// Publish the active database for the sidebar's schema tree, and stop a
+	// direct database's temp pipeline when its document closes (the 15-min
 	// idle TTL backstops teardowns this cleanup never sees).
 	useEffect(() => {
 		if (!endpoint) return;
-		setActiveConnection(endpoint.key);
+		setActiveDatabase(endpoint.key);
 		return () => {
 			if (isDirectEndpointKey(endpoint.key)) env.releaseEndpoint(endpoint.key);
 		};
 	}, [endpoint, env]);
 
+	/** The connection screen saved or deleted a connection: it closes, and the record opens again. */
+	const afterPaneChange = (): void => {
+		setPane(null);
+		setAttempt((n) => n + 1);
+	};
+
+	/** The consent dialog allowed what was asked (or a connection of the person's own was saved): it closes, and the record opens again. */
+	const afterConsent = (): void => {
+		setConsent(null);
+		setAttempt((n) => n + 1);
+	};
+
 	let body: React.ReactNode;
 	if (!env.ready) {
-		body = <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Not connected" description="Connect to a RocketRide server to open this connection." /></div>;
-	} else if (conn && need !== 'ready') {
-		body = (
-			<div style={styles.welcome}>
-				<EmptyState
-					icon={<DatabaseIcon />}
-					title="Needs a connection"
-					description={need === 'move'
-						? 'This record\'s password is saved in your workspace settings. Move it into a connection, which keeps it encrypted: from the sidebar, or by saving the record\'s settings.'
-						: 'Choose the connection this database logs in with, or create one.'}
-					action={<Button variant="primary" onClick={() => onChooseConnection(conn)}>{need === 'move' ? 'Open its settings' : 'Choose or create one'}</Button>}
-				/>
-			</div>
-		);
+		body = <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Not connected" description="Connect to a RocketRide server to open this database." /></div>;
 	} else if (resolveError) {
 		body = (
-			<div style={styles.welcome}>
-				<EmptyState
-					icon={<DatabaseIcon />}
-					title="Could not open connection"
-					description={resolveError.message}
-					{...(resolveError.chooseConnections && conn ? { action: <Button variant="primary" onClick={() => onChooseConnection(conn)}>{CHOOSE_CONNECTIONS}</Button> } : {})}
+			<div style={styles.refused}>
+				<EmptyState icon={<DatabaseIcon />} title="Could not open the database" description={resolveError.message} />
+				<RefusalActions
+					failure={resolveError}
+					db={db}
+					onOpenPane={setPane}
+					onReviewConsent={setConsent}
+					onContinue={(updated) => {
+						// Saved with the owner its name finds now; the new record opens again
+						commit(updated).catch((err: unknown) => setResolveError({ message: `${updated.name} could not be saved: ${err instanceof Error ? err.message : String(err)}` }));
+					}}
+					onPickAnother={onPickAnother}
 				/>
 			</div>
 		);
-	} else if (!conn) {
+	} else if (!db) {
 		body = status === 'ready'
-			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Connection not found" description="This saved connection no longer exists." /></div>
-			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved connections." /></div>;
+			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Database not found" description="This saved database no longer exists, or was saved by an older version and needs to be set up again from the sidebar." /></div>
+			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved databases." /></div>;
 	} else if (!endpoint) {
-		body = <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title={conn.name} description="Opening the connection…" /></div>;
+		body = <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title={db.name} description="Opening the database…" /></div>;
 	} else {
-		body = <ConnectionView endpoint={endpoint} />;
+		body = <DatabaseView endpoint={endpoint} />;
 	}
 
 	return (
-		<div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, height: '100%' }}>
+		<div style={styles.documentRoot}>
 			<LiveRegion />
 			{body}
+			<ConnectionPane request={pane} onClose={() => setPane(null)} onSaved={afterPaneChange} onDeleted={afterPaneChange} />
+			{consent && <ConsentDialog question={consent} onRun={afterConsent} onClose={() => setConsent(null)} />}
 		</div>
 	);
 };
@@ -284,7 +331,7 @@ const SqlConnectionDocument: React.FC<{ connId: string; onChooseConnection: (con
 /**
  * A database node's workbench opened from its Explore button (plan 3.6): the
  * document is bound to the running control's address and the node, with no
- * saved connection behind it. Queries are tool borrows on that address; the
+ * saved database behind it. Queries are tool borrows on that address; the
  * sidebar's schema tree follows it like any other active endpoint.
  */
 const SqlNodeDocument: React.FC<{ address: string; nodeId: string }> = ({ address, nodeId }) => {
@@ -292,69 +339,74 @@ const SqlNodeDocument: React.FC<{ address: string; nodeId: string }> = ({ addres
 	const endpoint = useMemo(() => endpointForOpenTool(address, nodeId), [address, nodeId]);
 
 	useEffect(() => {
-		setActiveConnection(endpoint.key);
+		setActiveDatabase(endpoint.key);
 	}, [endpoint]);
 
 	return (
 		<div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, height: '100%' }}>
 			<LiveRegion />
-			{env.ready ? <ConnectionView endpoint={endpoint} /> : <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Not connected" description="Connect to a RocketRide server to open this node." /></div>}
+			{env.ready ? <DatabaseView endpoint={endpoint} /> : <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Not connected" description="Connect to a RocketRide server to open this node." /></div>}
 		</div>
 	);
 };
 
 /**
- * The connection editor as a document body, shared by both hosts: resolves
- * the editing target from the store and runs the page-chrome form. After a
- * NEW connection saves, `onOpenSaved` opens its workbench.
+ * The database editor as a document body, shared by both hosts: resolves
+ * the editing target from the store and runs the page-chrome form. A target
+ * that is an outdated record is set up again: the form starts empty and its
+ * save replaces that record. After a NEW database saves, `onOpenSaved`
+ * opens its workbench.
  */
-const ConnectionEditorBody: React.FC<{
-	/** The connection id being edited, or null for the add form. */
-	connId: string | null;
+const DatabaseEditorBody: React.FC<{
+	/** The database id being edited or set up again, or null for the add form. */
+	databaseId: string | null;
 	/** Close this editor document. */
 	onCloseSelf: () => void;
-	/** Open the workbench of a freshly added connection. */
-	onOpenSaved: (saved: SavedSqlConnection) => void;
-	/** Commit override for isolated documents: the owner realm's `sql.saveConnection` op, settling with the write. */
-	commit?: (conn: SavedSqlConnection) => Promise<void>;
-}> = ({ connId, onCloseSelf, onOpenSaved, commit }) => {
-	const connections = useSavedConnections();
-	const status = useSavedConnectionsStatus();
-	const editing = connId ? connections.find((c) => c.id === connId) ?? null : null;
+	/** Open the workbench of a freshly added database. */
+	onOpenSaved: (saved: SavedDatabase) => void;
+	/** Commit override for isolated documents: the owner realm's `sql.saveDatabase` op, settling with the write. */
+	commit?: (db: SavedDatabase) => Promise<void>;
+}> = ({ databaseId, onCloseSelf, onOpenSaved, commit }) => {
+	const databases = useSavedDatabases();
+	const outdatedList = useOutdatedDatabases();
+	const status = useSavedDatabasesStatus();
+	const editing = databaseId ? databases.find((c) => c.id === databaseId) ?? null : null;
+	const outdated = databaseId && !editing ? outdatedList.find((entry) => entry.id === databaseId) ?? null : null;
 
 	// An edit target that is not in the store yet (list still loading) or is
 	// gone (deleted elsewhere) must not silently become an ADD form.
-	if (connId && !editing) {
+	if (databaseId && !editing && !outdated) {
 		return status === 'ready'
-			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Connection not found" description="This saved connection no longer exists." /></div>
-			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved connections." /></div>;
+			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Database not found" description="This saved database no longer exists." /></div>
+			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved databases." /></div>;
 	}
 
 	return (
-		<NewConnectionModal
+		<DatabaseEditor
 			page
 			editing={editing}
+			outdated={outdated}
 			onClose={onCloseSelf}
-			onSaved={(saved) => { if (!connId) onOpenSaved(saved); }}
+			onSaved={(saved) => { if (!editing) onOpenSaved(saved); }}
 			{...(commit ? { commit } : {})}
 		/>
 	);
 };
 
 /**
- * Dev-tool FRAME. With a `docKey` it renders a workbench: a saved connection
+ * Dev-tool FRAME. With a `docKey` it renders a workbench: a saved database
  * id (opened through DevToolProps.documents), or `<address>/<nodeId>` (a
  * node's Explore button, the URI `tool:rocketride.sql/<address>/<nodeId>`,
  * plan 3.6); without one — the tool's generic document — it shows the
  * landing state. The
- * connections list and schema tree live in the HOST's sidebar panel
+ * databases list and schema tree live in the HOST's sidebar panel
  * (SqlDevToolSidebar); sidebar actions arrive over the tool channel and the
  * frame pushes the list + active key back (ref-counted: any number of
- * connection frames share one wiring per realm).
+ * database frames share one wiring per realm).
  */
 export const SqlDevTool: React.FC<DevToolProps> = ({ channel, docKey, documents }) => {
 	// Document side of the tool protocol: applies the controller's retained
-	// connection list as this realm's read-only replica (frames never read
+	// database list as this realm's read-only replica (frames never read
 	// the server file themselves), acts on controller events, announces the
 	// active endpoint. Ref-counted — any number of frames, one wiring.
 	useEffect(() => attachSqlDocumentHost({ channel, ...(documents ? { documents } : {}) }), [channel, documents]);
@@ -366,33 +418,40 @@ export const SqlDevTool: React.FC<DevToolProps> = ({ channel, docKey, documents 
 	const ops = useMemo(() => createSqlOpsClient(channel), [channel]);
 	const env = useMemo(() => createRemoteSqlEnv(ops, isConnected ? client : null), [ops, client, isConnected]);
 
-	// The connection editor rides its own docKey family ('edit:…'); a node's
+	// The database editor rides its own docKey family ('edit:…'); a node's
 	// Explore button opens `<address>/<nodeId>` (address-shaped, which a
-	// saved connection's UUID never is); every other docKey is a saved
-	// connection id.
-	const editorKey = docKey ? parseConnectionEditorDocKey(docKey) : null;
+	// saved database's UUID never is); every other docKey is a saved
+	// database id.
+	const editorKey = docKey ? parseDatabaseEditorDocKey(docKey) : null;
 	const nodeKey = docKey && !editorKey ? parseToolDocKey(docKey) : null;
 	let body: React.ReactNode;
 	if (docKey && editorKey) {
 		body = (
-			<ConnectionEditorBody
-				connId={editorKey.connId}
+			<DatabaseEditorBody
+				databaseId={editorKey.databaseId}
 				onCloseSelf={() => documents?.close(docKey)}
 				onOpenSaved={(saved) => documents?.open(saved.id, saved.name)}
 				// Isolated document: the save commits in the CONTROLLER realm
 				// (the owner) as a channel event.
-				commit={(conn) => sendConnectionSave({ channel }, conn)}
+				commit={(db) => sendDatabaseSave({ channel }, db)}
 			/>
 		);
 	} else if (docKey && nodeKey?.nodeId) {
 		body = <SqlNodeDocument address={nodeKey.address} nodeId={nodeKey.nodeId} />;
 	} else if (docKey) {
-		body = <SqlConnectionDocument connId={docKey} onChooseConnection={(conn) => documents?.open(connectionEditorDocKey(conn.id), `Edit ${conn.name}`)} />;
+		body = (
+			<SqlDatabaseDocument
+				databaseId={docKey}
+				onPickAnother={(db) => documents?.open(databaseEditorDocKey(db.id), `Edit ${db.name}`)}
+				// Isolated document: the save commits in the CONTROLLER realm (the owner)
+				commit={(db) => sendDatabaseSave({ channel }, db)}
+			/>
+		);
 	} else {
 		body = (
 			<div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
 				<div style={styles.welcome}>
-					<EmptyState icon={<DatabaseIcon />} title="SQL Explorer" description="Open a connection from the sidebar, or add one with New Connection." />
+					<EmptyState icon={<DatabaseIcon />} title="SQL Explorer" description="Open a database from the sidebar, or add one with Add database." />
 				</div>
 			</div>
 		);
@@ -408,18 +467,18 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 	const state = docs.useStore();
 	const env = useSqlEnv();
 
-	// Publish the active connection (for the sidebar's schema tree): the
-	// active group's active editor, for ANY connection-scoped document —
+	// Publish the active database (for the sidebar's schema tree): the
+	// active group's active editor, for ANY database-scoped document —
 	// query/table/design/diagram tabs must keep the tree bound too.
 	useEffect(() => {
 		const group = state.groups[state.activeGroupId];
 		const editorId = group?.editorIds[group.activeEditorIndex];
 		const editor = editorId ? state.editors[editorId] : undefined;
-		setActiveConnection(editor ? endpointKeyFromAnyUri(editor.documentUri) : null);
+		setActiveDatabase(editor ? endpointKeyFromAnyUri(editor.documentUri) : null);
 	}, [state]);
 
 	// Direct-mode lifecycle: when the LAST open document of a direct
-	// connection closes (any scheme — workbench, query, table, designer,
+	// database closes (any scheme — workbench, query, table, designer,
 	// diagram), stop its temporary tool pipeline. The 15-minute idle TTL is
 	// the backstop for everything this cannot see (reloads, crashes).
 	const openDirectKeysRef = useRef<Set<string>>(new Set());
@@ -444,9 +503,9 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 			<LiveRegion />
 
 			{/* The history store only writes while a bridge is mounted. This one
-			    is app-level so a query document whose connection tab was closed
+			    is app-level so a query document whose database tab was closed
 			    still records; the bridge is reference-counted, so the copies in
-			    ConnectionView and the drawer stay harmless. */}
+			    DatabaseView and the drawer stay harmless. */}
 			<HistoryPrefsBridge />
 			<DocSplitLayout
 				docs={docs}
@@ -474,7 +533,7 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 										<EmptyState
 											icon={<DatabaseIcon />}
 											title="SQL Explorer"
-											description="Open a connection from the sidebar, or add one with New Connection."
+											description="Open a database from the sidebar, or add one with Add database."
 										/>
 									</div>
 								) : (
@@ -509,14 +568,14 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
  * @param props.docs - The app's Documents instance (content lookup).
  */
 const DocumentPane: React.FC<{ uri: string; docs: Documents }> = ({ uri, docs }) => {
-	// Connection editor document (add/edit form as a top-level tab).
-	if (isConnectionEditorUri(uri)) {
+	// Database editor document (add/edit form as a top-level tab).
+	if (isDatabaseEditorUri(uri)) {
 		return (
-			<ConnectionEditorBody
+			<DatabaseEditorBody
 				key={uri}
-				connId={connectionEditorIdFromUri(uri)}
+				databaseId={databaseEditorIdFromUri(uri)}
 				onCloseSelf={() => closeDocumentByUri(uri)}
-				onOpenSaved={(saved) => localSidebarBridge.openConnection(saved)}
+				onOpenSaved={(saved) => localSidebarBridge.openDatabase(saved)}
 			/>
 		);
 	}
@@ -559,13 +618,13 @@ const DocumentPane: React.FC<{ uri: string; docs: Documents }> = ({ uri, docs })
 		if (endpoint) return <DiagramView key={uri} endpoint={endpoint} />;
 	}
 
-	// Connection workbench document — the endpoint rides as the static
+	// Database workbench document — the endpoint rides as the static
 	// document's content payload.
 	const key = endpointKeyFromUri(uri);
 	if (key) {
 		const doc = docs.getState().documents[uri];
 		const endpoint = doc?.content as SqlEndpoint | undefined;
-		if (endpoint) return <ConnectionView key={key} endpoint={endpoint} />;
+		if (endpoint) return <DatabaseView key={key} endpoint={endpoint} />;
 	}
 
 	// Unknown scheme — should not happen; keep a visible trace for debugging.

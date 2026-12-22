@@ -56,6 +56,8 @@ export interface FileValidationResult {
 	errors: unknown[];
 	warnings: unknown[];
 	processed: boolean;
+	/** The server's `credentials` entries: one per node that needs a connection now (printed, never in the JSON report). */
+	credentials?: unknown[];
 }
 
 /** One file's load outcome: a parsed config, or the per-file error text. */
@@ -160,6 +162,19 @@ export function formatValidationIssue(issue: unknown): string {
 }
 
 /**
+ * Render one node's connection verdict as a display line: its node and the
+ * server's sentence saying why it cannot run on the connection it names.
+ *
+ * @param entry - One `credentials` entry of a validation (a `CredentialBinding`), or anything else.
+ * @returns `<node>: <message>`, or undefined for an entry with no sentence (a node whose connection serves it).
+ */
+export function formatConnectionIssue(entry: unknown): string | undefined {
+	if (!entry || typeof entry !== 'object') return undefined;
+	const { node, message } = entry as Record<string, unknown>;
+	return typeof node === 'string' && typeof message === 'string' && message ? `${node}: ${message}` : undefined;
+}
+
+/**
  * Build the machine-readable report: per-file entries (without the internal
  * `processed` flag) plus the aggregate summary.
  *
@@ -231,7 +246,8 @@ export async function executeValidate(
 			const result = await client!.validate({ pipeline: entry.config, source: options.source });
 			const errors = Array.isArray(result.errors) ? result.errors : [];
 			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-			results.push({ file: entry.file, valid: errors.length === 0, errors, warnings, processed: true });
+			const credentials = Array.isArray(result.credentials) ? result.credentials : [];
+			results.push({ file: entry.file, valid: errors.length === 0, errors, warnings, processed: true, credentials });
 		} catch (err) {
 			// The server rejected the request for this file — reported
 			// per-file, but it does NOT count as processed.
@@ -249,6 +265,11 @@ export async function executeValidate(
 		}
 		for (const issue of entry.warnings) {
 			out.line(`    warning: ${formatValidationIssue(issue)}`);
+		}
+		// Which node needs which connection: each node whose connection does not serve it, by its sentence
+		for (const binding of entry.credentials ?? []) {
+			const line = formatConnectionIssue(binding);
+			if (line) out.line(`    connection: ${line}`);
 		}
 	}
 	out.line('');
