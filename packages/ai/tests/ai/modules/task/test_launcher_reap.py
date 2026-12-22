@@ -1,0 +1,99 @@
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+
+"""A child that exited is not waited on for as long as something else holds its pipes (real processes)."""
+
+import asyncio
+import os
+import signal
+import sys
+
+import pytest
+
+from ai.modules.task.launcher import base, docker as dk, k8s
+
+# The child leaves a grandchild holding both its pipes, writes, and then ends or stays
+CHILD = """
+import subprocess, sys, time
+holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+print(holder.pid, flush=True)
+sys.stderr.write('refused')
+sys.stderr.flush()
+time.sleep(float(sys.argv[1]))
+"""
+
+# Far below the holder's life, far above the grace
+LIMIT = 15
+
+
+@pytest.fixture(autouse=True)
+def short_grace(monkeypatch):
+    """Do not wait the whole grace in every test."""
+    monkeypatch.setattr(base, 'CONST_PIPE_GRACE', 0.2)
+
+
+@pytest.fixture
+def holders():
+    """End the grandchildren a test left behind."""
+    pids = []
+    yield pids
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+async def _start(holders, stays: float) -> asyncio.subprocess.Process:
+    """The child, once its grandchild holds the pipes."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        CHILD,
+        str(stays),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    holders.append(int(await process.stdout.readline()))
+    return process
+
+
+async def test_stopping_a_helper_returns_while_its_stderr_is_held(holders):
+    """``_stop`` returns, and what the helper wrote is still there to read."""
+    process = await _start(holders, 60)
+    await asyncio.wait_for(k8s._stop(process), LIMIT)
+    assert process.returncode is not None
+    assert await asyncio.wait_for(process.stderr.read(), LIMIT) == b'refused'
+
+
+async def test_the_said_of_an_exited_child_arrives_while_its_pipes_are_held(holders):
+    """The docker rollback's read of the attached CLI's stderr ends."""
+    process = await _start(holders, 0)
+    assert await asyncio.wait_for(base.reap_said(process), LIMIT) == b'refused'
+
+
+async def test_a_start_refusal_is_read_while_stderr_is_held(holders):
+    """A task that ran keeps its stderr for the engine, and its stdout is not closed."""
+    process = await _start(holders, 0)
+    assert await asyncio.wait_for(dk._start_refusal(process, str), LIMIT) == ''
+    assert await asyncio.wait_for(process.stderr.read(), LIMIT) == b'refused'
+    assert not process._transport.get_pipe_transport(1).is_closing()
+    process._transport.close()
+
+
+@pytest.mark.parametrize('cli', ['docker', 'kubectl'])
+async def test_a_command_that_times_out_returns_while_its_pipes_are_held(holders, monkeypatch, cli):
+    """The kill after a timeout does not wait for whoever else holds the command's pipes."""
+    real = asyncio.create_subprocess_exec
+
+    async def with_holder(*_argv, **kwargs):
+        process = await real(sys.executable, '-c', CHILD, '60', **kwargs)
+        holders.append(int(await process.stdout.readline()))
+        return process
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', with_holder)
+    module, runner = (dk, dk.DockerCli()) if cli == 'docker' else (k8s, k8s.KubectlCli())
+    error = module.DockerError if cli == 'docker' else module.K8sError
+    with pytest.raises(error, match='timed out'):
+        await asyncio.wait_for(runner.run(['version'], timeout=1), LIMIT)
