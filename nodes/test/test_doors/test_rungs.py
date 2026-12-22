@@ -106,7 +106,7 @@ RUNG_OF = {'sent': 'me', 'me': 'me', 'team': 'team', 'org': 'org', 'public': 'pu
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
 #: Where the rung is only a label: one inline rung and one published one (each rung's own scope has its own tests)
-MECHANICS_RUNGS = ('spec', 'team')
+MECHANICS_RUNGS = ('sent', 'team')
 
 #: The scope engine-level work (no binding, no caller) reaches on each rung: the
 #: owner the rung's control was started for (a person's, the team's, the org's).
