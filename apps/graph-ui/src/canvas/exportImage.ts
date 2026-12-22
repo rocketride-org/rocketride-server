@@ -128,6 +128,7 @@ const LABEL_HALF_HEIGHT = 7;
 const MAX_CANVAS_SIDE = 16384;
 const MAX_CANVAS_AREA = 16_777_216;
 const REPLACEMENT = String.fromCharCode(0xfffd);
+const XML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 const fmt = (n: number): string => {
 	const rounded = Math.round(n * 100) / 100;
@@ -159,7 +160,7 @@ function escapeXml(text: string): string {
 			continue;
 		}
 		const c = text[i];
-		out += c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : c === "'" ? '&#39;' : c;
+		out += XML_ESCAPES[c] ?? c;
 	}
 	return out;
 }
@@ -185,8 +186,7 @@ class Extent {
 
 	/** Every control point of a relationship's line and arrow (a curve stays in their hull), and its turned label box. */
 	addEdge(shape: IEdgeShape, type: string): void {
-		const numbers = `${shape.path} ${shape.arrow}`.match(/-?\d*\.?\d+(?:e[+-]?\d+)?/gi) ?? [];
-		for (let i = 0; i + 1 < numbers.length; i += 2) this.add(Number(numbers[i]), Number(numbers[i + 1]));
+		for (const p of shape.points) this.add(p.x, p.y);
 		const half = (type.length * LABEL_CHAR_WIDTH) / 2 + 6;
 		const angle = (shape.labelAngle * Math.PI) / 180;
 		const rx = half * Math.abs(Math.cos(angle)) + LABEL_HALF_HEIGHT * Math.abs(Math.sin(angle));

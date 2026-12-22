@@ -60,15 +60,32 @@ const styles = {
  */
 const fileName = (ext: string): string => `graph-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}.${ext}`;
 
+/** The text of an export's outcome, and the result it was made from. */
+interface IOutcome {
+	text: string;
+	result: object;
+}
+
+/**
+ * The outcome to show: none once another result is on the canvas.
+ *
+ * @param outcome - The last export's outcome.
+ * @param result - The result on the canvas now.
+ * @returns The text, or ''.
+ */
+export const statusFor = (outcome: IOutcome | null, result: object): string => (outcome?.result === result ? outcome.text : '');
+
 /**
  * The Export button and its menu.
  *
  * @param props.picture - Filled by the canvas with what it draws.
+ * @param props.result - The result on the canvas; a new one drops the last outcome.
  * @returns The outcome, the button and its popup.
  */
-export const ExportMenu: React.FC<{ picture: PictureSource }> = ({ picture }) => {
+export const ExportMenu: React.FC<{ picture: PictureSource; result: object }> = ({ picture, result }) => {
 	const [open, setOpen] = useState(false);
-	const [status, setStatus] = useState('');
+	const [outcome, setOutcome] = useState<IOutcome | null>(null);
+	const status = statusFor(outcome, result);
 	const anchor = useRef<HTMLSpanElement>(null);
 	const menu = useRef<HTMLDivElement>(null);
 	const copies = isInVSCode();
@@ -83,7 +100,7 @@ export const ExportMenu: React.FC<{ picture: PictureSource }> = ({ picture }) =>
 	const focusButton = (): void => anchor.current?.querySelector('button')?.focus();
 
 	const done = (text: string): void => {
-		setStatus(text);
+		setOutcome({ text, result });
 		announce(text);
 	};
 
@@ -120,7 +137,7 @@ export const ExportMenu: React.FC<{ picture: PictureSource }> = ({ picture }) =>
 
 	return (
 		<>
-			{/* Read out through announce(); shown here until the next export. */}
+			{/* Read out through announce(); shown here until the next export or result. */}
 			{status && <span>{status}</span>}
 			<span ref={anchor}>
 				<Button variant="ghost" small ariaExpanded={open} title="Save every node drawn on the canvas as an image" onClick={() => setOpen((v) => !v)}>
