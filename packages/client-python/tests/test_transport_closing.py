@@ -92,7 +92,7 @@ async def test_disconnect_reports_disconnected_by_request():
             None,
             'Connection timeout after 200ms: no answer from {uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)',
         ),
-        ('ws://user:s3cret@:1/task/service', 'Failed to connect to ws://:1/task/service: '),
+        ('ws://user:s3 cr@t@:1/task/service', 'Failed to connect to ws://:1/task/service: '),
     ],
     ids=['timeout', 'no-host'],
 )
@@ -112,4 +112,4 @@ async def test_a_failed_connect_names_the_address(dial, expected):
         server.close()
 
     assert str(raised.value).startswith(expected.format(uri=uri))
-    assert 's3cret' not in str(raised.value)
+    assert 's3' not in str(raised.value) and 'cr@t' not in str(raised.value)

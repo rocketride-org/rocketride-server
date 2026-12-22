@@ -1227,8 +1227,11 @@ export class RocketRideClient extends DAPClient {
 			const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
-			// Left as given for the WebSocket library to reject, without any user:password@ (its error quotes it)
-			return `${httpUrl.replace(/^([a-zA-Z][a-zA-Z\d+\-.]*:\/\/)[^/?#\s]*@/, '$1')}${path}`;
+			// Left as given for the WebSocket library to reject, without its user:password@ (its error quotes it):
+			// everything up to the last @ after the scheme, so a password holding a space or an @ goes too
+			const start = httpUrl.indexOf('://') + 3;
+			const at = httpUrl.lastIndexOf('@');
+			return `${start > 2 && at >= start ? httpUrl.slice(0, start) + httpUrl.slice(at + 1) : httpUrl}${path}`;
 		}
 	}
 

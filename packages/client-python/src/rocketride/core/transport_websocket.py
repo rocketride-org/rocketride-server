@@ -181,6 +181,28 @@ def _top_level_fields(text: str, names: tuple = ('type', 'seq', 'command')) -> D
     return found
 
 
+def _without_userinfo(uri: str, text: Optional[str] = None) -> str:
+    """
+    Take the URI's ``user:password@`` out of text (the URI itself when text is None), for error messages.
+
+    Everything between the scheme and the URI's last ``@`` is its user name and password, so one
+    holding a space or an ``@`` goes too. TypeScript never dials one.
+
+    Args:
+        uri: The address the client dialled, as given.
+        text: The text to clean, such as the library's error; the address itself when None.
+
+    Returns:
+        The text without the URI's user name and password, nor any other ``user:password@`` in an address.
+    """
+    scheme, sep, rest = uri.partition('://')
+    userinfo = rest[: rest.rfind('@') + 1] if sep else ''
+    text = uri if text is None else text
+    if userinfo:
+        text = text.replace(userinfo, '')
+    return re.sub(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@', r'\1', text)
+
+
 def _headers_keyword() -> str:
     """
     Return the websockets.connect keyword that carries extra handshake headers.
@@ -191,11 +213,6 @@ def _headers_keyword() -> str:
     # websockets 14 replaced the legacy client and renamed the keyword
     major = int(websockets.__version__.split('.')[0])
     return 'additional_headers' if major >= 14 else 'extra_headers'
-
-
-def _without_userinfo(text: str) -> str:
-    """Take any user:password@ out of the addresses in text, for error messages (TypeScript never dials one)."""
-    return re.sub(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@', r'\1', text)
 
 
 class TransportWebSocket(TransportBase):
@@ -653,7 +670,7 @@ class TransportWebSocket(TransportBase):
                 message = f'Connection timeout after {ms}ms: no answer from {address} while opening the connection (TCP connect, TLS or the WebSocket handshake)'
             else:
                 # The library's own text can quote the URI as given, password included
-                message = f'Failed to connect to {address}: {_without_userinfo(str(e))}'
+                message = f'Failed to connect to {address}: {_without_userinfo(self._uri, str(e))}'
             await self._transport_disconnected(message, has_error=True)
             raise ConnectionError(message)
 
