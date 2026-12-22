@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: bb714d2b186302a7ccdeddc420a7fc9b85c9f413
+// Source commit: 584f90bf72d20f7bf9933808fe9927b4043f7fe2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1683,8 +1683,9 @@ export declare class Answer {
     /**
      * Read the answer a `client.chat()` call returned (the last entry under `key`). For a turn,
      * `message` and `stopReason` are set. When the model call or the agent's run failed, `error`
-     * is set and there is no text. Otherwise it is a text Answer. `agentStopReason` is the
-     * result's `stop_reason`, when an agent reported one.
+     * is set and there is no text. A JSON answer (any other object or array) gives a JSON Answer;
+     * otherwise it is a text Answer. `agentStopReason` is the result's `stop_reason`, when an
+     * agent reported one.
      */
     static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
     /** The calls in this turn, in the order the model made them. Empty for a text answer. */
