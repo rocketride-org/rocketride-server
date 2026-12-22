@@ -183,8 +183,9 @@ const S = {
 		// OPAQUE fill, never a text token: --rr-text-secondary is a
 		// translucent rgba in dark themes, which made the avatar read as a
 		// smudged see-through disc on the rail (design feedback 2026-10-12).
-		background: 'var(--rr-bg-avatar, #64748b)',
-		color: '#ffffff',
+		// The button pair is opaque in every theme, with its contrast set there.
+		background: 'var(--rr-bg-button)',
+		color: 'var(--rr-fg-button)',
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'center',

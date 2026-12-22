@@ -27,22 +27,32 @@
  * row's action runs its own onClick and never onSelect; a disabled row does
  * nothing; footer rows sit under a divider that shows only when there are
  * both rows and footer rows; invalid sets aria-invalid; a disabled trigger
- * and an empty list do not open. Run via `./builder shell:test`.
+ * and an empty list do not open. The keyboard: Down on the trigger opens
+ * the list; Up, Down, Home and End move the marked row past disabled ones;
+ * Enter or Space chooses it; typing marks a row by its first letters; rows
+ * of a group sit under its heading; the trigger wears the field focus ring.
+ * Focus moves into the list as it opens and back to the trigger as Escape
+ * or Tab closes it. Run via `./builder shell:test`.
  *
  * The runner has no DOM, so the control is drawn by a shallow render
  * (util/testShallow): its function is called with a hook dispatcher of its
  * own, its element tree is walked, and the handlers it wires are called as a
  * click would call them. Child components (AnchoredPopup, PopupRow, Button)
- * are not drawn; their props are what the control gave them.
+ * are not drawn; their props are what the control gave them. Where focus is
+ * the point, the control is mounted into the stand-in document (util/testDom).
  */
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { createRequire } from 'node:module';
+import { after, before, describe, test } from 'node:test';
 import React from 'react';
 import { AnchoredPopup } from '../AnchoredPopup';
 import { BxCheck, BxChevronDown } from '../BoxIcon';
 import { Button } from '../button/Button';
+import { FIELD_RING_CLASS } from '../input-field/InputField';
 import { PopupRow } from '../PopupRow';
+import { elementsUnder, installFakeDom, propsOf as domPropsOf } from '../../util/testDom';
+import type { FakeElement, FakePage } from '../../util/testDom';
 import { find, findAll, shallow } from '../../util/testShallow';
 import type { IShallow } from '../../util/testShallow';
 
@@ -396,4 +406,222 @@ test('a row of the list is reached with Tab and chosen with Enter or Space, as a
 	assert.deepEqual(clicks, ['Enter', ' ']);
 	// A row with nothing to do is not a stop on the way
 	assert.equal((draw({ children: 'Label' }).props as AnyProps).tabIndex, undefined);
+});
+
+// =============================================================================
+// THE KEYBOARD
+// =============================================================================
+
+/** The list: the element with role listbox. */
+const isListbox = (element: React.ReactElement): boolean => (element.props as AnyProps).role === 'listbox';
+
+/** The element that hears the popup's keys. */
+const isKeyBox = (element: React.ReactElement): boolean => element.type === 'div' && typeof (element.props as AnyProps).onKeyDown === 'function';
+
+/**
+ * A key press as React hands it to a handler.
+ *
+ * @param key - The key.
+ * @param target - The element it was pressed on.
+ * @param shiftKey - Whether Shift was held.
+ * @returns The event and whether it was prevented.
+ */
+function keyEvent(key: string, target: unknown, shiftKey = false): { event: AnyProps; prevented: () => boolean } {
+	let prevented = false;
+	const event = { key, target, shiftKey, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => void (prevented = true) };
+	return { event, prevented: () => prevented };
+}
+
+/**
+ * Opens a SelectMenu by clicking its trigger, with its list's ref holding a
+ * stand-in element so keys pressed "on the list" are recognised.
+ *
+ * @param props - Props over the defaults.
+ * @returns The handle, the calls, the open tree, and a key press on the list.
+ */
+function openWithKeys(props: Partial<ISelectMenuProps> = {}): { view: IShallow<ISelectMenuProps>; calls: ICalls; press: (key: string) => React.ReactElement; marked: (tree: React.ReactElement) => string | undefined } {
+	const { view, tree, calls } = draw(props);
+	let opened = clickTrigger(view, tree);
+	const listbox = find(opened, isListbox);
+	assert.ok(listbox, 'no listbox');
+	const listEl = { focus: () => undefined, querySelector: () => null };
+	// A list with no ref cannot take focus; its keys then fail on press's own assertion
+	const ref = ((listbox as unknown as { ref?: { current: unknown } }).ref ?? (listbox.props as AnyProps).ref) as { current: unknown } | undefined;
+	if (ref) ref.current = listEl;
+	return {
+		view,
+		calls,
+		press: (key) => {
+			const box = find(opened, isKeyBox);
+			assert.ok(box, 'nothing in the popup hears keys');
+			(box.props as AnyProps).onKeyDown(keyEvent(key, listEl).event);
+			opened = view.render();
+			return opened;
+		},
+		// The id the list marks, as the label of the row that has it
+		marked: (current) => {
+			const id = (find(current, isListbox)?.props as AnyProps)['aria-activedescendant'];
+			const row = findAll(current, isOption).find((option) => (option.props as AnyProps).id === id);
+			return row ? textOf((row.props as AnyProps).children) : undefined;
+		},
+	};
+}
+
+/** Rows for the keys: one chosen, one disabled between two that can be chosen. */
+const FRUIT: ISelectMenuOption[] = [
+	{ id: 'apple', label: 'Apple', selected: true },
+	{ id: 'banana', label: 'Banana' },
+	{ id: 'cherry', label: 'Cherry', disabled: true },
+	{ id: 'blueberry', label: 'Blueberry' },
+];
+
+test('Down on the closed trigger opens the list with the chosen row marked', () => {
+	const { view, tree } = draw({ options: FRUIT });
+	const trigger = propsOf(find(tree, isTrigger), 'trigger');
+	assert.equal(typeof trigger.onKeyDown, 'function', 'the trigger hears keys');
+	const { event, prevented } = keyEvent('ArrowDown', null);
+	trigger.onKeyDown(event);
+	const opened = view.render();
+	assert.equal(isOpen(opened), true);
+	assert.equal(prevented(), true, 'the page does not scroll');
+	const listbox = propsOf(find(opened, isListbox), 'listbox');
+	assert.equal(listbox['aria-activedescendant'], propsOf(findAll(opened, isOption)[0], 'apple').id);
+	assert.equal(listbox.tabIndex, -1, 'the list can take focus');
+});
+
+test('Up, Down, Home and End move the mark over the rows that can be chosen', () => {
+	const keys = openWithKeys({ options: FRUIT, footer: [] });
+	assert.equal(keys.marked(keys.press('ArrowDown')), 'Banana');
+	// The disabled Cherry is passed over
+	assert.equal(keys.marked(keys.press('ArrowDown')), 'Blueberry');
+	assert.equal(keys.marked(keys.press('ArrowDown')), 'Blueberry', 'the mark stops at the last row');
+	assert.equal(keys.marked(keys.press('Home')), 'Apple');
+	assert.equal(keys.marked(keys.press('ArrowUp')), 'Apple', 'the mark stops at the first row');
+	assert.equal(keys.marked(keys.press('End')), 'Blueberry');
+	assert.equal(keys.marked(keys.press('ArrowUp')), 'Banana');
+});
+
+test('Enter or Space on the list chooses the marked row and closes the list', () => {
+	for (const key of ['Enter', ' ']) {
+		const keys = openWithKeys({ options: FRUIT, footer: [] });
+		keys.press('ArrowDown');
+		const closed = keys.press(key);
+		assert.deepEqual(keys.calls.selected, ['banana'], key);
+		assert.equal(isOpen(closed), false, key);
+	}
+});
+
+test('typing marks the next row whose label starts with the letters typed', () => {
+	const keys = openWithKeys({ options: FRUIT, footer: [] });
+	assert.equal(keys.marked(keys.press('b')), 'Banana');
+	// The same letter again steps to the next row with it
+	assert.equal(keys.marked(keys.press('b')), 'Blueberry');
+	const again = openWithKeys({ options: FRUIT, footer: [] });
+	again.press('b');
+	// More letters narrow the search from the marked row
+	assert.equal(again.marked(again.press('l')), 'Blueberry');
+	assert.equal(again.calls.selected.length, 0, 'typing chooses nothing');
+});
+
+test("rows of a group sit under its heading; a row with no group has none", () => {
+	const { view, tree } = draw({
+		options: [
+			{ id: 'a', label: 'Mine A', group: 'Mine' },
+			{ id: 'b', label: 'Mine B', group: 'Mine' },
+			{ id: 'c', label: 'Team C', group: 'Team' },
+			{ id: 'd', label: 'Loose D' },
+		],
+		footer: [],
+	});
+	const opened = clickTrigger(view, tree);
+	const groups = findAll(opened, (element) => (element.props as AnyProps).role === 'group');
+	assert.equal(groups.length, 2);
+	for (const [group, heading, rows] of [
+		[groups[0], 'Mine', ['Mine A', 'Mine B']],
+		[groups[1], 'Team', ['Team C']],
+	] as const) {
+		const head = find(group, (element) => (element.props as AnyProps).id === (group.props as AnyProps)['aria-labelledby']);
+		assert.equal(textOf(propsOf(head, `${heading} heading`).children), heading);
+		assert.deepEqual(
+			findAll(group, isOption).map((row) => textOf((row.props as AnyProps).children)),
+			rows
+		);
+	}
+	// Every row is still an option of the one list, the loose one outside any group
+	assert.equal(findAll(opened, isOption).length, 4);
+	assert.equal(groups.flatMap((group) => findAll(group, isOption)).length, 3);
+});
+
+test('the trigger wears the field focus ring class', () => {
+	assert.ok(FIELD_RING_CLASS, 'InputField names the ring class');
+	assert.equal(propsOf(find(draw().tree, isTrigger), 'trigger').className, FIELD_RING_CLASS);
+});
+
+// =============================================================================
+// FOCUS, MOUNTED
+// =============================================================================
+
+describe('SelectMenu focus in the page', () => {
+	let page: FakePage;
+	let createRoot: typeof import('react-dom/client').createRoot;
+	before(() => {
+		page = installFakeDom();
+		createRoot = (createRequire(__filename)('react-dom/client') as typeof import('react-dom/client')).createRoot;
+	});
+	after(() => page.uninstall());
+	const act = (fn: () => unknown): Promise<void> => React.act(async () => void fn());
+
+	/**
+	 * Mounts a SelectMenu with the Connection rows and opens it as a click does.
+	 *
+	 * @returns The trigger, the list, the element that hears the popup's keys, and an unmount.
+	 */
+	async function mountOpen(): Promise<{ trigger: FakeElement; list: () => FakeElement | undefined; unmount: () => Promise<void> }> {
+		const doc = page.document;
+		const root = createRoot(doc.body.appendChild(doc.createElement('div')) as never);
+		await act(() => root.render(<SelectMenu options={OPTIONS} footer={[{ label: 'Add connection…', onClick: () => undefined }]} onSelect={() => undefined} placeholder="None" />));
+		const trigger = elementsUnder(doc).find((el) => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox');
+		assert.ok(trigger, 'the trigger mounts');
+		await act(() => trigger.click());
+		// The list is focused a frame after it opens (it is measured first)
+		await act(page.frame);
+		const list = (): FakeElement | undefined => elementsUnder(doc).find((el) => el.getAttribute('role') === 'listbox');
+		return { trigger, list, unmount: () => act(() => root.unmount()) };
+	}
+
+	test('opening moves focus into the list; Escape closes it and focus goes back to the trigger', async () => {
+		const { trigger, list, unmount } = await mountOpen();
+		assert.ok(list(), 'the list is open');
+		// Elements compared by identity: a failed deep diff of stand-in elements prints the whole page
+		assert.ok(page.document.activeElement === list(), 'focus is in the list');
+		await act(() => page.document.dispatchEvent({ type: 'keydown', key: 'Escape', stopPropagation: () => undefined } as never));
+		assert.equal(list(), undefined, 'the list closed');
+		assert.ok(page.document.activeElement === trigger, 'focus is back on the trigger');
+		await unmount();
+	});
+
+	test('Tab from the last stop in the list closes it and goes on from the trigger; Shift+Tab from the list lands on the trigger', async () => {
+		const forward = await mountOpen();
+		assert.ok(forward.list(), 'the list is open');
+		const box = forward.list()?.parentNode as FakeElement;
+		const onKeyDown = domPropsOf(box)?.onKeyDown;
+		assert.equal(typeof onKeyDown, 'function', 'the popup hears keys');
+		const stops = box.querySelectorAll('[tabindex="0"],button:not([disabled])');
+		const last = stops[stops.length - 1];
+		last.focus();
+		const tab = keyEvent('Tab', last);
+		await act(() => onKeyDown?.(tab.event));
+		assert.equal(forward.list(), undefined, 'the list closed');
+		assert.ok(page.document.activeElement === forward.trigger, 'focus is on the trigger');
+		assert.equal(tab.prevented(), false, 'the browser moves on from the trigger');
+		await forward.unmount();
+
+		const back = await mountOpen();
+		const shiftTab = keyEvent('Tab', back.list(), true);
+		await act(() => domPropsOf(back.list()?.parentNode as FakeElement)?.onKeyDown?.(shiftTab.event));
+		assert.equal(back.list(), undefined, 'the list closed');
+		assert.ok(page.document.activeElement === back.trigger, 'focus is on the trigger');
+		assert.equal(shiftTab.prevented(), true, 'focus stays on the trigger');
+		await back.unmount();
+	});
 });

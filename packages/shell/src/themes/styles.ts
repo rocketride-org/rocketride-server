@@ -24,7 +24,7 @@
  *  Sections:           section → sectionHeader → sectionHeaderLabel
  *  Buttons:            buttonPrimary / buttonSecondary / buttonDanger + buttonDisabled
  *  Toggle buttons:     toggleGroup → toggleButton(active)
- *  Page layout:        columnFill → headerBar + tabContent (or viewPadding)
+ *  Page layout:        columnFill → headerBar + tabContent
  *  Overlays/dialogs:   overlay or modalOverlay → dialog
  *  Context menus:      popupMenu → menuRow (hover sets rr-bg-list-hover)
  *  Tables:             <table> → tableHeader (th) + tableCell (td)
@@ -36,6 +36,24 @@
  */
 
 import type { CSSProperties } from 'react';
+
+// =============================================================================
+// ELEVATION AND MOTION
+// =============================================================================
+// Plain constants, not theme tokens: the themes carry no elevation or easing
+// value yet. The geometry is fixed here; the shadow COLOUR is the theme's
+// --rr-shadow-widget. Shell stylesheets import these instead of writing
+// their own copies.
+// =============================================================================
+
+/** A raised surface at rest (a tile, a card lifted off its window). */
+export const LIFT = '0 1px 2px var(--rr-shadow-widget),0 8px 24px var(--rr-shadow-widget)';
+
+/** A floating surface (a menu, a popover, a sheet, a toast). */
+export const LIFT_LG = '0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget)';
+
+/** The easing of the shell's enter and move transitions. */
+export const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
 // =============================================================================
 // CARDS
@@ -52,9 +70,9 @@ import type { CSSProperties } from 'react';
  * Set overflow:hidden so rounded corners clip child backgrounds correctly.
  */
 const card: CSSProperties = {
-	background: 'var(--rr-ui-card-bg, var(--rr-bg-paper))',
-	border: '1px solid var(--rr-ui-card-border, var(--rr-border))',
-	borderRadius: 'var(--rr-ui-radius, 8px)',
+	background: 'var(--rr-bg-paper)',
+	border: '1px solid var(--rr-border)',
+	borderRadius: 8,
 	overflow: 'hidden',
 };
 
@@ -69,7 +87,7 @@ const cardHeader: CSSProperties = {
 	alignItems: 'center',
 	justifyContent: 'space-between',
 	padding: '12px 16px',
-	background: 'var(--rr-ui-head-bg, var(--rr-bg-titleBar-inactive))',
+	background: 'var(--rr-bg-titleBar-inactive)',
 	fontSize: 13,
 	fontWeight: 600,
 	color: 'var(--rr-text-primary)',
@@ -174,14 +192,13 @@ const sectionHeaderLabel: CSSProperties = {
  */
 const buttonPrimary: CSSProperties = {
 	padding: '6px 16px',
-	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontSize: 'var(--rr-font-size-widget)',
 	fontWeight: 500,
-	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
+	borderRadius: 6,
 	border: 'none',
 	cursor: 'pointer',
-	backgroundColor: 'var(--rr-ui-primary-bg, var(--rr-brand))',
-	color: 'var(--rr-ui-primary-fg, var(--rr-fg-button))',
+	backgroundColor: 'var(--rr-brand)',
+	color: 'var(--rr-fg-button)',
 	transition: 'opacity 0.15s',
 };
 
@@ -204,9 +221,8 @@ const buttonDanger: CSSProperties = {
 const buttonDangerOutline: CSSProperties = {
 	padding: '6px 16px',
 	fontSize: 'var(--rr-font-size-widget)',
-	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontWeight: 500,
-	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
+	borderRadius: 6,
 	border: '1px solid var(--rr-color-error)',
 	cursor: 'pointer',
 	backgroundColor: 'transparent',
@@ -222,9 +238,8 @@ const buttonDangerOutline: CSSProperties = {
 const buttonSecondary: CSSProperties = {
 	padding: '6px 16px',
 	fontSize: 'var(--rr-font-size-widget)',
-	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontWeight: 500,
-	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
+	borderRadius: 6,
 	border: '1px solid var(--rr-border)',
 	cursor: 'pointer',
 	backgroundColor: 'var(--rr-bg-paper)',
@@ -239,7 +254,6 @@ const buttonSecondary: CSSProperties = {
  */
 const buttonSmall: CSSProperties = {
 	padding: '3px 9px',
-	minHeight: 'auto',
 	fontSize: 11,
 	lineHeight: 1.4,
 };
@@ -324,7 +338,6 @@ const toggleGroup: CSSProperties = {
 //     headerBar              ← fixed-height top bar (title + actions)
 //     tabContent             ← scrollable body (standard 24px gutters)
 //
-// For views without a tab bar, use viewPadding instead of tabContent.
 // splitHeader is for a two-column row inside a content area (not the page top).
 // =============================================================================
 
@@ -357,17 +370,6 @@ const tabContent: CSSProperties = {
 };
 
 /**
- * @deprecated Use `tabContent` instead.
- * Simple padded scrollable area for views without a tab bar overlay.
- */
-const viewPadding: CSSProperties = {
-	padding: 16,
-	flex: 1,
-	minHeight: 0,
-	overflow: 'auto',
-};
-
-/**
  * Full-height flex column — fills parent width and height, stacks children
  * vertically.  Apply to every view root that must fill its shell container.
  * Always set on the outermost div of a view component.
@@ -384,7 +386,7 @@ const columnFill: CSSProperties = {
 /**
  * Page / view header bar — fixed-height (56px) flex row at the top of a view.
  * Holds the view title on the left and primary action buttons on the right.
- * Use as the first child of `columnFill`, above `tabContent` or `viewPadding`.
+ * Use as the first child of `columnFill`, above `tabContent`.
  * Has a bottom border to separate it from the scrollable body.
  */
 const headerBar: CSSProperties = {
@@ -781,7 +783,7 @@ const inputField: CSSProperties = {
 	padding: '7px 10px',
 	fontSize: 13,
 	border: '1px solid var(--rr-border-input)',
-	borderRadius: 'var(--rr-ui-radius-sm, 5px)',
+	borderRadius: 5,
 	background: 'var(--rr-bg-input)',
 	color: 'var(--rr-text-primary)',
 	outline: 'none',
@@ -873,7 +875,7 @@ const iconBox: CSSProperties = {
  * Pair with `indicatorSuccess` / `indicatorError` etc. inside the badge for a
  * dot + label combination.
  * @example
- *   <span style={{ ...commonStyles.badge, backgroundColor:'var(--rr-color-success-muted)', color:'var(--rr-color-success)' }}>
+ *   <span style={{ ...commonStyles.badge, backgroundColor:'var(--rr-bg-surface-alt)', color:'var(--rr-color-success)' }}>
  *     Active
  *   </span>
  */
@@ -941,10 +943,9 @@ export const commonStyles = {
 	toggleButton,
 	toggleGroup,
 
-	// Layout — columnFill → headerBar + (tabContent | viewPadding); splitHeader inside content
+	// Layout — columnFill → headerBar + tabContent; splitHeader inside content
 	splitHeader,
 	tabContent,
-	viewPadding, // @deprecated: use tabContent
 	columnFill,
 	headerBar,
 	divider,

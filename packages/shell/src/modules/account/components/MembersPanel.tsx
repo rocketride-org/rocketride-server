@@ -15,10 +15,15 @@
 
 import React, { useState } from 'react';
 import { UserPlus } from 'lucide-react';
-import { Ask, QuietCount, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
+import { Ask, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
 import { showToast } from '../../../components/toast/Toast';
+import { Chip } from '../../../components/chip/Chip';
+import { InputField } from '../../../components/input-field/InputField';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import type { ConnectResult, MemberRecord, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PersonRow, attempt } from './shared';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
 // PROPS
@@ -113,19 +118,16 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 		return (
 			<span className="rr-set-chips">
 				{ts.slice(0, 2).map((t) => (
-					<button key={t.id} type="button" className="rr-set-chip" onClick={() => onNavigateSection?.('workspace:teams')}>
-						{t.name}
-					</button>
+					<Chip key={t.id} label={t.name} onClick={() => onNavigateSection?.('workspace:teams')} />
 				))}
 				{ts.length > 2 && (
 					<span
-						className="rr-set-chip is-more"
 						title={ts
 							.slice(2)
 							.map((t) => t.name)
 							.join(', ')}
 					>
-						+{ts.length - 2}
+						<Chip label={`+${ts.length - 2}`} />
 					</span>
 				)}
 			</span>
@@ -134,7 +136,7 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 
 	return (
 		<div className="rr-set-stack">
-			<SettingsCard
+			<Card
 				header={
 					<>
 						In the workspace <QuietCount n={joined.length} />
@@ -142,10 +144,10 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 				}
 				headerActions={
 					isOrgAdmin ? (
-						<SettingsButton variant="primary" aria-expanded={inviting} disabled={inviting} onClick={() => setInviting(true)}>
+						<Button variant="primary" aria-expanded={inviting} disabled={inviting} onClick={() => setInviting(true)}>
 							<UserPlus size={14} aria-hidden="true" />
 							Invite people
-						</SettingsButton>
+						</Button>
 					) : (
 						<span className="rr-set-note">
 							Only workspace admins can invite.
@@ -177,9 +179,9 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 						Invite people to share apps with them.
 					</p>
 				)}
-			</SettingsCard>
+			</Card>
 			{invited.length > 0 && (
-				<SettingsCard
+				<Card
 					header={
 						<>
 							Invited <QuietCount n={invited.length} />
@@ -198,19 +200,19 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 												Sent
 											</span>
 										) : (
-											<SettingsButton variant="ghost" aria-label={`Resend the invite to ${m.email}`} onClick={() => void resend(m)}>
+											<Button variant="ghost" aria-label={`Resend the invite to ${m.email}`} onClick={() => void resend(m)}>
 												Resend
-											</SettingsButton>
+											</Button>
 										)}
-										<SettingsButton variant="ghost" disabled={busy} aria-label={`Cancel the invite to ${m.email}`} onClick={() => void remove(m, true)}>
+										<Button variant="ghost" disabled={busy} aria-label={`Cancel the invite to ${m.email}`} onClick={() => void remove(m, true)}>
 											Cancel invite
-										</SettingsButton>
+										</Button>
 									</span>
 								)}
 							</PersonRow>
 						);
 					})}
-				</SettingsCard>
+				</Card>
 			)}
 		</div>
 	);
@@ -277,37 +279,30 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 			</p>
 			<label className="rr-set-field">
 				<span>Email</span>
-				<input className="rr-set-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" autoComplete="off" spellCheck={false} maxLength={254} autoFocus />
+				<InputField type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" autoComplete="off" spellCheck={false} maxLength={254} autoFocus />
 			</label>
 			<label className="rr-set-field">
 				<span>Name</span>
-				<input className="rr-set-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" autoComplete="off" maxLength={60} />
+				<InputField value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" autoComplete="off" maxLength={60} />
 			</label>
 			{teams.length > 0 && (
 				<fieldset className="rr-set-field">
 					<legend>Teams</legend>
-					<div className="rr-set-pick">
-						{teams.map((t) => (
-							<label key={t.id}>
-								<input type="checkbox" checked={picked.includes(t.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, t.id] : picked.filter((x) => x !== t.id))} />
-								<span>{t.name}</span>
-							</label>
-						))}
-					</div>
+					<ToggleGroup multi wrap aria-label="Teams" options={teams.map((t) => ({ id: t.id, label: t.name }))} values={picked} onToggle={(id) => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id])} />
 				</fieldset>
 			)}
 			<fieldset className="rr-set-field">
 				<legend>Role</legend>
-				<div className="rr-set-pick">
-					<label>
-						<input type="radio" name="rr-invite-role" checked={role === 'member'} onChange={() => setRole('member')} />
-						<span>Member</span>
-					</label>
-					<label>
-						<input type="radio" name="rr-invite-role" checked={role === 'admin'} onChange={() => setRole('admin')} />
-						<span>Workspace admin</span>
-					</label>
-				</div>
+				<ToggleGroup
+					wrap
+					aria-label="Role"
+					options={[
+						{ id: 'member', label: 'Member' },
+						{ id: 'admin', label: 'Workspace admin' },
+					]}
+					value={role}
+					onChange={setRole}
+				/>
 			</fieldset>
 			{error && (
 				<p className="rr-set-error" role="alert">
@@ -315,12 +310,12 @@ const InviteForm: React.FC<IInviteFormProps> = ({ ws, teams, defaultId, members,
 				</p>
 			)}
 			<div className="rr-set-actions">
-				<SettingsButton onClick={onClose} disabled={busy}>
+				<Button variant="secondary" onClick={onClose} disabled={busy}>
 					Cancel
-				</SettingsButton>
-				<SettingsButton type="submit" variant="primary" disabled={busy}>
+				</Button>
+				<Button type="submit" variant="primary" disabled={busy}>
 					Invite to workspace
-				</SettingsButton>
+				</Button>
 			</div>
 		</form>
 	);

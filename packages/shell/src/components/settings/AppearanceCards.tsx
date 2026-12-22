@@ -15,9 +15,9 @@
 import React from 'react';
 import { Moon, Palette, Sun } from 'lucide-react';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { SettingsCard } from './SettingsParts';
+import { Card } from '../card/Card';
 
-/** A theme's picture: its title bar over its page colour. */
+/** A theme's picture: its title bar over its page colour. Literal on purpose: a thumbnail of each theme, drawn while another theme is applied, so the --rr-* tokens (the CURRENT theme) cannot show it. */
 const THEME_ART: Record<string, [string, string]> = {
 	'rocketride-light': ['#f0efe9', '#ffffff'],
 	rocketride: ['#1c1c1c', '#0e0e0e'],
@@ -51,6 +51,7 @@ export interface IChoiceTileProps {
  * @returns The button.
  */
 export const ChoiceTile: React.FC<IChoiceTileProps> = ({ on, art, icon, label, onPick }) => (
+	// Raw button: a pictured choice tile; the shell has no tile picker
 	<button type="button" className={`rr-set-theme${on ? ' is-on' : ''}`} aria-pressed={on} onClick={onPick}>
 		{art}
 		<span className="rr-set-theme-name">
@@ -93,13 +94,13 @@ export const ThemeCard: React.FC = () => {
 	const { themeOptions, prefs, setTheme } = useWorkspace();
 	return (
 		<div className="rr-set-stack">
-			<SettingsCard header="Theme">
+			<Card header="Theme">
 				<div className="rr-set-themes" role="group" aria-label="Theme">
 					{themeOptions.map((t) => (
 						<ChoiceTile key={t.id} on={prefs.theme === t.id} art={themeArt(t.id)} icon={themeIcon(t.id)} label={t.name} onPick={() => setTheme(t.id)} />
 					))}
 				</div>
-			</SettingsCard>
+			</Card>
 		</div>
 	);
 };

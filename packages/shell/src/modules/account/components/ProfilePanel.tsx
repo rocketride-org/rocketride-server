@@ -12,13 +12,15 @@
 
 import React, { useState } from 'react';
 import { Check } from 'lucide-react';
-import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { ConnectionManager } from '../../../connection/connection';
 import { isInVSCode } from '../../../themes/vscode';
 import type { ConnectResult, ProfileUpdate } from '../types';
 import { workspacesOf } from './OrganizationPanel';
 import { WORKSPACES_SECTION_ID } from '../WorkspaceSettings';
 import { initials } from './shared';
+import { InputField } from '../../../components/input-field/InputField';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
 // PROFILE PANEL
@@ -87,12 +89,12 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 			</div>
 
 			{/* Name and email */}
-			<SettingsCard>
+			<Card>
 				<form className="rr-set-form" onSubmit={handleSave} noValidate>
 					<label className="rr-set-field">
 						<span>Name</span>
-						<input
-							className={`rr-set-input${error ? ' is-error' : ''}`}
+						<InputField
+							invalid={Boolean(error)}
 							value={name ?? savedName}
 							onChange={(e) => {
 								setName(e.target.value);
@@ -105,7 +107,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 					</label>
 					<label className="rr-set-field">
 						<span>Email</span>
-						<input className={who?.emailVerified ? 'rr-set-input has-tick' : 'rr-set-input'} value={email} readOnly aria-readonly="true" />
+						<InputField value={email} readOnly aria-readonly="true" style={who?.emailVerified ? { paddingRight: 90 } : undefined} />
 						{who?.emailVerified && (
 							<em className="rr-set-note is-tick">
 								<Check size={12} />
@@ -115,41 +117,41 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 					</label>
 					{edited && (
 						<div className="rr-set-actions">
-							<SettingsButton onClick={() => setName(null)} disabled={saving}>
+							<Button variant="secondary" onClick={() => setName(null)} disabled={saving}>
 								Cancel
-							</SettingsButton>
-							<SettingsButton type="submit" variant="primary" disabled={saving}>
+							</Button>
+							<Button type="submit" variant="primary" disabled={saving}>
 								Save
-							</SettingsButton>
+							</Button>
 						</div>
 					)}
 				</form>
-			</SettingsCard>
+			</Card>
 
 			{/* The workspace showing */}
 			{current && (
-				<SettingsCard header="Workspaces">
+				<Card header="Workspaces">
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>{current.name}</b>
 							<span>Showing now. {list.length > 1 ? `You belong to ${list.length} workspaces.` : 'Your only workspace.'}</span>
 						</div>
-						{onNavigateSection && <SettingsButton onClick={() => onNavigateSection(WORKSPACES_SECTION_ID)}>Manage</SettingsButton>}
+						{onNavigateSection && <Button variant="secondary" onClick={() => onNavigateSection(WORKSPACES_SECTION_ID)}>Manage</Button>}
 					</div>
-				</SettingsCard>
+				</Card>
 			)}
 
 			{/* Sign out */}
 			{onLogout && (
-				<SettingsCard>
+				<Card>
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>Sign out</b>
 							<span>On this device only.</span>
 						</div>
-						<SettingsButton onClick={onLogout}>Sign out</SettingsButton>
+						<Button variant="secondary" onClick={onLogout}>Sign out</Button>
 					</div>
-				</SettingsCard>
+				</Card>
 			)}
 		</div>
 	);
