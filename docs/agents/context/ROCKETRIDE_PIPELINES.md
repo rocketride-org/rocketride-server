@@ -536,10 +536,12 @@ Standard names you will write often: `OpenAI`, `Anthropic`, `Google Gemini`, `Mi
 - A connection added or overridden is found at the next start. An edit to a connection a run is
   using reaches that run's next request; work already running keeps the old secret until it ends,
   and a source that drives itself (a listener, a scan) keeps it for its whole run, so restart such
-  a run to use the edit. Disabling or deleting the connection ends the runs using it. This
-  holds on the server process that takes the change and on every process its message reaches;
-  a run on a process the message does not reach continues until it ends, and the failure is
-  logged.
+  a run to use the edit. Disabling or deleting the connection ends the runs using it. A person
+  removed from the team or organization that owns a connection (or who leaves it) has their own
+  runs that found it ended, with reason `connection no longer reachable`; other people's runs on
+  it go on. This holds on the server process that takes the change and on every process its
+  message reaches; a run on a process the message does not reach continues until it ends, and
+  the failure is logged.
 
 ### What a connection allows
 
