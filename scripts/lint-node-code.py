@@ -189,6 +189,9 @@ MUTATORS = {
     '__delitem__',
 }
 
+#: Builtins whose call makes a new object: rebinding an alias to one cuts it from the module's container.
+_FRESH_CONSTRUCTORS = {'dict', 'list', 'set', 'tuple', 'frozenset', 'bytearray'}
+
 #: Methods that put a value into a container (MUTATORS less the ones that take one out), and a queue's put: what
 #: instance-shared reads as a store
 STORERS = {
@@ -3524,6 +3527,32 @@ class FileLint:
                 for node in ast.walk(stmt):
                     top_level.setdefault(id(node), index)
 
+            def _fresh_value(expr: ast.AST, bound: Set[str]) -> bool:
+                # A literal, a comprehension, a constant, or a builtin constructor the function does not
+                # rebind: each makes a new object, never the module's container
+                if isinstance(
+                    expr,
+                    (
+                        ast.Dict,
+                        ast.List,
+                        ast.Set,
+                        ast.Tuple,
+                        ast.DictComp,
+                        ast.ListComp,
+                        ast.SetComp,
+                        ast.GeneratorExp,
+                        ast.Constant,
+                        ast.JoinedStr,
+                    ),
+                ):
+                    return True
+                return (
+                    isinstance(expr, ast.Call)
+                    and isinstance(expr.func, ast.Name)
+                    and expr.func.id in _FRESH_CONSTRUCTORS
+                    and expr.func.id not in bound
+                )
+
             def _alias_rebound_before(name: str, write: ast.AST) -> bool:
                 at = top_level.get(id(write))
                 if at is None:
@@ -3546,6 +3575,9 @@ class FileLint:
                             for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
                         )
                         and _resolve_container(stmt.value, bound, (), aliases, cls_name) is None
+                        # Only a value known to be a new object: ``_SHARED if flag else {}`` or a call can
+                        # still hand back the container, so the alias stays
+                        and _fresh_value(stmt.value, bound)
                     ):
                         return False
                     return not any(

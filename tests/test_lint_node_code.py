@@ -3099,6 +3099,36 @@ def test_a_function_alias_rebound_in_straight_line_code_no_longer_reaches_the_co
     ]
 
 
+def test_a_function_alias_rebound_to_a_value_that_may_be_the_container_still_reaches_it(tmp_path):
+    # Only a new object cuts the alias: a conditional or an unknown call can hand the container back
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': (
+                '_A = {}\n'
+                '_B = {}\n'
+                '_C = {}\n'
+                'def conditional(flag):\n'
+                '    tmp = _A\n'
+                '    tmp = _A if flag else {}\n'
+                "    tmp['x'] = 1\n"
+                'def from_a_call(get):\n'
+                '    tmp = _B\n'
+                '    tmp = get()\n'
+                "    tmp['x'] = 1\n"
+                'def a_fresh_copy():\n'
+                '    tmp = _C\n'
+                '    tmp = dict()\n'
+                "    tmp['x'] = 1\n"
+            )
+        },
+    )
+    assert sorted(findings(node)) == [
+        'IInstance.py:11 [module-cache]',
+        'IInstance.py:7 [module-cache]',
+    ]
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,
