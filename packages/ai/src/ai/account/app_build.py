@@ -1058,6 +1058,9 @@ class AppBuildWorker:
         # to _OWNER_LEASE_SECONDS old, another worker may reclaim the row, so the job writes nothing more
         # and stops (_fence)
         self._leases: Dict[Tuple[str, str, int], float] = {}
+        # A claim stamp whose write raised, by its startedAt: the store may still have kept it. When the next
+        # look finds exactly that claim in the row, its attempt never ran, so it is built as that attempt
+        self._unconfirmed_claims: Dict[Tuple[str, str, int], float] = {}
 
     def _owner_record(self, now: Optional[float] = None) -> Dict[str, Any]:
         """Identity + lease heartbeat written to ``metadata.build.owner`` while building."""
@@ -1253,6 +1256,7 @@ class AppBuildWorker:
         rechecks = list(self._recheck_tasks.values())
         self._recheck_tasks.clear()
         self._deferred_rechecks.clear()
+        self._unconfirmed_claims.clear()
         for task in rechecks:
             task.cancel()
         if rechecks:
@@ -1365,6 +1369,7 @@ class AppBuildWorker:
 
         metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
         prior = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        unconfirmed_claim = self._unconfirmed_claims.pop((org_id, app_id, version), None)
         if prior.get('status') in ('ok', 'failed'):
             return False  # already terminal (requeue race) — nothing to do.
         if self._owner_is_live(prior):
@@ -1372,6 +1377,16 @@ class AppBuildWorker:
             debug(f'[app_build] {app_id} v{version}: skipping active build owned by another live worker')
             return False
         prior_attempt = int(prior.get('attempt') or 0)
+        prior_owner = prior.get('owner') if isinstance(prior.get('owner'), dict) else {}
+        if (
+            unconfirmed_claim is not None
+            and prior.get('status') == 'building'
+            and prior_owner.get('workerId') == self._worker_id
+            and prior.get('startedAt') == unconfirmed_claim
+        ):
+            # The store kept this worker's unconfirmed claim, and its attempt never ran: build it again
+            # as that attempt rather than count it as interrupted
+            prior_attempt = max(0, prior_attempt - 1)
         content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
         harvested: Optional[bool] = False
         if prior.get('status') == 'building' and prior.get('phase') == 'harvest':
@@ -1442,7 +1457,8 @@ class AppBuildWorker:
             'owner': self._owner_record(now),
         }
         if not await self._stamp(org_id, app_id, version, build):
-            # The claim did not land, so this worker does not own the row: look again later
+            # The claim was not confirmed, so this worker may not own the row: look again later
+            self._unconfirmed_claims[(org_id, app_id, version)] = now
             self._deferred_rechecks[(org_id, app_id, version)] = float(_OWNER_HEARTBEAT_SECONDS)
             return False
         lease_key = (org_id, app_id, version)
@@ -1923,7 +1939,9 @@ class AppBuildWorker:
         """Write a copy of the build blob to the row (the caller holds the job's stamp lock).
 
         A running job writes only while its lease holds (``_fence``), and each landed write carrying
-        this worker's owner record renews the lease. Returns True when the write landed.
+        this worker's owner record renews the lease. A ``building`` write that lands a full lease or more
+        after the last renewal raises ``_OwnershipLost``: another worker may have reclaimed the row
+        meanwhile. Returns True when the write landed.
         """
         from ai.account import account
 
@@ -1934,15 +1952,20 @@ class AppBuildWorker:
             error(f'[app_build] {app_id} v{version}: build stamp failed: {exc}')
             return False
         key = (org_id, app_id, version)
+        renewed = self._leases.get(key)
+        if renewed is None or build.get('status') != 'building':
+            return True
+        if time.time() - renewed >= _OWNER_LEASE_SECONDS:
+            # The write landed after another worker could reclaim the row: this job may no longer own it,
+            # so its owner record must not renew the lease
+            raise _OwnershipLost(f'{app_id} v{version}: a write landed after the owner lease lapsed')
         owner = build.get('owner')
         if (
-            key in self._leases
-            and build.get('status') == 'building'
-            and isinstance(owner, dict)
+            isinstance(owner, dict)
             and owner.get('workerId') == self._worker_id
             and isinstance(owner.get('heartbeatAt'), (int, float))
         ):
-            self._leases[key] = max(self._leases[key], float(owner['heartbeatAt']))
+            self._leases[key] = max(renewed, float(owner['heartbeatAt']))
         return True
 
     async def _announce_stamp(self, org_id: str, app_id: str) -> None:

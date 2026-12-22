@@ -1655,6 +1655,158 @@ async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_
     assert not (home / 'build.log').exists()
 
 
+@pytest.mark.asyncio
+async def test_heartbeat_that_lands_after_the_lease_lapsed_stops_the_job(monkeypatch, build_store, toolchain):
+    """A beat that passed the fence but whose write lands a lease or more after the last renewal ends the job.
+
+    Another worker may have reclaimed the row by then, so the late write must not renew the lease: the
+    job stops, and no later heartbeat, phase or outcome stamp of it lands.
+    """
+    import asyncio
+
+    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 0.4)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.05)
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    main_task = asyncio.current_task()
+    hold = {'armed': False, 'landed_at': None}
+    last = {'beat': 0.0}
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        if hold['armed'] and asyncio.current_task() is not main_task:
+            if time.time() - last['beat'] < 0.2:
+                # The store is out for half a lease: these beats do not land
+                raise RuntimeError('store unreachable')
+            # The next beat passed the fence with half a lease to spare, but its write is slow (lock
+            # waits, retries) and commits after the lease from the last landed beat ran out
+            hold['armed'] = False
+            while time.time() - last['beat'] < app_build._OWNER_LEASE_SECONDS + 0.02:
+                await asyncio.sleep(0.01)
+            rail.stamps.append(dict(build))
+            rail.entry['metadata']['build'] = dict(build)
+            hold['landed_at'] = len(rail.stamps)
+            return dict(rail.entry)
+        rail.stamps.append(dict(build))
+        rail.entry['metadata']['build'] = dict(build)
+        owner = build.get('owner')
+        if isinstance(owner, dict):
+            last['beat'] = float(owner['heartbeatAt'])
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    bundle = {'started': False, 'finished': False}
+
+    class _LongBundle(_FakeExec):
+        async def __call__(self, argv, cwd, timeout, on_line=None):
+            if 'build' in argv:
+                bundle['started'] = True
+                await asyncio.sleep(3)
+                bundle['finished'] = True
+            return await super().__call__(argv, cwd, timeout, on_line)
+
+    monkeypatch.setattr(app_build, '_exec', _LongBundle())
+
+    worker = AppBuildWorker(server=None)
+    job = asyncio.create_task(worker._run_job('org1', 'acme.brandy', 1))
+    for _ in range(200):
+        if bundle['started']:
+            break
+        await asyncio.sleep(0.01)
+    assert bundle['started']
+    hold['armed'] = True
+
+    await asyncio.wait({job}, timeout=4)
+    await asyncio.sleep(0.3)
+
+    assert hold['landed_at'] is not None
+    assert len(rail.stamps) == hold['landed_at']  # nothing of the old job landed after the late write
+    assert bundle['finished'] is False
+    assert job.done() and (job.cancelled() or job.exception() is not None)
+    assert worker._leases == {}
+
+
+@pytest.mark.asyncio
+async def test_claim_write_that_fails_builds_nothing_and_rechecks(monkeypatch, build_store, toolchain):
+    """A claim stamp that raised builds nothing: the job looks again a beat later and then builds attempt 1."""
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    fail = {'claim': True}
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        if fail['claim'] and build.get('status') == 'building':
+            fail['claim'] = False
+            raise RuntimeError('store unreachable')
+        rail.stamps.append(dict(build))
+        rail.entry['metadata']['build'] = dict(build)
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    assert await worker._run_job(*key) is False
+    assert fake.calls == []
+    assert rail.stamps == []
+    assert key in worker._deferred_rechecks
+    assert worker._leases == {}
+
+    worker._deferred_rechecks.clear()
+    assert await worker._run_job(*key) is False
+    assert fake.calls
+    assert rail.stamps[0]['status'] == 'building' and rail.stamps[0]['attempt'] == 1
+    assert rail.stamps[-1]['status'] == 'ok' and rail.stamps[-1]['attempt'] == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_the_store_kept_despite_an_error_is_built_not_failed_as_interrupted(
+    monkeypatch, build_store, toolchain
+):
+    """A claim write that raised after the store kept it is built as that attempt on the recheck.
+
+    The row then reads ``building`` at the last attempt with this worker's owner record, but that attempt
+    never ran: it must not be stamped ``failed`` as an interrupted build.
+    """
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': app_build._MAX_ATTEMPTS - 1})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    lost_answer = {'claim': True}
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        rail.stamps.append(dict(build))
+        rail.entry['metadata']['build'] = dict(build)
+        if lost_answer['claim'] and build.get('status') == 'building':
+            lost_answer['claim'] = False
+            raise RuntimeError('connection dropped before the answer')
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    assert await worker._run_job(*key) is False
+    assert fake.calls == []
+    assert rail.entry['metadata']['build']['status'] == 'building'
+    assert key in worker._deferred_rechecks
+
+    worker._deferred_rechecks.clear()
+    assert await worker._run_job(*key) is False
+    assert fake.calls
+    final = rail.stamps[-1]
+    assert final['status'] == 'ok'
+    assert final['attempt'] == app_build._MAX_ATTEMPTS
+    assert worker._unconfirmed_claims == {}
+
+
 def _reaped_pid() -> int:
     """The pid of a child that has already exited and been reaped."""
     import subprocess
