@@ -36,7 +36,7 @@ const turnOver =
 	(setup: ModelSetup): ModelChoice | undefined =>
 		modelAmong(setup.providers, wanted, setup.ready);
 
-const SETUP: ModelSetup = { providers: [ANTHROPIC, OPENAI], ready: [ANTHROPIC] };
+const SETUP: ModelSetup = { providers: [ANTHROPIC, OPENAI], ready: [ANTHROPIC], unread: [] };
 
 test("ready only when the turn's model is a ready provider's: a last pick on a provider whose connection cannot serve shows the card on that provider", () => {
 	const keyFields = new Map([['openai', 'apikey']]);
@@ -46,10 +46,17 @@ test("ready only when the turn's model is a ready provider's: a last pick on a p
 });
 
 test('a read that could not check is never ready: failed, or connection types that could not be read', () => {
-	const none: ModelSetup = { providers: [OPENAI], ready: [] };
+	const none: ModelSetup = { providers: [OPENAI], ready: [], unread: [] };
 	assert.deepEqual(readinessOf('failed', turnOver(undefined, undefined)), { kind: 'failed' });
 	assert.deepEqual(readinessOf({ setup: none, keyFields: null }, turnOver(undefined, undefined)), { kind: 'failed' });
 	assert.equal(readinessOf({ setup: none, keyFields: new Map() }, turnOver(undefined, undefined)).kind, 'connect');
+});
+
+test("the turn's model on a provider whose node could not be read cannot be checked: failed, never the card or ready", () => {
+	const unread: ModelSetup = { providers: [ANTHROPIC], ready: [ANTHROPIC], unread: ['openai'] };
+	const keepsOwn = (): ModelChoice => ({ provider: 'openai', model: 'm-openai' });
+	assert.deepEqual(readinessOf({ setup: unread, keyFields: new Map([['openai', 'apikey']]) }, keepsOwn), { kind: 'failed' });
+	assert.deepEqual(readinessOf({ setup: unread, keyFields: new Map() }, turnOver(undefined, undefined)), { kind: 'ready' }, 'a model on a provider that was read is told as before');
 });
 
 test('a key alone connects a provider that lists its models and whose type is nothing but a key under a standard name', () => {

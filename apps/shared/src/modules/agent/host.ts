@@ -35,7 +35,7 @@ import type { ComponentType, ReactNode } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice, Provider, ProviderOffer } from './model';
+import type { ModelChoice, Provider, ProviderId, ProviderOffer } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -398,13 +398,15 @@ export interface AgentStartModel {
 	/**
 	 * The model a turn would ask, by the turn's rule (AgentSession.modelAmong): among `providers`, the
 	 * conversation's own model or the last pick first, else the default of a provider among `ready`, else the
-	 * conversation's model as it stands. It can answer now only when its provider is among `ready`. Undefined
-	 * when none would be taken and the conversation has no model.
+	 * conversation's model as it stands. The conversation's own model on a provider in `unread` is kept, as the
+	 * turn keeps it. It can answer now only when its provider is among `ready`. Undefined when none would be
+	 * taken and the conversation has no model.
 	 *
 	 * @param providers - Every provider the model menu shows.
 	 * @param ready - Those whose connection can serve now.
+	 * @param unread - The providers left out of `providers` because their node could not be read.
 	 */
-	pick(providers: readonly Provider[], ready: readonly Provider[]): ModelChoice | undefined;
+	pick(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[]): ModelChoice | undefined;
 	/** Sets the conversation's model for its next turn; it is also the last pick, which a new conversation starts from. */
 	set(choice: ModelChoice): void;
 	/** The conversation's model picker, as the composer shows it. */

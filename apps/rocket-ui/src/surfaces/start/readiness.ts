@@ -20,7 +20,7 @@ export interface SetupRead {
 /**
  * What the start screen shows about models:
  * - reading: the first read has not landed (or the server connection is down);
- * - failed: the models could not be checked, and the screen offers to try again;
+ * - failed: the models could not be checked (or the turn's model is on a provider whose node could not be read), and the screen offers to try again;
  * - ready: the model the turn will ask can answer now;
  * - connect: it cannot, and the card shows, starting on the provider the turn would ask, when it has one.
  */
@@ -59,8 +59,11 @@ export function askedReady(setup: ModelSetup, turnModel: TurnModel): ProviderOff
 export function readinessOf(read: 'reading' | 'failed' | SetupRead, turnModel: TurnModel): Readiness {
 	if (read === 'reading' || read === 'failed') return { kind: read };
 	const { setup, keyFields } = read;
+	// step: the turn's model on a provider whose node could not be read cannot be checked
+	const asked = turnModel(setup);
+	if (asked && setup.unread.includes(asked.provider)) return { kind: 'failed' };
 	if (askedReady(setup, turnModel)) return { kind: 'ready' };
 	// step: the card needs each provider's key field: a read that could not get them has not checked enough
 	if (keyFields === null) return { kind: 'failed' };
-	return { kind: 'connect', setup, keyFields, provider: turnModel(setup)?.provider };
+	return { kind: 'connect', setup, keyFields, provider: asked?.provider };
 }

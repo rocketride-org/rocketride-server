@@ -42,7 +42,7 @@ import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from
 import type { ConsentQuestion } from 'rocketride';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderOffer } from './model';
+import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
@@ -511,8 +511,12 @@ export class AgentSession {
 	 *
 	 * @param providers - The providers the user sees.
 	 * @param ready - Those whose connection can serve now, where a conversation with nothing picked starts.
+	 * @param unread - Providers left out of `providers` because their node could not be read: the conversation's
+	 *   own model on one of them is kept, as the turn keeps it (turnModel).
 	 */
-	modelAmong(providers: readonly Provider[], ready: readonly Provider[]): ModelChoice | undefined {
+	modelAmong(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[] = []): ModelChoice | undefined {
+		const [own] = this.wanted;
+		if (own && unread.includes(own.provider)) return own;
 		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
 	}
 

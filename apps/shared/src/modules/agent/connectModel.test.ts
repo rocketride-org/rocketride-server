@@ -125,5 +125,6 @@ test('a provider whose node could not be read leaves the setup unknown while not
 		setup?.ready.map((p) => p.id),
 		['anthropic']
 	);
+	assert.deepEqual(setup?.unread, ['openai'], 'the provider whose node could not be read is named, so the start screen tells its model as the turn does');
 	assert.equal(await readModelSetup(() => null), null, 'no client');
 });

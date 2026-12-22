@@ -568,12 +568,14 @@ export interface ModelSetup {
 	readonly providers: readonly ProviderOffer[];
 	/** The providers whose connection can serve now. */
 	readonly ready: readonly ProviderOffer[];
+	/** The providers `providers` lacks because their node could not be read: a turn on one of them keeps it (turnModel). */
+	readonly unread: readonly ProviderId[];
 }
 
 /**
  * Reads what the start screen shows about models, fresh, by the same read the model menu and a turn make. A
  * read that cannot say is no setup: when the providers or the connections cannot be read, or a provider's node
- * could not be read and no other provider can serve.
+ * could not be read and no other provider can serve. A provider whose node could not be read is named in `unread`.
  *
  * @returns The setup; null when it cannot be told which providers can answer. Never rejects.
  */
@@ -584,5 +586,5 @@ export async function readModelSetup(client: ClientGetter): Promise<ModelSetup |
 	if (!reach) return null;
 	// step: a provider whose node could not be read may be the one that can serve: nothing can be told yet
 	if (reach.reachable.length === 0 && reach.unread.length > 0) return null;
-	return { providers: reach.offers, ready: reach.reachable };
+	return { providers: reach.offers, ready: reach.reachable, unread: reach.unread };
 }

@@ -71,8 +71,11 @@ const added: Array<[string, string]> = [];
 shell.addKeyConnection = async (type: { type: string }, key: string) => void added.push([type.type, key]);
 /** What the connection pane over the conversation was last asked to show. */
 let paneRequest: unknown = null;
-shell.ConnectionPane = (props: { request: unknown }) => {
+/** The pane's onSaved, as it was last drawn: a test saves through it. */
+let paneSaved: (() => void) | undefined;
+shell.ConnectionPane = (props: { request: unknown; onSaved?: () => void }) => {
 	paneRequest = props.request;
+	paneSaved = props.onSaved;
 	return null;
 };
 
@@ -262,4 +265,25 @@ test("the start screen's key is added as the person's own connection of the prov
 		await act(() => start.model.openConnection('openai', 'OpenAI', 'rocketride.llm_openai'));
 		assert.deepEqual(paneRequest, { mode: 'add', type: 'openai', name: 'OpenAI', service: 'rocketride.llm_openai' });
 		await assert.rejects(start.model.addKey({ ...anthropic, credentialType: 'unknown' }, 'sk-1'), /does not offer that kind of connection/);
+	}));
+
+test('a new connection saved on the pane the start screen opened starts the conversation on its provider, though no offers were read when it opened', () =>
+	withTab(startScreen(true).screen, async (tab) => {
+		// step: the test client serves no models, so the conversation has no offers when the pane opens
+		await act(() => start.model.openConnection('openai', 'OpenAI', 'rocketride.llm_openai'));
+		// step: by the save the server serves the OpenAI node and the connection just added under its standard name
+		const summary = { title: 'OpenAI', classType: ['llm'], lanes: { questions: ['answers'] }, credentials: { type: 'openai' } };
+		const holder = globalThis as { __shellTestClient?: Record<string, unknown> };
+		holder.__shellTestClient = {
+			...holder.__shellTestClient,
+			getServices: async () => ({ services: { 'rocketride.llm_openai': summary } }),
+			getService: async () => ({ ...summary, properties: [{ name: 'model', type: 'string', default: 'gpt-x', enum: { 'gpt-x': { title: 'GPT X' } } }] }),
+			credentials: {
+				types: async () => [{ type: 'openai', label: 'OpenAI', standardName: 'OpenAI', description: '', fields: [] }],
+				list: async () => [{ id: 'openai-1', scope: 'user', type: 'openai', name: 'OpenAI', status: 'active', used: true, fields: {}, scopes: [] }],
+			},
+		};
+		await act(() => paneSaved?.());
+		for (let i = 0; i < 50 && AgentSession.loaded(tab.id)?.model === undefined; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+		assert.deepEqual(AgentSession.loaded(tab.id)?.model, { provider: 'openai', model: 'gpt-x' });
 	}));

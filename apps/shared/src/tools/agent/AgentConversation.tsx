@@ -468,9 +468,13 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// conversation, on the connection the name finds for the person; the pane remembers the card row it was opened from (null: the picker
 	// or the first screen) and the provider a key card opened it for, so a save carries that turn on
 	const { connections, types } = useConnections();
-	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null } | null>(null);
+	// `chooseService`: a new connection saved on the pane starts the conversation on the provider of that chat node, read when it is saved
+	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null; chooseService?: string } | null>(null);
 	const openFrom = useCallback(
-		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null) => setPane({ request: paneRequestFor(findConnection(connections, type, name), type, name, service), from, provider }),
+		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null, chooseNew = false) => {
+			const request = paneRequestFor(findConnection(connections, type, name), type, name, service);
+			setPane({ request, from, provider, chooseService: chooseNew && request.mode === 'add' ? service : undefined });
+		},
 		[connections]
 	);
 	const openConnection = useCallback((type: string, name: string, service?: string) => openFrom(null, type, name, service), [openFrom]);
@@ -567,9 +571,16 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		[choose, handleCardAction, focusComposer]
 	);
 
-	/** The pane saved a connection, then closes: one a card opened carries that card's turn on. */
+	/**
+	 * The pane saved a connection, then closes: one a card opened carries that card's turn on. A new connection
+	 * the start screen opened finds its provider in the offers read after the save, so offers not read yet at
+	 * the open still start the conversation on it.
+	 */
 	const paneSaved = useCallback(() => {
-		if (pane) keyAdded(pane.from, pane.provider);
+		if (pane?.chooseService !== undefined) {
+			const { from, chooseService } = pane;
+			void readOffers().then((fresh) => keyAdded(from, fresh?.find((offer) => offer.service === chooseService) ?? null));
+		} else if (pane) keyAdded(pane.from, pane.provider);
 		setPane(null);
 	}, [pane, keyAdded]);
 
@@ -660,11 +671,11 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// the person's own connection, after which the conversation starts on that provider, as the key card's does
 	const startModel = useMemo<AgentStartModel>(
 		() => ({
-			pick: (providers, readyOnes) => session.modelAmong(providers, readyOnes),
+			pick: (providers, readyOnes, unread) => session.modelAmong(providers, readyOnes, unread),
 			set: (choice) => session.setModel(choice),
 			picker,
 			// a new connection saved on the pane starts the conversation on its provider (paneSaved); a found one keeps the model
-			openConnection: (type, name, service) => openFrom(null, type, name, service, offers?.find((offer) => offer.service === service && offer.connection === null) ?? null),
+			openConnection: (type, name, service) => openFrom(null, type, name, service, null, true),
 			addKey: async (provider, key) => {
 				const type = types.find((candidate) => candidate.type === provider.credentialType);
 				if (!type) throw new Error('This server does not offer that kind of connection.');
@@ -672,7 +683,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 				choose(provider);
 			},
 		}),
-		[session, picker, openFrom, offers, types, choose]
+		[session, picker, openFrom, types, choose]
 	);
 	// The draft the start screen writes on every change of its box, typed or filled by code (a starting point):
 	// the composer reads it when it is drawn, and each write pulses the reporter, so 'listening' follows the box with no input event

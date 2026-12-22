@@ -304,16 +304,25 @@ async function readSetup(): Promise<'failed' | ModelSetup> {
 
 /**
  * Whether the model the first turn will ask can answer, read on mount, on reconnect, after a connect, on Retry,
- * and when the window, the page or this screen gets the focus back. An event's read is skipped while one runs,
- * while a tray connect runs (`connecting`), and once ready (`stopRereads`). Only the newest read's answer lands.
+ * and when the window, the page or this screen gets the focus back. An event's read that comes while one runs
+ * waits for it and then reads once more, unless a tray connect runs (`connecting`), whose own read comes at its
+ * end. Focus events are skipped while a tray connect runs and once ready (`stopRereads`). Only the newest read's
+ * answer lands.
  */
 function useModelRead(disabled: boolean, stopRereads: React.MutableRefObject<boolean>, connecting: React.MutableRefObject<boolean>): { read: 'reading' | 'failed' | ModelSetup; reread: (force: boolean) => void } {
 	const [read, setRead] = useState<'reading' | 'failed' | ModelSetup>('reading');
 	const latest = useRef(0);
 	const running = useRef(false);
+	// an event's read asked for while one ran: that read began before the change, so another follows it
+	const queued = useRef(false);
 	const reread = useCallback(
 		(force: boolean) => {
-			if (disabled || (!force && running.current)) return;
+			if (disabled) return;
+			if (!force && running.current) {
+				queued.current = true;
+				return;
+			}
+			queued.current = false;
 			const id = ++latest.current;
 			running.current = true;
 			void (async () => {
@@ -325,9 +334,10 @@ function useModelRead(disabled: boolean, stopRereads: React.MutableRefObject<boo
 				// step: an event's read that failed keeps what the last good one showed (a wake from sleep with
 				// the socket not yet back); an asked-for one says it failed
 				setRead((prev) => (next === 'failed' && !force && typeof prev === 'object' ? prev : next));
+				if (queued.current && !connecting.current) reread(false);
 			})();
 		},
-		[disabled]
+		[disabled, connecting]
 	);
 
 	// step: on mount and on reconnect; a lost connection drops every read in flight and starts over
@@ -335,6 +345,7 @@ function useModelRead(disabled: boolean, stopRereads: React.MutableRefObject<boo
 		if (disabled) {
 			latest.current += 1;
 			running.current = false;
+			queued.current = false;
 			setRead('reading');
 			return;
 		}
@@ -418,8 +429,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 
 	// through a ref, so the ready effect asks the picker as it is now
 	const turnModel = useRef<TurnModel>(() => undefined);
-	turnModel.current = (setup) => model.pick(setup.providers, setup.ready);
-	// once ready, focus and window events, and changes to the person's connections, read no more
+	turnModel.current = (setup) => model.pick(setup.providers, setup.ready, setup.unread);
+	// once ready, focus and window events read no more; a change to the person's connections always does
 	const stopRereads = useRef(false);
 	// a tray connect saves the key and sets the model in steps: only its own reread, at the end, counts
 	const connecting = useRef(false);
@@ -430,10 +441,11 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	}, []);
 	const { read, reread } = useModelRead(disabled, stopRereads, connecting);
 	// step: the person's connections and the connection types, from the shell's one store: a change (a key
-	// added, a connection fixed on the connection screen, the store's reload on focus) reads the models again
+	// added, a connection fixed, disabled or deleted elsewhere, the store's reload on focus) reads the models
+	// again, after ready too, so a connection that stops serving brings the chip back
 	const { connections, types, status: connectionsStatus, refresh: refreshConnections } = useConnections();
 	useEffect(() => {
-		if (!stopRereads.current && !connecting.current) reread(false);
+		if (!connecting.current) reread(false);
 	}, [connections, reread]);
 	// step: each provider a key alone connects, from the types the store holds; until they are read nothing is checked
 	const keyFields = useMemo(() => (typeof read === 'object' && connectionsStatus === 'ready' ? keyFieldsOf(read.providers, types) : null), [read, connectionsStatus, types]);

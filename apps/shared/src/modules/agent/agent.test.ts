@@ -1050,6 +1050,17 @@ test("the model a turn asks keeps the selected provider when only its connection
 	assert.deepEqual(modelAmong([anthropic, openai], [undefined, undefined], [openai] as never), { provider: 'openai', model: 'gpt-5.2' });
 });
 
+test("the start screen's pick keeps the conversation's own model on a provider whose node could not be read, as the turn does", () => {
+	const [anthropic] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	let last: ModelChoice | undefined;
+	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
+	const session = AgentSession.newSession();
+	const own = { provider: 'openai', model: 'gpt-6-sol' };
+	session.setModel(own);
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic], ['openai']), own, "OpenAI's node could not be read: the conversation's model is kept");
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic]), { provider: 'anthropic', model: 'claude-sonnet-5-5' }, 'OpenAI is gone: the start among those that can serve');
+});
+
 test("a new conversation with nothing picked starts on Anthropic's node default and keeps it; with no model to give it and none readable, its turn fails saying so and sends nothing", async () => {
 	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.')]);
 	const written = store(engine);

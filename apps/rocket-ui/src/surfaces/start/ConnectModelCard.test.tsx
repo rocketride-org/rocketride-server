@@ -65,7 +65,7 @@ const KEY_FIELD = /<input[^>]*type="password"[^>]*>/;
 // =============================================================================
 
 test('a provider that can answer is one press away, a connection its name finds that cannot is a row that opens it, and one with none has no row', () => {
-	const setup: ModelSetup = { providers: [ANTHROPIC, OPENAI_OFF, GEMINI], ready: [GEMINI] };
+	const setup: ModelSetup = { providers: [ANTHROPIC, OPENAI_OFF, GEMINI], ready: [GEMINI], unread: [] };
 	assert.deepEqual(
 		quickRows(setup).map((row) => [row.provider.id, row.kind, row.button]),
 		[
@@ -75,12 +75,12 @@ test('a provider that can answer is one press away, a connection its name finds 
 	);
 	assert.equal(quickRows(setup, 'openai')[0].provider.id, 'openai', 'the provider the first turn would ask leads');
 	assert.equal(chipText(setup, false), 'Use Gemini');
-	assert.equal(chipText({ providers: [ANTHROPIC], ready: [] }, false), CONNECT_TITLE);
+	assert.equal(chipText({ providers: [ANTHROPIC], ready: [], unread: [] }, false), CONNECT_TITLE);
 	assert.equal(chipText(setup, true), 'Connecting...');
 });
 
 test("the tray asks for a key where a key alone connects, and nowhere says a connection must be chosen for the agent or asks for an admin", () => {
-	const tray = html({ providers: [ANTHROPIC, OPENAI_OFF], ready: [] }, 'anthropic');
+	const tray = html({ providers: [ANTHROPIC, OPENAI_OFF], ready: [], unread: [] }, 'anthropic');
 	assert.match(tray, KEY_FIELD);
 	assert.match(tray, /<select[^>]*aria-label="Provider"/, 'the provider menu is labelled');
 	assert.doesNotMatch(tray, /chosen|admin|Use your|Use workspace|does not use yet/i);
@@ -88,8 +88,8 @@ test("the tray asks for a key where a key alone connects, and nowhere says a con
 });
 
 test('a provider whose name finds a connection never gets a key field for a second one, and one that needs more than a key offers its connection screen', () => {
-	assert.doesNotMatch(html({ providers: [OPENAI_OFF], ready: [] }, 'openai', new Map([['openai', 'apikey']])), KEY_FIELD);
-	const more = html({ providers: [offer('bedrock', 'Bedrock')], ready: [] }, 'bedrock', new Map());
+	assert.doesNotMatch(html({ providers: [OPENAI_OFF], ready: [], unread: [] }, 'openai', new Map([['openai', 'apikey']])), KEY_FIELD);
+	const more = html({ providers: [offer('bedrock', 'Bedrock')], ready: [], unread: [] }, 'bedrock', new Map());
 	assert.doesNotMatch(more, KEY_FIELD);
 	assert.ok(more.includes('Add your Bedrock connection…'));
 	assert.doesNotMatch(more, /Set up in Agent Connections/);
@@ -126,13 +126,13 @@ async function withTray(setup: ModelSetup, preselect: string | undefined, run: (
 
 test('Connect adds the key through the conversation and says the provider is connected; a refusal shows without the key and keeps the tray', async () => {
 	const key = 'sk-ant-secret-0001';
-	await withTray({ providers: [ANTHROPIC], ready: [] }, 'anthropic', async ({ root, connected }) => {
+	await withTray({ providers: [ANTHROPIC], ready: [], unread: [] }, 'anthropic', async ({ root, connected }) => {
 		await act(() => propsOf(find(root, 'INPUT')).onChange?.({ target: { value: key } }));
 		await press(find(root, 'BUTTON', 'Connect'));
 		assert.deepEqual(calls, [['addKey', 'anthropic', key]]);
 		assert.deepEqual(connected, ['Anthropic']);
 	});
-	await withTray({ providers: [ANTHROPIC], ready: [] }, 'anthropic', async ({ root, connected }) => {
+	await withTray({ providers: [ANTHROPIC], ready: [], unread: [] }, 'anthropic', async ({ root, connected }) => {
 		addKeyAnswer = async () => {
 			throw Object.assign(new Error(`Bad key ${key}`), { dapResult: {} });
 		};
@@ -146,7 +146,7 @@ test('Connect adds the key through the conversation and says the provider is con
 });
 
 test("a fix row opens the found connection on the connection screen, on the provider's chat node, and sets no model", async () => {
-	await withTray({ providers: [OPENAI_OFF], ready: [] }, undefined, async ({ root }) => {
+	await withTray({ providers: [OPENAI_OFF], ready: [], unread: [] }, undefined, async ({ root }) => {
 		await press(find(root, 'BUTTON', 'Open the OpenAI connection'));
 		assert.deepEqual(calls, [['open', 'openai', 'OpenAI', 'rocketride.llm_openai']]);
 	});
