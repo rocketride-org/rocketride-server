@@ -477,7 +477,7 @@ def _rail_serves(monkeypatch, *providers):
 
     async def resolve(account_info, pipeline, *, strict=True):
         named = {component.get('provider') for component in pipeline.get('components') or []}
-        return {provider: {'definition': {}, 'entry': {}} for provider in providers if provider in named}
+        return {provider: {'definition': {}, 'entry': {}, 'schema': {}} for provider in providers if provider in named}
 
     monkeypatch.setattr(node_store, 'resolve', resolve)
 
