@@ -119,7 +119,20 @@ def test_read_verbs(server, verb):
 
 @pytest.mark.parametrize(
     'name',
-    ['get', 'GET', 'getUser', 'list-items', 'search.docs', 'fetch:thread', 'read/file', 'GET_USER_PROFILE'],
+    [
+        'get',
+        'GET',
+        'getUser',
+        'GETUser',
+        'LISTChannels',
+        'get_settings',
+        'list_posts',
+        'list-items',
+        'search.docs',
+        'fetch:thread',
+        'read/file',
+        'GET_USER_PROFILE',
+    ],
 )
 def test_read_verb_boundaries_allow(server, name):
     assert server.client().permitted(name)
@@ -148,6 +161,11 @@ def test_read_verb_boundaries_allow(server, name):
         'prefix_get_user',
         'set_read',
         '_get_user',
+        'get_and_update',
+        'fetch_then_create',
+        'GETAndUpdate',
+        'list_and_post',
+        'read_and_write',
     ],
 )
 def test_read_only_blocks_non_leading_or_substring_matches(server, name):

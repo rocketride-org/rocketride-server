@@ -15,14 +15,65 @@ from threading import Lock
 
 import httpx
 
+_ACRONYM_RE = re.compile(r'([A-Z]+)([A-Z][a-z])')
 _CAMEL_RE = re.compile(r'([a-z0-9])([A-Z])')
 _TOKEN_SPLIT_RE = re.compile(r'[^a-z0-9]+')
 _READ_VERBS = frozenset({'get', 'list', 'search', 'fetch', 'read'})
+_WRITE_VERBS = frozenset(
+    {
+        'add',
+        'append',
+        'approve',
+        'archive',
+        'assign',
+        'cancel',
+        'clear',
+        'create',
+        'delete',
+        'destroy',
+        'disable',
+        'drop',
+        'edit',
+        'enable',
+        'exec',
+        'execute',
+        'forward',
+        'grant',
+        'insert',
+        'mark',
+        'merge',
+        'modify',
+        'move',
+        'overwrite',
+        'patch',
+        'post',
+        'publish',
+        'purge',
+        'put',
+        'reject',
+        'remove',
+        'rename',
+        'replace',
+        'reset',
+        'restore',
+        'revoke',
+        'send',
+        'set',
+        'submit',
+        'toggle',
+        'trash',
+        'unassign',
+        'unpublish',
+        'update',
+        'upsert',
+        'write',
+    }
+)
 
 
-def _starts_with_read_verb(name):
-    tokens = _TOKEN_SPLIT_RE.split(_CAMEL_RE.sub(r'\1_\2', name).lower())
-    return bool(tokens) and tokens[0] in _READ_VERBS
+def _is_read_only_name(name):
+    tokens = _TOKEN_SPLIT_RE.split(_CAMEL_RE.sub(r'\1_\2', _ACRONYM_RE.sub(r'\1_\2', name)).lower())
+    return bool(tokens) and tokens[0] in _READ_VERBS and not any(token in _WRITE_VERBS for token in tokens[1:])
 
 
 def required(value, field):
@@ -64,7 +115,7 @@ class AgentKit:
         return (
             any(fnmatchcase(lower, p) for p in self.allow)
             and not any(fnmatchcase(lower, p) for p in self.deny)
-            and (not self.read_only or ('send' not in lower and _starts_with_read_verb(name)))
+            and (not self.read_only or ('send' not in lower and _is_read_only_name(name)))
         )
 
     def access_token(self):
