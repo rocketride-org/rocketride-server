@@ -1715,7 +1715,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a marked source wins; with none marked, a single source node without `mode` in its schema is implied; two or more need top-level `source`)
+- [ ] Source config: a source whose schema has `mode` has all of `hideForm`, `mode: "Source"`, `type` (a marked source wins). A source whose schema has no `mode` (`telegram`, `filestore_source`) has only `type`: its schema refuses `hideForm` and `mode`. With none marked, a single such source is implied; two or more, or a modeless source beside other starts, need top-level `source`
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
