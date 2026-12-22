@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV17 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T12:36:17.396Z
-// Source commit: cadef728c22d9f19da9e44fc88ec8910fc5e618a
+// Generated:     2026-12-22T15:00:11.459Z
+// Source commit: 7531da9795379b0af39453272f4c2f5b3a5a1d31
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1056,8 +1056,7 @@ export declare class DAPException extends Error {
      * `TASK_COMPLETED`, `TASK_STOPPED` (also a data request to a task that is
      * stopping); `TASK_AUTH_REQUIRED` when nodes cannot run on the connection
      * they name, listed in `missing`, with `authUrl`); classify on it rather
-     * than on the message text, which
-     * is written for people and may be reworded.
+     * than on the message text, which is written for people and may be reworded.
      */
     readonly code?: string;
     /**
