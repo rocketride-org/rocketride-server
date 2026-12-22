@@ -1526,6 +1526,135 @@ async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeyp
     assert rail.stamps[-1]['status'] == 'ok'
 
 
+@pytest.mark.asyncio
+async def test_harvest_probe_store_error_rechecks_instead_of_failing_a_harvested_build(
+    monkeypatch, build_store, toolchain
+):
+    """A store error reading the harvest marker leaves the row ``building`` and schedules a recheck.
+
+    The build was harvested on the final attempt. Taking the read error for a missing marker would
+    stamp it ``failed``, and the terminal status would stop every later recovery.
+    """
+    now = time.time()
+    rail = _FakeRail(
+        _app_source_zip(),
+        {
+            'status': 'building',
+            'attempt': app_build._MAX_ATTEMPTS,
+            'phase': 'harvest',
+            'startedAt': now - app_build._OWNER_LEASE_SECONDS - 20,
+            'owner': {
+                'host': 'dead-pod',
+                'pid': 1,
+                'workerId': 'dead-worker',
+                'heartbeatAt': now - app_build._OWNER_LEASE_SECONDS - 10,
+            },
+        },
+    )
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    (home / 'dist').mkdir(parents=True, exist_ok=True)
+    (home / 'dist' / 'remoteEntry.js').write_bytes(b'remote-entry')
+    (home / '.harvest-complete.json').write_text(
+        json.dumps({'complete': True, 'attempt': app_build._MAX_ATTEMPTS, 'entryBytes': len(b'remote-entry')}),
+        encoding='utf-8',
+    )
+
+    store = Store.instance()._store
+    real_read_file = store.read_file
+    failures = {'left': 1}
+
+    async def read_file_failing_once(path, *args, **kwargs):
+        if path.endswith('.harvest-complete.json') and failures['left']:
+            failures['left'] -= 1
+            raise RuntimeError('transient store outage')
+        return await real_read_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(store, 'read_file', read_file_failing_once)
+
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    assert await worker._run_job(*key) is False
+    assert rail.stamps == []
+    assert rail.entry['metadata']['build']['status'] == 'building'
+    assert rail.entry['metadata']['build']['attempt'] == app_build._MAX_ATTEMPTS
+    assert key in worker._deferred_rechecks
+
+    # The recheck reads the marker and adopts the harvested build
+    assert await worker._run_job(*key) is False
+    assert [s['status'] for s in rail.stamps] == ['ok']
+    assert rail.stamps[-1]['attempt'] == app_build._MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_over_the_new_owner(
+    monkeypatch, build_store, toolchain
+):
+    """A worker whose writes stop landing for most of a lease stops its job and writes nothing more.
+
+    Another worker reclaims the row once the lease expires and stamps it ``ok``. When the first
+    worker's store comes back, no heartbeat, phase or outcome stamp of the stale job lands over it.
+    """
+    import asyncio
+
+    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 0.4)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.05)
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    link = {'down': False}
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        if link['down']:
+            raise RuntimeError('store unreachable')
+        rail.stamps.append(dict(build))
+        rail.entry['metadata']['build'] = dict(build)
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    bundle = {'started': False, 'finished': False}
+
+    class _LongBundle(_FakeExec):
+        async def __call__(self, argv, cwd, timeout, on_line=None):
+            if 'build' in argv:
+                bundle['started'] = True
+                await asyncio.sleep(3)
+                bundle['finished'] = True
+            return await super().__call__(argv, cwd, timeout, on_line)
+
+    monkeypatch.setattr(app_build, '_exec', _LongBundle())
+
+    worker = AppBuildWorker(server=None)
+    job = asyncio.create_task(worker._run_job('org1', 'acme.brandy', 1))
+    for _ in range(200):
+        if bundle['started']:
+            break
+        await asyncio.sleep(0.01)
+    assert bundle['started']
+
+    # The worker loses the store for longer than the lease; another worker then reclaims and finishes
+    link['down'] = True
+    await asyncio.sleep(0.6)
+    new_owner = {'status': 'ok', 'attempt': 2, 'phase': 'harvest', 'endedAt': time.time()}
+    rail.entry['metadata']['build'] = dict(new_owner)
+    stamps_before = len(rail.stamps)
+    link['down'] = False
+
+    await asyncio.wait({job}, timeout=4)
+    await asyncio.sleep(0.2)
+
+    assert rail.stamps[stamps_before:] == []
+    assert rail.entry['metadata']['build'] == new_owner
+    assert bundle['finished'] is False
+    assert job.done() and (job.cancelled() or job.exception() is not None)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert not (home / 'build.log').exists()
+
+
 def _reaped_pid() -> int:
     """The pid of a child that has already exited and been reaped."""
     import subprocess
