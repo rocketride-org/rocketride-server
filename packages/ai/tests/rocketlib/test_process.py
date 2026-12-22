@@ -627,6 +627,45 @@ class TestThreadTable:
         assert len([request for request, _ in meter.booked if request == 5]) == 2
         assert_booked_once(final, own)
 
+    def test_a_thread_that_outlives_its_forgotten_tree_never_reopens_it(self, monkeypatch):
+        """The engine's own meter: once the thread's tree is delivered and forgotten, its CPU goes to the totals only."""
+        package = importlib.import_module('ai.web.metrics')
+        module = importlib.import_module('ai.web.metrics.metrics')
+        monkeypatch.setattr(module, 'CONST_DELIVERED_TRACES', 2)
+        manager = module.MetricsManager()
+        monkeypatch.setattr(package, '_metrics', manager)
+        monkeypatch.setattr(process, '_meter', package._MetricsProcessMeter())
+        clocks = _HandClocks()
+        monkeypatch.setattr(process, '_THREADS', process._ThreadTable(clocks))
+        started, release = threading.Event(), threading.Event()
+
+        def work():
+            clocks.use(100.0)
+            started.set()
+            release.wait(30)
+
+        previous = manager._set_current_trace(1)
+        worker = process.ProcessApi().thread(work)
+        manager._set_current_trace(previous)
+        try:
+            assert started.wait(30)
+            process._THREADS.sample()
+            manager._close_trace(1)
+            # The request is still tracked: its thread's CPU is on its tree
+            assert manager._take_snapshot()['traces']['1']['timers'] == {'cpu_thread': 100.0}
+            for later in (2, 3):  # enough deliveries to push tree 1 out of the remembered ones
+                manager._close_trace(later)
+                manager._take_snapshot()
+            clocks.now[worker.ident] += 50.0  # the thread runs on
+            process._THREADS.sample()
+            report = manager._take_snapshot()
+        finally:
+            release.set()
+            worker.join()
+        assert report['traces'] == {}
+        assert report['timers']['cpu_thread'] == 150.0
+        assert manager._has_undelivered_traces() is False  # nothing keeps the periodic snapshot going
+
     def test_a_reader_that_is_made_but_cannot_read_leaves_the_thread_to_its_own_clock(self, monkeypatch):
         """A reader that fails its first read is not used: the thread settles at its frames' edges, and it is said once."""
 

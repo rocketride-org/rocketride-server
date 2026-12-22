@@ -843,7 +843,7 @@ class MetricsManager:
             f"[metrics] {name!r} was booked with no request current while a request ran: it is in the snapshot's unattributed block, charged to no caller (R389)",
         )
 
-    def _add_time_to(self, trace_id: int, timers: Dict[str, float]) -> None:
+    def _add_time_to(self, trace_id: int, timers: Dict[str, float], tracked_only: bool = False) -> None:
         """
         Add milliseconds to one or more timers of a named request tree, from any thread.
 
@@ -866,13 +866,17 @@ class MetricsManager:
         Args:
             trace_id: The engine's bare traceId.
             timers: ``{name: ms, ...}``.
+            tracked_only: Book the tree only while its request is tracked
+                (``_issued``): work that outlived its request never opens the
+                tree again, even once ``CONST_DELIVERED_TRACES`` forgot it.
         """
         with self._lock:
+            tracked = not tracked_only or trace_id in self._issued
             for name, ms in timers.items():
                 name, ms = _valid_name(name), _valid_ms(ms)
                 if name is None or ms is None:
                     continue
-                self._book('timers', name, ms, trace_id, tree=name in _TRACE_TIMERS)
+                self._book('timers', name, ms, trace_id, tree=tracked and name in _TRACE_TIMERS)
 
     def _book(self, kind: str, name: str, value: Any, trace_id: Optional[int] = None, tree: bool = True) -> None:
         """
