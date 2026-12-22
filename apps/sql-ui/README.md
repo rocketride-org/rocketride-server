@@ -533,7 +533,7 @@ the connection's safety level and the execute gate apply exactly as they do
 to a statement you typed. SQL the node marks invalid is never opened; the
 node's message is shown instead, as is its answer when it replies in words.
 If the call fails (no LLM is connected to the node, or the node has no
-`get_sql` tool), Ask shows the node's message. A direct connection's
+`get_sql` tool), Ask shows the node's message. A direct database's
 pipeline is the database node alone, with no LLM, so Ask is off there and
 says why.
 

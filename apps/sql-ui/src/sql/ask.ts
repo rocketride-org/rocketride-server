@@ -35,8 +35,8 @@ import { isDirectEndpointKey } from '../connect';
 import type { SqlEndpoint, SqlGetSqlResult, SqlSession } from '../connect';
 import type { SqlQuerySeed } from '../pageNav';
 
-/** Why Ask is off on a direct connection: its pipeline is the database node alone, with no LLM. */
-export const ASK_DIRECT_TEXT = 'Ask needs a pipeline whose database node has an LLM connected; a direct connection has none.';
+/** Why Ask is off on a direct database: its pipeline is the database node alone, with no LLM. */
+export const ASK_DIRECT_TEXT = 'Ask needs a pipeline whose database node has an LLM connected; a direct database has none.';
 
 /** What goes to the model, and what does not happen. */
 export const ASK_CONTEXT_TEXT = 'Your question goes to the LLM connected to this database node, with the node\'s schema (table and column names and types, keys). '
