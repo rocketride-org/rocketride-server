@@ -30,13 +30,15 @@
 // is what the server will say: required / type / enum / min / max / minLength /
 // maxLength / minItems / maxItems on every REACHABLE leaf, a stale selector
 // value is an error, an unknown key is an error, and a key under a branch that
-// is not selected is tolerated (kept, not validated).
+// is not selected is tolerated (kept, not validated). A deprecated field,
+// group or choice in use is accepted as before and gives a warning, which
+// never fails a check.
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, splitPath } from './model';
+import { CONNECTION_KEY, EDITOR_OWNED_KEYS, IConfigTree, IEnumChoice, ILeafEntry, INodeSchema, RETIRED_ROOT_KEYS, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumChoices, enumValues, flattenLeaves, getAtPath, holdsValue, isDeprecated, isFlagged, isGroup, isReachable, isSelector, parentPrefix, selectorBranches, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -51,6 +53,25 @@ export interface IConfigProblem {
 	/** The stored key has no place in the schema at all (the server's
 	 *  resolver refuses it the same way). */
 	unknownKey?: true;
+}
+
+/** One warning: something that works and should change, such as a deprecated value in use. */
+export interface IConfigWarning {
+	/** The path of the field or group it is about. */
+	path: string;
+	/** One sentence naming it: `Model: "Claude Opus 4.1" is deprecated`. */
+	message: string;
+}
+
+/**
+ * What {@link validateConfig} returns: the problems, as a plain list, with
+ * the warnings beside them. `warnings` is not an enumerable member, so a
+ * caller that reads only the problems sees, counts and compares exactly the
+ * list it always did.
+ */
+export interface IConfigProblems extends Array<IConfigProblem> {
+	/** The warnings; never a reason to refuse a save. */
+	readonly warnings: IConfigWarning[];
 }
 
 // =============================================================================
@@ -73,14 +94,16 @@ const PATTERN_SEARCH_LIMIT = 1024;
  *
  * @param descriptor - The leaf (or param) descriptor.
  * @param value - The effective value (stored ?? default).
+ * @param setting - True for a setting of the node itself, whose empty text its own rule may refuse; inside
+ *                  a list that rule is not asked (some nodes skip a half-filled row).
  * @returns The problem message, or null when the value fits.
  */
-export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown): string | null {
+export function validateLeafValue(descriptor: Record<string, unknown>, value: unknown, setting = false): string | null {
 	const kind = typeof descriptor.type === 'string' ? descriptor.type : '';
 
 	if (value === undefined || value === null || value === '') {
 		if (isFlagged(descriptor, 'required') && !UNCHECKED_TYPES.has(kind)) return 'is required';
-		return null;
+		if (value !== '' || !setting || !blankIsRefused(descriptor)) return null;
 	}
 	if (UNCHECKED_TYPES.has(kind)) return null;
 
@@ -143,6 +166,8 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		if (typeof descriptor.minItems === 'number' && list.length < descriptor.minItems) return `must have at least ${descriptor.minItems} items`;
 		if (typeof descriptor.maxItems === 'number' && list.length > descriptor.maxItems) return `must have at most ${descriptor.maxItems} items`;
 		const item = arrayItem(descriptor as ServiceProperty);
+		const missing = item && nullItem(item, list);
+		if (missing) return `${missing} needs a value`;
 		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
 			for (let index = 0; index < list.length; index++) {
 				const problem = validateLeafValue(item, list[index]);
@@ -151,6 +176,72 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		}
 	}
 	return null;
+}
+
+/**
+ * The first null in a list, in its inner lists and in the lists its rows hold, at any depth. A null is no element of any
+ * declared kind, objects included; a null field of a row is a field left out.
+ *
+ * @param item - The list's item.
+ * @param list - The elements.
+ * @returns Where it is (`item 2`, `item 1, topics: item 3`), or null when there is none.
+ */
+function nullItem(item: ServiceProperty, list: unknown[]): string | null {
+	const declared = (isGroup(item) && (item.properties as ServiceProperty[]).length > 0) || (typeof item.type === 'string' && !UNCHECKED_TYPES.has(item.type));
+	for (let index = 0; declared && index < list.length; index++) {
+		const element = list[index];
+		const at = `item ${index + 1}`;
+		if (element === null || element === undefined) return at;
+		const inner = arrayItem(item);
+		const missing = item.type === 'array' && inner && Array.isArray(element) ? nullItem(inner, element) : isGroup(item) ? nullInRow(item.properties as ServiceProperty[], element) : null;
+		if (missing) return `${at}, ${missing}`;
+	}
+	return null;
+}
+
+/**
+ * The first null in the lists a row holds: in its own fields, in a group of fields, and in the block of the branch a
+ * selector selects, which sits beside the selector under the branch's name.
+ *
+ * @param fields - The fields the row declares.
+ * @param row - The row.
+ * @returns Where it is (`topics: item 3`, `options, topics: item 3`), or null when there is none.
+ */
+function nullInRow(fields: ServiceProperty[], row: unknown): string | null {
+	if (row === null || typeof row !== 'object') return null;
+	const values = row as Record<string, unknown>;
+	for (const field of fields) {
+		const name = String(field.name);
+		const item = arrayItem(field);
+		if (field.type === 'array' && item && Array.isArray(values[name])) {
+			const missing = nullItem(item, values[name]);
+			if (missing) return `${name}: ${missing}`;
+		}
+		const chosen = values[name] === undefined ? field.default : values[name];
+		const branch = selectorBranches(field).find(([value]) => value === chosen);
+		const [block, inside] = isGroup(field) ? [name, field.properties as ServiceProperty[]] : [branch?.[0] ?? '', branch?.[1]?.properties];
+		const missing = inside ? nullInRow(inside, values[block]) : null;
+		if (missing) return `${block}, ${missing}`;
+	}
+	return null;
+}
+
+/**
+ * Whether empty text in this setting is refused by the setting's own `minLength` or `pattern`: a text setting whose
+ * default is not empty, and which is no choice (`enum`). The engine's rule (`_blank_is_refused`).
+ *
+ * @param descriptor - The leaf descriptor.
+ * @returns True when empty text is refused.
+ */
+function blankIsRefused(descriptor: Record<string, unknown>): boolean {
+	if (descriptor.type !== 'string' || !descriptor.default || (descriptor.enum !== undefined && descriptor.enum !== null)) return false;
+	if (typeof descriptor.minLength === 'number' && descriptor.minLength > 0) return true;
+	if (typeof descriptor.pattern !== 'string' || !descriptor.pattern) return false;
+	try {
+		return !new RegExp(descriptor.pattern, 'u').test('');
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -185,20 +276,22 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * Step 0: a declared credential's fields are the credential's, typed in its
  * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
- * group/branch prefix); root `name` and a retired root key an old pipe may
- * still carry (`RETIRED_ROOT_KEYS`) are tolerated.
+ * group/branch prefix); root `name`, the root `connection` (the name of the
+ * connection the node runs on) and a retired root key an old pipe may still
+ * carry (`RETIRED_ROOT_KEYS`) are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
  * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
  * config alone never says a value is held.
+ * Step 4: a deprecated field, group or choice in use is a warning.
  *
  * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
- * @returns The problems, empty when the config is valid.
+ * @returns The problems, empty when the config is valid, with the warnings beside them.
  */
-export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblem[] {
+export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblems {
 	const declared = schema?.properties;
-	if (!schema || !Array.isArray(declared)) return [];
+	if (!schema || !Array.isArray(declared)) return withWarnings([], []);
 
 	// Step 0: the node's own properties, without a declared credential's fields
 	const credentials = credentialsDeclOf(schema);
@@ -228,11 +321,12 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 	// Step 3: reachable leaves (a stale selector is already reported)
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
-		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted));
+		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted), true);
 		if (message) problems.push({ path: entry.path, message });
 	}
 
-	return problems;
+	// Step 4: deprecated things in use
+	return withWarnings(problems, deprecationWarnings(properties, config, dotted));
 }
 
 /**
@@ -288,6 +382,89 @@ export function withoutStaleCredentialValues(schema: Partial<INodeSchema> | unde
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/**
+ * The problems with the warnings beside them, as {@link IConfigProblems}.
+ *
+ * @param problems - The problems.
+ * @param warnings - The warnings.
+ * @returns The same list, carrying the warnings as a member that is not enumerable.
+ */
+function withWarnings(problems: IConfigProblem[], warnings: IConfigWarning[]): IConfigProblems {
+	Object.defineProperty(problems, 'warnings', { value: warnings, enumerable: false });
+	return problems as IConfigProblems;
+}
+
+/**
+ * The deprecated things a config uses, among the ones reachable under its
+ * selector values: a deprecated field that holds a value, a deprecated group
+ * that holds one anywhere under it, and a deprecated choice that is the value
+ * of a select or among the values of an array. Each is warned of once.
+ *
+ * @param properties - The node's own properties.
+ * @param config - The node's stored config.
+ * @param dotted - Declared dotted names (see {@link dottedNames}).
+ * @returns The warnings, in document order.
+ */
+function deprecationWarnings(properties: ServiceProperty[], config: IConfigTree | undefined, dotted: ReadonlySet<string>): IConfigWarning[] {
+	const warnings: IConfigWarning[] = [];
+	const said = new Set<string>();
+	const warn = (path: string, message: string): void => {
+		const key = `${path}\n${message}`;
+		if (said.has(key)) return;
+		said.add(key);
+		warnings.push({ path, message });
+	};
+
+	const walk = (list: ServiceProperty[] | undefined, prefix: string, reachable: boolean): void => {
+		for (const property of list ?? []) {
+			if (!property || typeof property !== 'object') continue;
+			const name = typeof property.name === 'string' ? property.name : '';
+
+			// A group: its own flag, then its members under its name
+			if (isGroup(property)) {
+				const groupPath = name ? `${prefix}${name}` : prefix.replace(/\.$/, '');
+				if (reachable && isDeprecated(property) && holdsValue(config, property, dotted)) warn(groupPath, `${String(property.title ?? (name || groupPath))} is deprecated`);
+				walk(property.properties as ServiceProperty[], name ? `${groupPath}.` : prefix, reachable);
+				continue;
+			}
+
+			// A leaf: its own flag, then the choices it holds
+			const path = typeof property.path === 'string' ? property.path : '';
+			if (!path) continue;
+			const title = String(property.title ?? (name || path));
+			const value = effectiveValue(config, property, dotted);
+			if (reachable) {
+				if (isDeprecated(property) && getAtPath(config, path, dotted) !== undefined) warn(path, `${title} is deprecated`);
+				for (const choice of deprecatedInUse(property, value)) warn(path, `${title}: "${choice.title}" is deprecated`);
+			}
+
+			// A selector: only the chosen branch is reachable
+			if (isSelector(property)) {
+				for (const [branchValue, branch] of selectorBranches(property)) {
+					walk(branch?.properties, `${parentPrefix(path)}${branchValue}.`, reachable && value === branchValue);
+				}
+			}
+		}
+	};
+
+	walk(properties, '', true);
+	return warnings;
+}
+
+/**
+ * The deprecated choices a leaf's value uses: the one value of a select or a
+ * selector, or each value of an array of choices.
+ *
+ * @param property - The leaf.
+ * @param value - Its effective value.
+ * @returns The deprecated choices among them.
+ */
+function deprecatedInUse(property: ServiceProperty, value: unknown): IEnumChoice[] {
+	const item = property.type === 'array' ? arrayItem(property) : undefined;
+	const used = item ? (Array.isArray(value) ? value : []) : [value];
+	return enumChoices(item ?? property).filter((choice) => choice.deprecated && used.includes(choice.value));
+}
 
 /**
  * Every prefix that may hold a stored block (group names, branch names, every
@@ -347,6 +524,10 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 			continue;
 		}
 		if (byPath.has(path)) continue;
+		// The connection's name, before the blocks: a root choice called `connection`
+		// declares no block of that name, so the key is never read as one (the
+		// resolver's order)
+		if (!prefix && key === CONNECTION_KEY) continue;
 		if (prefixes.has(path)) {
 			if (value !== null && value !== undefined) walkStored(value, `${path}.`, byPath, prefixes, names, problems, provider);
 			continue;

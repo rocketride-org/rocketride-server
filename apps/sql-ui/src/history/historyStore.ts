@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// HISTORY STORE — per-connection statement history (App + Sidebar shared state)
+// HISTORY STORE — per-database statement history (App + Sidebar shared state)
 // =============================================================================
 //
 // The app's one shared explorer history store
@@ -53,13 +53,13 @@ export const removeEntry = store.removeEntry;
 export const togglePin = store.togglePin;
 /** Set (or clear) one entry's note. */
 export const setNote = store.setNote;
-/** Forget every entry for one connection, pinned entries included. */
+/** Forget every entry for one database, pinned entries included. */
 export const clearForKey = store.clearForKey;
-/** Turn recording on or off for one connection. */
+/** Turn recording on or off for one database. */
 export const setRecording = store.setRecording;
-/** Subscribe to one connection's history. */
+/** Subscribe to one database's history. */
 export const useHistory = store.useHistory;
-/** Subscribe to one connection's recording switch (default on). */
+/** Subscribe to one database's recording switch (default on). */
 export const useRecording = store.useRecording;
 /** Mounts the store's access to workspace preferences; renders nothing. */
 export const HistoryPrefsBridge = store.HistoryPrefsBridge;

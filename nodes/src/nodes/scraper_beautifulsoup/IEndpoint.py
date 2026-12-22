@@ -48,7 +48,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List
 
 from ai.common.schema import Answer
-from ai.common.utils import config_int
+from ai.common.utils import config_int, refuse_url_login
 from rocketlib import IEndpointBase, warning
 
 from .IGlobal import DEFAULT_MAX_BODY_CHARS, build_fetcher
@@ -62,6 +62,35 @@ from .scrape_sources import (
     rows_to_text,
     run_source,
 )
+
+
+#: What a person does with a source that needs a login: the scraper's sources are saved in the pipeline in clear
+_USE_A_CONNECTION = (
+    'remove it. The Web Scraper reads public sources; for one that needs a login, use the HTTP Request tool with '
+    'an HTTP API connection, which keeps the login secret'
+)
+
+#: The usual names a credential travels under in a request header, lower-cased; not every name a server may use
+_LOGIN_HEADERS = ('authorization', 'proxy-authorization', 'cookie', 'x-api-key', 'api-key', 'x-auth-token')
+
+
+def _refuse_logins(spec: SourceSpec) -> None:
+    """
+    Refuse a source that carries a login, in a URL's host part or in a header named as a credential.
+
+    A disabled source is refused too: it is saved in the pipeline as written all the same. A login in a query string
+    or a POST body is not looked for.
+
+    Raises:
+        ValueError: The source carries a login; the message names the source and the header, never a value.
+    """
+    for entry in spec.urls:
+        refuse_url_login(entry.url, f'Web Scraper source {spec.name!r}: a URL', _USE_A_CONNECTION)
+    for name in spec.headers:
+        if name.strip().lower() in _LOGIN_HEADERS:
+            raise ValueError(
+                f'Web Scraper source {spec.name!r}: the {name.strip()} header holds a login: {_USE_A_CONNECTION}'
+            )
 
 
 class IEndpoint(IEndpointBase):
@@ -81,7 +110,10 @@ class IEndpoint(IEndpointBase):
     def _load_specs(self) -> List[SourceSpec]:
         params = self._params()
         default_max = config_int(params, 'maxItemsPerSource', DEFAULT_MAX_ITEMS, min_value=1, max_value=5000)
-        specs = [s for s in parse_sources(params.get('sources'), default_max) if s.enabled]
+        parsed = parse_sources(params.get('sources'), default_max)
+        for spec in parsed:
+            _refuse_logins(spec)
+        specs = [s for s in parsed if s.enabled]
         if not specs:
             raise ValueError('Web Scraper source: "sources" must define at least one enabled source')
         return specs

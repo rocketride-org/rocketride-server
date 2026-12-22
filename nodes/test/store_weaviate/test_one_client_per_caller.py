@@ -43,9 +43,10 @@ _STUBBED = (
 
 
 class _Config(dict):
-    """The control's resolved config as the IGlobal reads it: keys, and the node's identity."""
+    """The control's resolved config as the IGlobal reads it: keys, the node's identity and its per-call parameters."""
 
     node = SimpleNamespace(provider='rocketride.weaviate')
+    param_keys = frozenset({'collection', 'score'})
 
 
 def _load(monkeypatch):
@@ -66,7 +67,9 @@ def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
 
     weaviate, init = _load(monkeypatch)
     base = importlib.import_module('nodes.store_weaviate.IGlobal').IGlobal
-    served = StandInServer({'weaviate': {'url': 'http://localhost/', 'scopes': ['ONE', 'TWO']}})
+    served = StandInServer(
+        {'weaviate': {'url': 'http://localhost/'}}, scopes={'weaviate': {'collection': ['ONE', 'TWO']}}
+    )
 
     class _Global(base):
         """The node's IGlobal with the control's config, server and endpoint the engine would give it."""
@@ -84,7 +87,7 @@ def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
     second = glb.store_for({'collection': 'TWO', 'score': 0.5})
     assert first is not second
     assert weaviate.connect_to_local.call_count == 1
-    assert served.fetches == [('weaviate', ())]
+    assert served.fetches == ['weaviate']
     client = weaviate.connect_to_local.return_value
     assert first.client is client and second.client is client
     assert weaviate.connect_to_local.call_args.kwargs['host'] == 'localhost'
