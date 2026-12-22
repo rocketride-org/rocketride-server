@@ -53,8 +53,9 @@ try {
 `onConnectError` and does **not** retry authentication — fix credentials and call
 `login()` or `connect()` again. The server ends a connection whose login it refused,
 so the client closes it too and the next `login()` opens a new one. The server takes
-at most five logins on one connection (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth
-is refused, and that connection ends with it.
+at most five logins on one connection since its last accepted one
+(`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth is refused, and that connection ends with
+it. An accepted login resets the count.
 
 `LoginAttemptCancelledError` extends `Error` directly (intentionally not a
 `RocketRideException`). Its `reason` is the `LoginAttemptCancellationReason` union

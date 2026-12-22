@@ -106,8 +106,10 @@ def test_a_refused_protocol_fails_the_login():
         'message': 'This server speaks protocol 3; the client sent protocol 2',
         'code': 'TASK_VERSION_MISMATCH',
     }
-    with pytest.raises(AuthenticationException, match='protocol 3'):
+    with pytest.raises(AuthenticationException, match='protocol 3') as refused:
         _login(refusal)
+    # The server's code reaches the caller, as in TypeScript
+    assert refused.value.code == 'TASK_VERSION_MISMATCH'
 
 
 GOOD_KEY = 'rr_good'
@@ -242,6 +244,70 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
 
     # One auth in all, over every socket the client opened
     assert [key for socket in _ServerSocket.instances for key in socket.auths] == ['rr_bad']
+
+
+class _SlowHandshakeSocket(_ServerSocket):
+    """A server socket whose handshake takes a moment, so a detach can arrive while it is still connecting."""
+
+    async def connect(self, timeout=None):
+        await asyncio.sleep(0.05)
+        self._connected = True
+
+
+@pytest.mark.parametrize('call', ['login', 'connect'])
+def test_a_disconnect_during_the_handshake_cancels_the_login(call):
+    """
+    A disconnect() that returns while a login's socket is still connecting leaves the client detached.
+
+    Failed first: the detach found no connected socket to close, so the login went on, opened it and signed in.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth=GOOD_KEY, env={}, persist=False)
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _SlowHandshakeSocket):
+            login = asyncio.ensure_future(getattr(client, call)())
+            await asyncio.sleep(0.01)
+            await client.disconnect()
+            with pytest.raises(ConnectionError, match='Disconnected by request'):
+                await login
+            await asyncio.sleep(0.1)
+            assert (client.is_attached(), client.is_authenticated()) == (False, False)
+
+    asyncio.run(run())
+    assert [socket.auths for socket in _ServerSocket.instances] == [[]]
+
+
+def test_a_request_once_disconnect_has_begun_is_refused_by_name():
+    """disconnect() begins the close at once, so a request made meanwhile is refused, not sent behind a deauth."""
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth=GOOD_KEY, env={}, persist=False)
+    sent = []
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
+            await client.connect()
+            socket = _ServerSocket.instances[0]
+            send = socket.send
+
+            async def record(message):
+                sent.append(message['command'])
+                await send(message)
+
+            socket.send = record
+            closing = asyncio.ensure_future(client.disconnect())
+            await asyncio.sleep(0)
+            request = {'type': 'request', 'command': 'rrext_ping', 'seq': client._next_seq(), 'arguments': {}}
+            with pytest.raises(ConnectionError, match='Connection is closing'):
+                await client.request(request)
+            await closing
+
+    asyncio.run(run())
+    assert sent == []
 
 
 def test_logout_gives_up_on_a_silent_server_after_5_s():
