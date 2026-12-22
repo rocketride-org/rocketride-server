@@ -770,3 +770,34 @@ def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():
     problem = publish_problem(pipeline)
 
     assert problem is not None and 'annotation_1: config.width' in problem, problem
+
+
+@pytest.mark.parametrize(
+    'pipeline, where',
+    [
+        ({'components': [{**_HOOK, 'ui': {'': 1}}]}, 'webhook_1: ui.""'),
+        ({'components': [dict(_HOOK)], '': 1}, 'pipeline: ""'),
+    ],
+)
+def test_an_empty_key_is_refused_by_its_place_not_by_the_engines_assert(pipeline, where):
+    """An empty key anywhere made the engine's reader assert, naming nothing, and publish raised that assert."""
+    from ai.modules.task.component_checks import publish_problem
+
+    problem = publish_problem({'schema': 2, 'source': 'webhook_1', **pipeline})
+
+    assert problem is not None and problem.startswith(f'{where} is an empty key'), problem
+
+
+def test_publish_refuses_a_scoped_value_no_connection_can_allow():
+    """A bucket holding "/" is refused at validate and start whatever the connection, so publish refuses it too."""
+    from ai.modules.task.component_checks import publish_problem
+
+    aws = {
+        'id': 'aws_1',
+        'provider': 'rocketride.aws',
+        'config': {'mode': 'Source', 'buckets': ['qa/bucket'], 'include': ['qa/bucket/*'], 'connection': 's3'},
+    }
+
+    problem = publish_problem({'schema': 2, 'source': 'aws_1', 'components': [aws]})
+
+    assert problem is not None and 'Node "aws_1": buckets holds a name no connection can reach' in problem, problem

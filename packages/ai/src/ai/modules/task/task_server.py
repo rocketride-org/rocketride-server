@@ -122,7 +122,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
-from .pipeline import format_marker_problem, without_notes
+from .pipeline import empty_key_errors, format_marker_problem, root_type_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -7443,6 +7443,15 @@ class TaskServer(DAPBase):
         # a registry version, as validate of that pipe says)
         validate_component_ids(control.pipeline)
         _require_format(control.pipeline, version=_runs_a_version(control))
+        # An empty key, which the engine's reader asserts on, naming nothing: refused here by its place
+        empty = empty_key_errors(control.pipeline)
+        if empty:
+            raise TaskError(TaskError.INVALID_ARGUMENT, empty[0]['message'], field='pipeline')
+        # A root config "type" that is not text: the engine's shape pass refuses it, but a start's task file
+        # carries empty configs, so the pass never sees it
+        problem = root_type_problem(control.pipeline)
+        if problem is not None:
+            raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
