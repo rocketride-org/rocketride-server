@@ -63,6 +63,10 @@ class IGlobal(IGlobalBase):
     #: unless the config turns it on.
     allow_write: bool = False
 
+    #: Whether the documents lane may write (read by StoreInstanceBase): always, since the node writes through
+    #: its door and takes no connection
+    may_write: bool = True
+
     def beginGlobal(self) -> None:
         """
         Refuse a scope that is not one of the resolver's words, read and check the table, and read the two tool switches.

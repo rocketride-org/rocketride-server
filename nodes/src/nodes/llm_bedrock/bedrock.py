@@ -37,7 +37,7 @@ from pydantic import SecretStr
 
 #: Why the node will not start without both AWS keys: a blank one would leave the
 #: credentials to boto3's default chain (the environment, ~/.aws, the instance role).
-NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
+NO_AWS_KEYS = "Amazon Bedrock: no AWS key: set the AWS connection's Access key ID and Secret access key."
 
 #: Why a call on a model given as an ARN is refused before anything is sent: Bedrock words each provider's
 #: request and reply its own way, and an ARN does not say whose model it is (F36).
@@ -83,20 +83,90 @@ _ENDPOINT_URL: Optional[str] = None
 _PROFILE_PREFIXES = ('us.', 'us-gov.', 'eu.', 'apac.', 'jp.', 'au.', 'ca.', 'global.')
 
 
+#: Why a call is refused before anything is sent when its model has no inference profile that serves the
+#: node's Region: Bedrock would refuse the id the node could build.
+NO_PROFILE_FOR_REGION = (
+    'Amazon Bedrock: the model {model} has no cross-region inference profile for the Region {region} '
+    '(it is served through {profiles}): choose another Region or model, or enter the profile id itself, '
+    'such as {example}, as a Custom model.'
+)
+
+
+def _names_its_profile(model: str) -> bool:
+    """Tell whether a model id is called as given: an ARN, or an id that already names an inference profile."""
+    return model.startswith('arn:') or model.startswith(_PROFILE_PREFIXES)
+
+
 def _bedrock_model_id(model: str, prefix: str) -> str:
     """
     The model id to call: as given when it is an ARN or already names an inference profile, else prefixed.
 
     Args:
         model: The call's model, as the node's settings name it.
-        prefix: The cross-region prefix of the node's region (``us.``, ``eu.``, ``apac.``).
+        prefix: The cross-region prefix to call it through (``us.``, ``eu.``, ``jp.``, ...).
 
     Returns:
         The id Bedrock is called with, never prefixed twice (``us.us.``, ``us.arn:``).
     """
-    if model.startswith('arn:') or model.startswith(_PROFILE_PREFIXES):
+    if _names_its_profile(model):
         return model
     return prefix + model
+
+
+def _region_geographies(region: str) -> tuple:
+    """
+    The cross-region inference geographies a request from ``region`` may go through, nearest first.
+
+    Tokyo and Osaka have the ``jp`` profiles and Sydney and Melbourne the ``au`` ones; every Asia Pacific
+    region also has ``apac`` for the models that offer it (AWS model cards, "Geo inference details").
+
+    Args:
+        region: The node's AWS region.
+
+    Returns:
+        The geography names, as the inference-profile prefixes spell them; empty for a region in none.
+    """
+    if region.startswith(('us-', 'ca-')):
+        return ('us',)
+    if region.startswith('eu-'):
+        return ('eu',)
+    if region in ('ap-northeast-1', 'ap-northeast-3'):
+        return ('jp', 'apac')
+    if region in ('ap-southeast-2', 'ap-southeast-4'):
+        return ('au', 'apac')
+    if region.startswith('ap-'):
+        return ('apac',)
+    return ()
+
+
+def _profile_prefix(model: str, region: str, profiles: Any) -> str:
+    """
+    The inference-profile prefix a call on ``model`` from ``region`` goes through.
+
+    A model's branch lists the profiles it is offered through (``inferenceProfiles``); the nearest of the
+    region's geographies it has is chosen. A ``global`` profile is never chosen for the node: it routes a
+    request anywhere in the world, so it is the caller's to name (a Custom model ``global.<id>``). A model
+    whose branch lists none (a retired one) keeps the prefix the region's first two letters give it.
+
+    Args:
+        model: The call's model id.
+        region: The node's AWS region.
+        profiles: The model branch's ``inferenceProfiles``, or None.
+
+    Returns:
+        The prefix, with its dot (``jp.``).
+
+    Raises:
+        ValueError: ``NO_PROFILE_FOR_REGION``, for a model that lists no profile of the region's geographies.
+    """
+    if not profiles:
+        return 'eu.' if region[:2] == 'eu' else 'apac.' if region[:2] == 'ap' else 'us.'
+    for geography in _region_geographies(region):
+        if geography in profiles:
+            return f'{geography}.'
+    names = ', '.join(f'{name}.' for name in profiles)
+    example = f'{"global" if "global" in profiles else profiles[0]}.{model}'
+    raise ValueError(NO_PROFILE_FOR_REGION.format(model=model, region=region, profiles=names, example=example))
 
 
 def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
@@ -135,11 +205,14 @@ def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
 #
 # Save time no longer calls Bedrock (R418), so the first call is where a refused key, a region that is no
 # region, a model the region lacks, throttling, a timeout or an unreachable endpoint shows. Each is named in
-# one fixed sentence saying which of the node's fields to check; AWS's own text and the endpoint URL never
-# reach it, and stay on the raised error's cause (and in the log ChatBase already wrote).
+# one fixed sentence saying which field to check; AWS's own text and the endpoint URL never reach it, and
+# stay on the raised error's cause (and in the log ChatBase already wrote).
 
 #: The key AWS does not accept: unknown, a wrong secret, a bad or expired signature.
-FIRST_USE_KEY_REFUSED = "Amazon Bedrock: AWS refused the key: check the node's Access key and Secret key."
+FIRST_USE_KEY_REFUSED = (
+    "Amazon Bedrock: AWS refused the key: check the AWS connection's Access key ID, Secret access key and Session "
+    'token.'
+)
 #: A key AWS accepts that may not call this model.
 FIRST_USE_ACCESS_DENIED = (
     'Amazon Bedrock: the key may not use this model: give its IAM user Bedrock access, and enable the model '
@@ -358,7 +431,7 @@ class Chat(ChatBase):
     when it is built, and words the window per model family in the request
     body, so the driver keeps a bounded keyed cache of ``_ChatBedrock`` objects,
     one per (model id, output window) a call asks for, all over the same two
-    boto3 clients built from the control's credentials and region.
+    boto3 clients built from the connection's keys and the control's region.
     """
 
     # Bedrock's own caching of Claude prompts is best effort. The driver marks the end
@@ -366,9 +439,29 @@ class Chat(ChatBase):
     # other than Claude never get the marker.
     SUPPORTS_PROMPT_CACHE_PREFIX = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(
+        self,
+        provider: str,
+        connConfig: Dict[str, Any],
+        bag: Dict[str, Any],
+        access_key: str,
+        secret_key: str,
+        session_token: Optional[str] = None,
+    ):
         """
         Initialize the Bedrock chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            access_key: The access key ID of the node's AWS connection, fetched by the IGlobal.
+            secret_key: The secret access key of that connection.
+            session_token: The connection's session token, for temporary credentials from AWS STS; None or empty
+                for a long-term key.
+
+        Raises:
+            ValueError: A key is blank.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
@@ -376,29 +469,21 @@ class Chat(ChatBase):
         # Get the nodes configuration
         config = self._config
 
-        # Get the AWS access Key
-        self._access_key = config.get('accessKey')
-
-        # Get the AWS secret Key
-        self._secret_key = config.get('secretKey')
+        # The connection's keys, as it holds them; no session token for a long-term key
+        self._access_key = access_key
+        self._secret_key = secret_key
+        self._session_token = session_token or None
 
         # Both keys or no chat: a blank one would let boto3 find credentials of its own
         # (the environment, ~/.aws, the instance role) and sign with those (R424)
         if not str(self._access_key or '').strip() or not str(self._secret_key or '').strip():
             raise ValueError(NO_AWS_KEYS)
 
-        # Get the AWS region, save it
+        # Get the AWS region, save it; each call's model picks its inference profile for it (_llm_for)
         self.region = config.get('region')
 
-        # The cross-region inference prefix of the region
-        self._model_prefix = 'us.'
-        if self.region[:2] == 'eu':
-            self._model_prefix = 'eu.'
-        elif self.region[:2] == 'ap':
-            self._model_prefix = 'apac.'
-
-        # The two boto3 clients every model object shares, built once from the node's keys and
-        # region and closed by close(); a region botocore refuses is named in the same sentence
+        # The two boto3 clients every model object shares, built once from the connection's keys and
+        # the node's region and closed by close(); a region botocore refuses is named in the same sentence
         # a first call would name it in. A start that fails half way closes what it built: the
         # engine calls no endGlobal after a failed beginGlobal
         try:
@@ -418,16 +503,33 @@ class Chat(ChatBase):
     def _llm_for(self) -> Any:
         """Return the model object of this call's model and output window (keyed cache): see ``_build``."""
         call = self.call
-        model_id = _bedrock_model_id(call.model, self._model_prefix)
+        # The inference profile the model has for the node's region; a model it cannot serve there is
+        # refused here, before anything is sent
+        model = str(call.model)
+        prefix = (
+            ''
+            if _names_its_profile(model)
+            else _profile_prefix(model, self.region, call.settings.get('inferenceProfiles'))
+        )
+        model_id = _bedrock_model_id(model, prefix)
         # An ARN names no provider: the call's Model provider does, and a call without one is refused here,
         # before anything is sent (F36); the provider keys the cache with the id it words requests for
         provider = _arn_provider(model_id, call.settings)
+        # The temperature the model accepts: none for a model whose provider fixes it (its branch's
+        # fixedTemperature), else 0; the object carries it, so it keys the cache too
+        temperature = self.temperature_kwargs(0)
         return self._keyed_handle(
-            ('llm', model_id, call.output_tokens, provider),
-            lambda: self._build(model_id, call.output_tokens, provider),
+            ('llm', model_id, call.output_tokens, provider, tuple(temperature.items())),
+            lambda: self._build(model_id, call.output_tokens, provider, temperature),
         )
 
-    def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> Any:
+    def _build(
+        self,
+        model_id: str,
+        output_tokens: int,
+        provider: Optional[str] = None,
+        temperature: Optional[Dict[str, Any]] = None,
+    ) -> Any:
         """Build one model's object on the chat's two boto3 clients.
 
         A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel), unless
@@ -439,22 +541,32 @@ class Chat(ChatBase):
         ``AWS_BEARER_TOKEN_BEDROCK`` and build a Bedrock client from it.
 
         A boto3 client signs with the credentials and region it was made with; the chat
-        builds its two once from the node's own (``__init__``) and hands them to every
-        object, so no object builds one of its own. Runs under the keyed cache's lock,
-        like every build.
+        builds its two once from the connection's keys and the node's region (``__init__``)
+        and hands them to every object, so no object builds one of its own. Runs under the
+        keyed cache's lock, like every build.
+
+        Args:
+            model_id: The id Bedrock is called with (``_bedrock_model_id``).
+            output_tokens: The call's output window.
+            provider: The Model provider of an ARN (``_arn_provider``); None for any other id.
+            temperature: The temperature the object carries (``ChatBase.temperature_kwargs``):
+                ``{'temperature': 0}``, or empty for a model whose provider fixes it.
+
+        Returns:
+            The model object.
         """
-        # Step 1: the chat's clients, built once from the node's keys and region
+        # Step 1: the chat's clients, built once from the connection's keys and the node's region
         client, bedrock_client = self._client, self._bedrock_client
-        # Step 2: what every object is built with. The session token is given as None: left out, langchain-aws
-        # reads AWS_SESSION_TOKEN. The clients are the driver's, so nothing an object reads from the environment
-        # signs or routes a request
+        # Step 2: what every object is built with. The session token is the connection's, or None for a long-term
+        # key: left out, langchain-aws reads AWS_SESSION_TOKEN. The clients are the driver's, so nothing an object
+        # reads from the environment signs or routes a request
         common: Dict[str, Any] = {
             'model': model_id,
             'aws_access_key_id': self._access_key,
             'aws_secret_access_key': self._secret_key,
-            'aws_session_token': None,
+            'aws_session_token': self._session_token,
             'config': _CLIENT_CONFIG,
-            'temperature': 0,
+            **(temperature or {}),
             'max_tokens': output_tokens,
             'custom_get_token_ids': self._estimate_token_ids,
             'client': client,
@@ -508,18 +620,18 @@ class Chat(ChatBase):
         return llm
 
     def _create_client(self, service: str) -> Any:
-        """Return one boto3 client of the node's credentials and region for ``service``.
+        """Return one boto3 client of the connection's keys and the node's region for ``service``.
 
-        Built as langchain-aws builds its own (``create_aws_client``), with the node's keys, no session token,
-        no API key (so no bearer token), the node's client settings (SigV4, no configured endpoint) and the
-        node's endpoint (AWS's own for the region).
+        Built as langchain-aws builds its own (``create_aws_client``), with the connection's keys and its session
+        token (none for a long-term key), no API key (so no bearer token), the node's client settings (SigV4, no
+        configured endpoint) and the node's endpoint (AWS's own for the region).
         """
         return create_aws_client(
             service,
             region_name=self.region,
             aws_access_key_id=SecretStr(self._access_key),
             aws_secret_access_key=SecretStr(self._secret_key),
-            aws_session_token=None,
+            aws_session_token=SecretStr(self._session_token) if self._session_token else None,
             endpoint_url=_ENDPOINT_URL,
             config=_CLIENT_CONFIG,
             api_key=None,

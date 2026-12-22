@@ -48,7 +48,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
     glb.beginGlobal()
     client = glb.search._client
-    assert server.fetches == [('exa', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['exa'], 'one fetch, in beginGlobal'
     assert client.headers['x-api-key'] == KEY
     assert str(client.base_url).rstrip('/') == 'https://api.exa.ai'
 

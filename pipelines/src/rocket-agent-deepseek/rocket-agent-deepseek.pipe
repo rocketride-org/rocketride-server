@@ -23,7 +23,9 @@
 			"id": "llm_deepseek_1",
 			"name": "Deepseek",
 			"provider": "rocketride.llm_deepseek",
-			"config": {},
+			"config": {
+				"connection": "DeepSeek"
+			},
 			"input": [
 				{
 					"lane": "questions",

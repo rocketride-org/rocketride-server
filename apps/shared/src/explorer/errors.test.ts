@@ -36,7 +36,7 @@ describe('describeError', () => {
 	}
 });
 
-describe('describeError, as Playground shows a failure', () => {
+describe('describeError, on a thrown value', () => {
 	it('keeps the message and code, and adds the kind and sentence', () => {
 		assert.deepEqual(describeError(coded('TASK_STOPPED', 'The task is stopping')), {
 			message: 'The task is stopping',

@@ -59,7 +59,8 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
         creds = self.server.credentials('cohere')
-        self._reranker = RerankClient(self.config.node.provider, bag, creds.fields['apikey'])
+        # The client keeps the connection: every call's model is checked against what it allows
+        self._reranker = RerankClient(self.config.node.provider, bag, creds)
 
     def endGlobal(self):
         """Close the rerank client's HTTP client and let it go."""
