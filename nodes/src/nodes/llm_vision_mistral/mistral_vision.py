@@ -248,6 +248,25 @@ class Chat(ChatBase):
         else:
             return (3, 1.0)
 
+    @staticmethod
+    def _answer_text(content: Any) -> Any:
+        """
+        Return the answer a message's content holds.
+
+        With reasoning on, Mistral answers a list of chunks: ``thinking`` chunks
+        hold the reasoning trace and ``text`` chunks the answer. The answer is
+        the text chunks alone, joined. Any other content is returned as it is.
+
+        Args:
+            content: The message's content: a string, or a list of chunks.
+
+        Returns:
+            The answer's text, or the content unchanged when it is not a list.
+        """
+        if not isinstance(content, list):
+            return content
+        return ''.join(chunk.text for chunk in content if getattr(chunk, 'type', None) == 'text')
+
     def chat(self, question: Question) -> Answer:
         """Send a vision request to Mistral AI and get the response.
 
@@ -299,10 +318,14 @@ class Chat(ChatBase):
                     'temperature': 0.0,
                     'max_tokens': max_tokens,
                 }
+                # A model whose branch names a reasoning effort is sent it; any other is sent none
+                effort = self.call.settings.get('reasoningEffort')
+                if effort:
+                    api_params['reasoning_effort'] = effort
                 chat_response = self._client.chat.complete(**api_params)
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)
-                answer.setAnswer(chat_response.choices[0].message.content)
+                answer.setAnswer(self._answer_text(chat_response.choices[0].message.content))
                 return answer
             except Exception as e:
                 last_error = e

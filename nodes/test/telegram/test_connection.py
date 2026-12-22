@@ -4,12 +4,11 @@
 # =============================================================================
 
 """
-Telegram Bot on a Telegram connection: with Sign in with set to a connection, the bot token is the one the server holds.
+Telegram Bot on its Telegram connection: the bot token is always the one the server holds.
 
-``authMode`` "connection" asks the server for the node's ``telegram`` connection in ``beginEndpoint`` (the control's
-own work, for a self-driven source), keeps its token on the IEndpoint instance until ``endEndpoint``, and sends it
-only to the Telegram Bot API. Every stored configuration (no authMode) and the "settings" mode ask for no connection
-and run exactly as before. Nothing reaches a network: the bot's session is recorded.
+The endpoint asks the server for the node's ``telegram`` connection in ``beginEndpoint`` (the control's own work, for
+a self-driven source), keeps its token on the IEndpoint instance until ``endEndpoint``, and sends it only to the
+Telegram Bot API. The node has no code path for a bot token of its own. Nothing reaches a network: the bot's session is recorded.
 """
 
 from __future__ import annotations
@@ -22,13 +21,18 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from rocketlib.config import ConfigError
 
+from ..framework.controls import resolved_config
 from .test_endpoint import _make_endpoint, _scheduled, _shared_server_mock
 
 SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'telegram' / 'services.json'
 
 #: The connection the server hands the endpoint in these tests
 CONNECTION = {'token': '123456:connection-token-placeholder'}
+
+#: The node's stored config: it names its connection, and holds no token
+STORED = {'connection': 'Telegram bot', 'parameters': {'mode': 'polling', 'webhookUrl': ''}}
 
 
 def _services() -> dict:
@@ -53,11 +57,13 @@ def _server(monkeypatch, fields=None, *, refusal=None):
     return asked
 
 
-def _endpoint(auth_mode=None, bot_token=''):
-    """An endpoint whose stored config has ``auth_mode`` at its root (None: absent) and ``bot_token`` in its bot."""
+def _endpoint(root=None, parameters=None):
+    """An endpoint whose stored config has ``root`` at its root and ``parameters`` in its bot group."""
     ep = _make_endpoint()
-    ep.endpoint.serviceConfig = {} if auth_mode is None else {'authMode': auth_mode}
-    ep._get_telegram_config = MagicMock(return_value={'botToken': bot_token, 'mode': 'polling', 'webhookUrl': ''})
+    # No token until beginEndpoint takes the connection's
+    del ep._bot_token
+    ep.endpoint.serviceConfig = dict(root or {})
+    ep._get_telegram_config = MagicMock(return_value=dict(parameters or {'mode': 'polling', 'webhookUrl': ''}))
     return ep
 
 
@@ -80,61 +86,68 @@ def _run_token(ep) -> str:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_telegram_connection_for_the_connection_mode_only():
+def test_the_service_always_takes_a_telegram_connection_and_declares_no_token_of_its_own():
     services = _services()
     block = services['credentials']
-    assert block['type'] == 'telegram' and block['label'] and block['description']
-    assert block['when'] == {'authMode': ['connection']}
+    assert block['type'] == 'telegram' and block['label'] == 'Telegram bot' and block['description']
+    assert 'when' not in block
     assert block['properties'] == ['telegram_connection.token']
     definitions = services['propertyDefinitions']
     assert definitions['telegram_connection.token']['secret'] is True
     assert definitions['telegram_connection.token']['required'] is True
-    # authMode is a root setting (a "when" names root settings only), today's behaviour by default
-    assert services['properties'][1] == 'telegram.authMode'
-    assert definitions['telegram.authMode']['default'] == 'settings'
-    assert [value for value, _title in definitions['telegram.authMode']['enum']] == ['settings', 'connection']
-    # The bot keeps its own token, secret, in its group, and declares no variable; optional now
-    own = definitions['telegram.botToken']
-    assert own['secret'] is True and 'env' not in own
-    assert own.get('optional') is True and 'required' not in own
+    # No sign-in selector, and no token of the node's own
+    assert 'telegram.authMode' not in definitions and 'telegram.botToken' not in definitions
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
+    assert services['properties'][:1] == ['type']
     [group] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'parameters']
-    assert group['properties'] == ['telegram.botToken', 'telegram.mode', 'telegram.webhookUrl']
+    assert group['properties'] == ['telegram.mode', 'telegram.webhookUrl']
 
 
-# ==== Every stored configuration runs as before ==========================================
+def test_the_stored_config_names_its_connection_and_a_sign_in_choice_or_token_is_refused():
+    """The engine resolves the stored shape; a stored sign-in choice or bot token is an unknown key."""
+    for stale in ({'authMode': 'settings'}, {'parameters': {'botToken': 'own-token-abcdef'}}):
+        with pytest.raises(ConfigError) as refused:
+            resolved_config('rocketride.telegram', {**stale, 'parameters': {**stale.get('parameters', {})}})
+        assert 'own-token-abcdef' not in str(refused.value)
+    config = resolved_config('rocketride.telegram', STORED)
+    assert config.mode == 'polling'
 
 
-@pytest.mark.parametrize('auth_mode', [None, 'settings', 'something-else'])
-def test_the_settings_mode_asks_for_no_connection_and_runs_on_the_nodes_token(monkeypatch, auth_mode):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    ep = _endpoint(auth_mode, bot_token='own-token-abcdef')
-    ep.beginEndpoint()
-    assert asked == [] and '_connection_token' not in ep.__dict__
-    assert _run_token(ep) == 'own-token-abcdef'
+# ==== The endpoint takes its token from its connection ===================================
 
 
-# ==== The connection mode ===============================================================
-
-
-def test_the_connection_mode_asks_once_and_holds_the_token_on_the_instance(monkeypatch):
+def test_the_endpoint_asks_once_and_holds_the_connections_token_on_the_instance(monkeypatch):
+    """Red on the code whose stored config with no sign-in choice ran on the node's own token and asked nothing."""
     from telegram.IEndpoint import IEndpoint
 
     asked = _server(monkeypatch)
-    ep = _endpoint('connection')
+    ep = _endpoint()
     ep.beginEndpoint()
     assert asked == ['telegram']
-    assert ep.__dict__['_connection_token'] == CONNECTION['token']
     assert _run_token(ep) == CONNECTION['token']
     # The class holds nothing of it, and the endpoint's end lets it go
-    assert IEndpoint._connection_token == '' and IEndpoint._bot_token == ''
+    assert IEndpoint._bot_token == ''
     ep.endEndpoint()
-    assert '_connection_token' not in ep.__dict__ and '_bot_token' not in ep.__dict__
-    assert ep._connection_token == '' and ep._bot_token == ''
+    assert '_bot_token' not in ep.__dict__
+    assert ep._bot_token == ''
+
+
+@pytest.mark.parametrize('root', [{'authMode': 'settings'}, {}], ids=['settings-choice', 'no-choice'])
+def test_the_node_has_no_code_path_for_a_bot_token_of_its_own(monkeypatch, root):
+    """Red on the code that ran on the node's own Bot Token and fetched nothing."""
+    asked = _server(monkeypatch)
+    ep = _endpoint(root, {'botToken': 'own-token-abcdef', 'mode': 'polling', 'webhookUrl': ''})
+    ep.beginEndpoint()
+    assert asked == ['telegram']
+    assert _run_token(ep) == CONNECTION['token']
 
 
 def test_a_reply_goes_to_the_bot_api_carrying_the_connections_token(monkeypatch):
     _server(monkeypatch)
-    ep = _endpoint('connection')
+    ep = _endpoint()
     ep.beginEndpoint()
     _run_token(ep)
     sent = []
@@ -155,17 +168,12 @@ def test_a_reply_goes_to_the_bot_api_carrying_the_connections_token(monkeypatch)
     ep.endEndpoint()
 
 
-def test_a_bot_token_of_the_nodes_own_beside_a_connection_is_refused(monkeypatch):
-    asked = _server(monkeypatch)
-    ep = _endpoint('connection', bot_token='own-token-abcdef')
-    with pytest.raises(RuntimeError, match='its own Bot Token must be empty') as refused:
-        ep.beginEndpoint()
-    assert asked == [] and 'own-token-abcdef' not in str(refused.value)
+# ==== Refusals ========================================================================
 
 
 def test_no_connection_is_refused_naming_the_remedy(monkeypatch):
     _server(monkeypatch, refusal=RuntimeError('this node has no connection chosen'))
-    ep = _endpoint('connection')
+    ep = _endpoint()
     with pytest.raises(RuntimeError) as refused:
         ep.beginEndpoint()
     message = str(refused.value)
@@ -174,6 +182,6 @@ def test_no_connection_is_refused_naming_the_remedy(monkeypatch):
 
 def test_a_connection_with_an_empty_token_is_refused(monkeypatch):
     _server(monkeypatch, {'token': ' '})
-    ep = _endpoint('connection')
+    ep = _endpoint()
     with pytest.raises(RuntimeError, match="connection's bot token is empty"):
         ep.beginEndpoint()

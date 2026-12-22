@@ -85,9 +85,9 @@ class RateLimitError(Exception):
 
 
 class CredentialError(ValueError):
-    """No credential can serve a call: no credentialMap entry matches, or no GitHub App installation is found.
+    """The connection's GitHub App cannot serve a call: no installation is found for its repository.
 
-    The message names the repository (or owner) and never a credential or the map, so
+    The message names the repository (or owner) and never a credential, so
     the envelope tools return it as their failure message.
     """
 
@@ -736,7 +736,7 @@ _GRAPHQL_UNKNOWN_OUTCOME = (
     'GitHub did not return a usable response. The mutation may already have been applied. '
     'Check its current state before retrying to avoid duplicate changes.'
 )
-AUTH_FAILURE = 'GitHub authentication failed. Check the node credentials and installation access.'
+AUTH_FAILURE = 'GitHub authentication failed. Check the GitHub connection and its installation access.'
 
 # A token, or a function that returns the token to send; a function is called before
 # every attempt, so a token refreshed (or a JWT signed again) during a wait is used.

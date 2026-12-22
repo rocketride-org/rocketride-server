@@ -1400,9 +1400,19 @@ export class StagedFileSystem implements IWorkspaceFileSystem, WorkspaceFs {
 		await this.write(path, new TextDecoder().decode(bytes));
 	}
 
-	/** Glob search over the staged inventory. */
+	/**
+	 * Glob search over the staged inventory. The base's inventory is loaded
+	 * first: on a fresh page load nothing may have walked the tree yet, and
+	 * its root listing is what walks it (once; later calls are served from the
+	 * cache). A failed walk leaves the search to the inventory as cached.
+	 */
 	async findFiles(include: string, exclude?: string): Promise<string[]> {
 		await this.ready;
+		try {
+			await this.base.list('');
+		} catch (err) {
+			console.log('[workspace] the tree could not be walked for a search:', err);
+		}
 		const inc = globToRegExp(include);
 		const exc = exclude ? globToRegExp(exclude) : null;
 		return this.listEntries()

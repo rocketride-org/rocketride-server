@@ -32,7 +32,7 @@ import { useSyncExternalStore } from 'react';
 import { createActiveKeyStore } from 'shared/explorer';
 
 // =============================================================================
-// ACTIVE CONNECTION (which workbench document currently has focus)
+// ACTIVE DATABASE (which workbench document currently has focus)
 // =============================================================================
 
 /**
@@ -40,20 +40,24 @@ import { createActiveKeyStore } from 'shared/explorer';
  * changes; the sidebar reads it to decide whose schema tree to show, and the
  * bridge pushes it to the sidebar mount.
  */
-export const activeConnection = createActiveKeyStore();
+export const activeDatabase = createActiveKeyStore();
 
-/** Record which connection document is active (null = none). */
-export const setActiveConnection = activeConnection.set;
-/** React hook that subscribes to the active connection key. */
-export const useActiveConnection = activeConnection.useActiveKey;
+/** Record which database document is active (null = none). */
+export const setActiveDatabase = activeDatabase.set;
+/** The current active database key (pairs with subscribeActiveDatabase). */
+export const getActiveDatabase = activeDatabase.get;
+/** Plain subscription to the active database key (called on every change, not with the value); returns unsubscribe. */
+export const subscribeActiveDatabase = activeDatabase.subscribe;
+/** React hook that subscribes to the active database key. */
+export const useActiveDatabase = activeDatabase.useActiveKey;
 
 // =============================================================================
 // TABLE RECORD REQUESTS (sidebar tree click -> overview record drawer)
 // =============================================================================
 
-/** A request to open one table's record drawer in a connection's overview. */
+/** A request to open one table's record drawer in a database's overview. */
 export interface TableRecordRequest {
-	/** The connection's endpoint key. */
+	/** The database's endpoint key. */
 	key: string;
 	/** The table to inspect. */
 	table: string;
@@ -69,7 +73,7 @@ const tableListeners = new Set<() => void>();
  * Request the record drawer for one table (fired by the sidebar tree; the
  * owning OverviewPanel consumes it).
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param table - The table name.
  */
 export function requestTableRecord(key: string, table: string): void {

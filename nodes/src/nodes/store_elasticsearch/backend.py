@@ -43,7 +43,7 @@ def normalize_opensearch_host(host: str, use_auth: bool, setting: str = 'Host') 
 
     Args:
         host: The host as configured, with or without a scheme.
-        use_auth: Whether the client signs in (basic authentication or a connection).
+        use_auth: Whether the client signs in (basic authentication, with the node's OpenSearch connection).
         setting: The setting the host came from, named when it is refused.
 
     Returns:

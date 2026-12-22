@@ -4,13 +4,13 @@
 # =============================================================================
 
 """
-ArangoDB on an ArangoDB connection: the connection method signs in with the endpoint and login the server holds.
+ArangoDB on its ArangoDB connection: the node always signs in with the endpoint and login the server holds.
 
-A node whose authentication method is "connection" asks the server for its ``arangodb`` connection once, when the
-control starts, and opens python-arango on the connection's endpoint with the connection's login: a user's password
-(HTTP Basic) or a token (a bearer header), the connection holding exactly one of the two. The node's Database is
-still its own, and its Endpoint is not used. The login is held on the IGlobal instance and let go at endGlobal. The
-user/password and token methods ask for no connection and run exactly as before.
+The node asks the server for its ``arangodb`` connection once, when the control starts, and opens python-arango on
+the connection's endpoint with the connection's login: a user's password (HTTP Basic) or a token (a bearer header),
+the connection holding exactly one of the two. The node's Database is its own. The login is held on the IGlobal
+instance and let go at endGlobal. The node declares no endpoint and no login of its own, and a stored pipeline that
+still holds one is refused, naming the setting.
 
 A refused fetch reaches the person in the server's words, and no client is built. No error quotes a password or a
 token.
@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import StandInServer
 
 # The node's module and the in-process wire are the fixtures the node's other start tests use
@@ -37,7 +38,7 @@ SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'graph_arango
 #: The connection's password, which no error may quote.
 PASSWORD = 'arango-CONNECTION-password'
 
-#: The node's own password, which a node on its own login sends as before.
+#: A password a pipeline stored in the node's own settings, which no refusal may quote.
 OWN_PASSWORD = 'arango-OWN-password'
 
 #: The connection's endpoint: another machine, over https.
@@ -45,9 +46,6 @@ REMOTE = 'https://arango.remote.example:8529'
 
 #: An ArangoDB that is not this machine, which no refusal may name.
 REMOTE_HOST = 'arango.remote.example'
-
-#: The node's own endpoint, which the connection method does not use.
-OWN_ENDPOINT = 'http://127.0.0.1:8529'
 
 
 def _services() -> dict:
@@ -57,16 +55,13 @@ def _services() -> dict:
 
 
 def _unstarted(node, monkeypatch, served, **config):  # noqa: F811 - the fixture's value
-    """The node's global on ``served``, with ``config`` as stored, as the engine builds it before the start."""
+    """The node's global on ``served``, naming its connection, with ``config`` as stored, before the start."""
     monkeypatch.setattr(node.IGlobal, 'server', served)
     glb = node.IGlobal.__new__(node.IGlobal)
-    glb.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig={'database': 'app', **config})
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.db_arango', connConfig={'connection': 'ArangoDB', 'database': 'app', **config}
+    )
     return glb
-
-
-def _on_connection(node, monkeypatch, served):  # noqa: F811 - the fixture's value
-    """The node on the connection method, its own Endpoint left as stored."""
-    return _unstarted(node, monkeypatch, served, endpoint=OWN_ENDPOINT, auth_method='connection')
 
 
 def _basic(user: str, password: str) -> str:
@@ -77,80 +72,97 @@ def _basic(user: str, password: str) -> str:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_an_arangodb_connection_for_the_connection_method_only():
+def test_the_service_always_takes_an_arangodb_connection():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'arangodb' and block['label'] == 'ArangoDB' and block['description']
+    assert 'when' not in block
     assert block['properties'] == [
         'arangodb_connection.endpoint',
         'arangodb_connection.user',
         'arangodb_connection.password',
         'arangodb_connection.token',
+        'arangodb_connection.noLogin',
     ]
-    assert block['oneOf'] == [['password'], ['token']]
-    # The password and token sit in the selector's branches, and "when" reads root settings only
-    assert block['when'] == {'auth_method': ['connection']}
+    # A "oneOf" cannot say "neither": a server with no password is the No password switch, set on purpose
+    assert 'oneOf' not in block
     definitions = services['propertyDefinitions']
     endpoint = definitions['arangodb_connection.endpoint']
     assert endpoint['required'] is True and endpoint['format'] == 'url' and 'secret' not in endpoint
+    no_login = definitions['arangodb_connection.noLogin']
+    assert no_login['type'] == 'boolean' and no_login['default'] is False and 'secret' not in no_login
     for name in ('password', 'token'):
         field = definitions[f'arangodb_connection.{name}']
         assert field['secret'] is True and 'required' not in field
-    # The node keeps its own login, and the selector lists the connection beside its two branches
-    [selector] = [prop for prop in services['properties'] if isinstance(prop, dict)]
-    assert selector['name'] == 'auth_method' and selector['default'] == 'userpass'
-    assert list(selector['enum']) == ['userpass', 'token', 'connection']
-    assert selector['enum']['userpass']['properties'] == ['arangodb.user', 'arangodb.password']
-    assert selector['enum']['token']['properties'] == ['arangodb.token']
-    assert 'properties' not in selector['enum']['connection']
+    # The endpoint and the login are the connection's only: the node declares none of its own, and no secret
+    for own in ('endpoint', 'user', 'password', 'token', 'noLogin'):
+        assert f'arangodb.{own}' not in definitions, own
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     # No setting reads the engine's environment
     assert 'ROCKETRIDE_' not in SERVICES.read_text(encoding='utf-8')
 
 
-# ==== The connection method =============================================================
+def test_the_settings_are_the_database_and_the_query_settings_at_the_root():
+    """No authentication selector is left: the node's own settings sit at the root, as they were stored."""
+    assert _services()['properties'] == [
+        'arangodb.db_description',
+        'arangodb.database',
+        'arangodb.max_attempts',
+        'arangodb.max_execute_rows',
+        'arangodb.allow_execute',
+    ]
 
 
-def test_the_connection_method_fetches_once_and_signs_in_with_the_connections_password(node, wire, monkeypatch):  # noqa: F811
+# ==== The connection ======================================================================
+
+
+def test_the_node_fetches_once_and_signs_in_with_the_connections_password(node, wire, monkeypatch):  # noqa: F811
+    """Red on the code that signed in with the node's own login unless its authentication method named the connection."""
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'user': 'reader', 'password': PASSWORD}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
     glb.beginGlobal()
     try:
-        assert served.fetches == [('arangodb', ())], 'one fetch, in beginGlobal'
+        assert served.fetches == ['arangodb'], 'one fetch, in beginGlobal'
         assert glb.endpoint == REMOTE
         assert wire.sent, 'beginGlobal sent nothing'
         # The node's database, on the connection's endpoint
         assert any('/_db/app/' in sent.request.url for sent in wire.sent)
         for sent in wire.sent:
-            # The connection's endpoint, never the node's own, with the connection's login
+            # The connection's endpoint, with the connection's login
             assert sent.request.url.startswith(REMOTE), sent.request.url
             assert sent.request.headers.get('Authorization') == _basic('reader', PASSWORD), sent.request.path_url
     finally:
         glb.endGlobal()
 
 
-def test_a_login_in_the_endpoint_never_replaces_the_connections_token(node, wire, monkeypatch):  # noqa: F811
-    """Failing first: requests made the URL's login a Basic header in place of the token, and the sign-in failed."""
-    token = _token()
-    endpoint = f'https://url-user-not-sent:url-password-not-sent@{REMOTE_HOST}:8529'
-    served = StandInServer({'arangodb': {'endpoint': endpoint, 'user': 'ignored', 'token': token}})
-    glb = _on_connection(node, monkeypatch, served)
-    glb.beginGlobal()
-    try:
-        assert wire.sent, 'beginGlobal sent nothing'
-        for sent in wire.sent:
-            assert sent.request.headers.get('Authorization') == f'bearer {token}', sent.request.path_url
-            assert sent.request.url.startswith(REMOTE), sent.request.url
-    finally:
-        glb.endGlobal()
+@pytest.mark.parametrize(
+    'endpoint',
+    [
+        f'https://url-user:url-password-not-sent@{REMOTE_HOST}:8529',
+        f'{REMOTE},https://url-user:url-password-not-sent@{REMOTE_HOST}:8530',
+    ],
+    ids=['one-host', 'second-host'],
+)
+def test_a_login_in_the_endpoint_is_refused_at_start_and_nothing_is_sent(node, wire, monkeypatch, endpoint):  # noqa: F811
+    """Red on the code that left the login out of the address and signed in with the connection's token."""
+    served = StandInServer({'arangodb': {'endpoint': endpoint, 'token': _token()}})
+    glb = _unstarted(node, monkeypatch, served)
+    with pytest.raises(ValueError, match="ArangoDB: the ArangoDB connection's endpoint holds a login") as refused:
+        glb.beginGlobal()
+    assert 'url-password-not-sent' not in str(refused.value) and REMOTE_HOST not in str(refused.value)
+    assert wire.sent == [] and glb.client is None and glb.connection is None
 
 
-def test_the_connection_method_signs_in_with_the_connections_token(node, wire, monkeypatch):  # noqa: F811
+def test_the_node_signs_in_with_the_connections_token(node, wire, monkeypatch):  # noqa: F811
     token = _token()
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'user': 'ignored', 'token': token}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
     glb.beginGlobal()
     try:
-        assert served.fetches == [('arangodb', ())]
+        assert served.fetches == ['arangodb']
         assert wire.sent, 'beginGlobal sent nothing'
         for sent in wire.sent:
             assert sent.request.url.startswith(REMOTE), sent.request.url
@@ -161,7 +173,7 @@ def test_the_connection_method_signs_in_with_the_connections_token(node, wire, m
 
 def test_a_connection_with_no_user_signs_in_as_root(node, wire, monkeypatch):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'user': ' ', 'password': PASSWORD}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
     glb.beginGlobal()
     try:
         assert all(sent.request.headers.get('Authorization') == _basic('root', PASSWORD) for sent in wire.sent)
@@ -171,7 +183,7 @@ def test_a_connection_with_no_user_signs_in_as_root(node, wire, monkeypatch):  #
 
 def test_the_connections_login_is_held_on_the_instance_and_let_go_at_the_end(node, wire, monkeypatch):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
     glb.beginGlobal()
     assert glb.__dict__['connection']['password'] == PASSWORD
     # The class holds nothing of it
@@ -180,52 +192,28 @@ def test_the_connections_login_is_held_on_the_instance_and_let_go_at_the_end(nod
     assert glb.connection is None and glb.client is None
 
 
-# ==== The node's own login runs as before ===============================================
+# ==== A stored endpoint or login of the node's own ========================================
 
 
-def test_a_node_with_its_own_password_asks_for_no_connection(node, wire, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(
+    'stored, name',
+    [
+        ({'endpoint': 'http://127.0.0.1:8529'}, 'endpoint'),
+        ({'auth_method': 'userpass', 'userpass': {'user': 'root', 'password': OWN_PASSWORD}}, 'userpass'),
+        ({'auth_method': 'token', 'token': {'token': _token()}}, 'token'),
+        ({'auth_method': 'connection'}, 'auth_method'),
+    ],
+    ids=['endpoint', 'userpass', 'token', 'auth-method'],
+)
+def test_a_stored_endpoint_or_login_of_the_nodes_own_is_refused_by_name(node, wire, monkeypatch, stored, name):  # noqa: F811
+    """Red on the code that took the node's own endpoint and login: the settings are gone, and the resolver names them."""
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
-    glb = _unstarted(
-        node,
-        monkeypatch,
-        served,
-        endpoint=OWN_ENDPOINT,
-        auth_method='userpass',
-        userpass={'user': 'root', 'password': OWN_PASSWORD},
-    )
-    glb.beginGlobal()
+    glb = _unstarted(node, monkeypatch, served, **stored)
     try:
-        assert served.fetches == []
-        assert glb.connection is None
-        for sent in wire.sent:
-            assert sent.request.url.startswith(OWN_ENDPOINT), sent.request.url
-            assert sent.request.headers.get('Authorization') == _basic('root', OWN_PASSWORD), sent.request.path_url
-    finally:
-        glb.endGlobal()
-
-
-def test_a_node_with_its_own_token_asks_for_no_connection(node, wire, monkeypatch):  # noqa: F811
-    token = _token()
-    served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
-    glb = _unstarted(node, monkeypatch, served, endpoint=OWN_ENDPOINT, auth_method='token', token={'token': token})
-    glb.beginGlobal()
-    try:
-        assert served.fetches == []
-        for sent in wire.sent:
-            assert sent.request.url.startswith(OWN_ENDPOINT), sent.request.url
-            assert sent.request.headers.get('Authorization') == f'bearer {token}', sent.request.path_url
-    finally:
-        glb.endGlobal()
-
-
-def test_a_node_with_an_empty_password_of_its_own_still_signs_in_on_its_own(node, wire, monkeypatch):  # noqa: F811
-    """An empty password is a login ArangoDB accepts (root on a local server): it asks for no connection, as before."""
-    served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
-    glb = _unstarted(node, monkeypatch, served, endpoint=OWN_ENDPOINT)
-    glb.beginGlobal()
-    try:
-        assert served.fetches == []
-        assert all(sent.request.headers.get('Authorization') == _basic('root', '') for sent in wire.sent)
+        with pytest.raises(ConfigError, match=name) as refused:
+            glb.beginGlobal()
+        assert OWN_PASSWORD not in str(refused.value)
+        assert wire.sent == [] and served.fetches == []
     finally:
         glb.endGlobal()
 
@@ -236,7 +224,7 @@ def test_a_node_with_an_empty_password_of_its_own_still_signs_in_on_its_own(node
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_client(node, wire, monkeypatch):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
     served.refuse('arangodb', 'unavailable', 'No connection is chosen for this node')
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
 
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
@@ -245,22 +233,63 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_c
     assert 'No connection is chosen for this node' in message
     assert 'Settings > Agent Connections' in message
     assert PASSWORD not in message
-    assert served.fetches == [('arangodb', ())]
+    assert served.fetches == ['arangodb']
     assert wire.sent == []
     assert glb.client is None and glb.connection is None
+
+
+def _start(glb):
+    """Start the node; what the start raised, or None when it started."""
+    try:
+        glb.beginGlobal()
+    except Exception as e:
+        return e
+    return None
+
+
+@pytest.mark.parametrize('no_login', [True, 'true'], ids=['switch', 'switch-as-text'])
+def test_no_password_signs_in_as_the_user_with_an_empty_password(node, wire, monkeypatch, no_login):  # noqa: F811
+    """Red on the code that refused a connection holding neither a password nor a token.
+
+    A server with authentication off, or a user whose password is empty: python-arango always sends a login, so the
+    node sends the user (root when empty) with an empty password, to the connection's endpoint only.
+    """
+    served = StandInServer({'arangodb': {'endpoint': REMOTE, 'noLogin': no_login}})
+    glb = _unstarted(node, monkeypatch, served)
+    try:
+        assert _start(glb) is None
+        assert wire.sent, 'beginGlobal sent nothing'
+        for sent in wire.sent:
+            assert sent.request.url.startswith(REMOTE), sent.request.url
+            assert sent.request.headers.get('Authorization') == _basic('root', ''), sent.request.path_url
+    finally:
+        glb.endGlobal()
+
+
+@pytest.mark.parametrize('held', ['password', 'token'])
+def test_no_password_with_a_password_or_token_held_is_refused(node, wire, monkeypatch, held):  # noqa: F811
+    """Red on the code that signed in with what the connection held: which one it means is not said."""
+    token = _token()
+    login = {'password': PASSWORD} if held == 'password' else {'token': token}
+    glb = _unstarted(node, monkeypatch, StandInServer({'arangodb': {'endpoint': REMOTE, 'noLogin': True, **login}}))
+    with pytest.raises(ValueError, match='No password is on') as refused:
+        glb.beginGlobal()
+    assert PASSWORD not in str(refused.value) and token not in str(refused.value)
+    assert wire.sent == [] and glb.client is None
 
 
 @pytest.mark.parametrize(
     'fields, said',
     [
         ({'endpoint': ' ', 'password': PASSWORD}, "connection's endpoint is empty"),
-        ({'endpoint': REMOTE}, 'neither a password nor a token'),
+        ({'endpoint': REMOTE}, 'neither a password nor a token: set one, or turn on No password'),
+        ({'endpoint': REMOTE, 'noLogin': False}, 'neither a password nor a token: set one, or turn on No password'),
         ({'endpoint': REMOTE, 'password': PASSWORD, 'token': 'a-token-value'}, 'both a password and a token'),
     ],
-    ids=['no-endpoint', 'no-login', 'two-logins'],
+    ids=['no-endpoint', 'no-login', 'no-login-switch-off', 'two-logins'],
 )
 def test_a_connection_with_no_usable_login_is_refused_without_quoting_it(node, wire, monkeypatch, fields, said):  # noqa: F811
-    glb = _on_connection(node, monkeypatch, StandInServer({'arangodb': fields}))
+    glb = _unstarted(node, monkeypatch, StandInServer({'arangodb': fields}))
 
     with pytest.raises(ValueError, match=said) as refused:
         glb.beginGlobal()
@@ -273,7 +302,7 @@ def test_a_connection_with_no_usable_login_is_refused_without_quoting_it(node, w
 def test_an_unreachable_connection_endpoint_names_the_connection_not_the_host(node, wire, monkeypatch):  # noqa: F811
     wire.unreachable = True
     served = StandInServer({'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
 
     with pytest.raises(ValueError) as raised:
         glb.beginGlobal()
@@ -291,7 +320,7 @@ def test_an_unreachable_connection_endpoint_names_the_connection_not_the_host(no
 @pytest.mark.parametrize('endpoint', [f'http://{REMOTE_HOST}:8529', 'http://localhost:8529'])
 def test_a_connections_login_is_sent_over_plain_http_to_any_server(node, wire, monkeypatch, endpoint):  # noqa: F811
     served = StandInServer({'arangodb': {'endpoint': endpoint, 'password': PASSWORD}})
-    glb = _on_connection(node, monkeypatch, served)
+    glb = _unstarted(node, monkeypatch, served)
     glb.beginGlobal()
     try:
         assert wire.sent, 'beginGlobal sent nothing'

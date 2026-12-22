@@ -88,7 +88,7 @@ const REDACTED = '[redacted]';
 /**
  * Secret field names, tested against a name's words (`secretKind`) joined up to the end of
  * each word: `client_secret`, `secretKey` and `apikey` match; `secretary` and `passwordless`
- * do not. A bare `url` is too common a field name to hide, so graph_falkordb.url is a known gap.
+ * do not. A bare `url` is too common a field name to hide.
  */
 const SECRET_WORD = /(?:apikey|secret|passw(?:or)?d|passphrase|credential|privatekey|(?:access|account|ssh)key|bearer|auth(?:orization)?value|headervalue|webhookurl|connectionstring)s?$/;
 
@@ -216,6 +216,8 @@ export interface SecretSpan {
 	kind: string;
 	/** Whether it is sure to be a key, sure enough to hold a pasted message back: a key shape, a private key or a URL password. */
 	sure: boolean;
+	/** The model connection type a key of its shape is issued for (`anthropic`); unset when the shape names no one provider's. */
+	type?: string;
 }
 
 /** A marker the file tools show in place of a secret value: `«secret:<id>»`. */
@@ -229,19 +231,21 @@ export const MARKERS = /«secret:[^»\s]{1,64}»/g;
  * (`task-…` holds `sk-`). Bearer tokens and URL passwords match only the secret part; a bearer
  * token is not sure, since `Bearer` may precede an ordinary word. A URL password stops at `?`, `#`
  * and `«` (a marker). A prefix ordinary text shares (`fc-`, `pplx-70b-online`) needs a key's length.
+ * A shape a model provider issues carries that provider's connection type, so a pasted key can be
+ * offered as that connection; `sk-` is OpenAI's shape, though a few other providers copy it.
  */
-const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp }> = [
+const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type?: string }> = [
 	// An unclosed block (a read window cut it) runs to the end of the text.
 	{ kind: 'a private key', sure: true, pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
-	{ kind: 'Anthropic-style', sure: true, pattern: /(?<![\w-])sk-ant-[\w-]{16,}/g },
-	{ kind: 'OpenAI-style', sure: true, pattern: /(?<![\w-])sk-[\w-]{16,}/g },
+	{ kind: 'Anthropic-style', sure: true, pattern: /(?<![\w-])sk-ant-[\w-]{16,}/g, type: 'anthropic' },
+	{ kind: 'OpenAI-style', sure: true, pattern: /(?<![\w-])sk-[\w-]{16,}/g, type: 'openai' },
 	{ kind: 'Stripe-style', sure: true, pattern: /(?<![\w-])[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g },
 	{ kind: 'AWS-style', sure: true, pattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
 	{ kind: 'GitHub-style', sure: true, pattern: /(?<![\w-])(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_\w{22,})/g },
 	{ kind: 'Slack-style', sure: true, pattern: /(?<![\w-])xox[abp]-[A-Za-z0-9-]{20,}/g },
-	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g },
-	{ kind: 'xAI-style', sure: true, pattern: /(?<![\w-])xai-[A-Za-z0-9_]{80,}/g },
-	{ kind: 'Perplexity-style', sure: true, pattern: /(?<![\w-])pplx-[A-Za-z0-9]{48,}/g },
+	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'gemini' },
+	{ kind: 'xAI-style', sure: true, pattern: /(?<![\w-])xai-[A-Za-z0-9_]{80,}/g, type: 'xai' },
+	{ kind: 'Perplexity-style', sure: true, pattern: /(?<![\w-])pplx-[A-Za-z0-9]{48,}/g, type: 'perplexity' },
 	{ kind: 'Tavily-style', sure: true, pattern: /(?<![\w-])tvly-[\w-]{20,}/g },
 	{ kind: 'Pinecone-style', sure: true, pattern: /(?<![\w-])pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63,}/g },
 	// `fc-` and a UUID without its dashes
@@ -308,9 +312,9 @@ function credentials(text: string): SecretSpan[] {
 	const touchesMarker = (start: number, end: number): boolean => markers.some((marker) => start < marker.end && end > marker.start);
 	if (markers.length > 0) text = text.replace(MARKERS, (marker) => '0'.repeat(marker.length));
 	const spans: SecretSpan[] = [];
-	for (const { kind, sure, pattern } of SHAPES) {
+	for (const { kind, sure, pattern, type } of SHAPES) {
 		for (const m of text.matchAll(pattern)) {
-			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure });
+			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}) });
 		}
 	}
 	for (const m of text.matchAll(JSON_FIELD)) {
@@ -385,15 +389,27 @@ export function redactDeep<T>(value: T): T {
 	return value;
 }
 
+/** A credential in the user's message: what it looks like, the credential itself, and the model connection type its shape is issued for. */
+export interface PastedKey {
+	/** What it looks like ("OpenAI-style"). */
+	kind: string;
+	/** The credential as typed. It stays in the page's memory: never in a row, a file or a request. */
+	key: string;
+	/** The model connection type a key of its shape is issued for; unset when the shape names no one provider's. */
+	type?: string;
+}
+
 /**
- * Whether the user's message holds something sure to be a credential (a key shape, a private key
- * or a URL password), checked before it is sent. A secret-named field or a `Bearer` word is not
- * enough: holding back `"max_token": "4096"` would stop the user.
+ * The first thing in the user's message sure to be a credential (a key shape, a private key or a
+ * URL password), checked before it is sent. A secret-named field or a `Bearer` word is not enough:
+ * holding back `"max_token": "4096"` would stop the user.
  *
- * @returns The kind of the first one found ("OpenAI-style"), or null.
+ * @returns The credential, or null.
  */
-export function looksLikeCredential(text: string): string | null {
-	return credentials(text).find((span) => span.sure)?.kind ?? null;
+export function pastedKey(text: string): PastedKey | null {
+	const span = credentials(text).find((found) => found.sure);
+	if (!span) return null;
+	return { kind: span.kind, key: text.slice(span.start, span.end), ...(span.type ? { type: span.type } : {}) };
 }
 
 // =============================================================================
