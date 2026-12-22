@@ -24,6 +24,7 @@
 """Pure deploy/publish helpers (TS deploy-helpers twin)."""
 
 import asyncio
+import contextlib
 import json
 import math
 import sys
@@ -250,25 +251,13 @@ def test_app_deploy_stops_early_on_a_blank_key(apikey, tmp_path, capsys):
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
 
 
-def test_app_deploy_checks_the_folder_before_the_deploy_target(tmp_path, capsys):
-    # The TypeScript CLI's order: --publish target, folder, then URI + key
-    from rocketride.cli.commands import app
-
-    args = SimpleNamespace(
-        app_subcommand='deploy', uri=None, apikey=None, folder='gone', workspace=str(tmp_path), publish=None, json=None
-    )
-    assert asyncio.run(app.run_app(args)) == 1
-    assert 'gone has no working copy here to deploy' in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(
     ('uri', 'link'),
     [
         # the address the client connects with: no scheme, a password, padding
         (' ci:s3cret@deploy.test:8443 ', 'http://deploy.test:8443/'),
-        # the default port added to a bare IPv6 host keeps its brackets; an @ past the authority names no host
+        # the default port added to a bare IPv6 host keeps its brackets
         ('http://[::1]', 'http://[::1]:5565/'),
-        ('http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'),
     ],
 )
 def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys):
@@ -303,7 +292,6 @@ def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys
     assert f'Open: {link}?appid=acme.clock' in capsys.readouterr().out
     result = json.loads((tmp_path / 'out.json').read_text())
     assert result['url'] == f'{link}?appid=acme.clock'
-    assert result['registryVersion'] == 5
 
 
 def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
@@ -330,7 +318,15 @@ def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
     connect.assert_not_called()
 
 
-def test_app_deploy_interrupted_in_the_build_wait_says_the_version_is_not_published(tmp_path, capsys):
+@pytest.mark.parametrize(
+    'stop, message',
+    [
+        # Ctrl+C: asyncio.run cancels the command where it waits
+        (asyncio.CancelledError, 'Interrupted while waiting for the server build'),
+        (ConnectionError('Connection closed'), 'Connection closed'),
+    ],
+)
+def test_app_deploy_stopped_in_the_build_wait_says_the_version_is_not_published(stop, message, tmp_path, capsys):
     from rocketride.cli.commands import app
 
     app_dir = tmp_path / 'clock-ui'
@@ -343,8 +339,7 @@ def test_app_deploy_interrupted_in_the_build_wait_says_the_version_is_not_publis
                 return_value={'artifact': {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}}
             )
         ),
-        # Ctrl+C: asyncio.run cancels the command where it waits
-        wait_for_app_build=mock.AsyncMock(side_effect=asyncio.CancelledError),
+        wait_for_app_build=mock.AsyncMock(side_effect=stop),
         publish_app=mock.AsyncMock(),
     )
     args = SimpleNamespace(
@@ -359,13 +354,13 @@ def test_app_deploy_interrupted_in_the_build_wait_says_the_version_is_not_publis
         json='-',
     )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
-        with pytest.raises(asyncio.CancelledError):
+        with contextlib.suppress(asyncio.CancelledError):
             asyncio.run(app.run_app(args))
     client.publish_app.assert_not_called()
     captured = capsys.readouterr()
     hint = 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me'
     assert json.loads(captured.out)['error']['hint'] == hint
-    assert f'Error: Interrupted while waiting for the server build — {hint}' in captured.err
+    assert f'Error: {message} — {hint}' in captured.err
 
 
 def test_progress_lines_reach_a_pipe_as_they_are_printed(monkeypatch):

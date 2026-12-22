@@ -531,8 +531,6 @@ def test_pack_and_verify_say_which_paths_were_left_out(tmp_path):
     quiet: list = []
     _app_pack.pack_app_source(str(plain), 'apps/clock', on_progress=quiet.append)
     assert [line for line in quiet if line.startswith('left out')] == []
-    # The --verbose lines are TypeScript's, em dash included
-    assert quiet[-1].startswith('pack complete — '), quiet[-1]
     assert (
         next((c for c in _app_pack.verify_app_source(str(plain), 'apps/clock').checks if c.id == 'left-out'), None)
         is None

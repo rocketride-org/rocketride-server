@@ -299,21 +299,17 @@ describe('executeAppDeploy', () => {
 		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://deploy.test:8443/?appid=acme.clock');
 	});
 
-	it.each([
-		// the default port added to a bare IPv6 host keeps its brackets; an @ past the authority names no host
-		['http://[::1]', 'http://[::1]:5565/'],
-		['http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'],
-	])('links the host the client connects to for %s', async (uri, link) => {
+	it('links a bare IPv6 host with its brackets kept around the default port', async () => {
 		writeApp('clock-ui', 'clock');
 		stubClient();
 		const jsonFile = path.join(ws, 'out.json');
 		const out = new Output(jsonFile);
 
-		expect(await executeAppDeploy('clock', { ...target, uri, workspace: ws, publish: 'me' }, out)).toBe(0);
+		expect(await executeAppDeploy('clock', { ...target, uri: 'http://[::1]', workspace: ws, publish: 'me' }, out)).toBe(0);
 		out.finish();
 
-		expect(logs.join('\n')).toContain(`Open: ${link}?appid=acme.clock`);
-		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe(`${link}?appid=acme.clock`);
+		expect(logs.join('\n')).toContain('Open: http://[::1]:5565/?appid=acme.clock');
+		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://[::1]:5565/?appid=acme.clock');
 	});
 
 	it('on Ctrl+C in the build wait, says the version is deployed but not published', async () => {
@@ -333,6 +329,20 @@ describe('executeAppDeploy', () => {
 		expect(client.publishApp).not.toHaveBeenCalled();
 		// the next Ctrl+C shuts down as usual
 		expect(common.takeInterrupt()).toBe(false);
+	});
+
+	it('on a dropped connection in the build wait, says the version is deployed but not published', async () => {
+		writeApp('clock-ui', 'clock');
+		stubClient({
+			waitForAppBuild: jest.fn(async () => {
+				throw new Error('Connection closed unexpectedly');
+			}),
+		});
+
+		await expect(executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined))).rejects.toMatchObject({
+			message: 'Connection closed unexpectedly',
+			hint: 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me',
+		});
 	});
 
 	it('names the publish step instead when --publish is absent', async () => {

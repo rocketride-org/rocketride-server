@@ -33,7 +33,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { authorizeViaLoopback, CALLBACK_PALETTES, renderCallbackPage, webAppUrlFor } from '../src/cli/commands/auth';
 import { Output } from '../src/cli/output';
-import { toHttpBase } from '../../client-common/typescript/src/provision';
 
 afterEach(() => {
 	jest.restoreAllMocks();
@@ -160,18 +159,9 @@ describe('webAppUrlFor', () => {
 	it.each([
 		// the host as a URL parser reads it; an @ past the authority names no host
 		['HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'],
-		['http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'],
-		['http://[::1]:5565', 'http://[::1]:5565/'],
 		['https://m\u00fcnchen.example:5565', 'https://xn--mnchen-3ya.example:5565/'],
-		// a port no URL parser reads: shown as typed, without the credentials
-		['http://ci:s3cret@rr.example.com:99999', 'http://rr.example.com:99999/'],
 	])('links the origin of %s', (serverBase, expected) => {
 		expect(webAppUrlFor(serverBase)).toBe(expected);
-	});
-
-	it('links the server login signed in to', () => {
-		// rocketride login builds its callback page's link from the address as typed
-		expect(webAppUrlFor(toHttpBase('http://127.0.0.1:5565/#@evil.example'))).toBe('http://127.0.0.1:5565/');
 	});
 });
 

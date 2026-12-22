@@ -469,7 +469,7 @@ async def _sign_in_saas(uri: str, out: Output) -> str:
     # step: browser authorization via the loopback redirect; the browser
     # waits on its callback page until this sign-in finishes
     grant, finish = _authorize_via_loopback(DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID, challenge, out)
-    web_url = web_app_url_for(to_http_base(uri))
+    web_url = web_app_url_for(to_http_base(RocketRideClient.normalize_uri(uri.strip())))
     page = _render_callback_page(False, error='Sign-in did not complete; see your terminal.')
 
     # step: exchange the code over a temporary DAP connection — the

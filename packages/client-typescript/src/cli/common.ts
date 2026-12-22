@@ -272,32 +272,11 @@ function schemeEnd(uri?: string): number {
 	return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(uri ?? '')?.[0].length ?? 0;
 }
 
-/**
- * The `user:password` part of a server address, without its `@`.
- *
- * It runs from after the scheme to the last `@`, so a raw `@` in the
- * password is all of it. `checkUri` refuses an address where that `@`
- * follows a `/ ? #` or `\`, so the two never disagree on the host.
- *
- * @param uri - The address as given, possibly empty.
- * @returns The userinfo ('' for none).
- */
-export function uriUserinfo(uri?: string): string {
-	const rest = (uri ?? '').slice(schemeEnd(uri));
-	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
-}
-
-/**
- * A server address safe to print: its userinfo (`user:password@`) is dropped.
- *
- * @param uri - The address as given, possibly empty.
- * @returns The address without its userinfo ('' for none).
- */
+/** A server address safe to print: everything up to its last `@` (its `user:password@`) is dropped. */
 export function displayUri(uri?: string): string {
-	if (!uri) return '';
-	const prefix = uri.slice(0, schemeEnd(uri));
-	const rest = uri.slice(prefix.length);
-	return rest.includes('@') ? prefix + rest.slice(uriUserinfo(uri).length + 1) : uri;
+	const end = schemeEnd(uri);
+	const rest = (uri ?? '').slice(end);
+	return (uri ?? '').slice(0, end) + rest.slice(rest.lastIndexOf('@') + 1);
 }
 
 /**

@@ -96,8 +96,8 @@
 	},
 	{
 		"name": "app-deploy-missing-folder",
-		"why": "A folder that does not exist is named as such on both sides, before anything is sent.",
-		"argv": ["app", "deploy", "./nope", "--uri", "{URI}", "--apikey", "k"],
+		"why": "A folder that does not exist is named as such on both sides, before the deploy target is checked.",
+		"argv": ["app", "deploy", "./nope"],
 		"expect": {
 			"exit": 1,
 			"stderr": "Error: ./nope has no working copy here to deploy — pass the app folder\n",
@@ -107,7 +107,7 @@
 	{
 		"name": "app-deploy-not-an-app-folder",
 		"why": "A folder with no app manifest says what it lacks and how to make an app folder, on both sides, before anything is sent.",
-		"argv": ["app", "deploy", "plain", "--uri", "{URI}", "--apikey", "k"],
+		"argv": ["app", "deploy", "plain"],
 		"files": { "plain/index.html": "<p>hi</p>\n" },
 		"expect": { "exit": 1, "stderr": "Error: \"plain\" has no package.json with an appManifest.id — create an app folder with: rocketride app create <slug>\n", "sent": [] }
 	},

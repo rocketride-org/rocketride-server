@@ -49,21 +49,7 @@ from .auth import web_app_url_for
 
 
 def normalize_publish_target(target: str) -> str:
-    """
-    A typed publish target as the wire takes it; mirrors the TypeScript CLI's normalizePublishTarget.
-
-    The words 'me', 'org' and 'public' may be typed without their '@'; every
-    other value passes through unchanged, for the server to read.
-
-    Args:
-        target: The typed target.
-
-    Returns:
-        The wire target.
-
-    Raises:
-        ValueError: When nothing was typed.
-    """
+    """A typed publish target as the wire takes it: 'me', 'org' and 'public' gain their '@'."""
     typed = target.strip()
     if not typed:
         raise ValueError('A publish target is required: @me, @<team>, =team/<tid>, @org or @public')
@@ -90,32 +76,14 @@ def _manifest_id_at(app_dir: str) -> Optional[str]:
 
 
 async def _publish_when_built(
-    client, app_id: str, registry_version: int, target: str, out: Output, *, uri: str, via: str
+    client, full_id: str, registry_version: int, target: str, out: Output, *, uri: str
 ) -> dict:
     """
-    Wait for a version's server build, then bind it to the target, ending with the link that opens it.
+    Wait for a deployed version's server build, publish it to the target and print the link that opens it.
 
-    The twin of the TypeScript CLI's publishWhenBuilt, shared by every verb that publishes. The link
-    needs the full ``<developerId>.<slug>`` id (the deploy reply does not carry it), so a bare slug is
-    composed here, once. A wait that timed out or lost the version, a failed build, and a refused
-    publish raise with a ``hint`` naming the state left behind.
-
-    Args:
-        client: Connected deploy client.
-        app_id: App slug or full id.
-        registry_version: The version to publish.
-        target: Wire target ('@me', '@<team>', '=team/<tid>', '@org', '@public').
-        out: Command output.
-        uri: The deploy target's address, for the link.
-        via: The verb publishing ('deploy' or 'publish'), so a hint names its step.
-
-    Returns:
-        ``{'publish': <binding row>, 'url': <link>}``.
+    The twin of the TypeScript CLI's publishWhenBuilt. Every failure raises with a ``hint`` naming the
+    state left behind. Returns ``{'publish': <binding row>, 'url': <link>}``.
     """
-    full_id = app_id
-    if '.' not in app_id:
-        full_id = registry_id_of(app_id, (await client.developer_status()).get('developerId')) or app_id
-    flag = '--publish' if via == 'deploy' else '--to'
 
     def fail(message: str, hint: str) -> RuntimeError:
         err = RuntimeError(message)
@@ -128,12 +96,9 @@ async def _publish_when_built(
 
     def not_published() -> str:
         typed = f'"{target}"' if re.search(r'\s', target) else target
-        step = (
-            f'run this deploy again with --publish {typed}'
-            if via == 'deploy'
-            else f'publish it with: rocketride app publish {full_id} {registry_version} --to {typed}'
+        return (
+            f'{full_id} v{registry_version} is deployed but not published; run this deploy again with --publish {typed}'
         )
-        return f'{full_id} v{registry_version} is deployed but not published; {step}'
 
     try:
         await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
@@ -141,16 +106,10 @@ async def _publish_when_built(
         # Ctrl+C during the wait: say what it leaves behind (--json reads it too), then end as interrupted
         out.fail('Interrupted while waiting for the server build', not_published())
         raise
-    except RuntimeError as err:
-        # A wait that timed out or lost the version says what state it left
-        if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
-            # A typed version that is not on the rail was never deployed: point at the rail instead
-            if via == 'publish' and not str(err).startswith('Timed out'):
-                raise fail(str(err), f'see the versions with: rocketride app versions {full_id}') from err
-            raise fail(str(err), not_published()) from err
-        # The SDK raises this for a failed build status or a failed version state alike
+    except Exception as err:
+        # Anything but a failed build (a timeout, a lost version, a dropped connection) leaves it unpublished
         if 'failed its server build' not in str(err):
-            raise
+            raise fail(str(err), not_published()) from err
         # The SDK's message names an SDK call: print the log here and name the CLI step
         # (the log is a courtesy; when it cannot be read, the failed build is still what is reported).
         # It goes to stderr, beside the error, so a --json caller reads it too
@@ -170,7 +129,7 @@ async def _publish_when_built(
         # trying again would be refused the same way, so no step is offered for it
         state = f'{full_id} v{registry_version} is deployed and built but not published'
         if target != '@public':
-            state += f'; {via} again with {flag} @me, @<team>, =team/<tid> or @org'
+            state += '; deploy again with --publish @me, @<team>, =team/<tid> or @org'
         raise fail(str(err), state) from err
     out.line(f'Published {full_id} v{registry_version} to {target}.')
     from rocketride import RocketRideClient
@@ -179,7 +138,7 @@ async def _publish_when_built(
     url = f'{web_app_url_for(to_http_base(RocketRideClient.normalize_uri(uri.strip())))}?appid={full_id}'
     out.line(f'Open: {url}')
     if target == '@me':
-        out.line(f'Only you can open it. To share it with a team, {via} with {flag} @<team>.')
+        out.line('Only you can open it. To share it with a team, deploy with --publish @<team>.')
     return {'publish': publish, 'url': url}
 
 
@@ -256,7 +215,7 @@ async def run_app(args) -> int:
                     )
                 payload.update(
                     await _publish_when_built(
-                        client, full_id, parse_registry_version(version), target, out, uri=args.uri, via='deploy'
+                        client, full_id, parse_registry_version(version), target, out, uri=args.uri
                     )
                 )
             else:

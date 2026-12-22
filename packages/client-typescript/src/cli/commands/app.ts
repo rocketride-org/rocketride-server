@@ -193,42 +193,14 @@ async function waitForBuild(client: RocketRideClient, appId: string, registryVer
 	}
 }
 
-/**
- * The full `<developerId>.<slug>` id the server files an app under; an id
- * that already has its namespace is returned as is.
- *
- * @param client - Connected deploy client.
- * @param appId - App slug or full id.
- * @returns The full id (the slug when the org has no developer id).
- */
-async function fullAppId(client: RocketRideClient, appId: string): Promise<string> {
-	return appId.includes('.') ? appId : registryIdOf(appId, (await client.developerStatus()).developerId) || appId;
-}
-
 /** Which verb is publishing, so a hint names the step that verb takes again. */
 export type PublishVia = 'deploy' | 'publish';
 
 /**
- * Waits for a version's server build, then binds it to the target — the
- * App Builder's Publish button, shared by `app deploy --publish` and
- * `app publish`. Build progress narrates on `out`, and it ends with the
- * link that opens the app. A wait that timed out or lost the version, and
- * a refused publish, throw with a hint that names the state left behind.
- *
- * The link needs the full `<developerId>.<slug>` id (the deploy reply does
- * not carry it), so a bare slug is composed here, once, for every verb that
- * publishes. The server accepts a bare slug on its own verbs.
- *
- * @param client - Connected deploy client.
- * @param appId - App slug or full id.
- * @param registryVersion - The version to publish.
- * @param target - Wire target ('@me', '@<team>', '=team/<tid>', '@org', '@public').
- * @param out - Command output.
- * @param step - The deploy target's address (for the link) and the verb publishing.
- * @returns The binding row and the link that opens the app.
+ * Waits for a version's server build, publishes it to the target and prints the link that opens it;
+ * shared by `app deploy --publish` and `app publish`. Every failure throws with a hint naming the state left behind.
  */
-export async function publishWhenBuilt(client: RocketRideClient, appId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: PublishVia }): Promise<{ publish: Record<string, unknown>; url: string }> {
-	const fullId = await fullAppId(client, appId);
+export async function publishWhenBuilt(client: RocketRideClient, fullId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: PublishVia }): Promise<{ publish: Record<string, unknown>; url: string }> {
 	const flag = step.via === 'deploy' ? '--publish' : '--to';
 	const typed = /\s/.test(target) ? `"${target}"` : target;
 	const notPublished = `${fullId} v${registryVersion} is deployed but not published; ${step.via === 'deploy' ? `run this deploy again with --publish ${typed}` : `publish it with: rocketride app publish ${fullId} ${registryVersion} --to ${typed}`}`;
@@ -243,10 +215,11 @@ export async function publishWhenBuilt(client: RocketRideClient, appId: string, 
 		);
 		await Promise.race([waitForBuild(client, fullId, registryVersion, out), interrupted]);
 	} catch (err) {
-		// A failed build or an interrupt carries its own step; a wait that timed out or lost the version says what state it left
-		if (!(err instanceof Error) || (err as { hint?: unknown }).hint || !/^(Timed out waiting for version |Version \d+ of .* not found$)/.test(err.message)) throw err;
+		// A failed build or an interrupt carries its own step
+		if (!(err instanceof Error) || (err as { hint?: unknown }).hint) throw err;
 		// A typed version that is not on the rail was never deployed: point at the rail instead
-		if (step.via === 'publish' && !err.message.startsWith('Timed out')) throw Object.assign(new Error(err.message), { hint: `see the versions with: rocketride app versions ${fullId}` });
+		if (step.via === 'publish' && /^Version \d+ of .* not found$/.test(err.message)) throw Object.assign(new Error(err.message), { hint: `see the versions with: rocketride app versions ${fullId}` });
+		// Anything else (a timeout, a lost version, a dropped connection) leaves it deployed but not published
 		throw Object.assign(new Error(err.message), { hint: notPublished });
 	} finally {
 		onInterrupt(null);
@@ -351,7 +324,7 @@ export async function executeAppPublish(appArg: string | undefined, versionArg: 
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
 	// The rail is filed under the full id, so the default version is looked up by it
-	const fullId = await fullAppId(client, appId);
+	const fullId = appId.includes('.') ? appId : registryIdOf(appId, (await client.developerStatus()).developerId) || appId;
 	const registryVersion = await resolveVersion(client, fullId, version);
 	const { publish, url } = await publishWhenBuilt(client, fullId, registryVersion, target, out, { uri: options.uri, via: 'publish' });
 	out.result({ appId, registryVersion, target, publish, url });

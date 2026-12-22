@@ -119,39 +119,11 @@ def _scheme_end(uri: Optional[str]) -> int:
     return match.end() if match else 0
 
 
-def uri_userinfo(uri: Optional[str]) -> str:
-    """
-    The ``user:password`` part of a server address, without its ``@``.
-
-    It runs from after the scheme to the last ``@``, so a raw ``@`` in the
-    password is all of it. :func:`check_uri` refuses an address where that
-    ``@`` follows a ``/ ? #`` or ``\\``, so the two never disagree on the host.
-
-    Args:
-        uri: The address as given, possibly empty.
-
-    Returns:
-        The userinfo ('' for none).
-    """
-    rest = (uri or '')[_scheme_end(uri) :]
-    return rest[: max(rest.rfind('@'), 0)]
-
-
 def display_uri(uri: Optional[str]) -> str:
-    """
-    A server address safe to print: its userinfo (``user:password@``) is dropped.
-
-    Args:
-        uri: The address as given, possibly empty.
-
-    Returns:
-        The address without its userinfo ('' for none).
-    """
-    if not uri:
-        return ''
-    prefix = uri[: _scheme_end(uri)]
-    rest = uri[len(prefix) :]
-    return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
+    """A server address safe to print: everything up to its last ``@`` (its ``user:password@``) is dropped."""
+    end = _scheme_end(uri)
+    rest = (uri or '')[end:]
+    return (uri or '')[:end] + rest[rest.rfind('@') + 1 :]
 
 
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:

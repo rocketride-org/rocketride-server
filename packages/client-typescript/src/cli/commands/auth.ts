@@ -351,7 +351,7 @@ async function signInSaas(uri: string, out: Output): Promise<string> {
 	// step: browser authorization via the loopback redirect; the browser
 	// waits on its callback page until this sign-in finishes
 	const { code, redirectUri, finish } = await authorizeViaLoopback(DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID, challenge, out);
-	const webUrl = webAppUrlFor(toHttpBase(uri));
+	const webUrl = webAppUrlFor(toHttpBase(RocketRideClient.normalizeUri(uri)));
 	let outcome: CallbackResult = { ok: false, error: 'Sign-in did not complete; see your terminal.' };
 
 	// step: exchange the code over a temporary DAP connection — the server
