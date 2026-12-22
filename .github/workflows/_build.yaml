@@ -213,7 +213,7 @@ jobs:
       # Docker's data goes to /mnt, the runner's large disk: the image is ~6 GB
       # unpacked, and the root filesystem is needed by the tests that follow.
       - name: Test the node container image / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && inputs.container_test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && inputs.container_test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform))
         run: |
           set -euo pipefail
           sudo mkdir -p /mnt/docker
@@ -234,7 +234,7 @@ jobs:
       # Env vars are exported to $GITHUB_ENV only after the server is healthy;
       # S3 tests gate on those vars so they skip on win/macOS.
       - name: Start S3 test server (moto) / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform))
         env:
           AWS_ACCESS_KEY_ID: minioadmin
           AWS_SECRET_ACCESS_KEY: minioadmin
@@ -268,7 +268,7 @@ jobs:
       # credential — not a secret. Env vars exported to $GITHUB_ENV only after
       # Azurite is live; Azure tests gate on those vars, so they skip on win/macOS.
       - name: Start Azurite for tests / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform))
         run: |
           set -euo pipefail
           docker run -d --name azurite -p 10000:10000 \
@@ -310,7 +310,7 @@ jobs:
       # image and the separate-images-vs-one-database split; publishing the exact
       # single-image cloud pin to GHCR is a noted follow-up.
       - name: Start Postgres (pgvector + AGE) for tests / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform))
         run: |
           set -euo pipefail
           docker run -d --name rr-pgvector -p 55432:5432 \

@@ -84,6 +84,21 @@ jobs:
       cpp: ${{ steps.filter.outputs.cpp }}
       tests: ${{ steps.scope.outputs.tests }}
     steps:
+      # A typo here would skip the tests on every platform and leave CI OK green.
+      - name: Check CI_PR_TEST_PLATFORMS
+        env:
+          TEST_PLATFORMS: ${{ vars.CI_PR_TEST_PLATFORMS }}
+        run: |
+          [ -n "$TEST_PLATFORMS" ] || exit 0
+          set -f
+          found=no
+          for platform in $TEST_PLATFORMS; do
+            case "$platform" in
+              ubuntu | windows | macos) found=yes ;;
+              *) echo "::error::CI_PR_TEST_PLATFORMS names '$platform'. Use ubuntu, windows or macos, separated by spaces, or delete the variable."; exit 1 ;;
+            esac
+          done
+          [ "$found" = yes ] || { echo "::error::CI_PR_TEST_PLATFORMS is set but names no platform. Delete it, or use ubuntu, windows or macos."; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
@@ -624,7 +639,7 @@ jobs:
             echo "❌ Built without tests (pull request into a feature branch). Push to this branch after it targets develop, or add the ci:test label and push, to run the suite."
             exit 1
           fi
-          if [[ -n "$TEST_PLATFORMS" ]]; then
+          if [[ -n "$TEST_PLATFORMS" && "${{ needs.build.result }}" == "success" ]]; then
             echo "::notice::Tests ran only on: $TEST_PLATFORMS (repository variable CI_PR_TEST_PLATFORMS). The push to develop runs them on every platform."
           fi
           echo "✅ All CI checks passed (or were correctly skipped)."
