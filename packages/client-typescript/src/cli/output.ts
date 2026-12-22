@@ -40,8 +40,8 @@
  *
  * Errors print as one `Error: <message> — <hint>` sentence on stderr in
  * every mode (stderr is never JSON), and in JSON modes the payload is an
- * `{ error: { message, hint } }` envelope so scripted callers never have
- * to parse prose.
+ * `{ error: { message, hint, code } }` envelope (a server refusal's `code`
+ * and fields with it) so scripted callers never have to parse prose.
  */
 
 import * as fs from 'fs';
@@ -135,11 +135,12 @@ export class Output {
 	 *
 	 * @param message - What went wrong, as a plain sentence.
 	 * @param hint - The next step the user should take (may be empty).
+	 * @param fields - Machine-readable fields of the failure (a server refusal's `code`, `missing`...), JSON only.
 	 * @returns 1, so callers can `return out.fail(...)`.
 	 */
-	fail(message: string, hint: string = ''): number {
+	fail(message: string, hint: string = '', fields: Record<string, unknown> = {}): number {
 		if (!Output.silenced) console.error(hint ? `Error: ${message} — ${hint}` : `Error: ${message}`);
-		this.payload = { error: { message, ...(hint ? { hint } : {}) } };
+		this.payload = { error: { message, ...(hint ? { hint } : {}), ...fields } };
 		return 1;
 	}
 

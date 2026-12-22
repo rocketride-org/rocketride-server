@@ -22,6 +22,12 @@ describe('reachability helpers', () => {
 		expect(local).toMatch(/host\.docker\.internal/);
 		expect(reachabilityMessage('https://rr.example.com', 'ECONNREFUSED')).not.toMatch(/host\.docker\.internal/);
 	});
+
+	it('never shows the password of a Base URL with userinfo', () => {
+		const message = reachabilityMessage('http://gwuser:Pa/ss#w@rd@127.0.0.1:1', 'ECONNREFUSED');
+		expect(message).toContain('Could not reach RocketRide at http://127.0.0.1:1 ');
+		expect(message).not.toMatch(/gwuser|Pa\/ss/);
+	});
 });
 
 function makeCtx({ params, credentials, httpMock, continueOnFail = false }) {

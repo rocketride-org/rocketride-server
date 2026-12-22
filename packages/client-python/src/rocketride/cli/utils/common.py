@@ -37,7 +37,7 @@ import getpass
 import re
 import ssl
 import sys
-from typing import Any, Awaitable, Callable, Iterable, List, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 from .output import Output
 
@@ -108,6 +108,28 @@ async def disconnect_all() -> None:
             pass
 
 
+def display_uri(uri: Optional[str]) -> str:
+    """
+    A server address safe to print: its userinfo (``user:password@``) is dropped.
+
+    Everything up to the last ``@`` after the scheme goes, so a password
+    holding ``/``, ``?``, ``#`` or a space goes with it.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The address without its userinfo ('' for none).
+    """
+    if not uri:
+        return ''
+    scheme, sep, rest = uri.partition('://')
+    if not sep:
+        scheme, rest = '', uri
+    at = rest.rfind('@')
+    return f'{scheme}{sep}{rest[at + 1 :]}' if at >= 0 else uri
+
+
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     """
     Derive the user-facing hint for a raised error.
@@ -123,6 +145,7 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     Returns:
         A hint sentence, possibly empty.
     """
+    uri = display_uri(uri)
     own_hint = getattr(err, 'hint', None)
     if isinstance(own_hint, str) and own_hint.strip() and '\n' not in own_hint.strip():
         return own_hint.strip()
@@ -170,6 +193,38 @@ def missing_lines(err: Exception) -> List[str]:
     return [f'  {entry["node"]}: {entry["text"]}' for entry in err.missing]
 
 
+def error_fields(err: Exception) -> Dict[str, Any]:
+    """
+    The machine-readable fields of a server refusal, for the ``--json`` error envelope.
+
+    ``code`` (classify on it, not on the message), and those of its fields
+    the refusal carries: ``missing``, ``pipelineKey``, ``authUrl``,
+    ``reason``, ``field``, ``fields`` and ``requires``.
+
+    Args:
+        err: What the command raised.
+
+    Returns:
+        The fields that are set; none for an error that is not a refusal.
+    """
+    from rocketride.core.exceptions import DAPException
+
+    if not isinstance(err, DAPException):
+        return {}
+    pipeline_key = err.dap_result.get('pipelineKey')
+    fields = {
+        'code': err.code,
+        'missing': list(err.missing),
+        'pipelineKey': pipeline_key if isinstance(pipeline_key, str) else None,
+        'authUrl': err.authUrl,
+        'reason': err.reason,
+        'field': err.field,
+        'fields': err.fields,
+        'requires': err.requires,
+    }
+    return {key: value for key, value in fields.items() if value}
+
+
 async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: Iterable[Optional[str]] = ()) -> int:
     """
     Run one CLI command action with uniform lifecycle handling.
@@ -203,7 +258,7 @@ async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: 
         else:
             code = await fn(out)
     except Exception as err:  # noqa: BLE001
-        code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)), error_fields(err))
         # A refused run: which node needs which connection, beneath the error, on stderr with it
         for line in missing_lines(err):
             print(line, file=sys.stderr)

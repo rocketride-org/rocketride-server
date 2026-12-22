@@ -47,7 +47,7 @@ import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
+import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -408,7 +408,7 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	}
 
 	// step: probe — unauthenticated; decides OSS vs saas sign-in
-	out.line(`Probing ${uri}...`);
+	out.line(`Probing ${displayUri(uri)}...`);
 	const info = await RocketRideClient.getServerInfo(uri);
 	const isSaas = (info.capabilities || []).includes('saas');
 	// `version` is the string it is declared to be: getServerInfo takes it out of the engine's
@@ -624,9 +624,9 @@ pair unless --no-deploy.`,
 						const probeClient = await connectClient({ uri, apikey });
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
-						out.line(`Using existing credentials for ${uri}.`);
+						out.line(`Using existing credentials for ${displayUri(uri)}.`);
 					} catch {
-						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+						out.line(`Stored credentials for ${displayUri(uri)} were rejected — signing in again.`);
 					}
 				}
 				// step: a reused pair given as flags or exported in the shell is saved only into a
@@ -745,12 +745,12 @@ pair unless --no-deploy.`,
 				out.line('');
 				if (catalogDegraded) {
 					// Everything else is on disk; the catalog said above what it could not do
-					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line(`Workspace set up against ${displayUri(uri)}, but its service catalog is not complete.`);
 					out.line('Run `rocketride init` again once the warning above is resolved.');
 					out.result({ uri, workspaceRoot, initialized: false, catalog });
 					return 1;
 				}
-				out.line(`Workspace initialized against ${uri}.`);
+				out.line(`Workspace initialized against ${displayUri(uri)}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
 				out.result({ uri, workspaceRoot, initialized: true, catalog });
 				return 0;

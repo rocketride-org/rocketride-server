@@ -37,6 +37,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, jest } from '@jes
 import { executeValidate, expandFilePatterns, loadPipelineFile, buildValidateReport, validateExitCode, formatValidationIssue, FileValidationResult } from '../src/cli/commands/validate';
 import * as common from '../src/cli/common';
 import { Output } from '../src/cli/output';
+import { AuthenticationException } from '../src/client/exceptions';
 
 const PIPELINE = {
 	schema: 2,
@@ -350,16 +351,19 @@ describe('executeValidate', () => {
 		expect(connectSpy).not.toHaveBeenCalled();
 	});
 
-	it('returns 2 on connection failure', async () => {
+	// The error, its hint and its code reach the JSON envelope, and the URI's userinfo is never printed
+	it('returns 2 on connection failure, with the JSON error envelope', async () => {
 		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
-			throw new Error('connection refused');
+			throw new AuthenticationException({ message: 'Invalid API key', code: 'AUTH_INVALID' });
 		});
 		const output = captureConsole();
 
-		const exitCode = await runJson([validFile], { uri: 'ws://localhost:5565' }, output);
+		const exitCode = await runJson([validFile], { uri: 'ws://qa:SECRET@localhost:5565' }, output);
 		expect(exitCode).toBe(2);
 
-		expect(output.errors.join('\n')).toContain('Failed to connect');
+		const hint = "credentials for ws://localhost:5565 were rejected — run 'rocketride login' to re-authenticate";
+		expect(JSON.parse(output.logs.join('\n'))).toEqual({ error: { message: 'Invalid API key', hint, code: 'AUTH_INVALID' } });
+		expect(output.errors).toEqual([`Error: Invalid API key — ${hint}`]);
 	});
 
 	it('prints per-file lines and a summary in human-readable mode', async () => {

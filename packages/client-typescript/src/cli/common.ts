@@ -259,6 +259,23 @@ export function takeInterrupt(): boolean {
 }
 
 /**
+ * A server address safe to print: its userinfo (`user:password@`) is dropped.
+ *
+ * Everything up to the last `@` after the scheme goes, so a password holding
+ * `/`, `?`, `#` or a space goes with it.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The address without its userinfo ('' for none).
+ */
+export function displayUri(uri?: string): string {
+	if (!uri) return '';
+	const sep = uri.indexOf('://');
+	const start = sep >= 0 ? sep + 3 : 0;
+	const at = uri.lastIndexOf('@');
+	return at >= start ? uri.slice(0, start) + uri.slice(at + 1) : uri;
+}
+
+/**
  * Derive the user-facing hint for a thrown error.
  *
  * An error that carries its own single-line `hint` (the SDK attaches one) wins.
@@ -270,6 +287,7 @@ export function takeInterrupt(): boolean {
  * @returns A hint sentence, possibly empty.
  */
 export function hintFor(err: unknown, uri?: string): string {
+	uri = displayUri(uri);
 	const ownHint = (err as { hint?: unknown } | null | undefined)?.hint;
 	if (typeof ownHint === 'string' && ownHint.trim() && !ownHint.trim().includes('\n')) {
 		return ownHint.trim();
@@ -298,6 +316,31 @@ export type CommandBody = (out: Output) => Promise<number>;
 export function missingLines(err: unknown): string[] {
 	if (!(err instanceof DAPException)) return [];
 	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
+}
+
+/**
+ * The machine-readable fields of a server refusal, for the `--json` error
+ * envelope: `code` (classify on it, not on the message), and those of its
+ * fields the refusal carries: `missing`, `pipelineKey`, `authUrl`, `reason`,
+ * `field`, `fields` and `requires`.
+ *
+ * @param err - What the command threw.
+ * @returns The fields that are set; none for an error that is not a refusal.
+ */
+export function errorFields(err: unknown): Record<string, unknown> {
+	if (!(err instanceof DAPException)) return {};
+	const pipelineKey = err.dapResult.pipelineKey;
+	const fields: Record<string, unknown> = {
+		code: err.code,
+		missing: err.missing?.length ? [...err.missing] : undefined,
+		pipelineKey: typeof pipelineKey === 'string' ? pipelineKey : undefined,
+		authUrl: err.authUrl,
+		reason: err.reason,
+		field: err.field,
+		fields: err.fields,
+		requires: err.requires,
+	};
+	return Object.fromEntries(Object.entries(fields).filter(([, value]) => value));
 }
 
 /** The local files a command reads, as the command line named them; an argument not given is undefined. */
@@ -350,7 +393,7 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 			code = await fn(out);
 		}
 	} catch (err) {
-		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri), errorFields(err));
 		// A refused run: which node needs which connection, beneath the error, on stderr with it
 		for (const line of missingLines(err)) {
 			if (!Output.silenced) console.error(line);

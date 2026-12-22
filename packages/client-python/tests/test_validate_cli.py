@@ -36,6 +36,8 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from rocketride.core.exceptions import AuthenticationException
+
 # `rocketride.cli.main` must be imported as a module: the `rocketride.cli`
 # package re-exports the `main()` function under the same name, which would
 # shadow the module on attribute-style imports.
@@ -333,14 +335,20 @@ class TestValidateCli:
         assert fake.validate_calls[0]['source'] is None
 
     async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file):
-        fake = FakeClient(connect_error=ConnectionError('connection refused'))
+        # The error, its hint and its code reach the JSON envelope, and the URI's userinfo is never printed
+        refused = AuthenticationException({'message': 'Invalid API key', 'code': 'AUTH_INVALID'})
+        fake = FakeClient(connect_error=refused)
 
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file])
+        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', 'ws://qa:SECRET@localhost:5565', '--json'])
 
         assert exit_code == 2
         assert fake.validate_calls == []
-        err = capsys.readouterr().err
-        assert 'connection refused' in err
+        captured = capsys.readouterr()
+        hint = "credentials for ws://localhost:5565 were rejected — run 'rocketride login' to re-authenticate"
+        assert json.loads(captured.out) == {
+            'error': {'message': 'Invalid API key', 'hint': hint, 'code': 'AUTH_INVALID'}
+        }
+        assert captured.err == f'Error: Invalid API key — {hint}\n'
 
     async def test_server_error_marks_file_invalid(self, monkeypatch, capsys, tmp_path):
         good = tmp_path / 'good.pipe'
