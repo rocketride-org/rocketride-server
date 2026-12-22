@@ -661,7 +661,7 @@ describe('splitStatementsIn', () => {
 	});
 
 	it('exposes a trailing transaction statement the runner must refuse', () => {
-		// The regression DA-1 describes: selecting "UPDATE ...; ROLLBACK;" used
+		// The regression: selecting "UPDATE ...; ROLLBACK;" used
 		// to be sent as ONE statement, classified by its first keyword, so the
 		// ROLLBACK was never seen and never refused.
 		const script = 'UPDATE t SET a = 1;\nROLLBACK;';
