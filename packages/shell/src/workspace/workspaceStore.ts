@@ -357,6 +357,7 @@ export class WorkspaceStore {
 		// Dropped, not flushed: the connection is already the new one's.
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = undefined;
+		this.globalSaveHeld = false;
 		// A partition still being read is attached too.
 		const attached = [...new Set([...Object.keys(this.partitions), ...this.partitionLoads.keys()])];
 		this.partitionLoads.clear();
@@ -370,7 +371,9 @@ export class WorkspaceStore {
 		// load() reads the startup partition itself, and waits for the others.
 		const startup = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
 		this.rereads = Promise.all(attached.filter((partition) => partition !== startup).map((partition) => this.ensurePartition(partition)));
-		void this.reading(startup, this.load());
+		// A load the server or user changed under gives its caller the read asked again.
+		const owner = this.loadedOwner;
+		void this.reading(startup, this.load().then(() => (owner === this.loadedOwner ? undefined : this.ensurePartition(startup))));
 	}
 
 	/** The reads forgetLoaded started. */

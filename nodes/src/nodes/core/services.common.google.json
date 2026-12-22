@@ -1,48 +1,41 @@
 //
-// Common property definitions for google cloud - these will be merged into the
-// service definition as required by the service
+// Common property definitions for the Google Workspace services - the Google
+// sign-in connection's field, and the user an (app) service acts for - merged
+// into the service definition as required by the service
 //
 {
 	"propertyDefinitions": {
-		"google.authType": {
+		//
+		//	THE GOOGLE CONNECTION'S FIELD. Every Google Workspace sign-in
+		//	service lists it in its "credentials" block, so the "google" type
+		//	has one form wherever it is declared.
+		//
+		//	"grant" is what Google's sign-in returned: the tokens, as JSON. It
+		//	is set by signing in on the connection screen, never typed, and
+		//	the server keeps it fresh: a node is served the access token alone.
+		//	What the connection allows is kept beside it, by each service's
+		//	access setting (gmailAccess, driveAccess, sheetsAccess, docsAccess,
+		//	calendarAccess), and the sign-in asks Google for exactly that.
+		//
+		"google.grant": {
+			"type": "oauth2",
+			"title": "Google account",
+			"description": "Sign in with Google. The sign-in asks Google for the accesses this connection allows, and the server keeps its token fresh.",
+			"secret": true,
+			"required": true
+		},
+		//
+		//	THE (APP) SERVICES' USER. An (app) service signs in with the
+		//	service account key of its Google Cloud connection
+		//	(core/services.common.gcp.json) and, through the account's
+		//	domain-wide delegation, acts for the Google Workspace user named
+		//	here. A setting of the node, never of the connection: it is no
+		//	secret, and one key serves many users.
+		//
+		"google.actAsUser": {
 			"type": "string",
-			"title": "Authentication Type",
-			"default": "service",
-			"readonly": true,
-			"enum": {
-				"service": {
-					"title": "Service",
-					"properties": ["google.adminEmail", "google.serviceKey"]
-				},
-				"user": {
-					"title": "User",
-					"properties": ["google.userAuth"]
-				}
-			}
-		},
-		"google.userAuth": {
-			"title": "Login with Google",
-			"type": "oauth2"
-		},
-		"google.adminEmail": {
-			"type": "string",
-			"title": "Administrator E-mail",
-			"description": [
-				"Enter the email address of a Google Workspace administrator.\n\n",
-				"This email should belong to a user with administrative privileges ",
-				"in your Google Workspace domain."
-			]
-		},
-		"google.serviceKey": {
-			"type": "upload",
-			"title": "Service Account Key File",
-			"description": [
-				"Upload the JSON key file for your Google Workspace service account.\n\n",
-				"This file contains the credentials necessary to authenticate API requests."
-			],
-			"options": {
-				"accept": ".json"
-			}
+			"title": "Act as user",
+			"description": "The email address of the Google Workspace user this node acts for, such as ana@example.com. The service account needs domain-wide delegation for this node's access in your Google Workspace Admin console. Empty, the node acts as the service account itself and reaches only what is shared with the service account's email."
 		}
 	}
 }

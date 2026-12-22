@@ -94,6 +94,13 @@ class TestPeriodicReport:
     def test_stop_without_start_is_harmless(self, hooked):
         taskhook._PeriodicReport(0.01).stop()
 
+    def test_the_engine_sends_several_snapshots_per_billing_report(self):
+        """A running step's CPU reaches each report's split as of its last snapshot: the engine's are more frequent."""
+        from ai.constants import CONST_BILLING_REPORT_INTERVAL, CONST_ENGINE_SNAPSHOT_INTERVAL
+
+        assert taskhook._periodic._interval == CONST_ENGINE_SNAPSHOT_INTERVAL
+        assert CONST_ENGINE_SNAPSHOT_INTERVAL * 3 <= CONST_BILLING_REPORT_INTERVAL
+
 
 class TestHooks:
     """_taskMetricsBegin wires the engine block and starts the snapshot; _taskMetricsEnd stops it before the final one."""

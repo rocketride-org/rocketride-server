@@ -117,7 +117,7 @@ The visual editor provides:
 
 ## Pipeline Execution Defaults
 
-Trace verbosity, the idle timeout (TTL), task arguments, and debug output for pipeline runs are configured once in **Settings → Rocket Builder → Pipelines** — they are workspace settings stored on the connected server (shared with the cloud workbench), not per-pipeline options or VS Code configuration:
+Trace verbosity, the idle timeout (TTL), task arguments, and debug output for pipeline runs are configured once in **Settings → RocketRide → Pipelines** — they are workspace settings stored on the connected server (shared with the cloud workbench), not per-pipeline options or VS Code configuration:
 
 - **Pipeline Trace Level** (`rocketride.pipeBuilder.pipelineTraceLevel`, default `full`): how much execution-trace data the engine emits — `full`, `summary`, `metadata`, or `none`. Higher levels populate the **Flow** and **Trace** tabs, but `full` inlines entire payloads (including images), which can noticeably slow runs that process large images.
 - **Pipeline TTL** (`rocketride.pipeBuilder.pipelineTTL`, default `900` = 15 minutes): how long the engine keeps a pipeline alive without activity before stopping it. Fixed choices from 15 minutes to 8 hours, plus "Run forever or until you stop it" (`0` = no timeout).

@@ -37,7 +37,7 @@ def _module():
 
 
 def _config():
-    """The node's resolved config: a custom model, example keys and a region."""
+    """The node's resolved config: a custom model and a region."""
     config = {
         'model': 'custom',
         'custom': {
@@ -45,8 +45,6 @@ def _config():
             'modelTotalTokens': 200000,
             'modelOutputTokens': 8192,
         },
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
@@ -55,8 +53,8 @@ def _config():
 
 
 def _chat():
-    """Build the node's driver from a resolved config, as the node does."""
-    return _module().Chat('llm_bedrock', _config(), {})
+    """Build the node's driver from a resolved config and its connection's example keys, as the node does."""
+    return _module().Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example')
 
 
 def test_objects_built_with_the_same_credentials_share_their_clients():
@@ -104,7 +102,7 @@ def test_a_start_that_fails_half_way_closes_the_client_it_built(monkeypatch):
     monkeypatch.setattr(module.Chat, '_create_client', create)
 
     with pytest.raises(RuntimeError, match='control-plane'):
-        module.Chat('llm_bedrock', _config(), {})
+        module.Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example')
 
     assert closed == ['bedrock-runtime']
 
