@@ -20,6 +20,7 @@ from mcp.client.extension import ClientExtension, ResultClaim
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
+from rocketride import RocketRideClient
 from rocketride.core.exceptions import CommandException
 
 from ai.modules.mcp import _transport_security
@@ -550,20 +551,55 @@ async def test_an_inline_pipeline_runs_only_through_the_tool_for_its_nodes(name,
             assert payload['error_type'] == 'WrongTool' and payload['tool'] == right, (tool, payload)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('name', ['submit', 'use', 'restart'])
-async def test_a_wrapped_inline_pipeline_is_judged_by_the_one_that_runs(name):
-    """The SDK unwraps ``{"pipeline": {...}}``: components beside the wrapper's key never run, so they judge nothing."""
-    sdk = InlineSDK()
-    wrapped = {**_inline('rocketride.reader'), 'pipeline': {'pipeline': _inline('rocketride.tool_python')}}
-    args = {'pipeline': wrapped, **({'token': INLINE, 'project_id': 'p', 'source': 's'} if name == 'restart' else {})}
-    async with Client(_server(sdk), mode='legacy') as client:
-        refused = _payload(await client.call_tool('execute_write', _function(name, args)))
-        args['pipeline'] = {**wrapped, 'pipeline': 'nothing'}
-        empty = _payload(await client.call_tool('execute_write', _function(name, args)))
+class WireSDK(InlineSDK):
+    """``InlineSDK`` starting pipelines with the real SDK methods; ``sent`` holds each pipeline they send."""
 
-    assert refused['error_type'] == 'WrongTool' and refused['tool'] == 'execute_destructive'
-    assert empty['error_type'] == 'InvalidArguments' and sdk.ran == []
+    def __init__(self):
+        super().__init__()
+        self.sent = []
+
+    def build_request(self, command, arguments=None, **kwargs):
+        return arguments
+
+    def did_fail(self, response):
+        return False
+
+    async def request(self, arguments, **kwargs):
+        self.sent.append(arguments['pipeline'])
+        return {'success': True, 'body': {'token': INLINE}}
+
+    async def call(self, command, **arguments):
+        self.sent.append(arguments['pipeline'])
+        return {'token': INLINE}
+
+    use, submit, restart = RocketRideClient.use, RocketRideClient.submit, RocketRideClient.restart
+
+
+SAFE, DESTRUCTIVE = _inline('rocketride.reader'), _inline('rocketride.tool_python')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('pipeline', 'error', 'sent'),
+    [
+        # components beside the wrapper's key never run, so they judge nothing
+        ({**DESTRUCTIVE, 'pipeline': SAFE}, None, [SAFE]),
+        ({**SAFE, 'pipeline': DESTRUCTIVE}, 'WrongTool', []),
+        # a second layer is refused whichever one is destructive
+        ({'pipeline': {**DESTRUCTIVE, 'pipeline': SAFE}}, 'InvalidArguments', []),
+        ({'pipeline': {**SAFE, 'pipeline': DESTRUCTIVE}}, 'InvalidArguments', []),
+        ({**SAFE, 'pipeline': 'nothing'}, 'InvalidArguments', []),
+    ],
+    ids=['safe', 'destructive', 'safe-innermost', 'destructive-innermost', 'not-a-pipeline'],
+)
+@pytest.mark.parametrize('name', ['submit', 'use', 'restart'])
+async def test_a_wrapped_inline_pipeline_is_judged_by_the_one_the_sdk_sends(name, pipeline, error, sent):
+    sdk = WireSDK()
+    args = {'pipeline': pipeline, **({'token': INLINE, 'project_id': 'p', 'source': 's'} if name == 'restart' else {})}
+    async with Client(_server(sdk), mode='legacy') as client:
+        payload = _payload(await client.call_tool('execute_write', _function(name, args)))
+
+    assert payload.get('error_type') == error and sdk.sent == sent, payload
 
 
 @pytest.mark.asyncio

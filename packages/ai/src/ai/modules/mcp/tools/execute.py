@@ -549,16 +549,22 @@ async def _spec_permission(engine: Any, pipeline: Dict[str, Any]) -> str:
 
 
 def _unwrapped(pipeline: Any) -> Dict[str, Any]:
-    """The spec itself, out of any ``{"pipeline": {...}}`` a ``.pipe`` file or a caller wraps it in.
+    """The spec itself, out of the one ``{"pipeline": {...}}`` a ``.pipe`` file or a caller may wrap it in.
 
-    The SDK takes one wrapper off before it sends the pipeline, so the check must read what is inside:
-    components beside a ``pipeline`` key never run.
+    The call sends what this returns, and the SDK's ``use`` and ``submit`` take a wrapper off what they are
+    given. So the spec may hold no ``pipeline`` of its own: the SDK would run that one, unchecked.
     """
-    while isinstance(pipeline, dict) and 'pipeline' in pipeline:
+    if isinstance(pipeline, dict) and 'pipeline' in pipeline:
         pipeline = pipeline['pipeline']
     if not isinstance(pipeline, dict):
         raise ToolError(
             'InvalidArguments', 'args.pipeline holds no pipeline object.', 'Pass the pipeline JSON itself as pipeline.'
+        )
+    if 'pipeline' in pipeline:
+        raise ToolError(
+            'InvalidArguments',
+            'args.pipeline holds a pipeline inside another pipeline.',
+            'Pass the pipeline JSON itself as pipeline.',
         )
     return pipeline
 
