@@ -23,7 +23,9 @@
 			"id": "llm_qwen_1",
 			"name": "Qwen",
 			"provider": "rocketride.llm_qwen",
-			"config": {},
+			"config": {
+				"connection": "Alibaba DashScope"
+			},
 			"input": [
 				{
 					"lane": "questions",

@@ -430,7 +430,7 @@ Honest edges of a protocol-level bridge:
 - **LLM token usage and model names appear only when nodes surface them in events.**
   Flow events at `summary` level carry neither, so `gen_ai.request.model` and
   `gen_ai.usage.*` are honestly omitted rather than guessed, and LLM span names degrade
-  to the bare operation (`chat`, not `chat gpt-4.1`). The status snapshot's `tokens.*`
+  to the bare operation (`chat`, not `chat gpt-6.2-sol`). The status snapshot's `tokens.*`
   are compute credits, not LLM tokens, and are never mapped to `gen_ai.usage.*`.
 - **`gen_ai.*` conventions are Development stability.** Attribute names follow the July
   2026 snapshot of `open-telemetry/semantic-conventions-genai`; they are centralized in

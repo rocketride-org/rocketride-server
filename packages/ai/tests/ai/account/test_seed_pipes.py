@@ -204,6 +204,31 @@ def test_a_version_holds_what_a_deploy_of_the_folder_writes(env):
         assert handle.read() == '<svg id="agent-alpha"/>'
 
 
+def test_a_version_records_what_its_pipe_uses_as_a_deploy_of_it_records_it(env, monkeypatch):
+    from ai.modules.task import task_credentials
+    from ai.modules.task.connection_uses import uses_of
+    from ai.modules.task.task_credentials import CredentialDecl
+
+    # The prompt node takes an Anthropic connection here, and Alpha's names one
+    decl = CredentialDecl('anthropic')
+    monkeypatch.setattr(
+        task_credentials, 'service_credential', lambda provider: decl if provider == 'rocketride.prompt' else None
+    )
+    _store_dir, seed = env
+    pipe = _pipe('agent-alpha')
+    pipe['components'][1]['config'] = {'connection': 'Anthropic'}
+    _write_folder(seed, 'agent-alpha', pipe)
+
+    account = _boot()
+
+    [row] = asyncio.run(account.deployments_versions('local', ALPHA))
+    stored = asyncio.run(account.deployments_artifact('local', ALPHA, 1))
+    assert row['metadata'].get('uses') == uses_of(stored)
+    assert [(use['node'], use['type'], use['name']) for use in row['metadata'].get('uses') or []] == [
+        ('prompt_1', 'anthropic', 'Anthropic')
+    ]
+
+
 def test_an_unchanged_start_writes_nothing_and_a_changed_folder_marches_its_own_pipe(env):
     store_dir, seed = env
     account = _boot()

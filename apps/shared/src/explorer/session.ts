@@ -10,12 +10,35 @@
  * server resolves the publication (or the caller's own run) that answers it,
  * starts a dormant engine, runs the one call on the node and releases. There
  * is no token to resolve and nothing to keep alive. An app whose endpoints
- * can vanish (a direct connection's temp pipeline) passes the hooks that
- * read the current address and revive it; a call that is safe to re-run is
- * then retried once after a revival.
+ * can vanish (a direct connection's temp pipeline: its idle ttl, or the
+ * server ending it when its connection is deleted, disabled or signed out)
+ * passes the hooks that read the current address and revive it. It is
+ * started again, and the call retried once when that is safe.
  */
 
 import type { ExplorerClient, ExplorerEndpoint } from './types';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The server's code for a call whose run no longer exists: it never reached a node. */
+const TASK_NOT_REGISTERED = 'TASK_NOT_REGISTERED';
+
+/** The server's code for a call whose run was stopped: it may have been under way. */
+const TASK_STOPPED = 'TASK_STOPPED';
+
+/**
+ * Whether a failed call was refused because its run is gone (the server ends
+ * a run whose connection was deleted, disabled or signed out), and how.
+ *
+ * @param err - What the call threw.
+ * @returns The code, or null for any other failure.
+ */
+function goneRunOf(err: unknown): typeof TASK_NOT_REGISTERED | typeof TASK_STOPPED | null {
+	const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+	return code === TASK_NOT_REGISTERED || code === TASK_STOPPED ? code : null;
+}
 
 // =============================================================================
 // TYPES
@@ -56,7 +79,12 @@ export interface ExplorerSession {
 	 * One tool borrow on the endpoint's address.
 	 *
 	 * A failed call that is safe to re-run revives the endpoint once and
-	 * retries; anything else surfaces as thrown.
+	 * retries. A call refused because its run is gone (the server ends a run
+	 * whose connection was deleted, disabled or signed out) revives it too,
+	 * whatever the call: the fresh start looks the connection's name up
+	 * again. Such a call is sent once more only when its run was gone before
+	 * it reached the node (`TASK_NOT_REGISTERED`); one stopped under it is
+	 * not sent twice. Anything else surfaces as thrown.
 	 *
 	 * @param tool - Tool name.
 	 * @param input - Tool arguments.
@@ -95,9 +123,15 @@ export function createExplorerSession(client: ExplorerClient, endpoint: Explorer
 			try {
 				return await call();
 			} catch (err) {
-				const revive = retryAfterRevival ? options.reviveFor?.(endpoint.key) : undefined;
-				if (!revive) throw err;
+				// Step 1: an endpoint with no revival: the failure stands
+				const revive = options.reviveFor?.(endpoint.key);
+				const gone = goneRunOf(err);
+				if (!revive || (!retryAfterRevival && !gone)) throw err;
+
+				// Step 2: the run started again; a call that is safe to re-run, or one whose run was gone
+				// before it reached the node, is sent once more; one whose run was stopped under it is not sent twice
 				await revive();
+				if (!retryAfterRevival && gone !== TASK_NOT_REGISTERED) throw err;
 				return await call();
 			}
 		},

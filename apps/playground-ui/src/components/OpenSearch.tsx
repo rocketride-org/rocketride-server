@@ -24,7 +24,7 @@ import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyle
 import { AgentTile } from './AgentTile';
 import { addressRow, allRows, highlightAt, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
 import type { HighlightPick, OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
-import { describeError } from 'shared/explorer/errors';
+import { failureOf } from '../core/send';
 
 // =============================================================================
 // STYLES
@@ -94,11 +94,11 @@ const STORE_DEBOUNCE_MS = 250;
 export interface IOpenSearchProps {
 	/** Simple view: says "agent", and lists no Play runs. */
 	simple: boolean;
-	/** Show the lists even while the field is idle (the dev tool with no connections yet). */
+	/** Show the lists even while the field is idle (the dev tool with no recent agents yet). */
 	alwaysOpen: boolean;
 	/** Opens a row: the address it names, and its name. */
 	onOpen: (address: string, name: string) => void;
-	/** What shows while the lists do not (the connections tree). */
+	/** What shows while the lists do not (the recent agents list). */
 	children: ReactNode;
 }
 
@@ -144,7 +144,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 		setOwn((cur) => ({ ...cur, loading: true, error: null }));
 		fetchOwnPipes(call)
 			.then((value) => alive && setOwn({ value, loading: false, error: null }))
-			.catch((err: unknown) => alive && setOwn({ value: [], loading: false, error: describeError(err).message }));
+			.catch((err: unknown) => alive && setOwn({ value: [], loading: false, error: failureOf(err).message }));
 		return () => {
 			alive = false;
 		};
@@ -178,7 +178,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 		const timer = setTimeout(() => {
 			searchStorePipes(call, term)
 				.then(({ entries }) => seq === storeSeq.current && setStore({ value: { term, entries }, loading: false, error: null }))
-				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: { term, entries: [] }, loading: false, error: describeError(err).message }));
+				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: { term, entries: [] }, loading: false, error: failureOf(err).message }));
 		}, STORE_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
 	}, [live, call, term]);

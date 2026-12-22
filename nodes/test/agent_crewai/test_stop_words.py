@@ -303,13 +303,19 @@ def _load_llm_base(stop_var):
             'ai',
             'ai.common',
             'ai.common.chat',
+            'ai.common.egress_chat',
             'ai.common.schema',
+            'ai.common.scopes',
             'ai.common.llm_native_stream',
+            'ai.common.llm_adapter',
             'ai.common.llm_tools',
         )
     }
     rl = types.ModuleType('rocketlib')
     rl.IInstanceBase = object
+    # llm_base names a failing node by its service's title: no service is known here, so the provider names it
+    rl.IJson = types.SimpleNamespace(toDict=dict)
+    rl.getServiceDefinition = lambda provider: None
     rl.invoke_function = lambda f: f
     rl.warning = lambda *a, **k: None
     sys.modules['rocketlib'] = rl
@@ -317,7 +323,18 @@ def _load_llm_base(stop_var):
     sys.modules['ai.common'] = types.ModuleType('ai.common')
     chat = types.ModuleType('ai.common.chat')
     chat.ChatCall = object
+    chat.SettingMissing = type('SettingMissing', (Exception,), {})
     sys.modules['ai.common.chat'] = chat
+    # What llm_base words a failure with, and the usage scope it opens around a call: no failure is worded here
+    egress = types.ModuleType('ai.common.egress_chat')
+    egress.sanitize_provider_message = lambda text: text
+    sys.modules['ai.common.egress_chat'] = egress
+    scopes = types.ModuleType('ai.common.scopes')
+    scopes.setting_words = lambda setting: setting
+    sys.modules['ai.common.scopes'] = scopes
+    adapter = types.ModuleType('ai.common.llm_adapter')
+    adapter.turn_usage = contextlib.contextmanager(lambda: (yield (lambda: None)))
+    sys.modules['ai.common.llm_adapter'] = adapter
     schema = types.ModuleType('ai.common.schema')
     schema.Question = object
     schema.Answer = object

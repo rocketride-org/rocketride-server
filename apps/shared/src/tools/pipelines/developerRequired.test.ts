@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered } from './developerRequired';
+import { currentAccountOf, developerGateOf, developerStateOf, isDeveloperRequiredRefusal, isValidDeveloperId, lacksDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from './developerRequired';
 import type { IPlayAccount } from './developerRequired';
 
 test('noteRegistered: an id just registered is the organization\'s before the account push arrives, and only that organization\'s', () => {
@@ -170,4 +170,19 @@ test("currentAccountOf: the manager's snapshot answers while there is no client,
 test('isValidDeveloperId: lowercase letters and underscores, starting with a letter', () => {
 	for (const ok of ['acme', 'acme_labs', 'a']) assert.equal(isValidDeveloperId(ok), true, ok);
 	for (const bad of ['Acme', '_acme', 'acme-labs', 'acme1', '', 'ac me']) assert.equal(isValidDeveloperId(bad), false, bad);
+});
+
+test('publicNameProblem: a public name is required, at most 48 characters, and not a default workspace name', () => {
+	assert.equal(publicNameProblem(''), 'Enter a public name.');
+	assert.equal(publicNameProblem('a'.repeat(PUBLIC_NAME_MAX + 1)), 'Use 48 characters or fewer.');
+	assert.equal(publicNameProblem('a'.repeat(PUBLIC_NAME_MAX)), '');
+	assert.equal(publicNameProblem("Jordan's Workspace"), 'Use your own name or your studio\u2019s.');
+	assert.equal(publicNameProblem('My Workspace'), 'Use your own name or your studio\u2019s.');
+	assert.equal(publicNameProblem('Acme Labs'), '');
+});
+
+test('publicNameDefault: the workspace name unless it is a default one, then the person, else empty', () => {
+	assert.equal(publicNameDefault('Acme Labs', 'Jordan Lee'), 'Acme Labs');
+	assert.equal(publicNameDefault("Jordan's Workspace", 'Jordan Lee'), 'Jordan Lee');
+	assert.equal(publicNameDefault(undefined, undefined), '');
 });

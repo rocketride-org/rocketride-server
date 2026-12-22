@@ -242,22 +242,22 @@ tables use the same columns):
 ```markdown
 ## Profiles
 
-Default: **GPT-5.2** (`openai-5-2`).
+Default: **GPT-5.5** (`gpt-5-5`).
 
 | Profile | Model | Context | Output |
 | ------- | ----- | ------- | ------ |
-| `openai-5-2` **(default)** | `gpt-5.2` | 400,000 | 128,000 |
+| `gpt-5-5` **(default)** | `gpt-5.5` | 1,050,000 | 128,000 |
 | `gpt-5-6-sol` | `gpt-5.6-sol` | 1,050,000 | 128,000 |
 | `gpt-5-6-terra` | `gpt-5.6-terra` | 1,050,000 | 128,000 |
 | `gpt-5-6-luna` | `gpt-5.6-luna` | 1,050,000 | 128,000 |
-| `gpt-5-5` | `gpt-5.5` | 1,050,000 | 128,000 |
+| `gpt-6-luna` | `gpt-6-luna` | 1,050,000 | 128,000 |
 
 <details>
 <summary><strong>View 2 more models</strong></summary>
 
 | Profile | Model | Context | Output |
 | ------- | ----- | ------- | ------ |
-| `openai-5-4` | `gpt-5.4` | 400,000 | 128,000 |
+| `gpt-5-4-mini` | `gpt-5.4-mini` | 400,000 | 128,000 |
 | `custom` | _(user-specified)_ | editable | editable |
 
 </details>

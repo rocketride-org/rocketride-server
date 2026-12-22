@@ -8,7 +8,6 @@ Pure logic, no server or live API needed:
 
 from __future__ import annotations
 
-import base64
 import importlib
 import importlib.util
 import sys
@@ -168,12 +167,11 @@ def _google_auth_modules_restored_after_file():
 
 
 def test_get_gcp_credentials_adc_success():
-    config = {'authType': 'adc'}
     with patch('google.auth.default') as mock_default:
         mock_creds = MagicMock()
         mock_default.return_value = (mock_creds, 'my-project-id')
 
-        creds, project_id = get_gcp_credentials(config)
+        creds, project_id = get_gcp_credentials('', None)
 
         assert creds == mock_creds
         assert project_id == 'my-project-id'
@@ -181,13 +179,12 @@ def test_get_gcp_credentials_adc_success():
 
 
 def test_get_gcp_credentials_adc_explicit_scopes():
-    config = {'authType': 'adc'}
     scopes = ['https://www.googleapis.com/auth/datastore']
     with patch('google.auth.default') as mock_default:
         mock_creds = MagicMock()
         mock_default.return_value = (mock_creds, 'my-project-id')
 
-        creds, project_id = get_gcp_credentials(config, scopes=scopes)
+        creds, project_id = get_gcp_credentials('', None, scopes=scopes)
 
         assert creds == mock_creds
         assert project_id == 'my-project-id'
@@ -195,22 +192,20 @@ def test_get_gcp_credentials_adc_explicit_scopes():
 
 
 def test_get_gcp_credentials_adc_explicit_project():
-    config = {'authType': 'adc', 'projectId': 'explicit-project'}
     with patch('google.auth.default') as mock_default:
         mock_creds = MagicMock()
         mock_default.return_value = (mock_creds, 'my-project-id')
 
-        creds, project_id = get_gcp_credentials(config)
+        creds, project_id = get_gcp_credentials('explicit-project', None)
 
         assert creds == mock_creds
         assert project_id == 'explicit-project'
 
 
 def test_get_gcp_credentials_adc_failure():
-    config = {'authType': 'adc'}
     with patch('google.auth.default', side_effect=Exception('Failed to find ADC')):
         with pytest.raises(GCPAuthError, match='Failed to acquire Application Default Credentials'):
-            get_gcp_credentials(config)
+            get_gcp_credentials('', None)
 
 
 @pytest.mark.parametrize('flag', ['--hosted', '--shared-host'])
@@ -220,26 +215,28 @@ def test_adc_is_refused_on_a_hosted_engine_or_the_engines_own_host(monkeypatch, 
     monkeypatch.setattr(sys, 'argv', [*sys.argv, flag])
     with patch('google.auth.default') as mock_default:
         with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
-            get_gcp_credentials({'authType': 'adc'})
+            get_gcp_credentials('', None)
     mock_default.assert_not_called()
 
 
 @pytest.mark.parametrize(
     'key',
-    [
-        'null',
-        'data:application/json;base64,' + base64.b64encode(b'null').decode(),
-        '[]',
-        '"a string"',
-        '42',
-    ],
-    ids=['null', 'null-data-url', 'array', 'string', 'number'],
+    ['null', '[]', '"a string"', '42'],
+    ids=['null', 'array', 'string', 'number'],
 )
 def test_a_service_account_key_that_is_not_an_object_never_falls_through_to_adc(key):
-    # authType service_account with a key of JSON null used to parse to None and run on the ambient identity
+    # A key of JSON null parses to None: it must be refused, never run on the ambient identity
     with patch('google.auth.default') as mock_default:
         with pytest.raises(GCPAuthError, match='not a JSON object'):
-            get_gcp_credentials({'authType': 'service_account', 'serviceAccountKey': key})
+            get_gcp_credentials('', key)
+    mock_default.assert_not_called()
+
+
+@pytest.mark.parametrize('key', ['', '   '], ids=['empty', 'blank'])
+def test_an_empty_key_is_refused_and_never_read_as_adc(key):
+    with patch('google.auth.default') as mock_default:
+        with pytest.raises(GCPAuthError, match='holds no service account key'):
+            get_gcp_credentials('', key)
     mock_default.assert_not_called()
 
 
@@ -250,20 +247,13 @@ def test_adc_is_refused_in_the_hosted_engines_server_process(monkeypatch):
     monkeypatch.setattr(gcp_auth, 'engine_args', lambda: ['--saas'])
     with patch('google.auth.default') as mock_default:
         with pytest.raises(GCPAuthError, match="engine host's own Google Cloud identity"):
-            get_gcp_credentials({'authType': 'adc'})
+            get_gcp_credentials('', None)
     mock_default.assert_not_called()
 
 
-def test_get_gcp_credentials_service_account_missing_key():
-    config = {'authType': 'service_account'}
-    with pytest.raises(GCPAuthError, match='Service Account JSON key is required'):
-        get_gcp_credentials(config)
-
-
 def test_get_gcp_credentials_service_account_invalid_json():
-    config = {'authType': 'service_account', 'serviceAccountKey': 'not-a-json'}
-    with pytest.raises(GCPAuthError, match='Failed to parse Service Account JSON key'):
-        get_gcp_credentials(config)
+    with pytest.raises(GCPAuthError, match='Failed to parse the service account key'):
+        get_gcp_credentials('', 'not-a-json')
 
 
 @patch('google.oauth2.service_account.Credentials.from_service_account_info')
@@ -273,12 +263,7 @@ def test_get_gcp_credentials_service_account_success_raw_json(mock_from_info):
     mock_creds.with_scopes.return_value = mock_scoped
     mock_from_info.return_value = mock_creds
 
-    config = {
-        'authType': 'service_account',
-        'serviceAccountKey': '{"project_id": "test-project", "client_email": "test@example.com"}',
-    }
-
-    creds, project_id = get_gcp_credentials(config)
+    creds, project_id = get_gcp_credentials('', '{"project_id": "test-project", "client_email": "test@example.com"}')
 
     assert creds == mock_scoped
     assert project_id == 'test-project'
@@ -287,50 +272,22 @@ def test_get_gcp_credentials_service_account_success_raw_json(mock_from_info):
 
 
 @patch('google.oauth2.service_account.Credentials.from_service_account_info')
-def test_get_gcp_credentials_service_account_success_data_url(mock_from_info):
-    mock_creds = MagicMock()
-    mock_scoped = MagicMock()
-    mock_creds.with_scopes.return_value = mock_scoped
-    mock_from_info.return_value = mock_creds
-
-    # {"project_id": "test-project-b64"} base64 encoded
-    b64_json = 'eyJwcm9qZWN0X2lkIjogInRlc3QtcHJvamVjdC1iNjQifQ=='
-
-    config = {'authType': 'service_account', 'serviceAccountKey': f'data:application/json;base64,{b64_json}'}
-
-    creds, project_id = get_gcp_credentials(config)
-
-    assert creds == mock_scoped
-    assert project_id == 'test-project-b64'
-    mock_from_info.assert_called_once_with({'project_id': 'test-project-b64'})
-    mock_creds.with_scopes.assert_called_once_with(_DEFAULT_SCOPES)
-
-
-@patch('google.oauth2.service_account.Credentials.from_service_account_info')
-def test_get_gcp_credentials_service_account_explicit_scopes(mock_from_info):
+def test_get_gcp_credentials_service_account_explicit_scopes_and_project(mock_from_info):
     mock_creds = MagicMock()
     mock_scoped = MagicMock()
     mock_creds.with_scopes.return_value = mock_scoped
     mock_from_info.return_value = mock_creds
 
     scopes = ['https://www.googleapis.com/auth/datastore']
-    config = {'authType': 'service_account', 'serviceAccountKey': '{"project_id": "test-project"}'}
-
-    creds, project_id = get_gcp_credentials(config, scopes=scopes)
+    creds, project_id = get_gcp_credentials('mine', '{"project_id": "test-project"}', scopes=scopes)
 
     assert creds == mock_scoped
-    assert project_id == 'test-project'
+    assert project_id == 'mine'
     mock_creds.with_scopes.assert_called_once_with(scopes)
 
 
-def test_get_gcp_credentials_unknown_auth_type():
-    config = {'authType': 'bogus'}
-    with pytest.raises(GCPAuthError, match='Unknown authType'):
-        get_gcp_credentials(config)
-
-
-def test_config_errors_do_not_require_google_auth():
-    """Cheap config errors must not depend on google-auth being importable.
+def test_key_errors_do_not_require_google_auth():
+    """A key that cannot be read is refused before google-auth is imported.
 
     Mark only the google-auth import targets as missing. Do not unload
     ``google.protobuf`` / ``google.cloud`` — popping those native modules
@@ -342,9 +299,7 @@ def test_config_errors_do_not_require_google_auth():
         'google.oauth2.service_account': None,
     }
     with patch.dict(sys.modules, blocked, clear=False):
-        with pytest.raises(GCPAuthError, match='Unknown authType'):
-            get_gcp_credentials({'authType': 'bogus'})
-        with pytest.raises(GCPAuthError, match='Service Account JSON key is required'):
-            get_gcp_credentials({'authType': 'service_account'})
-        with pytest.raises(GCPAuthError, match='Failed to parse Service Account JSON key'):
-            get_gcp_credentials({'authType': 'service_account', 'serviceAccountKey': 'not-a-json'})
+        with pytest.raises(GCPAuthError, match='holds no service account key'):
+            get_gcp_credentials('', '')
+        with pytest.raises(GCPAuthError, match='Failed to parse the service account key'):
+            get_gcp_credentials('', 'not-a-json')

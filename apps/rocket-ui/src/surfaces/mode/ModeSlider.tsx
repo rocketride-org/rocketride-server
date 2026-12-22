@@ -4,13 +4,15 @@
 // =============================================================================
 
 /**
- * The "Coder [slider] Builder" control in Rocket Builder's status bar, in the
- * same place in both modes and whatever module the sidebar shows. It adds no
- * height of its own, so the bar stays as tall as it was.
+ * The Coder / Builder switch in the centre of the RocketRide app's status bar, in
+ * the same place in both modes and whatever module the sidebar shows. A
+ * two-segment switch: the active side is filled with the theme's link colour. It is
+ * shorter than the bar (26px in a 32px bar), so the bar stays as tall as it was.
  */
 
 import React from 'react';
 import type { CSSProperties } from 'react';
+import { CodeXml, Sparkles } from 'lucide-react';
 import { useRocketMode } from './rocketMode';
 import type { RocketMode } from './rocketMode';
 
@@ -18,85 +20,94 @@ import type { RocketMode } from './rocketMode';
 // STYLES
 // =============================================================================
 
-const TRACK_WIDTH = 24;
-const TRACK_HEIGHT = 12;
-const KNOB = 8;
-const KNOB_INSET = (TRACK_HEIGHT - KNOB) / 2;
+/** Segment height; plus 2px padding and a 1px border each side = 26px. */
+const SEGMENT_HEIGHT = 20;
+const ICON = 13;
+
+/** Below this viewport width (the shell status bar's own) the switch shows icons only; the labels are clipped, not removed, so each radio keeps its name. */
+const LABELS_MIN_VIEWPORT = 520;
+/** 0 below LABELS_MIN_VIEWPORT, no limit from it up (max() is Chrome 79, Safari 11.1, Firefox 75; the factor stays small enough for any screen). */
+const LABEL_ROOM = `max(0px, calc((100vw - ${LABELS_MIN_VIEWPORT - 0.2}px) * 1000))`;
 
 const styles = {
-	bar: {
-		display: 'flex',
+	group: {
+		display: 'inline-flex',
 		alignItems: 'center',
-		justifyContent: 'center',
-		gap: 6,
-		// No height of its own: it sits in the status bar and must never make that bar taller
-		padding: 0,
+		padding: 2,
+		borderRadius: 6,
 		flexShrink: 0,
+		background: 'var(--rr-bg-input)',
+		border: '1px solid var(--rr-border)',
 		fontFamily: 'var(--rr-font-family)',
-		fontSize: 11,
+		fontSize: 12,
 	} as CSSProperties,
-	label: (on: boolean): CSSProperties => ({
-		border: 'none',
-		background: 'none',
-		padding: '0 2px',
-		lineHeight: '16px',
-		cursor: 'pointer',
+	// the checked side's transparent border (1px less padding) is what forced colors paint
+	segment: (on: boolean, first: boolean): CSSProperties => ({
+		display: 'inline-flex',
+		alignItems: 'center',
+		boxSizing: 'border-box',
+		height: SEGMENT_HEIGHT,
+		marginLeft: first ? 0 : 2,
+		padding: on ? '0 7px' : '0 8px',
+		border: on ? '1px solid transparent' : 'none',
+		borderRadius: 4,
+		cursor: on ? 'default' : 'pointer',
 		font: 'inherit',
-		color: on ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)',
-		fontWeight: on ? 600 : 400,
+		lineHeight: 1,
+		whiteSpace: 'nowrap',
+		fontWeight: on ? 600 : 500,
+		// link colour on the bar's paper reads at AA in every theme (the button pair does not)
+		background: on ? 'var(--rr-text-link)' : 'transparent',
+		color: on ? 'var(--rr-bg-paper)' : 'var(--rr-text-primary)',
 	}),
-	track: {
-		position: 'relative',
-		width: TRACK_WIDTH,
-		height: TRACK_HEIGHT,
-		borderRadius: TRACK_HEIGHT / 2,
-		border: 'none',
-		padding: 0,
-		cursor: 'pointer',
-		flexShrink: 0,
-		background: 'var(--rr-brand)',
-	} as CSSProperties,
-	knob: (right: boolean): CSSProperties => ({
-		position: 'absolute',
-		top: KNOB_INSET,
-		left: right ? TRACK_WIDTH - KNOB - KNOB_INSET : KNOB_INSET,
-		width: KNOB,
-		height: KNOB,
-		borderRadius: '50%',
-		background: '#ffffff',
-		boxShadow: '0 1px 2px rgba(0, 0, 0, 0.3)',
-		transition: 'left 120ms ease',
-	}),
+	// the icon's margin goes with its label on a narrow window
+	icon: { marginRight: `min(5px, ${LABEL_ROOM})`, flexShrink: 0 } as CSSProperties,
+	label: { overflow: 'hidden', maxWidth: LABEL_ROOM } as CSSProperties,
 };
+
+// =============================================================================
+// MODES
+// =============================================================================
+
+const OPTIONS = [
+	{ mode: 'coder', label: 'Coder', title: 'Coder: every tool (files, pipelines, source control, nodes)', Icon: CodeXml },
+	{ mode: 'builder', label: 'Builder', title: 'Builder: the agent and your apps', Icon: Sparkles },
+] as const;
 
 // =============================================================================
 // COMPONENTS
 // =============================================================================
 
 /**
- * The slider itself: Coder on the left, Builder on the right. The track flips
- * the mode; each label chooses its own.
+ * The switch itself: Coder on the left, Builder on the right. Each segment
+ * chooses its own mode; arrow keys move between them, as in a radio group.
  */
 export const ModeSlider: React.FC = () => {
 	const { mode, setMode } = useRocketMode();
-	const other: RocketMode = mode === 'builder' ? 'coder' : 'builder';
-	// Raw elements: the shell has no switch control (ToggleGroup is a row of buttons, not a slider), and its
-	// Button draws a bordered control where these two labels are plain text beside the track.
+	// Raw elements: the shell's ToggleGroup draws bordered buttons, not a
+	// two-segment switch that fits inside the status bar.
+	const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if (e.altKey || e.ctrlKey || e.metaKey) return;
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+		e.preventDefault();
+		// a held arrow flips the mode once, not on every repeat
+		if (e.repeat) return;
+		const next: RocketMode = mode === 'builder' ? 'coder' : 'builder';
+		setMode(next);
+		const target = e.currentTarget.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`);
+		target?.focus();
+	};
 	return (
-		<div style={styles.bar}>
-			<button type="button" style={styles.label(mode === 'coder')} onClick={() => setMode('coder')}>Coder</button>
-			<button
-				type="button"
-				role="switch"
-				aria-checked={mode === 'builder'}
-				aria-label="Builder mode"
-				title={`Switch to ${other === 'builder' ? 'Builder' : 'Coder'} mode`}
-				style={styles.track}
-				onClick={() => setMode(other)}
-			>
-				<span aria-hidden style={styles.knob(mode === 'builder')} />
-			</button>
-			<button type="button" style={styles.label(mode === 'builder')} onClick={() => setMode('builder')}>Builder</button>
+		<div role="radiogroup" aria-label="Mode" data-rr-tour="mode-switch" style={styles.group} onKeyDown={onKeyDown}>
+			{OPTIONS.map(({ mode: value, label, title, Icon }, i) => {
+				const on = mode === value;
+				return (
+					<button key={value} type="button" role="radio" aria-checked={on} data-mode={value} tabIndex={on ? 0 : -1} title={title} style={styles.segment(on, i === 0)} onClick={() => setMode(value)}>
+						<Icon size={ICON} aria-hidden style={styles.icon} />
+						<span style={styles.label}>{label}</span>
+					</button>
+				);
+			})}
 		</div>
 	);
 };
