@@ -58,6 +58,7 @@
       "id": "llm_gemini_1",
       "provider": "rocketride.llm_gemini",
       "config": {
+        "connection": "Google Gemini",
         "model": "models/gemini-3.6-flash"
       },
       "control": [
@@ -79,8 +80,7 @@
       "id": "redis_1",
       "provider": "rocketride.tool_redis",
       "config": {
-        "host": "localhost",
-        "port": 6379,
+        "connection": "Redis",
         "key_prefix": "rr:agent-demo:",
         "allow_writes": false
       },

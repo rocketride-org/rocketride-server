@@ -73,3 +73,10 @@ test('the sign-in reply\'s own status for the app decides, before the plan is re
 	// An entry of another app says nothing about this one
 	assert.equal(isModuleUsableOnPlan(monitor, account('', { apps: [{ id: 'rocketride.sql', mode: 'free', appStatus: 'free' }] })), false);
 });
+
+test('a RocketRide dev tool tagged freeOnEveryPlan (exact case) is usable without the plan, unless the server stated otherwise', () => {
+	const playground = (tag: string) => ({ id: 'rocketride.playground', devTool: true, categories: ['tools', 'devTool', tag] });
+	assert.equal(isModuleUsableOnPlan(playground('freeOnEveryPlan'), account('')), true);
+	assert.equal(isModuleUsableOnPlan(playground('FreeOnEveryPlan'), account('')), false);
+	assert.equal(isModuleUsableOnPlan(playground('freeOnEveryPlan'), account('', { apps: [{ id: 'rocketride.playground', mode: 'free', appStatus: 'unsubscribed' }] })), false);
+});

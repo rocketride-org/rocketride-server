@@ -57,16 +57,16 @@ def _registered():
                 's3.secretAccessKey',
                 's3.sessionToken',
                 's3.caCertificate',
-                's3.scopes',
             ],
-            'scopes': [{'field': 'buckets'}],
+            # S3 puts the bucket in its request path (/<bucket>): one segment
+            'scopes': [{'field': 'buckets', 'segment': True}],
         }, 'the engine reads another tree'
 
 
 def _connection(provider, origin, **fields):
     """A keyring row as the server holds it: its origin and its plain fields."""
     return AccountRef(
-        row_id='row-1', scope='user', provider=provider, name='Store', origin=origin, fields=fields, scopes=()
+        row_id='row-1', scope='user', provider=provider, name='Store', origin=origin, fields=fields, scopes={}
     )
 
 

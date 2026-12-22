@@ -57,7 +57,8 @@ function RunControls({ onRun }: { onRun: () => void }) {
 	propsLabel: 'Hooks',
 	props: [
 		{ name: 'AppLayout showStatus', type: 'boolean', dir: 'in', note: 'Show the status bar (stock connection identity). Defaults to false - the bar renders only when the app declares it.' },
-		{ name: 'AppLayout status', type: 'ReactNode', dir: 'in', note: 'App content for the bar\'s flexible middle slot, between the connection identity and the shell status message; providing it implies showStatus.' },
+		{ name: 'AppLayout status', type: 'ReactNode', dir: 'in', note: 'App content for the bar\'s app slot, after the connection identity and before the shell status message (in the left column when statusCenter is set); providing it implies showStatus.' },
+		{ name: 'AppLayout statusCenter', type: 'ReactNode', dir: 'in', note: 'App content centred on the bar (e.g. a mode switch). With it the bar splits into three columns and each side clips; it stays put whatever the status slot shows. Providing it implies showStatus.' },
 		{ name: 'useShellConnection', type: '() => { client, isConnected, statusMessage }', dir: 'out', note: 'The same global state the StatusBar renders - subscribe to react to connect/disconnect and transient status messages.' },
 	],
 };

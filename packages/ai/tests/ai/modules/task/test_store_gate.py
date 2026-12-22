@@ -28,7 +28,7 @@ whose listing is ``subscription`` or ``paywall`` is refused with
 on ``submit(name)``, on a data ``open`` and a standalone ``tool`` borrow by
 address (the door ``send``/``pipe`` and the HTTP ``/webhook``/``/task/data``
 take) and by control id. A ``free`` listing, the publisher's own org and the
-caller's own ``@spec``/``@me`` rungs are never asked. A key scoped to
+caller's own ``@me`` rung (their sent pipelines too) are never asked. A key scoped to
 ``endpoints`` is refused on every publication that is not free
 (``permission_denied``, ``required='account key'``). The verdict is cached on
 the control for ``CONST_SPEND_ALLOW_SECONDS``; a refusal never is.
@@ -142,11 +142,10 @@ def _expire(control: TaskControl) -> None:
         ('paywall', 'public', 'org-2', True),
         ('subscription', 'team', 'org-2', True),
         ('subscription', 'public', 'org-1', False),
-        ('subscription', 'spec', 'org-2', False),
         ('subscription', 'me', 'org-2', False),
         ('subscription', 'public', '', True),
     ],
-    ids=['free', 'subscription', 'paywall', 'team', 'publisher-org', 'spec', 'me', 'no-org'],
+    ids=['free', 'subscription', 'paywall', 'team', 'publisher-org', 'me', 'no-org'],
 )
 def test_who_needs_a_subscription(mode, rung, caller_org, needed):
     """A paid listing, called from outside the publisher's org on a rung that is not the caller's own."""
@@ -292,7 +291,7 @@ async def test_the_publishers_own_org_is_never_asked(catalog, engines, store):
 
 @pytest.mark.asyncio
 async def test_the_callers_own_rungs_are_never_asked(catalog, engines, store):
-    """@me (the caller's own deployment) and @spec (their own Play) of a paid pipe."""
+    """@me: the caller's own deployment and their own sent pipeline (Play) of a paid pipe."""
     ts = _server()
     store.deploy('=user/user-a', billing='team-1')
     store.list('subscription')
@@ -524,9 +523,9 @@ async def test_a_scoped_key_binding_by_control_id_is_refused_on_a_paid_control(c
         await store_gate.require_access(control, _stranger(endpoints=[ADDRESS]))
     assert refused.value.required == 'account key'
 
-    # A dev control serves through no publication: nothing is asked of anyone
-    dev = TaskControl(address=ADDRESS, orgId='org-2', rung='spec')
-    await store_gate.require_access(dev, _stranger(endpoints=[ADDRESS]))
+    # A sent pipeline's control serves through no publication: nothing is asked of anyone
+    sent = TaskControl(address=ADDRESS, orgId='org-2', rung='me')
+    await store_gate.require_access(sent, _stranger(endpoints=[ADDRESS]))
     assert store.asked == []
 
 

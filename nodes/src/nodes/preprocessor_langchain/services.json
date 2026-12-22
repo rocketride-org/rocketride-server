@@ -106,6 +106,7 @@
 			"minimum": 1
 		},
 		"langchain.splitter.separators": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Split separators",
@@ -113,6 +114,7 @@
 			"default": "'\\n\\n', '\\n', ' ', ''"
 		},
 		"langchain.splitter.separator": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Split separator",

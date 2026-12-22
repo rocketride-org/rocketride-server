@@ -25,10 +25,10 @@
 ``"when": {"<root setting>": ["value", ...]}`` makes the declaration apply
 only to a node whose resolved config holds, for every listed setting, one of
 its values. A node it does not apply to is a node whose service declares no
-credential: no connection asked, no refusal at validate or start, not in the
-run's requirements. One function decides (``node_credential``, through
-``applies``), and a block without ``when`` reads and decides exactly as it
-did before ``when`` existed.
+credential: no connection looked up, no refusal at validate or start, and a
+connection name in its config is an unknown key. One function decides
+(``node_credential``, through ``applies``), and a block without ``when`` reads
+and decides exactly as one with no ``when`` at all.
 """
 
 from __future__ import annotations
@@ -41,42 +41,95 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.credentials.keyring import set_keyring_backend
 from ai.modules.task import task_credentials
 from ai.modules.task.task_credentials import (
-    REASON_NOT_CHOSEN,
     CredentialDecl,
     applies,
     check_credentials,
     credential_decl,
     node_credential,
-    pipeline_requirements,
     service_credential,
 )
 from ai.modules.task.types import TaskError
 
-from . import test_credentials as credentials_tests
+from . import test_connection_names as names_tests
+from . import test_node_credentials as fetching
 from . import test_task_engine_sharing as sharing
-from .test_credentials import (
-    BLOCK,
-    DEV_KEY,
-    ROW,
-    SCHEMA,
-    SERVICE,
-    STORE,
-    _Keyring,
-    _need,
-    _node,
-    _proxied,
-    _stored,
-)
-from .test_task_engine_sharing import _caller, _start
+from .test_connection_names import _row
+from .test_task_engine_sharing import _caller, _pipeline, _server, _start
 
-# The credential tests' fixtures, under their own names
-catalog = credentials_tests.catalog
-engines = credentials_tests.engines
-stores = credentials_tests.stores
-keyring = credentials_tests.keyring
+# The runtime-model fixtures and the keyring, under their own names
+catalog = sharing.catalog
+engines = sharing.engines
+ring = names_tests.ring
+
+# =============================================================================
+# A NODE WITH A CREDENTIAL
+# =============================================================================
+
+#: A vector store whose service declares a qdrant credential.
+STORE = 'rocketride.store_when'
+
+#: Its credentials block: two settings a connection narrows, a text one and a choice.
+BLOCK = {'type': 'qdrant', 'scopes': [{'field': 'collection'}, {'field': 'access'}]}
+
+#: Its engine-resolved schema: the collection is configuration, ``k`` a parameter.
+SCHEMA = {
+    'properties': [
+        {'name': 'collection', 'path': 'collection', 'type': 'string', 'default': 'docs'},
+        {
+            'name': 'access',
+            'path': 'access',
+            'type': 'string',
+            'enum': [['readonly', 'Read'], ['write', 'Read and write']],
+            'default': 'readonly',
+        },
+        {'name': 'k', 'path': 'k', 'type': 'integer', 'default': 3},
+    ],
+    'params': [{'field': 'k'}],
+}
+
+#: Its service as authored.
+SERVICE = {
+    'credentials': BLOCK,
+    'properties': ['vector.collection', 'store.access', {'base': 'vector.k', 'param': True}],
+}
+
+#: What a connection of the tests allows: its collection, and every access.
+ALLOWED = {'collection': ['docs'], 'access': '*'}
+
+
+@pytest.fixture
+def stores(catalog, monkeypatch):
+    """The small catalog with STORE beside its nodes: defaults, a credentials block and a schema."""
+    monkeypatch.setitem(sharing.DEFAULTS, STORE, {'collection': 'docs', 'access': 'readonly', 'k': 3})
+    monkeypatch.setitem(sharing.PATHS, STORE, 'nodes.store_when')
+    monkeypatch.setitem(sharing.CLASSES, STORE, ['store'])
+    base = rocketlib.getServiceDefinition
+
+    def definition(provider):
+        declared = base(provider)
+        if provider == STORE:
+            declared.update(copy.deepcopy(SERVICE))
+        return declared
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', definition)
+    monkeypatch.setattr(
+        node_config, 'node_schema', lambda provider: copy.deepcopy(SCHEMA) if provider == STORE else None
+    )
+
+
+def _node(node_id: str = 'store_1', **config: Any) -> Dict[str, Any]:
+    """A STORE component reading the webhook's questions."""
+    return {'id': node_id, 'provider': STORE, 'config': config, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+
+
+def _stored(*nodes: Dict[str, Any]) -> Dict[str, Any]:
+    """The webhook -> prompt pipeline with ``nodes`` beside the prompt."""
+    pipeline = _pipeline()
+    pipeline['components'].extend(nodes)
+    return pipeline
+
 
 # =============================================================================
 # A NODE WITH TWO AUTH MODES
@@ -150,7 +203,7 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
     decl = credential_decl(SERVICE, SCHEMA)
 
     assert decl.when == ()
-    assert decl == CredentialDecl(decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.needs)
+    assert decl == CredentialDecl(decl.type, decl.scopes, decl.login, decl.matches, decl.needs)
     assert credential_decl({'credentials': {'type': 'openai'}}, SCHEMA) == CredentialDecl('openai')
 
 
@@ -175,9 +228,6 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
         ({'auth': ['vault']}, 'gives "auth" \'vault\', which is not one of its values'),
         # A call's value would switch the mode after the connection was decided
         ({'k': ['3']}, 'names "k", which is a parameter: a when setting must be configuration, which no call can set'),
-        # H1: a secret setting is encrypted once saved; only whether it is set can be read
-        ({'secretHook': ['x']}, 'gives "secretHook" [\'x\'], but "secretHook" is a secret setting'),
-        ({'secretHook': ['x', None]}, 'is a secret setting, whose text is never compared: only [null]'),
         # L2: a setting that never holds text never equals one
         ({'flag': ['true']}, 'gives "flag" a text, but "flag" is a boolean setting, which never holds one'),
         ({'limit': ['3']}, 'is an integer setting'),
@@ -333,8 +383,8 @@ def test_a_null_holds_for_an_absent_none_empty_list_or_empty_object(resolved, st
     assert applies(decl, STORE, {**stored, 'tags': ['a']}) is False
 
 
-def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_text():
-    when = {'secretHook': [None], 'flag': [None], 'limit': [None], 'tags': [None]}
+def test_a_when_lists_only_null_for_a_setting_that_never_holds_text():
+    when = {'flag': [None], 'limit': [None], 'tags': [None]}
     decl = credential_decl(_moded_block(when=when), MODED_SCHEMA)
     assert dict(decl.when) == {key: (None,) for key in when}
 
@@ -440,76 +490,75 @@ async def test_a_node_versions_expansion_logs_a_bad_when_once(monkeypatch):
     ]
 
 
-def test_the_requirements_say_a_bad_declaration_rather_than_skip_it_in_silence(moded, monkeypatch):
-    """L3: what check_credentials reports as an error, the requirements log in its words."""
-    warned = []
-    monkeypatch.setattr(task_credentials, 'warning', warned.append)
-    monkeypatch.setitem(BLOCK, 'when', {'auth': ['vault']})
-
-    assert pipeline_requirements(_stored(_node('store_1'))) == []
-    said = (
-        'The services.json of rocketride.store_q declares its credential wrongly: '
-        '"credentials.when" gives "auth" \'vault\''
-    )
-    assert len(warned) == 1 and warned[0].startswith(said)
-
-
 # =============================================================================
-# EVERY PER-NODE READER: requirements, validation, start
+# EVERY PER-NODE READER: validation, start, credential fetch
 # =============================================================================
-
-
-def test_the_requirements_list_a_node_whose_declaration_applies_and_omit_one_whose_does_not(moded):
-    pipeline = _stored(_node('store_1'), _node('store_2', auth='connection'), _node('store_3', auth='key'))
-
-    assert pipeline_requirements(pipeline) == [{**_need('store_2'), 'pipeline': 'Doc brain'}]
 
 
 @pytest.mark.asyncio
-async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_not_apply(moded, keyring):
-    keyring.everyone = None
-
+async def test_a_validation_looks_up_no_connection_of_a_node_whose_declaration_does_not_apply(moded, ring):
     check = await check_credentials(
-        [_node('store_1'), _node('store_2', auth='connection')],
+        [_node('store_1'), _node('store_2', auth='connection', connection='Docs')],
         org_id='org-1',
         user_id='user-a',
         team_id='team-1',
-        key=DEV_KEY,
         told=_caller('user-a'),
     )
 
-    assert [entry['id'] for entry in check.bindings] == ['store_2']
-    assert check.errors == [
-        {
-            'id': 'store_2',
-            'message': f'The pipeline needs a credential for "store_2" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
-        }
-    ]
+    assert [entry['node'] for entry in check.bindings] == ['store_2']
+    assert check.errors == [{'id': 'store_2', 'message': 'no Qdrant connection called "Docs" is available to you'}]
+    assert len(ring.levels_asked()) == 1
 
 
 @pytest.mark.asyncio
-async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_apply(catalog, engines, moded):
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        # The key mode: no connection chosen, and none asked
-        control = await _start(_proxied(), _stored(_node('store_1')))
-        assert control.credentials == {}
-        assert ring.needs.get(('org-1', DEV_KEY, 'user-a'), []) == []
+async def test_a_validation_refuses_a_connection_on_a_node_whose_declaration_does_not_apply(moded, ring):
+    """The key mode takes no connection: a name there is an unknown key, and nothing is looked up for it."""
+    check = await check_credentials(
+        [_node('store_1', auth='key', connection='Docs')],
+        org_id='org-1',
+        user_id='user-a',
+        team_id='team-1',
+        told=_caller('user-a'),
+    )
 
-        # The connection mode: refused naming the node, as any credentialed node is
-        with pytest.raises(TaskError) as refused:
-            await _start(_proxied(), _stored(_node('store_1'), _node('store_2', auth='connection')))
-    finally:
-        set_keyring_backend(None)
+    assert check.bindings == []
+    assert check.errors == [
+        {
+            'id': 'store_1',
+            'message': 'Node "store_1": unknown config key "connection": the node takes no connection here',
+        }
+    ]
+    assert ring.called() == []
+
+
+@pytest.mark.asyncio
+async def test_a_start_looks_up_no_connection_of_a_node_whose_declaration_does_not_apply(catalog, engines, moded, ring):
+    # The key mode: no connection held, and none looked up
+    control = await _start(_server(), _stored(_node('store_1')))
+    assert control.credentials == {}
+    assert ring.called() == []
+
+    # The connection mode: refused naming the node, as any credentialed node is
+    with pytest.raises(TaskError) as refused:
+        await _start(_server(), _stored(_node('store_1'), _node('store_2', auth='connection', connection='Docs')))
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert [entry['node'] for entry in refused.value.wire_fields()['missing']] == ['store_2']
 
 
 @pytest.mark.asyncio
-async def test_every_per_node_reader_goes_through_node_credential(catalog, engines, moded, monkeypatch):
-    """Condition 4: the requirements, a validation and the start all ask the one function."""
+async def test_a_start_refuses_a_connection_on_a_node_whose_declaration_does_not_apply(catalog, engines, moded, ring):
+    with pytest.raises(TaskError) as refused:
+        await _start(_server(), _stored(_node('store_1', auth='key', connection='Docs')))
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'store_1')
+    assert str(refused.value) == 'Node "store_1": unknown config key "connection": the node takes no connection here'
+    assert ring.called() == []
+
+
+@pytest.mark.asyncio
+async def test_every_per_node_reader_goes_through_node_credential(catalog, engines, moded, ring, monkeypatch):
+    """Condition 4: a validation, the start and a credential fetch all ask the one function."""
     import inspect
 
     asked = []
@@ -521,7 +570,6 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
         return real(provider, stored)
 
     monkeypatch.setattr(task_credentials, 'node_credential', counting)
-    pipeline_requirements(_stored(_node('store_2')))
     await check_credentials(
         [_node('store_1', auth='connection'), _node('store_2')],
         org_id='org-1',
@@ -529,15 +577,14 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
         team_id='team-1',
         told=_caller('user-a'),
     )
-    ring = _Keyring(ROW, everyone=ROW.row_id)
-    set_keyring_backend(ring)
-    try:
-        await _start(_proxied(), _stored(_node('store_2')))
-    finally:
-        set_keyring_backend(None)
+    await _start(_server(), _stored(_node('store_2')))
+    ring.add(_row('row-1', 'user', scopes=ALLOWED), 'user-a')
+    control = fetching._control('row-1', provider=STORE)
+    control.config = [{'auth': 'connection', 'connection': 'Docs'}]
+    assert (await fetching._fetch(fetching._bound(control), 'cid-1'))['type'] == 'qdrant'
 
     callers = {function for function, _line in asked}
-    assert callers == {'pipeline_requirements', 'check_credentials', 'resolve_credentials'}
+    assert callers == {'check_credentials', 'resolve_credentials', '_declaration'}
     # check_credentials asks it from one place, once for each node
     validation = [line for function, line in asked if function == 'check_credentials']
     assert len(validation) == 2 and len(set(validation)) == 1
@@ -694,41 +741,29 @@ def _component(node_id: str, provider: str, config: Dict[str, Any]) -> Dict[str,
 NEEDING = [node_id for node_id, _provider, _config, needs in SAVED_CASES if needs]
 
 
-def test_a_sealed_pipes_requirements_read_its_sealed_secrets_as_empty(saved):
-    """A pipe saved with its secrets sealed requires what the pipe requires with those secrets empty."""
-    pipeline = _stored(*(_component(*case[:3]) for case in SAVED_CASES))
-    assert [row['node_id'] for row in pipeline_requirements(pipeline)] == NEEDING
-
-
 @pytest.mark.asyncio
-async def test_a_sealed_pipes_validation_asks_for_a_connection_where_a_sealed_secret_chose_none(saved, keyring):
+async def test_a_sealed_pipes_validation_asks_for_a_connection_where_a_sealed_secret_chose_none(saved, ring):
     check = await check_credentials(
         [_component(*case[:3]) for case in SAVED_CASES],
         org_id='org-1',
         user_id='user-a',
         team_id='team-1',
-        key=DEV_KEY,
         told=_caller('user-a'),
     )
-    assert [entry['id'] for entry in check.bindings] == NEEDING
+    assert [entry['node'] for entry in check.bindings] == NEEDING
     assert sorted(error['id'] for error in check.errors) == sorted(NEEDING), check.errors
 
 
 @pytest.mark.asyncio
-async def test_a_sealed_pipe_starts_only_where_its_plain_settings_need_no_connection(catalog, engines, saved):
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        # The modes that need no connection start with none chosen, saved or not
-        quiet = [_component(*case[:3]) for case in SAVED_CASES if not case[3]]
-        control = await _start(_proxied(), _stored(*quiet))
-        assert control.credentials == {}
+async def test_a_sealed_pipe_starts_only_where_its_plain_settings_need_no_connection(catalog, engines, saved, ring):
+    # The modes that need no connection start with none found, saved or not
+    quiet = [_component(*case[:3]) for case in SAVED_CASES if not case[3]]
+    control = await _start(_server(), _stored(*quiet))
+    assert control.credentials == {}
 
-        # The ones that need one are refused, naming exactly them
-        with pytest.raises(TaskError) as refused:
-            await _start(_proxied(), _stored(*(_component(*case[:3]) for case in SAVED_CASES)))
-    finally:
-        set_keyring_backend(None)
+    # The ones that need one are refused, naming exactly them
+    with pytest.raises(TaskError) as refused:
+        await _start(_server(), _stored(*(_component(*case[:3]) for case in SAVED_CASES)))
     assert refused.value.code == TaskError.AUTH_REQUIRED
     # In the control's run order, which need not be the pipeline's
     assert sorted(entry['node'] for entry in refused.value.wire_fields()['missing']) == sorted(NEEDING)

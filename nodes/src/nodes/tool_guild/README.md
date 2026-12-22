@@ -55,10 +55,10 @@ its ID in the resulting error. Starting a session is not retried, avoiding dupli
 
 ## Configuration
 
-Configure the connection, workspace identity, and default agent before enabling either face.
-The connection fields and run options are read from the node config only. Write the key in
-the node's fields, or leave both key halves empty to use a Guild connection (see
-[Agent Connections](#agent-connections)).
+Name the node's Guild connection and set the workspace identity and default agent before
+enabling either face. The key and the endpoint are the connection's (see
+[Agent Connections](#agent-connections)); the workspace, agent and run options are read from
+the node config only.
 
 ### Agent and Result mode
 
@@ -78,8 +78,11 @@ could repeatedly invoke the tool. A value outside 1-1000 fails the pipeline's st
 
 ### TLS verification
 
-Leave TLS verification enabled. Disable it only for a self-hosted Guild deployment using a
-self-signed certificate, since it otherwise verifies the server certificate for each request.
+TLS verification is the Guild connection's **Verify TLS certificate** field, not a node
+setting, so a pipeline cannot turn it off for the connection's key. Leave it on. Turn it off
+only for a self-hosted Guild deployment using a self-signed certificate (giving the connection
+that server's CA certificate is the better way), since it otherwise verifies the server
+certificate for each request.
 
 The node verifies certificates against the system's certificate store and the bundled public
 CA list, so a self-hosted Guild behind a private CA that the system trusts works with
@@ -89,25 +92,22 @@ verification on. Its HTTP session ignores proxy settings, `.netrc`, `REQUESTS_CA
 
 ## Authentication
 
-Guild uses HTTP Basic authentication with a trigger API key: **API Key ID** is the username
-and **API Key Secret** is the password. Configure both halves, along with the workspace owner
-and workspace; the secret is a secure field. Leave both halves empty to use a Guild connection
-instead (below); one half alone fails the start.
+Guild uses HTTP Basic authentication with a trigger API key: its **API Key ID** is the username
+and its **API Key Secret** is the password. The key is always a Guild connection's (below); the
+node holds no key of its own.
 
 ### Agent Connections
 
-With both key halves empty, the node holds no key of its own: it uses the one a **Guild**
-connection holds (Settings → Agent Connections → Add connection → Guild, then choose it for the
-node, for yourself, your team or the workspace). The connection holds the key's id and secret
-and, optionally, a custom endpoint (an enterprise or self-hosted Guild; empty is Guild Cloud)
-and the PEM certificate of a private CA, trusted beside the usual roots, never instead of them.
-The workspace owner, workspace, agent and run options stay the node's own settings. The node
+The node uses the key a **Guild** connection holds (Settings → Agent Connections → Add
+connection → Guild, for yourself, your team or the workspace), named in the node's config
+(`"connection": "Guild"`). The connection holds the key's id and secret and, optionally, a
+custom endpoint (an enterprise or self-hosted Guild; empty is Guild Cloud) and the PEM
+certificate of a private CA, trusted beside the usual roots, never instead of them. The
+workspace owner, workspace, agent and run options stay the node's own settings. The node
 fetches the connection when the pipeline starts and keeps its HTTP session, for that caller
-only, until the pipeline ends; the key goes only to the connection's endpoint. On a connection
-the endpoint is the connection's: a Guild Base URL set on the node (other than Guild Cloud)
-fails the start saying so. A pipeline whose node has neither a key nor a connection fails to
-start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before
-and asks for no connection.
+only, until the pipeline ends; the key goes only to the connection's endpoint. A pipeline whose
+node has no connection to be had fails to start with a sentence naming what to do, and a
+connection whose key lacks its id or its secret fails the start without quoting it.
 
 ## Notes
 
@@ -220,21 +220,16 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 
 | Field | Type | Description |
 |---|---|---|
-| Guild Base URL | `string` | Default `https://app.guild.ai`. Override only for an enterprise or self-hosted deployment. |
-| API Key ID | `string` | The id half of a Guild trigger API key - the HTTP Basic username. Stored as a secure field. |
-| API Key Secret | `string` | The secret half - the Basic password. Shown once when the key is created. Stored as a secure field. |
 | Workspace owner | `string` | The owner segment of the workspace URL (`app.guild.ai/<owner>/<workspace>`). |
 | Workspace | `string` | The workspace segment of that URL. |
 | Agent | `string` | Agent to run as the pipeline step, and the default for `run_agent`. Required for the pipeline step. |
 | Result mode | `enum` | Default `wait`. `start` returns a session id without waiting - useful for fire-and-forget tool calls. The pipeline step always waits. |
 | Session timeout (seconds) | `integer` | Default 300, range 5-3600. How long to poll before raising. |
 | Max sessions per run | `integer` | Default 10, range 1-1000. Cap on billed Guild sessions per pipeline run. |
-| Verify TLS certificate | `boolean` | Default on. Disable only for a self-hosted Guild with a self-signed certificate. |
 
-The connection fields are read from the node config only; there is no process-environment
-fallback. The owner, workspace and agent are written in their fields; the key is written in
-the API Key ID and API Key Secret fields or, with both left empty, is the Guild connection's.
-The run options (result mode, session timeout, max sessions, verify TLS) are read from the node config too.
+There is no process-environment fallback. The owner, workspace and agent are written in their
+fields; the key, the endpoint, its CA and TLS verification are the Guild connection's. The run
+options (result mode, session timeout, max sessions) are read from the node config too.
 
 Out-of-range or non-numeric timeouts fall back to their defaults rather than failing the run.
 
@@ -268,9 +263,9 @@ Out-of-range or non-numeric timeouts fall back to their defaults rather than fai
 
 Guild authenticates machine access with a **trigger API key** over HTTP Basic: the key id is the
 username, the key secret the password. Create one on the trigger's page in the Guild app; the
-secret is shown only once.
+secret is shown only once. Both halves are written in the node's Guild connection.
 
-Both halves are required - setting only one raises a config warning. A `401` from Guild most
+A `401` from Guild most
 often means the key is scoped to a different trigger than the agent being run, since Guild
 scopes trigger API keys per trigger.
 
@@ -295,16 +290,12 @@ API triggers are set up.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_guild.agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent may override it per call. | `""` |
-| `tool_guild.apiKeyId` | `string` | **API Key ID**<br/>The id half of a Guild trigger API key. Guild authenticates with HTTP Basic — the key id is the username. Create a key on the trigger's page in the Guild app. | `""` |
-| `tool_guild.apiKeySecret` | `string` | **API Key Secret**<br/>The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created. | `""` |
-| `tool_guild.baseUrl` | `string` | **Guild Base URL**<br/>Base URL of the Guild API. Leave as the default for Guild Cloud; override only for an enterprise or self-hosted deployment. | `"https://app.guild.ai"` |
-| `tool_guild.maxSessions` | `integer` | **Max sessions per run**<br/>Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop. | `10` |
-| `tool_guild.owner` | `string` | **Workspace owner**<br/>The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). | `""` |
-| `tool_guild.resultMode` | `string` | **Result mode**<br/>Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting — useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream). | `"wait"` |
-| `tool_guild.timeout` | `integer` | **Session timeout (seconds)**<br/>Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side — the session id is reported so the run stays traceable. | `300` |
-| `tool_guild.verifyTls` | `boolean` | **Verify TLS certificate**<br/>Leave ON. Disable only for a self-hosted Guild served with a self-signed certificate. | `true` |
-| `tool_guild.workspace` | `string` | **Workspace**<br/>The Guild workspace holding the agent to run, as it appears in the app URL. | `""` |
+| `owner` | `string` | **Workspace owner**<br/>The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). Sessions are started at /api/workspaces/<owner>/<workspace>. |  |
+| `workspace` | `string` | **Workspace**<br/>The Guild workspace holding the agent to run, as it appears in the app URL. |  |
+| `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling <node-id>.run_agent may pass an agent per call. | `""` |
+| `resultMode` | `string` | **Result mode**<br/>Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting, useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream). | `"wait"` |
+| `timeout` | `integer` | **Session timeout (seconds)**<br/>Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable. | `300` |
+| `maxSessions` | `integer` | **Max sessions per run**<br/>Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop. | `10` |
 
 ## Dependencies
 
