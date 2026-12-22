@@ -80,7 +80,7 @@ def _package(monkeypatch):
 def _iglobal(package):
     """The node's IGlobal on a stand-in server that serves the key."""
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'gemini': {'apikey': KEY}})
+    cls.server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='describe_1', name='describe_1', logicalType='rocketride.accessibility_describe', physicalType='python',

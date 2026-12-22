@@ -62,6 +62,7 @@
 			"default": ""
 		},
 		"hotdata.ttl": {
+			"advanced": true,
 			"type": "string",
 			"title": "Database lifetime",
 			"description": "How long a caller's scratch database lives, counted from its creation. The caller's later requests reuse it until ten minutes before then, so none starts on a database about to be deleted; a request after that gets a new, empty one, and Hotdata deletes the old one with its data when its lifetime ends. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it.",
@@ -90,6 +91,7 @@
 			"tool": false
 		},
 		"hotdata.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Maximum attempts",
 			"description": "Maximum SQL-generation attempts.",
@@ -100,6 +102,7 @@
 			"tool": false
 		},
 		"hotdata.max_execute_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Maximum execute rows",
 			"description": "Maximum rows returned by raw SQL execution.",
@@ -122,6 +125,7 @@
 			"default": false
 		},
 		"hotdata.job_timeout_secs": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Job timeout (seconds)",
 			"description": "Maximum time to wait for an asynchronous query.",
@@ -132,6 +136,7 @@
 			"tool": false
 		},
 		"hotdata.async_after_ms": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Run asynchronously after (milliseconds)",
 			"description": "Wait this long before a query continues as an asynchronous job. The API refuses anything below 1000.",

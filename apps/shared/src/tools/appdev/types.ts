@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 import type { AppListing, AppListingPatch } from 'rocketride/app-pack';
+import type { IPublishCheckHost } from '../../components/deploy/publishCheckHost';
 
 
 // =============================================================================
@@ -419,6 +420,10 @@ export interface IAppBuilderHost {
 	 * update, promote, and rollback. Addressed by the REGISTRY version int
 	 * (display semvers may repeat across deploys). */
 	publish?: (version: number, target: string) => Promise<void>;
+	/** The check the Publish confirmation runs for the chosen audience: what
+	 * the version uses and what that audience lacks (`deploy.uses`). Absent:
+	 * the confirmation checks nothing. */
+	publishCheck?: IPublishCheckHost;
 	/** Remove an audience binding (SOFT — republishing revives it). The
 	 * target is the pin's audience (`RungPin.target`), passed back unchanged. */
 	removePublish?: (target: string) => Promise<void>;

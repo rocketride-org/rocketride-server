@@ -24,10 +24,10 @@ const plan = (interval: CheckoutPlan['interval'], description: string[]): Checko
 
 const plans = [plan('month', ['Monthly line']), plan('year', ['Monthly line', 'Annual bonus line'])];
 
-/** Inner markup of each div that is both aria-hidden and visibility:hidden, whatever its attribute or style order. */
+/** Inner markup of each div that is both aria-hidden and the hidden twin list (checkoutStyles: visibility:hidden), whatever its attribute order. */
 function hiddenLists(html: string): string[] {
 	const lists: string[] = [];
-	for (const open of html.matchAll(/<div\b(?=[^>]*\baria-hidden="true")(?=[^>]*\bvisibility:\s*hidden)[^>]*>/g)) {
+	for (const open of html.matchAll(/<div\b(?=[^>]*\baria-hidden="true")(?=[^>]*\bclass="[^"]*\bis-twin\b)[^>]*>/g)) {
 		const start = open.index + open[0].length;
 		// Walk div tags from the opening one to its matching close.
 		const tags = /<(\/?)div\b/g;
@@ -76,8 +76,6 @@ test('a custom feature font size keeps long feature words wrapping', () => {
 	const html = renderToStaticMarkup(<PlanPicker plans={plans} featureFontSize={13} />);
 	assert.match(html, /font-size:\s*13px/);
 	assert.doesNotMatch(html, /white-space:\s*nowrap/);
-	const featureText = html.match(/<span style="([^"]*)">Monthly line<\/span>/);
-	assert.ok(featureText);
-	assert.match(featureText[1], /(?:^|;)overflow-wrap:\s*anywhere(?:;|$)/);
-	assert.match(featureText[1], /(?:^|;)word-break:\s*break-word(?:;|$)/);
+	// The wrapping rule (overflow-wrap:anywhere) is on this class in checkoutStyles
+	assert.match(html, /<span class="rr-co-feat-text">Monthly line<\/span>/);
 });
