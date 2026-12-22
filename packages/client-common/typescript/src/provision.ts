@@ -142,7 +142,8 @@ export async function fetchArtifact(base: string, route: string, label: string, 
  * before unpacking the new set — renamed/retired docs cannot linger,
  * while non-matching files a user added survive. Stubs land under
  * `.rocketride/docs/stubs/`, skills under `.rocketride/docs/skills/`
- * (replaced whole).
+ * (replaced whole). An entry with a dot-named folder or file (such as
+ * `.claude/skills/...`) is skipped; the bundle ships none.
  *
  * @param workspaceRoot - Workspace directory.
  * @param base - The server's http(s) base URL.
@@ -179,12 +180,18 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 
 	// step: unpack the new set (docs at the root, stubs under stubs/) —
 	// entry names are server-supplied, so absolute and traversing names
-	// are rejected and every resolved target must stay under docsDir
+	// are rejected, every resolved target must stay under docsDir, and an
+	// entry with a dot-named folder or file is skipped
 	fs.mkdirSync(docsDir, { recursive: true });
 	const docsRoot = path.resolve(docsDir);
 	for (const entry of zip.getEntries()) {
 		const entryName = entry.entryName.replace(/\\/g, '/');
 		if (entry.isDirectory || entryName === 'manifest.json' || entryName.includes('..') || path.isAbsolute(entryName)) {
+			continue;
+		}
+		// a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
+		if (entryName.split('/').some((part) => part.startsWith('.'))) {
+			onProgress(`Skipped docs entry with a dot-named folder or file: ${entry.entryName}`);
 			continue;
 		}
 		const target = path.resolve(docsDir, entryName);

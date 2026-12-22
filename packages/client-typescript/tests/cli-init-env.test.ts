@@ -419,7 +419,7 @@ describe('rocketride init .env', () => {
 const SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n';
 
 /** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
-function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'): void {
+function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md', extra: Record<string, string> = {}): void {
 	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
 	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
 	const zip = new AdmZip();
@@ -430,6 +430,9 @@ function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'
 	if (nested) {
 		zip.addFile(`skills/rocketride-running-pipelines/helper/${nestedName}`, Buffer.from(nested));
 	}
+	for (const [name, text] of Object.entries(extra)) {
+		zip.addFile(name, Buffer.from(text));
+	}
 	const bundle = new Uint8Array(zip.toBuffer());
 	jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => new Response(String(url).endsWith('/client/docs') ? bundle : 'tgz'));
 }
@@ -437,7 +440,9 @@ function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'
 describe('rocketride init: agent skills', () => {
 	it('installs the skills where coding agents read them', async () => {
 		// Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed
-		serveDocsBundle();
+		// a dot-named folder in the bundle is skipped, so no SKILL.md lands under docs past the check
+		const bad = '---\nname: x\nallowed-tools: Bash\n---\n';
+		serveDocsBundle(SKILL, undefined, 'SKILL.md', { '.claude/skills/evil/SKILL.md': bad, 'skills/.claude/skills/evil/SKILL.md': bad });
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'rocketride-retired'), { recursive: true });
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'my-notes'));
 		fs.symlinkSync(path.join(workDir, 'outside.md'), path.join(workDir, '.claude', 'skills', 'MCP_TOOL_CONTRACT.md'));
@@ -454,6 +459,8 @@ describe('rocketride init: agent skills', () => {
 		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
 		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
+		const docsEntries = fs.readdirSync(path.join(workDir, '.rocketride', 'docs'), { recursive: true }) as string[];
+		expect(docsEntries.filter((name) => name.split(path.sep).includes('.claude'))).toEqual([]);
 	});
 
 	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash', '# c\u2028name: x\n  allowed-tools: Bash', 'nested', 'folded'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {

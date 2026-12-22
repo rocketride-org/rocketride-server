@@ -183,7 +183,8 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
     before unpacking the new set — renamed/retired docs cannot linger,
     while non-matching files a user added survive. Stubs land under
     ``.rocketride/docs/stubs/``, skills under ``.rocketride/docs/skills/``
-    (replaced whole).
+    (replaced whole). An entry with a dot-named folder or file (such as
+    ``.claude/skills/...``) is skipped; the bundle ships none.
 
     Args:
         workspace_root: Workspace directory.
@@ -227,12 +228,17 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
 
     # step: unpack the new set (docs at the root, stubs under stubs/) —
     # entry names are server-supplied, so absolute and traversing names
-    # are rejected and every resolved target must stay under docs_dir
+    # are rejected, every resolved target must stay under docs_dir, and an
+    # entry with a dot-named folder or file is skipped
     os.makedirs(docs_dir, exist_ok=True)
     docs_root = os.path.abspath(docs_dir)
     for entry_name in archive.namelist():
         normalized = entry_name.replace('\\', '/')
         if normalized.endswith('/') or normalized == 'manifest.json' or '..' in normalized or os.path.isabs(normalized):
+            continue
+        # a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
+        if any(part.startswith('.') for part in normalized.split('/')):
+            progress(f'Skipped docs entry with a dot-named folder or file: {entry_name}')
             continue
         target = os.path.abspath(os.path.join(docs_dir, normalized))
         if target != docs_root and not target.startswith(docs_root + os.sep):

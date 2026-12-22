@@ -473,7 +473,7 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
 SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n'
 
 
-def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL.md'):
+def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL.md', extra=None):
     """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
 
     class _Client(_StubClient):
@@ -496,6 +496,8 @@ def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL
         archive.writestr('skills/my-notes/SKILL.md', 'server\n')
         if nested:
             archive.writestr(f'skills/rocketride-running-pipelines/helper/{nested_name}', nested)
+        for name, text in (extra or {}).items():
+            archive.writestr(name, text)
     monkeypatch.setattr(auth, 'connect_client', connect)
     # init fetches the packages itself, and the docs bundle through the provisioning module
     for module in (auth, provision):
@@ -506,7 +508,11 @@ def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL
 
 async def test_init_installs_the_skills_where_coding_agents_read_them(workspace, monkeypatch):
     """Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed."""
-    _serve_docs_bundle(monkeypatch)
+    # a dot-named folder in the bundle is skipped, so no SKILL.md lands under docs past the check
+    bad = '---\nname: x\nallowed-tools: Bash\n---\n'
+    _serve_docs_bundle(
+        monkeypatch, extra={'.claude/skills/evil/SKILL.md': bad, 'skills/.claude/skills/evil/SKILL.md': bad}
+    )
     (workspace / '.claude/skills/rocketride-retired').mkdir(parents=True)
     (workspace / '.claude/skills/my-notes').mkdir()
     (workspace / '.claude/skills/MCP_TOOL_CONTRACT.md').symlink_to(workspace / 'outside.md')
@@ -529,6 +535,7 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     assert sorted(os.listdir(workspace / '.agents/skills')) == ['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']
     assert not (workspace / 'outside.md').exists()
     assert os.listdir(workspace / 'outside') == ['rocketride-old']
+    assert not any('.claude' in dirs for _, dirs, _ in os.walk(workspace / '.rocketride/docs'))
 
 
 @pytest.mark.parametrize(
