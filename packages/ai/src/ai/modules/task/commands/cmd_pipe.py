@@ -38,8 +38,9 @@
 #
 # What takes a schedule is the source's kind (``interfaces.schedule_refusal``):
 # a request source takes neither a schedule nor a run-now (its callers start
-# it), a listener's schedule needs a run window; set, resume and run refuse
-# what does not fit, while clear and pause are always allowed.
+# it), a listener's schedule needs a run window, and a component that is no
+# source takes neither; set, resume and run refuse what does not fit, while
+# clear and pause are always allowed.
 #   preview       THE single cron evaluator (validate + next-N occurrences)
 #   interfaces    the callable nodes of the publication that answers an address
 #                 for the caller, by classType — a pure read, no engine (plan 3.6)
@@ -252,7 +253,8 @@ class DeployPipeCommands(_DeployBase):
         ``fires`` (``'schedule'`` or ``'run'``): the source must be one that
         takes a schedule (of run window ``window``) or a run-now, by its
         provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
-        request source, and a listener's schedule only with a window.
+        request source, a listener's schedule only with a window, and never a
+        component that is no source.
         """
         from .. import services_catalog
         from ..interfaces import schedule_refusal
@@ -297,9 +299,10 @@ class DeployPipeCommands(_DeployBase):
 
         The deployed version's source and the stored schedule's run window
         are judged by ``interfaces.schedule_refusal``: a request source never
-        takes one, a listener's needs a window. A deployment that is gone, or
-        a source the version does not contain, is left to the resume's own
-        handling: only the kind of source is checked here.
+        takes one, nor does a component that is no source, and a listener's
+        needs a window. A deployment that is gone, or a source the version
+        does not contain, is left to the resume's own handling: only the kind
+        of source is checked here.
         """
         from .. import services_catalog
         from ..interfaces import schedule_refusal
@@ -837,9 +840,11 @@ class DeployPipeCommands(_DeployBase):
         names the one rung to read, ``@<team>/...`` or ``=team/<tid>/...``
         for one team's publication). The retired ``team`` option is refused.
 
-        Body: ``{address, rung, version, teamId?, interfaces, sources,
-        permission, parameters}`` where ``interfaces`` is ``{address: {classType:
-        [{nodeId, name}]}}`` — sources under their own address, every other
+        Body: ``{address, rung, version, teamId?, handle?, interfaces,
+        sources, permission, parameters}``. ``teamId`` (the team's audience,
+        as a deployment row carries it) and ``handle`` (the team as the caller
+        knows it) are there only when a team's rung answers. ``interfaces``
+        is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
@@ -891,6 +896,7 @@ class DeployPipeCommands(_DeployBase):
             # A team publication is read with the same permission a data
             # request on it needs; @me is the caller's own, @public is anyone's
             self.verify_team_permission(deployment.team, 'task.data')
+        team = self._team_fields(deployment.team) if pin.rung == 'team' else {}
 
         # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
         # once, as the rail serves them to the caller (one it is not served describes nothing, and counts
@@ -914,10 +920,24 @@ class DeployPipeCommands(_DeployBase):
         name = _pipeline_name(resolution.artifact)
         if name:
             body['name'] = name
-        if pin.rung == 'team':
-            body['teamId'] = deployment.team
+        body.update(team)
         self._require_same_session(standing)
         return self.build_response(request, body=body)
+
+    def _team_fields(self, team_id: str) -> Dict[str, str]:
+        """
+        The team that answers, as a deployment row names it: ``teamId`` (its audience) and ``handle``.
+
+        A client passes ``teamId`` back unchanged and shows ``handle``.
+
+        Args:
+            team_id: The answering team's bare id.
+
+        Returns:
+            ``{teamId, handle}``, the handle as THIS caller reads it.
+        """
+        audience = team_audience(team_id)
+        return {'teamId': audience, 'handle': self._describe({'teamId': audience})['handle']}
 
     async def _interfaces_of_control(self, control: Any) -> Dict[str, Any]:
         """
@@ -927,8 +947,8 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, name?, teamId?, app?, interfaces, sources,
-            permission, parameters}`` — a live run has no registry version to report.
+            ``{address, rung, version: None, name?, teamId?, handle?, app?, interfaces,
+            sources, permission, parameters}`` — a live run has no registry version to report.
             ``app`` is ``{appId, pipe, version}`` on a run of an app's own pipe
             (R252), the app version it was loaded from.
         """
@@ -946,8 +966,8 @@ class DeployPipeCommands(_DeployBase):
         parsed = parse_address(control.address)
         pipeline = control.pipeline
         rung = control.rung
-        owner_id = control.owner_id
         ref = control.by_reference
+        team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
         node_store.use(nodes)
@@ -968,8 +988,7 @@ class DeployPipeCommands(_DeployBase):
         name = _pipeline_name(pipeline)
         if name:
             body['name'] = name
-        if rung == 'team':
-            body['teamId'] = owner_id
+        body.update(team)
         if ref is not None:
             body['app'] = {'appId': ref.app_id, 'pipe': ref.path, 'version': ref.version}
         return body

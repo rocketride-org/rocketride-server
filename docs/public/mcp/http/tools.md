@@ -168,6 +168,11 @@ tool names the right one:
   through `execute_destructive` and asks first when the pipe is destructive. `deploy.add` and
   `deploy.add_pipe` refuse a `deploy_to` whose deployment has a schedule; add the version, then
   `deploy.deploy` it.
+- `deploy.set_schedule` sets a schedule only on a source that runs by itself. A request source
+  (webhook, chat, dropper, tools) is started by its callers and takes no schedule. A listener
+  (Telegram, Discord) never finishes by itself, so it takes one only with `ttl`. A component that is
+  not a source takes none. Clearing (`"manual"`) works on any component of the deployed version,
+  without `ttl`.
 
 ### Functions
 

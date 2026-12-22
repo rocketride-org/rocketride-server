@@ -192,7 +192,7 @@ All run through the execute tool named. `search` gives the full schema of each.
 | `deploy.list` | read | `team_id?, page?, page_size?, search?` | The deployments you can see. |
 | `deploy.get` | read | `project_id, team_id` | One deployment. |
 | `deploy.versions` | read | `project_id, page?, page_size?` | Published versions, newest first. |
-| `deploy.set_schedule` | write | `project_id, source_id, schedule, team_id, ttl?` | A 5-field cron, or `manual` to clear it. |
+| `deploy.set_schedule` | write | `project_id, source_id, schedule, team_id, ttl?` | A 5-field cron. To set one, `source_id` must be a source of the deployed version that runs by itself: never a request source (webhook, chat, dropper, tools), and a listener (Telegram, Discord) only with `ttl`. `"manual"` clears, on any component of the deployed version and without `ttl`. |
 | `deploy.enable`, `deploy.disable`, `deploy.remove` | write | `project_id, team_id` | Turns a deployment on, off, or out of listings. |
 | `scaffold_node` | read | `name, lane_in?, lane_out?, class_type?` | `{files, next_steps}`. Writes nothing itself. |
 | `send_files` | write | `token, files, params?` | Sends files from your store, by path, into an inline run you started, each as one input. Answers like a pipe run. |

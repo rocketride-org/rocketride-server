@@ -467,6 +467,22 @@ async def test_a_pipe_with_no_permission_asks_first_as_a_destructive_one_does():
     assert sdk.submitted == [] and _payload(result)['error_type'] == 'Declined'
 
 
+class TeamSDK(PipeSDK):
+    """A caller whose ``dev.echo`` is served from a team's rung, named as the engine names it: by its audience."""
+
+    async def interfaces(self, address):
+        return {**await super().interfaces(address), 'rung': 'team', 'teamId': '=team/t-1', 'handle': '@Development'}
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_on_a_teams_rung_runs_from_that_team():
+    sdk = TeamSDK('read')
+    async with Client(_server(sdk), mode='legacy') as client:
+        result = await client.call_tool('execute_read', _pipe({'text': 'hi'}))
+
+    assert not result.is_error and sdk.submitted == ['=team/t-1/dev.echo:3']
+
+
 class InlineSDK(PipeSDK):
     """A caller whose engine lists one node of each permission, and one published under another namespace."""
 

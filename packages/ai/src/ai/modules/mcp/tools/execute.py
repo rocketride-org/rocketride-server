@@ -369,6 +369,7 @@ async def _handed(call: ToolCall, run: Any) -> Any:
 
 def _pinned(name: str, found: Dict[str, Any]) -> str:
     """The target that runs what ``interfaces()`` answered: its rung's root, the address and its version."""
+    from ai.account.audience import parse_audience
     from ai.modules.task.address import Target, format_target, parse_target
 
     parsed = parse_target(name)
@@ -376,9 +377,9 @@ def _pinned(name: str, found: Dict[str, Any]) -> str:
         raise ToolError('InvalidArguments', 'A pipe is named by its address, not a run token.', 'Pass the address.')
     rung = found.get('rung')
     team = rung == 'team'
-    return format_target(
-        Target(rung, found.get('teamId', '') if team else '', team, parsed.address, found.get('version'))
-    )
+    # teamId is the team's audience, =team/<id>, as a deployment row carries it; the root takes the bare id
+    ref = parse_audience(found['teamId']).id if team else ''
+    return format_target(Target(rung, ref, team, parsed.address, found.get('version')))
 
 
 async def _refuse_missing(engine: Any, files: List[str]) -> None:

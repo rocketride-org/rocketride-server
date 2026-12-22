@@ -44,6 +44,7 @@ import pytest
 
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH
+from ai.modules.task.types import TaskError
 
 #: The control id the requests name in their token slot.
 CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
@@ -215,6 +216,31 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
     # client-supplied one.
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
     assert server.start_task.await_args.kwargs['team_id'] == 'team-1'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('team', ['team-target', '@Development', '=team/team-target'])
+async def test_on_execute_refuses_the_retired_team_option_and_starts_nothing(team):
+    """Ignored, the run started on the caller's own rung while they meant the team's."""
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    with pytest.raises(TaskError) as err:
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}, 'team': team}})
+    assert err.value.code == TaskError.INVALID_ARGUMENT and err.value.field == 'team'
+    # execute takes no address itself, so the sentence names the call that does
+    assert 'rooted address' in str(err.value) and 'with submit()' in str(err.value)
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('empty', [None, ''])
+async def test_on_execute_with_an_empty_team_starts_as_before(empty):
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}, 'team': empty}})
+    server.start_task.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,13 @@ _MCP_ARG_DOCS: Dict[str, Dict[str, str]] = {
     'chat': {'token': _INLINE_RUN},
     'tool': {'address': _INLINE_RUN, 'token': 'Deprecated spelling of address.'},
     'restart': {'token': _INLINE_RUN, 'team_id': 'Not used here.'},
+    # What the server refuses (``interfaces.schedule_refusal``), said before a model meets the refusal
+    'deploy.set_schedule': {
+        'source_id': 'Id of the source the schedule fires, in the deployed version: one that runs by itself, never a '
+        "request source (webhook, chat), a listener only with ttl. To clear ('manual'), any component of that version.",
+        'ttl': 'Optional run window in seconds; omit to run each task until the pipeline finishes. Required to set '
+        "one on a listener source, which never finishes by itself; not needed to clear ('manual').",
+    },
 }
 
 

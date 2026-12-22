@@ -319,7 +319,7 @@ export interface PipeInterfaces {
 	version: number | null;
 	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
 	name?: string;
-	/** The answering team on the `team` rung. */
+	/** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
 	teamId?: string;
 	/** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
 	app?: AppPipeRef;

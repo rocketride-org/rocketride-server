@@ -68,7 +68,7 @@ from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from ..address import in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
-from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
+from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address, refuse_team_option
 from ai.modules.task.task_control import RESOLVE_ATTACH
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied, require_session
 
@@ -966,6 +966,8 @@ class MonitorCommands(DAPConn):
                 code ``TASK_PERMISSION_DENIED`` rides the error packet, so a
                 client stops asking instead of retrying (F67). A session that
                 changed meanwhile keeps its own refusal (``SessionChanged``).
+            TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) for the
+                retired ``team`` option
             Exception: If subscription setup or status update fails
         """
 
@@ -1019,6 +1021,8 @@ class MonitorCommands(DAPConn):
         ):
             raise ValueError('version must be a positive integer, or omitted')
         version = raw_version
+        # The retired team option names no team here: ignored, the caller's own run would answer for it
+        refuse_team_option(args)
 
         # A deployment row's audience passed back unchanged (plan 2.5): a
         # team's deploy run, the org's (its admins watch it, plan 8.3), or
