@@ -1641,8 +1641,7 @@ family:
 - **Status indicators**: `indicatorSuccess`, `indicatorInfo`,
   `indicatorWarning`, `indicatorError`, `indicatorMuted`
 
-(`toggleButton` and `listRow` are functions of the active state;
-`viewPadding` is deprecated.)
+(`toggleButton` and `listRow` are functions of the active state.)
 
 **Rule:** Never hardcode a colour — reference `var(--rr-*)` tokens, and
 check commonStyles for an existing member before writing a new style block.
