@@ -63,28 +63,8 @@ def test_a_listed_type_carries_its_fields_and_none_of_the_proxys_members():
         'label': 'Qdrant',
         'description': 'A Qdrant server.',
         'fields': RESOLVED['properties'],
-        'scopePatterns': True,
     }
-    assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort'} & set(entry)
-
-
-def test_a_type_with_a_scopes_field_is_listed_as_taking_patterns():
-    """The connection screens offer "every bucket" (``*``) and read a pattern's grants by this member."""
-    entry = catalogue.listing_entry(
-        's3',
-        {'properties': [{'name': 'buckets', 'path': 'scopes', 'type': 'array'}]},
-    )
-
-    assert entry['scopePatterns'] is True
-
-
-def test_a_type_without_a_scopes_field_is_not_listed_as_taking_patterns():
-    entry = catalogue.listing_entry(
-        'openai',
-        {'properties': [{'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True}]},
-    )
-
-    assert 'scopePatterns' not in entry
+    assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort', 'scopePatterns'} & set(entry)
 
 
 def test_a_listed_types_fields_are_copies():
@@ -95,7 +75,7 @@ def test_a_listed_types_fields_are_copies():
 
 
 def test_a_listed_type_is_its_form_and_nothing_an_older_answer_carries_beside_it():
-    """An older answer's own ``scopePatterns`` is not read: the member follows the scopes field alone."""
+    """An answer's members other than the form's are not read."""
     entry = catalogue.listing_entry('s3', {'scopePatterns': True, 'origin': '$endpoint', 'properties': []})
     assert set(entry) == {'type', 'label', 'description', 'fields'}
 
@@ -115,6 +95,7 @@ SHIPPED_TYPES = (
     'arangodb',
     'astra',
     'atlas',
+    'aws',
     'azure_blob',
     'bland',
     'butterbase',
@@ -133,14 +114,13 @@ SHIPPED_TYPES = (
     'exa',
     'falkordb',
     'firecrawl',
-    'firestore',
     'gemini',
     'git',
     'github',
     'gmi',
     'gohighlevel',
-    'google_sheets',
-    'google_storage',
+    'google',
+    'google_cloud',
     'guild',
     'hotdata',
     'http',
@@ -153,6 +133,7 @@ SHIPPED_TYPES = (
     'mcp',
     'mem0',
     'memory_redis',
+    'microsoft',
     'microsoft_users',
     'milvus',
     'minimax',
@@ -179,6 +160,7 @@ SHIPPED_TYPES = (
     's3',
     'sharepoint',
     'slack',
+    'smb',
     'tavily',
     'telegram',
     'tenki',
@@ -205,7 +187,9 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
     a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
-    telegram. Pinecone and Weaviate became connection types when those two stores took a connection (79 types).
+    telegram. Pinecone and Weaviate became connection types when those two stores took a connection, SMB when its
+    node's key moved into a connection, and Google and Microsoft as sign-in connections. One kind of key is one type,
+    whichever nodes use it: AWS (an access key) and Google Cloud (a service account's key) (81 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')

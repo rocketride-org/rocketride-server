@@ -124,9 +124,9 @@ The node's configuration names no server and no key. It declares that it needs a
 | `url` | Where the Weaviate answers: the cluster URL for Weaviate Cloud (`https://<your-instance>.weaviate.cloud`), or your own server's address with its HTTP port (`http://localhost:8080`; a URL with no port is reached on `8080`) |
 | `grpcPort` | Your own server's gRPC port (default `50051`); not used for Weaviate Cloud |
 | `apikey` | The API key (secret). Weaviate Cloud needs one; leave it empty for your own server that takes none: the node then sends none |
-| `scopes` | The collections the connection may reach. With none listed it reaches none. |
+| `scopes` | The collections the connection may reach. A new connection allows every collection; an empty list allows none. |
 
-Connections are added under **Settings › Agent Connections**. An own server that takes no key also needs a connection, since it is where the address lives, as with the Qdrant and Chroma nodes. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. A call naming a collection the connection does not list is refused before anything is sent to Weaviate. The node sends the collection a call names with the connection's key, so the key's own roles decide what it may do there.
+Connections are added under **Settings › Agent Connections**. An own server that takes no key also needs a connection, since it is where the address lives, as with the Qdrant and Chroma nodes. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no connection of this type, or whose connection allows no collection at all, does not start: the refusal names the node and what is missing. A call naming a collection the connection does not allow is refused before anything is sent to Weaviate. The node sends the collection a call names with the connection's key, so the key's own roles decide what it may do there.
 
 A pipeline saved before the node used a connection, which still stores the host, the ports or the key in the node's settings (`cloud.host`, `cloud.apikey`, `local.host`, `local.port`, `local.grpc_port`), is refused at validate and at start with `unknown config key "<key>"`: nothing converts it. Remove those settings from the node and choose a Weaviate connection for it.
 
@@ -169,14 +169,10 @@ transaction across the prior objects and the new batch.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.weaviate.cloud |  |
-| `vector.cloud.port` |  |  | `443` |
-| `vector.local.grpc_port` |  |  | `50051` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` |  |  | `8080` |
-| `weaviate.profile` | `string` | **Type of Weaviate host**<br/>Connect to... | `"local"` |
-| `weaviate.provider` | `string` |  | const: `"weaviate"` |
-| `weaviate.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names weaviate.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"weaviate"` |
+| `profile` | `string (selector)` | **Type of Weaviate host**<br/>Connect to...<br/>One of: `local`, `cloud` | `"local"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names weaviate.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"weaviate"` |
 
 ## Dependencies
 

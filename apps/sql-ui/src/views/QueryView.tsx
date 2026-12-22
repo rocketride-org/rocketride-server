@@ -90,7 +90,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link QueryView} component. */
 export interface QueryViewProps {
-	/** The connection this query document executes against. */
+	/** The database this query document executes against. */
 	endpoint: SqlEndpoint;
 	/** Tab label ("Query 3") for the page header. */
 	label: string;
@@ -143,7 +143,7 @@ interface FailureState {
 /** Row-limit options offered by the header toggle. */
 const LIMIT_OPTIONS = ['200', '1000', 'All'] as const;
 
-/** Prefs key holding the per-connection pattern-check switch. */
+/** Prefs key holding the per-database pattern-check switch. */
 const PATTERN_CHECK_PREF = 'sql.patternChecks';
 
 /** How long a run must last before "Stop waiting" is offered. */
@@ -411,7 +411,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	// ── Preferences ──────────────────────────────────────────────────────────
 
 	/**
-	 * Turn the pattern check on or off for THIS connection, in the workspace
+	 * Turn the pattern check on or off for THIS database, in the workspace
 	 * prefs (server-side, per user) and in local state.
 	 *
 	 * @param on - Whether the check should run.
@@ -426,7 +426,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		// "Run and stop asking" ask again for every further match in the batch.
 		patternChecksOnRef.current = on;
 		setPatternChecksOn(on);
-		announce(on ? 'Pattern checks on for this connection' : 'Pattern checks off for this connection');
+		announce(on ? 'Pattern checks on for this database' : 'Pattern checks off for this database');
 	}, [prefs, endpoint.key]);
 
 	// ── Editor wiring ────────────────────────────────────────────────────────
@@ -957,7 +957,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="ghost"
 							pressed={historyOpen}
 							ariaExpanded={historyOpen}
-							title="Show the statements run on this connection"
+							title="Show the statements run on this database"
 							onClick={() => setHistoryOpen((open) => !open)}
 						>
 							History
@@ -1033,7 +1033,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						<Button
 							variant="ghost"
 							small
-							title="Confirmations for unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER are off for this connection. Click to turn them on."
+							title="Confirmations for unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER are off for this database. Click to turn them on."
 							onClick={() => setPatternChecks(true)}
 						>
 							Pattern checks off
@@ -1130,7 +1130,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onClose={() => setInspected(null)}
 			/>
 
-			{/* Statements run on this connection. */}
+			{/* Statements run on this database. */}
 			<HistoryPanel
 				endpoint={endpoint}
 				open={historyOpen}
@@ -1174,7 +1174,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						</>
 					}
 					confirmLabel="Run statement"
-					secondaryLabel="Run and stop asking on this connection"
+					secondaryLabel="Run and stop asking on this database"
 					onConfirm={() => answerPattern('run')}
 					onSecondary={() => answerPattern('always')}
 					onCancel={() => answerPattern('cancel')}

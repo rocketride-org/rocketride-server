@@ -27,8 +27,8 @@ node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 Choose a model from the **Model** selector. Each listed model pins its model id and
 its context and output limits, and every model is served by the DeepSeek API, so most
-users only need to choose a connection (see Authentication). The default is **Cloud
-Reasoner** (`deepseek-reasoner`).
+users only need to choose a connection (see Authentication). The default is
+**DeepSeek-V4.1-Flash** (`deepseek-flash`).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -36,23 +36,18 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Cloud Reasoner **(default)** | `deepseek-reasoner` | 128,000 | 4,096 |
-| Cloud Chat | `deepseek-chat` | 163,840 | 16,384 |
-| DeepSeek: DeepSeek V3 0324 | `deepseek-chat-v3-0324` | 163,840 | 147,456 |
-| DeepSeek: DeepSeek V3.1 | `deepseek-chat-v3.1` | 163,840 | 144,900 |
-| DeepSeek: R1 | `deepseek-r1` | 64,000 | 16,000 |
-| DeepSeek: R1 0528 | `deepseek-r1-0528` | 163,840 | 32,768 |
-| DeepSeek: R1 Distill Llama 70B | `deepseek-r1-distill-llama-70b` | 8,192 | 7,372 |
-| DeepSeek: DeepSeek V3.1 Terminus | `deepseek-v3.1-terminus` | 163,840 | 32,768 |
-| DeepSeek: DeepSeek V3.2 | `deepseek-v3.2` | 163,840 | 65,536 |
-| DeepSeek: DeepSeek V3.2 Exp | `deepseek-v3.2-exp` | 163,840 | 65,536 |
-| DeepSeek: DeepSeek V4 Flash | `deepseek-v4-flash` | 1,048,576 | 384,000 |
-| DeepSeek: DeepSeek V4 Pro | `deepseek-v4-pro` | 1,048,576 | 384,000 |
-| DeepSeek: DeepSeek V4 Flash 0731 | `deepseek-v4-flash-0731` | 1,310,720 | 131,072 |
-| DeepSeek V4 Flash Latest | `deepseek-v4-flash-latest` | 1,310,720 | 393,216 |
-| DeepSeek: DeepSeek V4 Flash Vision Exp | `deepseek-v4-flash-vision-exp` | 1,048,576 | 384,000 |
-| DeepSeek: DeepSeek V4 Pro 0813 | `deepseek-v4-pro-0813` | 1,048,576 | 384,000 |
+| DeepSeek-V4.1-Flash **(default)** | `deepseek-flash` | 1,000,000 | 384,000 |
+| DeepSeek-V4-Pro | `deepseek-v4-pro` | 1,000,000 | 384,000 |
+| DeepSeek-V4-Flash-Vision-Exp | `deepseek-v4-flash-vision-exp` | 1,048,576 | 384,000 |
+| DeepSeek-V4-Flash | `deepseek-v4-flash` | 1,048,576 | 384,000 |
+| DeepSeek Reasoner | `deepseek-reasoner` | 128,000 | 4,096 |
+| DeepSeek Chat | `deepseek-chat` | 163,840 | 16,384 |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `deepseek-v4-flash-vision-exp`, `deepseek-v4-flash`, `deepseek-reasoner` and
+`deepseek-chat`. DeepSeek has retired them. The settings form does not offer them for a new choice.
+A pipeline that already uses one keeps it, and the form shows it marked deprecated. Move such
+pipelines to `deepseek-flash`.
 
 ### Custom model
 
@@ -64,10 +59,10 @@ limit (128,000 by default) and its output limit (4,096 by default).
 The node has no `apikey` field and holds no key. Its service declares a `deepseek`
 credential, so the key is the one held by an **Agent Connections** connection of the
 DeepSeek type: add one in Settings → Agent Connections with your DeepSeek API key,
-then choose it for the node (for yourself, your team or the workspace). The node
+then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node
 fetches its key when the pipeline starts. A pipeline
-started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
-naming the node ("no connection chosen").
+started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
+naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -89,8 +84,10 @@ DeepSeek: a connection's key is tested in Agent Connections.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `deepseek.profile` | `string` | **Model**<br/>Deepseek LLM model | `"cloud-reasoner"` |
-| `model` | `string` | **Model**<br/>Deepseek model |  |
+| `model` | `string (selector)` | **Model**<br/>Deepseek LLM model<br/>One of: `deepseek-flash`, `deepseek-v4-pro`, `deepseek-v4-flash-vision-exp`, `deepseek-v4-flash`, `deepseek-reasoner`, `deepseek-chat`, `custom` | `"deepseek-flash"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `128000` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `4096` |
 
 ## Dependencies
 

@@ -39,17 +39,18 @@
 
 import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider } from './model';
+import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
 import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
-import { looksLikeCredential, messageOf, redactDeep, redactText } from './toolkits/common';
+import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, OPEN_CONNECTIONS, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { askedTurn, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, OPEN_CONNECTIONS, SAVE_KEY, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
@@ -74,6 +75,9 @@ function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; resul
 /** A turn of a conversation that has no model yet, when the engine's models could not be read to give it one. */
 export const NO_MODEL_MESSAGE = "The agent could not read the engine's models to choose this chat's model. Try again, or pick a model.";
 
+/** A turn of a conversation that has no model yet, when the only connections that can serve are servers that take any model name. */
+export const PICK_MODEL_MESSAGE = 'Pick a model for this chat in the model menu below.';
+
 // =============================================================================
 // AGENT SESSION
 // =============================================================================
@@ -94,11 +98,27 @@ const TITLE_MAX = 60;
 /** The default title a session carries until its first request names it. */
 const UNTITLED = 'New session';
 
-/** Where a key the user pasted belongs: a connection, which the node that needs it uses, so no pipeline or file holds it. */
-const KEY_HOME = 'Add it as a connection in Agent Connections and choose that connection for the node that needs it.';
+/** Where a key the user pasted belongs: a connection, so no pipeline or file holds it. */
+const KEY_HOME = 'To use it, add it as a connection in Settings › Agent Connections.';
 
+/** The answer to a message holding a key that is no model provider's, or that the chat cannot save. */
 function pastedKeyMessage(kind: string): string {
 	return `That message looks like it contains a key (${kind}). I did not send it to the model. ${KEY_HOME}`;
+}
+
+/** The question of a model provider's key the chat offers to save. */
+function pastedKeyQuestion(label: string): string {
+	return `That looks like your ${label} key. I did not send it to the model.`;
+}
+
+/** The line a pasted key's card shows once the key is saved. */
+function savedKeyLine(label: string): string {
+	return `Saved as your ${label} connection.`;
+}
+
+/** A short id for a request the session asks itself, as keyRequest makes one. */
+function requestId(): string {
+	return crypto.randomUUID().slice(0, 8);
 }
 
 /** The note for a key sent while a turn runs. */
@@ -133,16 +153,21 @@ const closing = new Map<string, Promise<void>>();
  */
 const open = new Map<string, { session: AgentSession | null; loading: Promise<AgentSession> }>();
 
-/** What a card press may do outside the session: open a file, open Settings, send a message, or add a note. */
+/** What a card press may do outside the session: open a file, open the connection screen, send a message, or add a note. */
 export interface CardActionHandlers {
 	/** Opens a workspace file in its editor. */
 	openFile(path: string): void;
-	/** Opens Settings at a section: the Agent Connections page where a connection is chosen. */
-	openSettings(section: string): void;
+	/**
+	 * Opens the connection screen over the conversation for a connection of the type and the name: the one the name
+	 * finds for the person, or a new one; on the choices of `service` (a provider's chat node) when one is given.
+	 */
+	openConnection(type: string, name: string, service?: string): void;
 	/** Sends a message as the user, as the composer does. */
 	send(text: string): void;
 	/** Adds a note row to the chat (what an Undo did). */
 	note?(text: string): void;
+	/** Saves a pasted key as the person's own connection of the type; rejects with why it was not saved. */
+	saveKey?(type: string, key: string): Promise<void>;
 }
 
 /**
@@ -168,10 +193,17 @@ export class AgentSession {
 	readonly turns: TurnRecord[];
 	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
+	/** The id of the error row the conversation was loaded ending on, if it was: seen before, so it does not make the agent 'stuck'. */
+	readonly restoredError: number | undefined;
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
 	private stored = false;
-	/** What screen() sent in place of a message with a key, each with what the key looked like. */
-	private readonly withheld = new Map<string, string>();
+	/** What screen() sent in place of a message with a key, each with the key it held back, until its turn takes it. */
+	private readonly withheld = new Map<string, PastedKey>();
+	/**
+	 * The keys pasted-key requests offer to save, by request id, in the page's memory only: the key while it
+	 * waits (or is being saved), null once saved. A reloaded conversation holds none, so its card offers nothing.
+	 */
+	private readonly keys = new Map<string, { key: string; saving: boolean } | null>();
 	/** Turns that ended and have no row linked yet, each with the index of its opening user row. */
 	private readonly pending: Array<{ turn: TurnResult; opening: number }> = [];
 	private running = 0;
@@ -192,6 +224,8 @@ export class AgentSession {
 	 * turn takes the model the providers give it (modelAmong), which it then keeps.
 	 */
 	private chosen: ModelChoice | undefined;
+	/** Whether `chosen` is the conversation's own (its file, a pick, or its first turn's), not the seeded last pick. */
+	private picked = false;
 	/** The last save, so saves land in order. */
 	private saving: Promise<void> = Promise.resolve();
 	/** The latest turn that ran, with its Undo record. In memory only: a reload starts with none. */
@@ -200,6 +234,10 @@ export class AgentSession {
 	private readonly listeners = new Set<() => void>();
 	/** The group the session belongs to, for hosts that group their sessions. */
 	readonly group?: string;
+	/** The consent question a run waits on, with what answers it; null while none is asked. */
+	private consent: { question: ConsentQuestion; settle: (allowed: boolean) => void } | null = null;
+	/** The last consent question asked, so the next waits for its answer. */
+	private consentQueue: Promise<boolean> = Promise.resolve(false);
 
 	/**
 	 * Builds an in-memory session; private — hosts go through the statics.
@@ -212,7 +250,7 @@ export class AgentSession {
 	 * @param scopeKey - The workspace scope the conversation runs in; unset until its first request.
 	 * @param turns - The turns that ended, oldest first.
 	 * @param runsStarted - The pipeline runs the conversation started.
-	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. One the user can no longer reach falls back at each turn (modelAmong).
+	 * @param model - The stored model; anything unreadable, or none, takes the last pick, once, so another conversation's pick never moves this one. One whose provider no longer offers it falls back at each turn (modelAmong).
 	 * @param group - The session's group, if any.
 	 */
 	private constructor(sessionId: string, title: string, date: number, contextRefs: string[], messages: ChatMessage[], scopeKey?: string, turns: TurnRecord[] = [], runsStarted: RunRecord[] = [], model?: unknown, group?: string) {
@@ -221,9 +259,12 @@ export class AgentSession {
 		this.date = date;
 		this.contextRefs = contextRefs;
 		this.messages = messages;
+		const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
+		this.restoredError = last !== undefined && last.isError === true ? last.id : undefined;
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
+		this.picked = parseModelChoice(model) !== undefined;
 		this.chosen = parseModelChoice(model) ?? findAgentHost()?.lastModel?.read();
 		this.group = group;
 	}
@@ -414,6 +455,8 @@ export class AgentSession {
 	private close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		// step: no tab is left to show the consent dialog, so a run waiting on it is not allowed
+		this.consent?.settle(false);
 		if (open.get(this.sessionId)?.session === this) open.delete(this.sessionId);
 		this.unwatch?.();
 		this.unwatch = null;
@@ -458,14 +501,28 @@ export class AgentSession {
 		return this.chosen;
 	}
 
-	/** What a turn falls back through when the conversation's model is out of reach: its own, then the last pick. */
+	/** What a turn asks, in order: the conversation's own, then the last pick (modelAmong), which a deprecated one never is. */
 	private get wanted(): [ModelChoice | undefined, ModelChoice | undefined] {
-		return [this.chosen, findAgentHost()?.lastModel?.read()];
+		return [this.picked ? this.chosen : undefined, findAgentHost()?.lastModel?.read()];
 	}
 
-	/** The model a turn asks among the providers the user can reach (modelAmong): the picker shows this one. */
-	modelAmong(providers: readonly Provider[]): ModelChoice | undefined {
-		return modelAmong(providers, this.wanted) ?? this.chosen;
+	/**
+	 * The model a turn asks (modelAmong): the picker shows this one.
+	 *
+	 * @param providers - The providers the user sees.
+	 * @param ready - Those whose connection can serve now, where a conversation with nothing picked starts.
+	 * @param unread - Providers left out of `providers` because their node could not be read: the conversation's
+	 *   own model on one of them is kept, as the turn keeps it (turnModel).
+	 */
+	modelAmong(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[] = []): ModelChoice | undefined {
+		const [own] = this.wanted;
+		if (own && unread.includes(own.provider)) return own;
+		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
+	}
+
+	/** Whether a turn's needs-you request is still open: no reply has answered it, and no card press is sending one. */
+	get hasOpenRequest(): boolean {
+		return [...this.turns, ...this.pending.map((p) => p.turn)].some((t) => t.request !== undefined && t.request.answeredBy === undefined && t.request.id !== this.claimed);
 	}
 
 	/**
@@ -474,6 +531,7 @@ export class AgentSession {
 	 */
 	setModel(choice: ModelChoice): void {
 		this.chosen = choice;
+		this.picked = true;
 		findAgentHost()?.lastModel?.write(choice);
 		if (this.stored) {
 			this.save(this.messages).catch((err) => {
@@ -490,11 +548,11 @@ export class AgentSession {
 	 * @returns The text to send, and the note to show when it is sent during a turn ('' when it held no key).
 	 */
 	screen(text: string): { text: string; note: string } {
-		const kind = looksLikeCredential(text);
-		if (!kind) return { text, note: '' };
+		const pasted = pastedKey(text);
+		if (!pasted) return { text, note: '' };
 		const sent = redactText(text);
-		this.withheld.set(sent, kind);
-		return { text: sent, note: removedKeyNote(kind) };
+		this.withheld.set(sent, pasted);
+		return { text: sent, note: removedKeyNote(pasted.kind) };
 	}
 
 	/**
@@ -506,7 +564,7 @@ export class AgentSession {
 	 * @param onStatus - The chat's live status sink (the hook's second `request` argument). With it, each `thinking` chunk goes to it as it arrives and is not returned; without it, every chunk is returned.
 	 * @param turn - The running chat turn (the hook's third `request` argument). The hook always passes it; it is optional only because the shell's v0 `request` type is frozen.
 	 * @returns One TextResult per agent output chunk that was not sent to the sink, and how the turn ended.
-	 * @throws When the conversation's chat closed, when no turn is passed, when the conversation belongs to another scope than the host's, when the request looks like it holds a key, or when the model fails before the run gathered anything; the hook shows the message as an error row. Every turn that started still ends in `turns`.
+	 * @throws When the conversation's chat closed, when no turn is passed, when the conversation belongs to another scope than the host's, when the request holds a key the chat does not offer to save as a connection, or when the model fails before the run gathered anything; the hook shows the message as an error row. Every turn that started still ends in `turns`.
 	 */
 	async execute(text: string, onStatus?: AgentCallback, turn?: ChatTurn): Promise<{ results: TextResult[]; turn: TurnResult }> {
 		// step: a closed conversation has let go of its chat and written its last rows, so a late request starts nothing
@@ -519,9 +577,7 @@ export class AgentSession {
 		// counted from here, so a chat closed while the turn reads its model waits for the turn
 		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
-		const { choice, listed } = await turnModel(getClient, this.wanted);
-		// step: a conversation that had no model keeps the one its first turn asks, so another conversation's pick never moves it
-		if (choice && !this.chosen) this.chosen = choice;
+		const { choice, listed, offers } = await turnModel(getClient, this.wanted);
 		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice?.model ?? '', modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
@@ -534,6 +590,7 @@ export class AgentSession {
 				turn,
 				turnId,
 				choice,
+				offers,
 				report,
 				() => {
 					started = true;
@@ -551,6 +608,16 @@ export class AgentSession {
 			throw err;
 		} finally {
 			this.running--;
+			// step: a conversation that had no model keeps the one its first turn asks, so another conversation's
+			// pick never moves it; not a turn that ended asking for that model's own connection (the key card, or
+			// keyRequest's card, which names no node), so the next one starts on whichever provider can serve by
+			// then. A connection ask_user asks for names the pipeline node that needs it, and the model is kept.
+			const request = result?.outcome === 'needs_input' ? result.request : undefined;
+			const modelConnection = request?.kind === 'model_key' || (request?.kind === 'connection' && request.node === undefined);
+			if (choice && !this.picked && !modelConnection) {
+				this.chosen = choice;
+				this.picked = true;
+			}
 			this.keepUndo(turnId, record);
 			if (result) {
 				const recorded = this.ended(result, opening);
@@ -576,8 +643,11 @@ export class AgentSession {
 		});
 	}
 
-	/** The body of execute: scope rule, title, key check, model check, then the run (`starting` fires just before it) on the turn's model, reporting to `report`. */
-	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
+	/**
+	 * The body of execute: scope rule, title, key check, model check, then the run (`starting` fires just before it) on the turn's model, reporting to `report`.
+	 * `offers` are the providers as the turn read them (null when unread): a pasted key is offered as its provider's connection, and with no connection that can serve the turn asks for a key.
+	 */
+	private async run(text: string, onStatus: AgentCallback | undefined, turn: ChatTurn, turnId: string, choice: ModelChoice | undefined, offers: readonly ProviderOffer[] | null, report: TurnReport, starting: () => void, undo: (record: UndoRecord) => void): Promise<{ results: TextResult[]; turn: TurnResult }> {
 		// step: a conversation runs in the scope it started in; the chat shows the refusal as an error
 		const host = getAgentHost();
 		const scopeKey = host.scopeKey;
@@ -601,11 +671,19 @@ export class AgentSession {
 				console.log("[AgentSession] could not record the conversation's scope", err);
 			});
 		}
-		// step: a request that looks like it holds a key, or that screen() sent without one, never reaches the model
-		const kind = looksLikeCredential(text) ?? this.withheld.get(text);
-		if (kind) throw new Error(pastedKeyMessage(kind));
+		// step: a request that looks like it holds a key, or that screen() sent without one, never reaches the model;
+		// the turn takes the key off the withheld list, and a model provider's key it offers to save
+		const pasted = pastedKey(text) ?? this.withheld.get(text);
+		this.withheld.delete(text);
+		if (pasted) return this.keyTurn(turnId, pasted, offers);
+		// step: no model connection can serve, so the turn asks for a key, before any model, and keeps the message for when one is added
+		if (offers && offers.length > 0 && !offers.some((offer) => offer.connection?.ready)) {
+			this.takeRequest(turnId);
+			const service = offers.find((offer) => offer.id === choice?.provider)?.service;
+			return askedTurn(turnId, { id: requestId(), kind: 'model_key', question: KEY_NEEDED, message: text, ...(service ? { service } : {}) }, this.scopeKey);
+		}
 		// step: a conversation with no model of its own, when no model could be read to give it one, asks nothing
-		if (!choice) throw new Error(NO_MODEL_MESSAGE);
+		if (!choice) throw new Error(offers ? PICK_MODEL_MESSAGE : NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which
 		const answering = this.takeRequest(turnId);
 		starting();
@@ -614,15 +692,85 @@ export class AgentSession {
 		const ended = await runAgent(
 			message,
 			callback,
-			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), turnId, conversationId: this.sessionId, runs: this.runsStarted, undo, report },
+			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, undo, report },
 			{ host, client: getClient }
 		);
 		return { results, turn: ended };
 	}
 
 	/**
+	 * The turn of a message that held a key. A model provider's key, of a type the person has no connection
+	 * of yet, is offered as their connection of it: the page keeps the key until it is saved, and nothing
+	 * else ever holds it. Any other key is refused, saying where it belongs.
+	 *
+	 * @param turnId - The turn.
+	 * @param pasted - The key, and what it looks like.
+	 * @param offers - The providers as the turn read them; null when unread.
+	 * @returns The turn, asking whether to save the key.
+	 * @throws The refusal, when the key is not one the chat can save.
+	 */
+	private keyTurn(turnId: string, pasted: PastedKey, offers: readonly ProviderOffer[] | null): { results: TextResult[]; turn: TurnResult } {
+		const offer = pasted.type ? offers?.find((candidate) => candidate.credentialType === pasted.type) : undefined;
+		// step: a connection of that name the person has already is changed on the connection screen, never added again here
+		if (!offer || offer.connection) throw new Error(pastedKeyMessage(pasted.kind));
+		this.takeRequest(turnId);
+		const request: NeedsInputRequest = { id: requestId(), kind: 'pasted_key', question: pastedKeyQuestion(offer.typeLabel), type: offer.credentialType, name: offer.connectionName, service: offer.service, label: offer.typeLabel };
+		this.keys.set(request.id, { key: pasted.key, saving: false });
+		return askedTurn(turnId, request, this.scopeKey);
+	}
+
+	/**
+	 * The consent question a run of this conversation waits on: every tab shows the consent dialog over
+	 * the conversation while it is set, and {@link answerConsent} closes it.
+	 */
+	get consentAsked(): ConsentQuestion | null {
+		return this.consent?.question ?? null;
+	}
+
+	/**
+	 * Answers the consent question the dialog shows.
+	 *
+	 * @param allowed - True once the dialog allowed everything asked, false for Cancel or after "Ask an admin".
+	 */
+	answerConsent(allowed: boolean): void {
+		this.consent?.settle(allowed);
+	}
+
+	/**
+	 * Asks the person a refused run's consent question, one question at a time. A turn that stops while it
+	 * waits, or a conversation that closes, answers it as not allowed.
+	 *
+	 * @param question - The question the refusal carried.
+	 * @param signal - The turn's signal.
+	 * @returns True once the person allowed what was asked.
+	 */
+	private askConsent(question: ConsentQuestion, signal: AbortSignal): Promise<boolean> {
+		const asked = this.consentQueue.then(
+			() =>
+				new Promise<boolean>((resolve) => {
+					if (signal.aborted || this.closed) return resolve(false);
+					let open = true;
+					const settle = (allowed: boolean): void => {
+						if (!open) return;
+						open = false;
+						signal.removeEventListener('abort', stop);
+						if (this.consent?.settle === settle) this.consent = null;
+						resolve(allowed);
+						this.changed();
+					};
+					const stop = (): void => settle(false);
+					signal.addEventListener('abort', stop, { once: true });
+					this.consent = { question, settle };
+					this.changed();
+				})
+		);
+		this.consentQueue = asked;
+		return asked;
+	}
+
+	/**
 	 * Marks every open needs-you request answered by this turn: only the next user message answers it.
-	 * @returns The id of the request it answers, or null when none was open.
+	 * @returns The id of the model's request it answers, or null when none was open; a request the session asked itself (a model key, a pasted key) is answered but never named to the model.
 	 */
 	private takeRequest(turnId: string): string | null {
 		this.claimed = null;
@@ -630,7 +778,7 @@ export class AgentSession {
 		for (const turn of [...this.turns, ...this.pending.map((p) => p.turn)]) {
 			if (!turn.request || turn.request.answeredBy !== undefined) continue;
 			turn.request = { ...turn.request, answeredBy: turnId };
-			answered = turn.request.id;
+			if (turn.request.kind !== 'model_key' && turn.request.kind !== 'pasted_key') answered = turn.request.id;
 		}
 		return answered;
 	}
@@ -725,12 +873,27 @@ export class AgentSession {
 		return messages.map((m) => {
 			const turn = byRow.get(m.id);
 			if (!turn || m.isError) return m;
+			const { request } = turn;
+			// step: a turn that asks for a model key draws the key card in its bubble, open until a key is added or a later message answers it
+			if (request?.kind === 'model_key') return { ...m, body: { kind: MODEL_KEY_BODY, data: { open: request.answeredBy === undefined && this.claimed !== request.id, ...(request.service ? { service: request.service } : {}) } } };
 			// a request a card button already answered shows its buttons disabled while the reply is on its way
-			const shown = turn.request && turn.request.id === this.claimed ? { ...turn, request: { ...turn.request, answeredBy: '' } } : turn;
-			const card = latest && latest.turnId === turn.turnId ? withUndo(turnCard(shown), latest.state) : turnCard(shown);
+			const shown = request && request.id === this.claimed ? { ...turn, request: { ...request, answeredBy: '' } } : turn;
+			const own = request?.kind === 'pasted_key' ? this.pastedKeyCard(turnCard(shown), request) : turnCard(shown);
+			const card = latest && latest.turnId === turn.turnId ? withUndo(own, latest.state) : own;
 			const meta = usageMeta(turn);
 			return { ...m, card, ...(meta ? { meta } : {}) };
 		});
+	}
+
+	/**
+	 * A pasted key's card as the page stands: Save while the page holds the key (disabled while it saves),
+	 * a line once it is saved, and nothing to press in a conversation the page did not see the key in.
+	 */
+	private pastedKeyCard(card: ChatCard, request: NeedsInputRequest): ChatCard {
+		const held = this.keys.get(request.id);
+		if (held === null) return { tone: 'success', title: 'Saved', lines: [savedKeyLine(request.label ?? request.type ?? '')] };
+		if (held === undefined) return { tone: 'neutral', title: 'Not sent' };
+		return held.saving ? { ...card, actions: card.actions?.map((action) => ({ ...action, disabled: true })) } : card;
 	}
 
 	/**
@@ -791,9 +954,11 @@ export class AgentSession {
 	}
 
 	/**
-	 * Handles a press on a turn's card: a file link opens the file, Choose connections opens Settings at
-	 * Agent Connections (the agent's own page, or their landing), and a choice or Continue sends its
-	 * text as the reply, once, to the open request only.
+	 * Handles a press on a turn's card: a file link opens the file, the connection button opens the
+	 * connection screen for the request's type and name, Save hands a pasted key to `saveKey`, and a
+	 * choice or Continue sends its text as the reply, once, to the open request only. A key added from
+	 * the row's key card or from the connection screen its card opened (KEY_ADDED) carries on the same
+	 * way: a model key request sends its kept message again, a connection request sends Continue.
 	 *
 	 * @returns Whether the press did anything.
 	 */
@@ -805,15 +970,39 @@ export class AgentSession {
 		if (action.id === UNDO) return this.undoFrom(messageId, handlers);
 		const request = this.turns.find((t) => t.messageId === messageId)?.request;
 		if (action.id === OPEN_CONNECTIONS) {
-			if (request?.section === undefined) return false;
-			handlers.openSettings(request.section);
+			if (request?.type === undefined || request.name === undefined) return false;
+			handlers.openConnection(request.type, request.name, request.service);
 			return true;
 		}
+		if (action.id === SAVE_KEY) return this.saveKey(request, handlers);
 		if (!request || request.answeredBy !== undefined || this.claimed === request.id) return false;
-		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === CONTINUE ? CONTINUE_TEXT : undefined;
+		const carryOn = request.kind === 'model_key' ? request.message : request.kind === 'connection' ? CONTINUE_TEXT : undefined;
+		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === CONTINUE ? CONTINUE_TEXT : action.id === KEY_ADDED ? carryOn : undefined;
 		if (reply === undefined) return false;
 		this.claimed = request.id;
 		handlers.send(reply);
+		return true;
+	}
+
+	/**
+	 * Saves a pasted key the page holds as its provider's connection, once: the card's Save waits while it
+	 * saves, and the key is dropped once saved. A refusal keeps the key and says why in a note row.
+	 *
+	 * @returns Whether the press started a save.
+	 */
+	private saveKey(request: NeedsInputRequest | undefined, handlers: CardActionHandlers): boolean {
+		const held = request ? this.keys.get(request.id) : undefined;
+		if (!request?.type || !held || held.saving || !handlers.saveKey) return false;
+		const { id, type } = request;
+		this.keys.set(id, { key: held.key, saving: true });
+		handlers.saveKey(type, held.key).then(
+			() => this.keys.set(id, null),
+			(error: unknown) => {
+				this.keys.set(id, { key: held.key, saving: false });
+				handlers.note?.(`Your ${request.label ?? type} key was not saved: ${redactText(messageOf(error))}`);
+			}
+		).finally(() => this.changed());
+		this.changed();
 		return true;
 	}
 

@@ -85,48 +85,53 @@ A pipeline reads no account variable (nothing fills a `${...}` placeholder),
 so the catalog reads none and proposes none: no reply carries a `wiring`.
 `credentials.catalog_from_definitions` lists a node in one of two ways.
 
-A node that takes its secret in its own setting has no `credentials` block and
-at least one property flagged `"secret": true` (see
-[services.json](../nodes/services-schema.md#property-notations)); the walk
-covers enum branches, groups and array items. Its status is always
-`set on the node`: the secret is written in the node's config and stored with
-the pipeline, and whether a pipeline sets it is not something the catalog can
-see, so it is never `configured`. Its `setup` is `{settings, how, docs}`,
-naming each secret setting by `title`, `path` and `required` (one inside an
-array's rows is not required), never a value. A node with neither a block nor
-a secret setting is not listed.
-
-A node converted to Agent Connections carries a `credentials` block naming its
-credential type, and its key lives
-in a keyring connection that the person, a team or the workspace chooses for
-the node per pipeline. The catalog lists such a node too, with `connection`
-(the type) and `scopes` (as the block declares them). Its readiness comes from
-the caller's keyring: one `client.credentials.types()`, then, when a needed type
-is served, one unfiltered `client.credentials.list()` grouped by type and one
-`client.credentials.context()` for the home team, three round trips at most:
+A node that takes a connection carries a `credentials` block naming its
+connection type. Its key is a field of a keyring connection, and the pipeline
+names that connection in the node's config, `"connection": "<name>"`. A run
+looks the name up for the node's type as the caller's own connection, then
+their home team's, then the workspace's, and uses the first it finds. The
+catalog lists such a node with `connectionType` (the type), `connectionName`
+(the type's standard name: its label made a name, `keyring.standard_name`,
+such as `OpenAI`) and `scopes` (the settings the block says a connection may
+narrow). Its readiness comes from the caller's keyring: one
+`client.credentials.types()`, then, when a needed type is served, one
+unfiltered `client.credentials.list()`, whose `used` says which rows the
+caller's own lookup of their name finds. Two round trips at most:
 
 | Status | When |
 |---|---|
-| `connected` | the caller has at least one usable (active, servable) connection of the type that serves their own runs: own, home team or org |
-| `available` | they have none |
+| `connected` | the standard name finds an active connection of the type for the caller |
+| `not active` | it finds one that is disabled or needs signing in again: a run naming it is refused there, never sent further |
+| `available` | it finds none |
 | `unconfirmed` | a read failed, or `types()` served no type at all; a failure is never read as none |
 | `unavailable here` | `credentials.types()` does not serve the type |
 
-A team the caller administers without it being their home team is listed by
-`list()` too, but the ladder (own, home team, workspace) never resolves their
-runs to it, so its connections are not counted.
+A connection of the type under another name, or a row the caller's lookup does
+not find (one they have overridden, or a team's they only administer), makes no
+node ready: a pipeline may still name it, and the catalog cannot see a
+pipeline. The status is never `configured`. The `setup` block says to write
+`"connection": "<name>"` in the node's config, how the name is looked up, and
+the standard name, and lists the connection the name finds by `id`, `name`,
+`level` and `status` only. Both surfaces apply it: `list_integrations`, and
+`list_components` / `describe_component` (`list_components` lists such a node
+only when it is `connected`).
 
-It is never `configured`, since which connection a node runs on is chosen per
-pipeline. Its `setup` says to add a connection of
-the type in Settings > Agent Connections and choose it for the node, and lists
-the caller's usable connections by `id`, `name` and `level` only. Both surfaces
-apply it: `list_integrations`, and `list_components` / `describe_component`
-(`list_components` lists such a node only when it is `connected`, and lists
-every `set on the node` node). Should a `set on the node` node gain a
-`credentials` block, it is listed as a connection node with no other change.
+A node that declares a setting flagged `"secret": true` and no `credentials`
+block (see [services.json](../nodes/services-schema.md#property-notations); no
+node RocketRide ships declares one) is listed with status `set on the node`,
+and its `setup` names each such setting by `title`, `path` and `required`,
+never a value. A node with neither a block nor a secret setting is not listed.
 
-Connection ids, names and levels, and secret setting titles and paths, are all
-the catalog and the tools ever handle: no value and no secret transits MCP.
+A tool error from the engine carries `code` when the DAP result has one. For
+`TASK_AUTH_REQUIRED` it also carries `missing`, each entry copied with only
+`node`, `type`, `label`, `name`, `reason`, `level`, `credentialId`, `scopes` and
+`text`, and a hint to write `"connection": "<name>"`. `validate_pipeline`
+returns the engine's `credentials` entries, one per node that takes a
+connection.
+
+Connection ids, names, levels and statuses, and secret setting titles and
+paths, are all the catalog and the tools ever handle: no value and no secret
+transits MCP.
 
 ## The widget workspace
 
