@@ -2270,7 +2270,6 @@ class TestRunEnvironment:
             file_pins=self.NODES_PINS,
             moved_pins='pyjwt==2.0.0\n',
         )
-        base_constraints = str(state.cache / 'base-constraints.txt')
         closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
         def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
@@ -2293,7 +2292,7 @@ class TestRunEnvironment:
                     offline=os.environ.get('UV_OFFLINE'),
                 )
             )
-            under_base = kind == 'nodes' and base_path == base_constraints
+            under_base = kind == 'nodes' and os.path.basename(base_path).startswith('base-constraints.txt')
             if kind in state.fail or (under_base and 'nodes-under-base' in state.fail):
                 raise RuntimeError('Failed to compile constraints: no solution found')
             if kind == 'nodes':
@@ -2391,6 +2390,19 @@ class TestRunEnvironment:
         assert depends._verdict_path(str(node_requirements)).startswith(str(env_cache / 'satisfied'))
         assert depends._verdict_path(str(run.ai_requirements)).startswith(str(run.cache / 'satisfied'))
 
+    def test_a_run_keeps_reading_the_base_it_resolved_under_after_another_process_rewrites_it(self, run):
+        """The shared base constraints can change once install.lock is released: the run reads its own copy (#4521)."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        depends.ensure_constraints()
+
+        _write(run.cache / 'base-constraints.txt', 'pyjwt==9.9\n')
+
+        own = run.env / 'cache' / 'base-constraints.txt'
+        assert depends._run_base_constraints_path() == str(own)
+        assert own.read_text(encoding='utf-8') == self.BASE_PINS
+        assert not (run.env / 'cache' / 'base-constraints.txt.tmp').exists()
+
     def test_without_an_environment_everything_stays_in_the_shared_cache(self, run):
         """No use_environment: the constraints, the key and the verdicts are where they were, and there is no target."""
         node_requirements = self._node(run, 'llm_x')
@@ -2419,7 +2431,9 @@ class TestRunEnvironment:
         depends.install_nodes()
 
         assert self._kinds(run) == ['base', 'nodes']
-        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        # Under the run's own copy of the base constraints
+        assert run.calls[1].base_path == str(run.env / 'cache' / 'base-constraints.txt.tmp')
+        assert run.calls[1].base_text == self.BASE_PINS
         assert 'alpha' in run.calls[1].requirements and 'pyjwt' not in run.calls[1].requirements
         constraints = (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8')
         assert constraints == self.BASE_PINS + self.NODES_PINS
@@ -2493,7 +2507,7 @@ class TestRunEnvironment:
             # uv pip compile <requirements> --output-file <constraints> ... [--constraints <kept>]
             constraints_path = args[args.index('--output-file') + 1]
             kept = args[args.index('--constraints') + 1] if '--constraints' in args else None
-            under_base = bool(kept) and kept.endswith('base-constraints.txt')
+            under_base = bool(kept) and os.path.basename(kept).startswith('base-constraints.txt')
             if under_base or (kept is None and not joint_resolves):
                 failures.append(args)
                 return SimpleNamespace(returncode=1, stdout='', stderr='  x No solution found: alpha wants pyjwt<2.1\n')
@@ -2950,7 +2964,7 @@ class TestRunEnvironment:
 
         assert self._kinds(run) == ['base', 'nodes', 'file']
         assert 'beta' in run.calls[1].requirements
-        assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        assert run.calls[1].base_path == str(run.env / 'cache' / 'base-constraints.txt.tmp')
         assert run.calls[2].base_path == str(run.env / 'cache' / 'constraints.txt')
         assert [call.locked for call in run.calls] == [True, False, False]
         (install,) = run.installs
