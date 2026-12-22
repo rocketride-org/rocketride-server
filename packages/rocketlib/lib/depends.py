@@ -2915,15 +2915,27 @@ def _node_scope_current(requirements_path: str) -> bool:
     if not node_files:
         return False
     override_files = _find_override_files() + _find_node_override_files()
-    # Refuse the shortcut when any included target is opaque (remote URL or unreadable local file),
-    # matching _verdict_key(): _file_lines only hashes the directive text for those, not their contents.
+    # Refuse the shortcut when any included target is opaque (remote URL, missing or unreadable local file),
+    # matching _verdict_key(): _file_lines hashes only the directive text for those, or nothing for a file it
+    # cannot read, so a matching hash says nothing about their contents.
     if any(
-        not os.path.isfile(path)
+        not _readable_file(path)
         for root in (*node_files, *override_files, installed)
         for path in _requirements_closure(root)
     ):
         return False
     return stored == _compute_hash(node_files, override_files)
+
+
+def _readable_file(path: str) -> bool:
+    """Whether ``path`` is a regular file this process can open for reading."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, 'rb'):
+            return True
+    except OSError:
+        return False
 
 
 def _install_file_closure(requirements_path: str, constraints_path: str, target: str) -> None:

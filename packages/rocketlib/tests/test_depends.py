@@ -3637,6 +3637,30 @@ class TestRunEnvironment:
         assert depends._INCLUDE_DIRECTIVE.match('--requirement-extra pins.txt') is None
         assert depends._INCLUDE_LINE.match('--requirement-extra pins.txt') is None
 
+    @pytest.mark.skipif(
+        sys.platform == 'win32' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+        reason='needs POSIX file permissions, not root',
+    )
+    def test_file_closure_does_not_skip_compile_when_a_local_include_is_unreadable(self, run, exe_dir):
+        """An unreadable local include hashes as empty, so _node_scope_current refuses the skip shortcut."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-r extra.txt\n')
+        extra = node_a.parent / 'extra.txt'
+        extra.write_text('')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert depends._node_scope_current(str(node_a))
+
+        # The include gains a dependency and can no longer be read: its contents are unknown, not empty
+        extra.write_text('demo>=1.0\n')
+        extra.chmod(0)
+        try:
+            assert not depends._node_scope_current(str(node_a))
+        finally:
+            extra.chmod(0o644)
+
     def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
         """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
         depends.use_environment(str(run.env))
