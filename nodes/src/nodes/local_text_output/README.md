@@ -49,7 +49,7 @@ Objects already marked failed upstream are not written. The node writes only non
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
+| `storePath` | `string` | **Store path**<br/>The folder on the pipeline host that the .txt files are written below, for example C:\output on Windows or /var/rocketride/output on Linux. A local path only: this node does not write to S3, Azure Blob, SharePoint or OneDrive. |  |
 | `exclude` | `string` | **Exclude prefix**<br/>Which paths to exclude from the output path, if not required put N/A. e.g Users/Downloads/ or N/A | `"N/A"` |
 
 ## Source

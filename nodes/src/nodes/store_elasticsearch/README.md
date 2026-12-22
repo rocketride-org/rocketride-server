@@ -176,7 +176,7 @@ For a destructive migration, use a new OpenSearch collection name and ingest the
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `host` | `string` | **Host**<br/>URL of the OpenSearch server e.g. http://localhost:9200 | `"http://localhost:9200"` |
+| `host` | `string` | **Host**<br/>URL of the OpenSearch server e.g. `http://localhost:9200` | `"http://localhost:9200"` |
 | `collection` | `string` | **Collection**<br/>The name of the collection to use for the OpenSearch index. Only lowercase letters, numbers, and underscores are allowed. | `"rocketride"` |
 | `auth` | `string (selector)` | **Authentication**<br/>How the node signs in to the server. With basic authentication the server, user and password are the node's OpenSearch connection's (Settings > Agent Connections), reached over HTTPS at the connection's URL; the Host above is not used. With no authentication the node reaches the Host above and sends no login.<br/>One of: `basic`, `none` | `"basic"` |
 | `mode` | `string (selector)` | **Store Mode**<br/>Index (BM25 text search) or vector store (semantic search over embeddings). Pick it before the first ingest: the index mapping differs between the two.<br/>One of: `index`, `vstore` | `"index"` |

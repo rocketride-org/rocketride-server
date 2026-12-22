@@ -29,6 +29,12 @@ block containing `## Schema`, `## Dependencies`, and `## Source`, maintained
 by `nodes:docs-generate`. The generated region is always last, is never
 edited by hand, and is exempt from the section rules in this document.
 
+A node with a `model` selector that has a `custom` branch also carries a small
+`<!-- ROCKETRIDE:GENERATED:CHANGE-MODEL START/END -->` region in the hand-written
+region, holding its `### Change the model` block. It is written by the same
+generator and is not edited by hand; text a node needs beyond it goes after the
+END marker.
+
 Because the generated `## Schema` table is the field reference (one row per
 field, machine-owned, cannot drift), the hand-written region does **not**
 repeat a field table. Hand-written configuration content is usage guidance —
