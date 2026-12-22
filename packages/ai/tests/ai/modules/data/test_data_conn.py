@@ -1014,6 +1014,62 @@ def test_a_streamed_value_the_server_refuses_fails_the_object():
 
 
 # ---------------------------------------------------------------------------
+# The engine is told to stop while requests run (R03-C11-03-b1)
+# ---------------------------------------------------------------------------
+
+
+def _ending(monkeypatch, *, ending=True):
+    """The whole engine was told to stop, as ``isCancelled`` says, or it runs on."""
+    monkeypatch.setattr('ai.modules.data.data_conn.isCancelled', lambda: ending)
+
+
+def _refusal_of_a_finished_call():
+    """What a node's binding raises for a step of a request its engine is ending under."""
+    error = RuntimeError('doors_1: this instance belongs to a call that has finished (its pipe was put back)')
+    error.code = int(Ec.Cancelled)
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
+@pytest.mark.parametrize('failure', [RuntimeError('the endpoint is ending'), _refusal_of_a_finished_call()])
+async def test_what_fails_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch, subcommand, failure):
+    """Before: the engine's inner words, with no code (or TASK_CANCELLED for a request nobody cancelled)."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(side_effect=failure))
+    _ending(monkeypatch)
+    with pytest.raises(Exception, match='^The engine stopped$') as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+    # The same failure on an engine that runs on is the request's own, as before
+    _ending(monkeypatch, ending=False)
+    with pytest.raises(Exception) as own:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(own.value, 'code', None) != 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_object_failed_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch):
+    """A close answered with the object's error, while the engine ends: its work did not complete."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', AsyncMock(return_value={'body': {'error': 'cut short'}}))
+    _ending(monkeypatch)
+    with pytest.raises(Exception) as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(monkeypatch):
+    """The work was done: its result goes to the caller."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(return_value={'body': {'answers': ['done']}}))
+    _ending(monkeypatch)
+    assert await conn.on_rrext_process({'arguments': {'subcommand': 'process'}}) == {'body': {'answers': ['done']}}
+
+
+# ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------
 

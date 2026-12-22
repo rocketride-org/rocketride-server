@@ -112,6 +112,8 @@ from ai.constants import (
     CONST_TEARDOWN_WAIT_TIMEOUT,
     CONST_DEFAULT_MAX_THREADS,
     CONST_DEFAULT_TTL,
+    CONST_CUT_PIPE_SECONDS,
+    CONST_CUT_PIPES_KEPT,
     CONST_ENGINE_IDLE_TTL,
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
@@ -602,6 +604,12 @@ CONSENT_REVOKED_REASON = 'consent revoked'
 #: Why a run ends, or is refused before it runs, when its person can no longer reach a connection its start found
 #: (``TaskServer.reach_lost``): the connection itself stays as it was.
 CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
+
+#: The reasons a run is taken away from its callers (``_revoked_cause`` says each): an open pipe of the run is told
+#: why on its later frames (``TaskServer.refuse_cut_pipe``)
+WITHDRAWN_REASONS = frozenset(
+    {'unpublished', CONST_DELETED_REASON, CONSENT_REVOKED_REASON, PUBLISHER_LEFT, CONNECTION_UNREACHABLE_REASON}
+)
 
 
 #: A team or an org a deletion releases: ``(SCOPE_TEAM, <org id>, <team id>)``
@@ -3211,7 +3219,9 @@ class TaskServer(DAPBase):
         engine_key_value, reason = told
 
         # The control goes now; its holds by the one hold rule, which may
-        # stop an engine and so cannot run on this synchronous path
+        # stop an engine and so cannot run on this synchronous path. Its open
+        # pipes' openers are told why on their next frames
+        self.note_cut(control, reason)
         self._forget_control(control, keep_hold=True)
         self._release_holds_soon(control, reason)
         raise TaskError(
@@ -4791,7 +4801,9 @@ class TaskServer(DAPBase):
         # Subscriptions go first: a subscription a client installs for a
         # replacement run during the await below must survive. Then every
         # hold (its engine's, and any engine it still finishes requests on),
-        # through the one rule that stops an engine when it was the last
+        # through the one rule that stops an engine when it was the last.
+        # A withdrawal's reason is kept for the openers of its pipes
+        self.note_cut(control, reason)
         self._forget_control(control, keep_hold=True)
         await self.release_holds(control, reason)
 
@@ -4808,6 +4820,74 @@ class TaskServer(DAPBase):
         # Log task removal for audit trail and debugging
         self.debug_message(f'Task status for "{control.id}" removed')
         return control
+
+    #: Open pipes a withdrawal cut: (control key, slot, opener, traceId) -> (when, reason, address); made by the first
+    #: (note_cut). A slot is numbered per engine and reused, so the pipe is named by its request tree as well
+    _cut_pipes: Optional['OrderedDict[Tuple[str, Any, Tuple[str, str, str], str], Tuple[float, str, str]]'] = None
+
+    def note_cut(self, control: TaskControl, reason: str) -> None:
+        """
+        Keep why a withdrawal took a control away, for the openers of its open pipes.
+
+        An open pipe's next frame finds no control, or one that is stopping: its opener is told the reason there
+        (:meth:`refuse_cut_pipe`), not that the pipe is not theirs. Kept for that opener and that pipe alone, for
+        ``CONST_CUT_PIPE_SECONDS``, the latest ``CONST_CUT_PIPES_KEPT``. The first reason stays.
+
+        Args:
+            control: The control a withdrawal takes away.
+            reason: Why; only the reasons in :data:`WITHDRAWN_REASONS` are kept (a stop somebody asked for, an
+                idle timer, an operator's stop keep nothing).
+        """
+        if reason not in WITHDRAWN_REASONS:
+            return
+        if self._cut_pipes is None:
+            self._cut_pipes = OrderedDict()
+        now = time.monotonic()
+        for slot, records in control.open_pipes.items():
+            for record in records:
+                key = (control.key, slot, record.opener, record.trace_id)
+                self._cut_pipes.setdefault(key, (now, reason, control.address))
+                while len(self._cut_pipes) > CONST_CUT_PIPES_KEPT:
+                    self._cut_pipes.popitem(last=False)
+
+    def refuse_cut_pipe(self, token: Any, slot: Any, opener: Tuple[str, str, str], trace_id: Any) -> None:
+        """
+        Tell the opener of a pipe a withdrawal cut why, on every later frame of it; anyone else learns nothing here.
+
+        The pipe is found as it was while its run lived (``DataCommands._attached_binding``): by its request tree, or,
+        for a frame that names none, by its slot while that names one cut pipe.
+
+        Args:
+            token: The control id the frame names.
+            slot: The pipe it names.
+            opener: Who the frame is from (``caller_stamp.caller_identity``).
+            trace_id: The ``traceId`` the frame names, or None.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``reason`` and ``mayHaveRun``: the request of the
+                pipe may have run in part.
+        """
+        if not self._cut_pipes:
+            return
+        since = time.monotonic() - CONST_CUT_PIPE_SECONDS
+        cut = {
+            key[3]: kept
+            for key, kept in self._cut_pipes.items()
+            if key[:3] == (token, slot, opener) and kept[0] > since
+        }
+        kept = cut.get(trace_id) if trace_id is not None else None
+        if trace_id is None and len(cut) == 1:
+            (kept,) = cut.values()
+        if kept is None:
+            return
+        _, reason, address = kept
+        raise TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            f'{_revoked_cause(reason, address)} while this pipe was open; its request may have run in part',
+            address=address,
+            reason=reason,
+            mayHaveRun=True,
+        )
 
     def engine_crashed(self, engine: TaskEngine) -> None:
         """
@@ -9332,7 +9412,10 @@ class TaskServer(DAPBase):
             return True
 
         # Marked before the first await: a restart landing
-        # while this stop runs is refused (_refuse_stopping)
+        # while this stop runs is refused (_refuse_stopping). A withdrawal's
+        # reason is kept for the openers of its pipes at once: the control
+        # may stay registered until its run has ended
+        self.note_cut(control, reason)
         control.stopping += 1
         left_to_cleanup = False
         try:

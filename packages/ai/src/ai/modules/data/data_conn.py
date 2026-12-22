@@ -38,6 +38,7 @@ from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
+    CONST_ENGINE_CUT_CODE,
     CONST_TASK_CANCELLED_CODE,
     CONST_WEB_WS_MAX_SIZE,
 )
@@ -352,6 +353,17 @@ class RequestCancelled(RuntimeError):
     """
 
     code = CONST_TASK_CANCELLED_CODE
+
+
+class RequestCut(RuntimeError):
+    """
+    The engine was told to stop (a stop from outside) while it ran the request, and the request did not complete.
+
+    Its code tells the server that the engine's end cut it, so the caller is told that, not the node's inner words:
+    it may have run in part (``TaskEngine._send_data``).
+    """
+
+    code = CONST_ENGINE_CUT_CODE
 
 
 def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
@@ -1863,7 +1875,22 @@ class DataConn(DAPConn):
         Raises:
             ValueError: When required parameters are missing or invalid
             Exception: When pipe operations fail or system errors occur
+            RequestCut: The engine was told to stop while the request ran, and it did not complete
         """
+        # What fails while the engine ends is about the engine, never about the request
+        try:
+            response = await self._run_subcommand(request)
+        except Exception as exc:
+            if isCancelled():
+                raise RequestCut('The engine stopped') from exc
+            raise
+        body = response.get('body') if isinstance(response, dict) else None
+        if isinstance(body, dict) and 'error' in body and isCancelled():
+            raise RequestCut('The engine stopped')
+        return response
+
+    async def _run_subcommand(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Run the data operation the request names; see :meth:`on_rrext_process`."""
         # Extract arguments from the request for processing
         # All subcommands use the arguments structure for parameters
         args = request.get('arguments', {})

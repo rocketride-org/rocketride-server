@@ -99,6 +99,7 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_ENGINE_CUT_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
@@ -3399,36 +3400,43 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            RuntimeError: If task is terminating or connection fails
+            TaskError: TASK_ENGINE_UNAVAILABLE: the engine's end kept a request that takes a new pipe from going out;
+                nothing of it ran, and it may be sent again.
+            TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended while it had the request, or before a later
+                frame of a pipe open on it; the request may have run in part, and is never sent again by the server.
+            RuntimeError: If the task is not running or the connection fails
         """
+        args = data.get('arguments', {})
+
         # Prevent operations during termination (activity is recorded on the
         # control the request came through, by the caller)
         if self._is_terminating:
-            raise RuntimeError('Task is terminating, cannot process data requests')
+            raise await self._kept_by_end(args)
 
         if self._channel_signalled:
-            # Outside the lock: the dial the signal started runs under the lock
+            # Outside the lock: the dial the signal started runs under the lock. The teardown wakes it too
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._data_connected.wait(), CONST_CHANNEL_DATA_WAIT)
+            if self._is_terminating:
+                raise await self._kept_by_end(args)
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
-            if not self._data_client:
-                # No token or no launch: the run never started, the runtime is still
-                # starting it, or it was torn down while we waited for the lock
+            client = self._data_client
+            if not client and not self._is_terminating:
+                # No token or no launch: the run never started, or the runtime is still starting it
                 if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
-                self._data_client = await self._dial()
+                self._data_client = client = await self._dial()
                 self._data_connected.set()
-            client = self._data_client
             # The wire traceId's prefix of the launch this client belongs to,
             # read with it: a relaunch while the request is out must not give
             # its answer the new launch's prefix (bind_tree would then take
             # the old launch's counter for the new one's)
             launch_prefix = self.trace_ref(0)[:-1]
-
-        # Get the arguments
-        args = data.get('arguments', {})
+        # It was torn down while we waited for the lock
+        if not client:
+            raise await self._kept_by_end(args)
 
         # See if a provider was specified (on the frame that takes the pipe: an open, or a one-frame process)
         if args.get('subcommand', '') in ('open', 'process'):
@@ -3439,25 +3447,31 @@ class TaskEngine(DAPBase):
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
-        # A stream frame: an event of this connection's own numbering (build_event), no reply
-        if stream:
-            await client._send(client.build_event(STREAM_EVENT, body=args))
-            return {}
+        try:
+            # A stream frame: an event of this connection's own numbering (build_event), no reply
+            if stream:
+                await client._send(client.build_event(STREAM_EVENT, body=args))
+                return {}
 
-        # Build a brand new DAP packet for the outbound hop instead of forwarding
-        # the inbound dict.  Many concurrent inbound chat clients multiplex through
-        # this single _data_client; if we forwarded their dicts verbatim, the
-        # caller-supplied seqs (e.g. two clients both using seq=128) would collide
-        # in DAPClient._pending_requests, the second future would overwrite the
-        # first, and one of the two responses would be silently dropped -- hanging
-        # the originating chat forever.  dap_request() builds a fresh envelope via
-        # build_request() which allocates a unique seq from _data_client._next_seq()
-        # so each outbound message has its own correlation slot.
-        response = await client.dap_request(
-            command=data['command'],
-            arguments=args,
-            token=args.get('token'),
-        )
+            # Build a brand new DAP packet for the outbound hop instead of forwarding
+            # the inbound dict.  Many concurrent inbound chat clients multiplex through
+            # this single _data_client; if we forwarded their dicts verbatim, the
+            # caller-supplied seqs (e.g. two clients both using seq=128) would collide
+            # in DAPClient._pending_requests, the second future would overwrite the
+            # first, and one of the two responses would be silently dropped -- hanging
+            # the originating chat forever.  dap_request() builds a fresh envelope via
+            # build_request() which allocates a unique seq from _data_client._next_seq()
+            # so each outbound message has its own correlation slot.
+            response = await client.dap_request(
+                command=data['command'],
+                arguments=args,
+                token=args.get('token'),
+            )
+        except ConnectionError as error:
+            # The connection closed under the request: the engine ended (a kill, a crash), or only the connection did
+            if await self._has_ended(lost=client):
+                raise self._cut_by_end() from error
+            raise
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
         # with the values of the frame's own control only, never another holder's (another caller's value echoed
@@ -3472,6 +3486,9 @@ class TaskEngine(DAPBase):
         if client.did_fail(response):
             code = response.get('code')
             message = self._said_to_people(credential_scrub.mask(response.get('message', 'Data request failed'), keys))
+            # The engine was told to stop while it ran the request (data_conn.RequestCut)
+            if code == CONST_ENGINE_CUT_CODE:
+                raise self._cut_by_end()
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3513,6 +3530,67 @@ class TaskEngine(DAPBase):
         if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
+
+    async def _has_ended(self, lost: Optional['TaskEngine.TaskData'] = None) -> bool:
+        """
+        Whether this run is ending or ended, once that is known; at most ``CONST_CHANNEL_DATA_WAIT``.
+
+        An end nobody asked for is waited for until its teardown is done, so how it ended is known. After ``lost``, the
+        connection that closed under a request, the wait is over too once the engine has another connection: it
+        lives on (an engine that lives asks for one at once, ``_on_channel_signal``).
+
+        Args:
+            lost: The connection that closed, if any.
+
+        Returns:
+            True when the run is ending or ended.
+        """
+        done, connected = self._teardown_done, self._data_connected
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CONST_CHANNEL_DATA_WAIT):
+                if lost is not None and not self._is_terminating:
+                    waits = [asyncio.ensure_future(done.wait())]
+                    # A connection the engine does not have yet: the lost one, forgotten (_on_data_client_gone)
+                    if self._data_client is not lost:
+                        waits.append(asyncio.ensure_future(connected.wait()))
+                    try:
+                        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for wait in waits:
+                            wait.cancel()
+                if self._is_terminating and self._stop_reason is None:
+                    await done.wait()
+        return self._is_terminating
+
+    def _cut_by_end(self) -> TaskError:
+        """
+        What a request this engine had when it ended is told: TASK_STOPPED, with how it ended.
+
+        A shared engine's holder reads its fixed sentence, a private engine's owner its own text (``holder_exit_text``).
+        ``mayHaveRun``: the request may have run in part, and cost money; the server never sends it again.
+        """
+        text = self._said_to_people(self.holder_exit_text('The engine stopped'))
+        return TaskError(TaskError.STOPPED, f'{text} while this request ran; it may have run in part', mayHaveRun=True)
+
+    async def _kept_by_end(self, args: Dict[str, Any]) -> TaskError:
+        """
+        What a request this engine's end kept from going out is told.
+
+        A frame of a pipe open on the engine: its request ran in part (``_cut_by_end``). Any other took no pipe, so
+        nothing of it ran: TASK_ENGINE_UNAVAILABLE, and it may be sent again; an end nobody asked for is waited for
+        first, so the next request finds the run ready to start again.
+
+        Args:
+            args: The request's arguments.
+        """
+        await self._has_ended()
+        if args.get('pipeId') is not None:
+            return self._cut_by_end()
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            'The engine stopped before it took this request; send it again',
+            engineKey=self.engine_key,
+        )
 
     async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
         """
@@ -4114,8 +4192,9 @@ class TaskEngine(DAPBase):
         state, send the final status and terminal events, and close the
         run-log chapter. Called once per run, from _terminated() only.
         """
-        # Block new operations (e.g. data requests) during teardown
+        # Block new operations (e.g. data requests) during teardown, and wake the ones waiting for a connection
         self._is_terminating = True
+        self._data_connected.set()
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
