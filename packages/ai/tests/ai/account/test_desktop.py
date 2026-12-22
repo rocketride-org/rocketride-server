@@ -1374,3 +1374,62 @@ async def test_a_newer_push_carries_a_removal_its_superseded_push_never_sent(mon
     sent.clear()
     await manifest_push.push_account(server, 'u1')
     assert [apps for _idx, apps in sent] == [{'rocketride.playground': True}] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['lookup', 'send'])
+async def test_a_removal_the_push_could_not_tell_rides_the_next_push(monkeypatch, failure):
+    """A removal whose entry lookup raised, or whose send failed, stays held: the next push still carries it."""
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push, pipe_deploy
+
+    failures = {'lookup': 1 if failure == 'lookup' else 0, 'send': 1 if failure == 'send' else 0}
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    async def removed_entries(acct, info, names):
+        if failures['lookup']:
+            failures['lookup'] -= 1
+            raise RuntimeError('name rows unavailable')
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', removed_entries)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(2):
+        info = SimpleNamespace(
+            userId='u1', organization={'id': 'o1', 'developerId': 'acme', 'teams': []}, teamOrder=[], endpoints=None
+        )
+        info.apps = []
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            if _idx == 1 and failures['send']:
+                failures['send'] -= 1
+                raise ConnectionError('socket closed')
+            sent.append((_idx, {a['id']: a['onDesktop'] for a in body['apps']}))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+    server = SimpleNamespace(_connections=conns)
+
+    await manifest_push.push_account(server, 'u1', removed=('acme.bot',))
+    # The removal did not reach every session, so it is still held
+    assert server._account_push_removed == {'u1': {'acme.bot': None}}
+
+    # The next push (a refresh naming no removal) carries it to every connection, then settles it
+    sent.clear()
+    await manifest_push.push_account(server, 'u1')
+    assert sorted(sent) == [(0, {'rocketride.playground': True, 'acme.bot': False})] + [
+        (1, {'rocketride.playground': True, 'acme.bot': False})
+    ]
+    assert server._account_push_removed == {}

@@ -13,7 +13,7 @@ not a dev feature, and they outlive the dev overlay's removal.
 
 import asyncio
 from contextlib import nullcontext
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Set, Tuple
 
 from rocketlib import debug
 
@@ -61,10 +61,12 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
         server:  TaskServer instance (holds the connection registry).
         user_id: The only user whose connections receive the push.
         removed: The names ``desktop_remove`` just took off the desktop.
-                 On OSS each pipe among them rides this one push with
-                 ``onDesktop: False``, as an app off the desktop rides every
-                 push, so the user's other sessions stop offering Open. The
-                 SaaS rebuild does not read them.
+                 On OSS each pipe among them rides with ``onDesktop: False``,
+                 as an app off the desktop rides every push, so the user's
+                 other sessions stop offering Open. A name is held per user
+                 and rides every later push too, until one push has resolved
+                 its entry and sent it to every connection. The SaaS rebuild
+                 does not read them.
     """
     from ai.account import account
 
@@ -108,7 +110,10 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
             if gens.get(user_id) != gen:
                 return
             base_apps = [a for a in apps if a.get('id')]
-            listed_by_scope: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+            listed_by_scope: Dict[Tuple[Any, ...], Tuple[List[Dict[str, Any]], Set[str]]] = {}
+            # The held names every connection so far was sent: a name whose entry
+            # failed to resolve, or whose send failed, stays held for the next push
+            told = set(removed)
             for conn, info in targets:
                 try:
                     if gens.get(user_id) != gen:
@@ -118,6 +123,7 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                     scope_key = _tile_scope_key(info)
                     cached = listed_by_scope.get(scope_key)
                     if cached is None:
+                        carried = set(removed)
                         # The OSS authenticate() decoration already rode in with the
                         # rebuilt list (free + the user's real desktop membership);
                         # the desktop's agents follow, as authenticate() appends them.
@@ -138,20 +144,22 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                                 listed += await removed_pipe_entries(account, info, gone)
                             except Exception as exc:
                                 debug(f'[manifest_push] removed agents could not be resolved: {exc}')
-                        listed_by_scope[scope_key] = listed
-                        cached = listed
+                                carried.difference_update(gone)
+                        cached = listed_by_scope[scope_key] = (listed, carried)
 
                     if gens.get(user_id) != gen:
                         return
                     if getattr(conn, '_account_info', None) is not info:
                         continue
-                    info.apps = [dict(a) for a in cached]
+                    info.apps = [dict(a) for a in cached[0]]
                     await _send(conn, 'apaext_account', info.to_push_result())
+                    told &= cached[1]
                 except Exception as exc:
+                    told.clear()
                     debug(f'[manifest_push] OSS account push failed: {exc!r}')
-            # Every connection was sent this push (best effort): the removals it carried are told
+            # Settle only the removals this push resolved and sent to every connection
             if gens.get(user_id) == gen:
-                _settle_removed(held, user_id, removed)
+                _settle_removed(held, user_id, [name for name in removed if name in told])
 
 
 def _settle_removed(held: Dict[str, Dict[str, None]], user_id: str, carried: Sequence[str]) -> None:
