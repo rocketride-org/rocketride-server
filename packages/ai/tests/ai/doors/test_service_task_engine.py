@@ -115,13 +115,10 @@ def _admitting_server():
     engine._task_metrics = None
     engine._holds = {'=control/aaaa': True}
     engine.engine_id = 7
-    control = SimpleNamespace(
-        key='=control/aaaa', task=engine, moved=False, id='aaaa', version=1, registered_at=0.0, deployment=None
-    )
+    control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
     server = TaskServer.__new__(TaskServer)
     server._engines_stopping = set()
     server._task_control = {control.key: control}
-    server._scope_revoked = {}
     return server, engine, control
 
 

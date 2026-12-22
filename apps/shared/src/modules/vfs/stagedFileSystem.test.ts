@@ -771,3 +771,30 @@ test('a rename is refused while an editor holds unsaved changes at or under its 
 		assert.equal(await fs.read('apps/x/b.ts'), 'stored', writeThrough ? 'write-through' : 'staged');
 	}
 });
+
+/** A base fresh from a page load: its inventory is empty until its first listing walks the tree, as CachedVfs's is. */
+class UnwalkedBase extends MockBase {
+	walked = false;
+
+	override async list(dir: string): Promise<{ name: string; type: 'file' | 'dir' }[]> {
+		this.walked = true;
+		return super.list(dir);
+	}
+
+	override listEntries(): VfsEntry[] {
+		return this.walked ? super.listEntries() : [];
+	}
+}
+
+test('a search on a fresh load finds the files: the inventory is walked first, with or without files', async () => {
+	// The pipelines list's discovery is the first reader after a reload: nothing has walked the tree yet
+	const base = new UnwalkedBase();
+	base.files.set('pipelines/my_chat/my_chat.pipe', '{}');
+	base.files.set('pipelines/notes.md', '');
+	const fs = new StagedFileSystem(base, null);
+	assert.deepEqual(await fs.findFiles('**/*.pipe'), ['pipelines/my_chat/my_chat.pipe']);
+
+	// An empty workspace answers none, and the search still settles
+	const empty = new StagedFileSystem(new UnwalkedBase(), null);
+	assert.deepEqual(await empty.findFiles('**/*.pipe'), []);
+});

@@ -159,7 +159,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, driver, server = _begun(monkeypatch)
 
-        assert server.fetches == [('milvus', ())]
+        assert server.fetches == ['milvus']
         assert driver.MilvusClient.call_count == 1
         sent = driver.MilvusClient.call_args.kwargs
         assert sent['uri'] == FIELDS['url']

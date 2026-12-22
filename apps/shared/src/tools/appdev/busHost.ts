@@ -38,6 +38,7 @@
 // =============================================================================
 
 import type { IAppBuilderHost, BuildStatusTick } from './types';
+import type { PublicationUses } from 'rocketride';
 import { appSlugOf, registryIdOf } from 'rocketride';
 import { toVersionInfos, toRungPins, walkDeploymentHistory } from './wire';
 import { currentAccountOf } from '../pipelines/developerRequired';
@@ -102,6 +103,7 @@ interface IAppBuilderClient {
 	deploy: {
 		history(projectId: string, options?: { page?: number; pageSize?: number }): Promise<unknown>;
 		delete(projectId: string, version: number): Promise<unknown>;
+		uses(target: string, of: { appId: string; version: number }): Promise<PublicationUses>;
 	};
 }
 
@@ -202,6 +204,11 @@ export function createBusAppBuilderHost(o: IBusAppBuilderHostOptions): Partial<I
 		listVersions: async () => (registryId() ? toVersionInfos((await client().listDeployments(registryId())) as WireRailEntry[]) : []),
 		publish: async (version, target) => {
 			await client().publishApp(needRegistryId(), version, target);
+		},
+		// The check before a publish: the app version's uses and what the
+		// audience lacks. No openNode: the builder opens no pipe file at a node.
+		publishCheck: {
+			uses: async (version, target) => client().deploy.uses(target, { appId: needRegistryId(), version }),
 		},
 		removePublish: async (target) => {
 			await client().removeAppPublish(needRegistryId(), target);

@@ -110,11 +110,13 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     monkeypatch.setattr(gmod.n8n_client, 'no_cookie_session', _stand_in_session)
 
-    # Start the caller: one session, nothing read from the environment
+    # Start the caller on its n8n connection: one session, nothing read from the environment
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer({'n8n': {'url': 'https://n8n.test:5678', 'apikey': 'k'}})
+    monkeypatch.setattr(gmod.IGlobal, 'server', served, raising=False)
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(
-        logicalType='rocketride.tool_n8n', connConfig={'baseUrl': 'https://n8n.test:5678', 'apiKey': 'k'}
-    )
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_n8n', connConfig={})
     glb.beginGlobal()
     assert len(_Session.built) == 1
     http = _Session.built[0]
@@ -132,7 +134,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
             payload_mode='simple',
             sync_timeout=30,
             async_timeout=120,
-            verify_tls=glb.verify_tls,  # the control's setting, never the call's
+            verify_tls=glb.verify_tls,  # the connection's, held on the control, never the call's
             read_only=True,
         )
         assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True

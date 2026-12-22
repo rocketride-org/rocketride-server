@@ -32,121 +32,13 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Optional
 
-from ai.account.roots import KIND_NONE
-
-from ..address import Target, parse_target
-from ..types import EngineState, SessionChanged, TaskError, require_session
+from ..types import EngineState, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_engine import TaskEngine
-    from ..task_server import Resolution
-
-T = TypeVar('T')
-
-#: How many times one call by name looks for a copy that can answer it. A look is lost only to a copy withdrawn
-#: or moved under the call, so a second one is rare; the limit ends a call whose publisher keeps publishing and unpublishing
-CALL_LOOKS = 5
-
-
-def takes_any_rung(target: Union[str, Target]) -> bool:
-    """
-    Whether a target is a bare name, which the first rung that serves it answers: no rung, version or run id.
-
-    Read from what the caller sent: a resolution's own target has lost its version (``_resolve_version``).
-    """
-    if not target:
-        return False
-    parsed = target if isinstance(target, Target) else parse_target(target)
-    return parsed.root == KIND_NONE and parsed.version is None
-
-
-def named_version(target: Union[str, Target]) -> Optional[int]:
-    """The version a target names, or None: a request that names one is never run on another."""
-    if not target:
-        return None
-    return (target if isinstance(target, Target) else parse_target(target)).version
-
-
-async def call_by_name(
-    conn,
-    info: Any,
-    target: Union[str, Target],
-    begin: Callable[['Resolution'], Awaitable[T]],
-    *,
-    epoch: int,
-    refusal: str,
-) -> T:
-    """
-    Resolve a target for a data request and begin the request on the copy that answers it.
-
-    A bare name means the first rung that serves the pipe. The copy a look
-    chose can be unpublished or disabled before the request reaches an engine,
-    or its run moved to another version or engine; the call
-    then looks again, from the first rung, with the publications read
-    anew. ``begin`` does everything up to the request's admission on the engine
-    and nothing after it, so a request an engine has is never sent twice, and
-    what it checks (payment, permission, parameters, credit) is checked on the
-    copy that answers.
-
-    A target that names its rung, its version or a control id is looked up once.
-
-    Args:
-        conn: The command connection.
-        info: The account the request is made for.
-        target: The target, as text or parsed.
-        begin: Prepares the request on the resolved control, up to its admission.
-            It leaves nothing behind when it raises.
-        epoch: The handler's ``_session_epoch`` snapshot.
-        refusal: The ``SessionChanged`` message when the session was replaced.
-
-    Returns:
-        What ``begin`` returned for the copy that answered.
-
-    Raises:
-        Exception: The last look's refusal, as ``resolve_target`` or ``begin`` raised it.
-    """
-    server = conn._server
-    version = named_version(target)
-    left = None
-    look = 0
-    while True:
-        look += 1
-        since = time.monotonic()
-        control = chosen = None
-        try:
-            resolution = await server.resolve_target(info, target, 'task.data')
-            control = resolution.control
-            chosen = server.copy_as_it_is(control)
-            if left is not None:
-                server.log_call_moved(target, left, chosen.label)
-                left = None
-            return await begin(resolution)
-        except SessionChanged:
-            # The whole request is refused, whatever became of the run it had found
-            raise
-        except Exception as error:
-            # A run that went on to another version refuses by that one's rules (its parameters, its payment, its
-            # engine): not an answer to a name that gives a version
-            if version is not None and control is not None and control.version != version:
-                server.refuse_lost(control, version)
-            if not isinstance(error, RuntimeError):
-                raise
-            # Step 1: only a copy a bare name lost is looked past, and only so often
-            lost = None
-            if look < CALL_LOOKS:
-                lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
-            if lost is None or not takes_any_rung(target):
-                raise
-            if left is not None:
-                server.log_call_moved(target, left, lost.copy)
-            left = lost
-
-        # Step 2: the next look is for the same session
-        require_session(conn, epoch, refusal)
 
 
 async def engine_for(
@@ -157,7 +49,6 @@ async def engine_for(
     epoch: Optional[int] = None,
     refusal: str = '',
     data: bool = False,
-    recheck: Optional[Callable[[], None]] = None,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -178,8 +69,6 @@ async def engine_for(
         refusal: The ``SessionChanged`` message when the epoch moved.
         data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
             that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
-        recheck: Raises when the request is no longer for this control (its run went on to another version, or
-            ended). Asked after the waits, so no engine is started for a request its admission would refuse.
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -203,8 +92,6 @@ async def engine_for(
         # The session the frame was resolved for, still (the waits before this may have let another in)
         if epoch is not None:
             require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
-        if recheck is not None:
-            recheck()
         # The permission first: a caller who may not control the team's task learns nothing else about it
         if _team_self_driven(control, shape):
             conn.verify_team_permission(control.teamId, 'task.control')
@@ -274,7 +161,7 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     """
     Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.
 
-    Only a control on the team rung: a person's own run (``@me``, a dev run)
+    Only a control on the team rung: a person's own run (``@me``, a sent pipeline included)
     keeps its billing team in ``teamId``, and its owner wakes it on the
     request's own permission, as before.
 
