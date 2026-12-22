@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// SQL — SAVED QUERIES (named statements per connection, in workspace prefs)
+// SQL — SAVED QUERIES (named statements per database, in workspace prefs)
 // =============================================================================
 //
 // The shared store with SQL's key and field: `sql.savedQueries` maps endpoint
@@ -31,7 +31,7 @@
 import { createSavedQueriesStore } from 'shared/explorer';
 
 /** SQL's saved-queries store. */
-export const savedQueries = createSavedQueriesStore({ prefKey: 'sql.savedQueries', textField: 'sql', noun: 'statement', comment: '--', sizeAcross: 'all' });
+export const savedQueries = createSavedQueriesStore({ prefKey: 'sql.savedQueries', textField: 'sql', noun: 'statement', holder: 'database', comment: '--', sizeAcross: 'all' });
 
 /** Where saved queries are stored, said plainly (as the history drawer does). */
 export const SAVED_PRIVACY_NOTICE = 'Saved in your RocketRide workspace file on the server, not in this browser. Statements are stored as typed, including literal values, never their results.';
