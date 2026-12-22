@@ -17,7 +17,7 @@
  * themes stay in sync automatically.
  */
 
-import type { CellComponent, ColumnDefinition, ColumnComponent, Options } from 'tabulator-tables';
+import type { CellComponent, ColumnDefinition, ColumnComponent } from 'tabulator-tables';
 import type { Tabulator } from './modules';
 
 // =============================================================================
@@ -512,15 +512,15 @@ function exportCellText(value: unknown): string {
 }
 
 /**
- * RFC-4180 escape one CSV field: a value containing a comma, quote, or line
- * break is wrapped in quotes with embedded quotes doubled; anything else
+ * RFC-4180 escape one CSV field: a value containing a comma, semicolon, quote,
+ * or line break is wrapped in quotes with embedded quotes doubled; anything else
  * passes through untouched.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.
  */
 function csvEscape(text: string): string {
-	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+	return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
@@ -534,15 +534,16 @@ const PLAIN_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * Neutralize spreadsheet formula injection (CSV injection): text starting
- * with = + - @, a tab or a carriage return is prefixed with ' so Excel /
- * Sheets / Calc show it as text instead of evaluating it. Text that is a
+ * with = + - @, their full-width forms (U+FF1D, U+FF0B, U+FF0D, U+FF20), a
+ * tab, a carriage return or a line feed is prefixed with ' so Excel / Sheets /
+ * Calc show it as text instead of evaluating it. Text that is a
  * plain number keeps its sign untouched.
  *
  * @param text - The serialized field text (before CSV quoting).
  * @returns The text, prefixed with ' when a spreadsheet would evaluate it.
  */
 function guardFormula(text: string): string {
-	return /^[=+\-@\t\r]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
+	return /^[=+\-@\uFF1D\uFF0B\uFF0D\uFF20\t\r\n]/.test(text) && !PLAIN_NUMBER.test(text) ? `'${text}` : text;
 }
 
 /**
@@ -914,95 +915,6 @@ interface IPersistedColumn {
 	field?: string;
 	width?: number;
 	visible?: boolean;
-	columns?: IPersistedColumn[];
-}
-
-/**
- * Tabulator's own default column minimum (`columnDefaults.minWidth` in
- * tabulator-tables 6.5.2). It is the narrowest width a header drag can reach
- * on a column with no minWidth, and exactly the width the fitColumns layout
- * crushes a width-less revealed column to.
- */
-const TABULATOR_MIN_WIDTH = 40;
-
-/**
- * Width a saved layout restores a crushed column at when neither the column
- * nor the grid declares a minWidth. Tabulator persists the crushed
- * {@link TABULATOR_MIN_WIDTH} width like a chosen one, so without this it
- * would come back on every reload.
- */
-export const SAVED_WIDTH_FLOOR = 60;
-
-/**
- * A declared column width in pixels: a number, or a string Tabulator reads
- * as pixels (`'32'`, `'32px'`). A percentage or anything else has no pixel
- * value here.
- *
- * @param width - The column's declared `width`.
- * @returns The width in pixels, or undefined.
- */
-function pixelWidth(width: unknown): number | undefined {
-	if (typeof width === 'number') return width;
-	if (typeof width === 'string' && /^\d+(?:\.\d+)?(?:px)?$/i.test(width.trim())) return parseFloat(width);
-	return undefined;
-}
-
-/**
- * Raise every saved width below its column's minimum to that minimum, so a
- * layout never restores a crushed column. The minimum is the column's
- * declared `minWidth`, else the grid's default `minWidth`. With neither, only
- * a width at Tabulator's own 40px minimum counts as crushed (a header drag
- * can still choose 41px and up, and that comes back as saved); it is raised
- * to {@link SAVED_WIDTH_FLOOR}, capped at the column's declared `width` (a
- * declared-narrow column such as an icon column is never widened past its
- * own design). Group entries are walked; the input is never mutated.
- *
- * @param saved - The persisted Tabulator columns blob (anything else passes through).
- * @param columns - The grid's declared column definitions.
- * @param defaultMinWidth - The grid's `columnDefaults.minWidth`, if any.
- * @returns The blob with floored widths.
- */
-export function floorSavedWidths(saved: unknown, columns: ColumnDefinition[], defaultMinWidth?: number): unknown {
-	if (!Array.isArray(saved)) return saved;
-	const declared = new Map<string, ColumnDefinition>();
-	const collect = (defs: ColumnDefinition[]): void => {
-		for (const def of defs) {
-			if (def.field) declared.set(def.field, def);
-			if (def.columns) collect(def.columns);
-		}
-	};
-	collect(columns);
-	const floorWidth = (field: string | undefined, width: number): number => {
-		const def = field ? declared.get(field) : undefined;
-		if (typeof def?.minWidth === 'number') return Math.max(width, def.minWidth);
-		if (typeof defaultMinWidth === 'number') return Math.max(width, defaultMinWidth);
-		if (width > TABULATOR_MIN_WIDTH) return width;
-		const declaredWidth = pixelWidth(def?.width);
-		return Math.max(width, declaredWidth === undefined ? SAVED_WIDTH_FLOOR : Math.min(SAVED_WIDTH_FLOOR, declaredWidth));
-	};
-	const floor = (entries: IPersistedColumn[]): IPersistedColumn[] =>
-		entries.map((entry) => {
-			if (!entry || typeof entry !== 'object') return entry;
-			const next = { ...entry };
-			if (Array.isArray(entry.columns)) next.columns = floor(entry.columns);
-			if (typeof entry.width === 'number') next.width = floorWidth(entry.field, entry.width);
-			return next;
-		});
-	return floor(saved as IPersistedColumn[]);
-}
-
-/**
- * Floor a saved columns blob against the column list the grid is built with:
- * `options.columns` when given (it is spread over the `columns` prop), else
- * the prop, with `options.columnDefaults.minWidth` as the grid default.
- *
- * @param saved - The persisted Tabulator columns blob.
- * @param columns - The grid's `columns` prop.
- * @param options - The grid's Tabulator `options` prop, if any.
- * @returns The blob with floored widths.
- */
-export function readSavedWidths(saved: unknown, columns: ColumnDefinition[], options?: Options): unknown {
-	return floorSavedWidths(saved, options?.columns ?? columns, options?.columnDefaults?.minWidth);
 }
 
 /**
