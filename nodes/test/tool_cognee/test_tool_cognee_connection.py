@@ -57,7 +57,7 @@ def test_the_connection_is_fetched_once_reaches_the_client_and_the_client_is_clo
     client = iglobal.client
     iglobal.endGlobal()
 
-    assert server.fetches == [('cognee', ())]
+    assert server.fetches == ['cognee']
     assert client.kwargs['base_url'] == URL
     assert client.kwargs['headers'] == {'X-Api-Key': KEY}
     # A connection naming its private CA is pinned to it: the client checks the server against a context of its own

@@ -244,11 +244,12 @@ export function buildSettingsRegistry(appManifest: AppManifestEntry[], options?:
 		}
 	};
 
-	// The shell contributes first — "General" precedes every other section
-	// General leads the nav (order 5 — ahead of Account at 10). On VS Code the
-	// section vanishes entirely: its only setting today is cloud-shell-only
-	// (sidebar layout), and an empty section is dropped by construction.
-	addConfiguration(SHELL_SECTION_ID, SHELL_CONFIGURATION, 'General', undefined, undefined, 5);
+	// The shell contributes first: "General" precedes every app's section, and
+	// sits after the account, workspace and connection groups in the nav
+	// (order 50, after Connections at 40). On VS Code the section vanishes
+	// entirely: its only setting today is cloud-shell-only (sidebar layout),
+	// and an empty section is dropped by construction.
+	addConfiguration(SHELL_SECTION_ID, SHELL_CONFIGURATION, 'General', undefined, undefined, 50);
 
 	// Registered contributions next (builtins, pinned dev tools, host blocks)
 	for (const contribution of options?.contributions ?? []) {

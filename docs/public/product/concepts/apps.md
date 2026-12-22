@@ -39,13 +39,21 @@ running; it does not start it.
 A `.pipe` file outside the app folder is not deployed with the app. If the
 app needs it, deploy it separately.
 
-A node that runs on a connection takes its key from the connection chosen for
-it in Settings > Agent Connections, so that key does not ship. Every other
-setting is written in the `.pipe` file and ships with it, including a secret
-held in a node's own setting, such as a Google sign-in token or the key of a
-node with no connection. Check the node settings before you share or deploy an
-app. Nothing fills a `${ROCKETRIDE_...}` placeholder; it is text like any other
-in its setting (a setting that takes a number refuses it).
+A node that reaches an outside service names its connection in the `.pipe` file
+(`"connection": "<name>"`, the first key of its config), and its key stays in
+the keyring: no key or sign-in grant ships with the app. Every other setting is
+written in the `.pipe` file and ships with it. Each person who uses the app runs
+its pipelines on their own connections of those names (else their home team's,
+else their workspace's), never on the publisher's. Nothing fills a
+`${ROCKETRIDE_...}` placeholder; it is text like any other in its setting (a
+setting that takes a number refuses it).
+
+When an app version is deployed, the server reads every pipeline in its bundle
+and records what it uses: each node that takes a connection, with the type and
+name it gives. A pipeline with a node that takes a connection and names none
+fails the deploy. Publishing the app to an audience warns about each name no
+connection provides at that audience's level. See
+[Agent Connections](/concepts/how-agents-run#agent-connections).
 
 ## Next steps
 

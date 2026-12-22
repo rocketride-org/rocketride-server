@@ -51,6 +51,8 @@ class IGlobal(IGlobalBase):
 
         # Create the chat interface on the resolved config (defaults applied, flat)
         self.chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])
+        # Every call's model is checked against the models the connection allows
+        self.chat.connection = creds
 
     def endGlobal(self):
         """Close the chat's client and drop the chat."""

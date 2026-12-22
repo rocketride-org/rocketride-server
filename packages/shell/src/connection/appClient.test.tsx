@@ -38,10 +38,12 @@ import { AppClientScope, appClientView, stampableAppId, useAppClient, withAppSco
 
 type UseOptions = Parameters<RocketRideClient['use']>[0];
 type SubmitOptions = Parameters<RocketRideClient['submit']>[0];
+type RestartOptions = Parameters<RocketRideClient['restart']>[0];
 
-/** A client that records the options its spec calls receive, and never connects. */
+/** A client that records the options its run calls receive, and never connects. */
 class RecordingClient extends RocketRideClient {
 	readonly calls: Array<{ method: 'use' | 'submit'; options: UseOptions | SubmitOptions }> = [];
+	readonly restarts: RestartOptions[] = [];
 
 	override async use(options: UseOptions = {}): ReturnType<RocketRideClient['use']> {
 		this.calls.push({ method: 'use', options });
@@ -51,6 +53,10 @@ class RecordingClient extends RocketRideClient {
 	override async submit(options: SubmitOptions = {}): ReturnType<RocketRideClient['submit']> {
 		this.calls.push({ method: 'submit', options });
 		return { token: 'control' } as Awaited<ReturnType<RocketRideClient['submit']>>;
+	}
+
+	override async restart(options: RestartOptions): Promise<void> {
+		this.restarts.push(options);
 	}
 
 	/** Answers with `this`, to show which object a method runs on. */
@@ -100,9 +106,80 @@ test("a spec use() or submit() that sets no appId carries the app's", async () =
 	await view.submit({ pipeline: PIPELINE, data: 'hi' });
 
 	assert.deepEqual(client.calls, [
-		{ method: 'use', options: { pipeline: PIPELINE, useExisting: true, appId: 'acme.brandy' } },
-		{ method: 'submit', options: { pipeline: PIPELINE, data: 'hi', appId: 'acme.brandy' } },
+		{ method: 'use', options: { pipeline: PIPELINE, useExisting: true, appId: 'acme.brandy', sentFrom: 'acme.brandy' } },
+		{ method: 'submit', options: { pipeline: PIPELINE, data: 'hi', appId: 'acme.brandy', sentFrom: 'acme.brandy' } },
 	]);
+});
+
+// =============================================================================
+// WHERE A RUN WAS SENT FROM
+// =============================================================================
+
+test('every call that starts or restarts a run says which app sent it', async () => {
+	const client = new RecordingClient({});
+	const view = appClientView(client, 'acme.brandy', 4);
+
+	await view.use({ pipeline: PIPELINE });
+	await view.submit({ pipeline: PIPELINE, data: 'hi' });
+	await view.use({ app: { pipe: 'p.pipe' } });
+	await view.submit({ app: { pipe: 'p.pipe' }, data: 'hi' });
+	await view.restart({ token: 'control', projectId: 'p', source: 's', pipeline: PIPELINE });
+
+	assert.deepEqual(
+		client.calls.map((call) => (call.options as { sentFrom?: string }).sentFrom),
+		['acme.brandy', 'acme.brandy', 'acme.brandy', 'acme.brandy'],
+	);
+	assert.deepEqual(client.restarts, [{ token: 'control', projectId: 'p', source: 's', pipeline: PIPELINE, sentFrom: 'acme.brandy' }]);
+});
+
+test("a call's own sentFrom can neither change nor remove the mark", async () => {
+	const client = new RecordingClient({});
+	const view = appClientView(client, 'acme.brandy');
+	const options = { pipeline: PIPELINE, sentFrom: 'other.app' };
+
+	await view.use(options);
+	await view.use({ pipeline: PIPELINE, sentFrom: undefined });
+	await view.submit({ pipeline: PIPELINE, sentFrom: 'rocketride.builder', data: 'hi' });
+	await view.restart({ token: 'control', projectId: 'p', source: 's', pipeline: PIPELINE, sentFrom: 'other.app' });
+	// A call that labels its run for another app is still sent from this one
+	await view.use({ pipeline: PIPELINE, appId: 'other.app' });
+
+	assert.deepEqual(
+		client.calls.map((call) => (call.options as { sentFrom?: string }).sentFrom),
+		['acme.brandy', 'acme.brandy', 'acme.brandy', 'acme.brandy'],
+	);
+	assert.equal(client.restarts[0].sentFrom, 'acme.brandy');
+	assert.equal(client.calls[3].options?.appId, 'other.app');
+	// The caller's object is not changed
+	assert.equal(options.sentFrom, 'other.app');
+});
+
+test('a name call and a validation carry no mark: neither sends a pipeline to run', async () => {
+	const client = new RecordingClient({});
+	const validated: unknown[] = [];
+	client.validate = async (options) => {
+		validated.push(options);
+		return { errors: [], warnings: [] } as unknown as Awaited<ReturnType<RocketRideClient['validate']>>;
+	};
+	const view = appClientView(client, 'acme.brandy', 4);
+
+	await view.submit({ name: 'acme.summarize', data: 'hi' });
+	await view.validate({ pipeline: PIPELINE });
+	await view.validate({ app: { pipe: 'p.pipe' } });
+
+	assert.equal('sentFrom' in (client.calls[0].options ?? {}), false);
+	assert.deepEqual(validated, [{ pipeline: PIPELINE }, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: 4 } }]);
+});
+
+test("the shared client outside every scope marks nothing: the builder's, the CLI's and an SDK's runs have no app", async () => {
+	const client = new RecordingClient({});
+	const seen = clientSeenIn((probe) => probe, client);
+
+	await seen!.use({ pipeline: PIPELINE });
+	await seen!.restart({ token: 'control', projectId: 'p', source: 's', pipeline: PIPELINE });
+
+	assert.deepEqual(client.calls, [{ method: 'use', options: { pipeline: PIPELINE } }]);
+	assert.deepEqual(client.restarts, [{ token: 'control', projectId: 'p', source: 's', pipeline: PIPELINE }]);
 });
 
 test("a call's own appId wins, and the caller's options are not changed", async () => {
@@ -187,8 +264,8 @@ test("a call naming the app's own pipe gets the app's id and the version the she
 
 	const app = { pipe: 'pipelines/doc.pipe', appId: 'acme.brandy', version: 4 };
 	assert.deepEqual(client.calls, [
-		{ method: 'use', options: { app, useExisting: true } },
-		{ method: 'submit', options: { app, data: 'hi' } },
+		{ method: 'use', options: { app, useExisting: true, sentFrom: 'acme.brandy' } },
+		{ method: 'submit', options: { app, data: 'hi', sentFrom: 'acme.brandy' } },
 	]);
 });
 
@@ -214,8 +291,8 @@ test("an app pipe's own members win", async () => {
 	// No version in the scope, but the call names one: it goes as named
 	await appClientView(client, 'acme.brandy').use({ app: { pipe: 'p.pipe', version: 6 } });
 
-	assert.deepEqual(client.calls[0].options, { app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 } });
-	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: 6 } });
+	assert.deepEqual(client.calls[0].options, { app: { pipe: 'p.pipe', appId: 'acme.other', version: 2 }, sentFrom: 'acme.brandy' });
+	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: 6 }, sentFrom: 'acme.brandy' });
 });
 
 test("a call naming another app's pipe never takes this scope's version", async () => {
@@ -261,7 +338,7 @@ test('code loaded from no registry version refuses a by-reference call before an
 	assert.deepEqual(validated, []);
 	// A body-sent spec run of the same unversioned app still goes, as before
 	await view.use({ pipeline: PIPELINE });
-	assert.deepEqual(client.calls, [{ method: 'use', options: { pipeline: PIPELINE, appId: 'acme.brandy' } }]);
+	assert.deepEqual(client.calls, [{ method: 'use', options: { pipeline: PIPELINE, appId: 'acme.brandy', sentFrom: 'acme.brandy' } }]);
 });
 
 test('the scope hands each app version its own view', () => {
