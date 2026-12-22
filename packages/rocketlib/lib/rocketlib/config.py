@@ -74,6 +74,12 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # node that worked yesterday refusing today over something no one reads.
 LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
 
+#: Where an older engine wrote that block: the config root, and an endpoint's
+#: `parameters` group (the 3.6 engine's encryptParameters sealed an endpoint's
+#: settings there, for filesys, text_output and every node with that group).
+#: Anywhere else it is an unknown config key, as before.
+LEGACY_ENGINE_KEY_PREFIXES = frozenset({'', 'parameters.'})
+
 #: The root key an older engine wrote onto every component's config: the
 #: component's provider, or null. A node whose settings declare a root "type"
 #: (a source's constant, search_exa's search mode) reads it as that setting.
@@ -1502,7 +1508,9 @@ def _flatten_conn_config(
             if value is None:
                 continue
             _flatten_conn_config(value, f'{path}.', indexed, out, problems)
-        elif not prefix and (key in EDITOR_OWNED_KEYS or key in LEGACY_ENGINE_KEYS):
+        elif not prefix and key in EDITOR_OWNED_KEYS:
+            continue
+        elif prefix in LEGACY_ENGINE_KEY_PREFIXES and key in LEGACY_ENGINE_KEYS:
             continue
         else:
             problems.append(f'unknown config key "{path}"')

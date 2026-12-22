@@ -108,6 +108,15 @@ class TestDefaults:
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
 
+        # And in an endpoint's parameters group, where the 3.6 engine sealed one (filesys, text_output)
+        endpoint = {
+            'type': 'object',
+            'properties': [{'name': 'excludeSymlinks', 'path': 'parameters.excludeSymlinks', 'type': 'boolean'}],
+        }
+        sealed = {'secure': ['excludeSymlinks'], 'token': 'blob'}
+        served = resolveConfig(endpoint, {'parameters': {'excludeSymlinks': True, 'secureParameters': sealed}})
+        assert served.excludeSymlinks is True
+
     def test_the_servers_credential_key_is_tolerated_at_the_root_only(self):
         # The server writes a credentialed node's resolved value at the config
         # root (egress proxy plan §4); it is no setting, so the view never
