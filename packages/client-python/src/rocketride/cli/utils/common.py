@@ -108,6 +108,28 @@ async def disconnect_all() -> None:
             pass
 
 
+def display_uri(uri: Optional[str]) -> str:
+    """
+    A server address safe to print: its userinfo (``user:password@``) is dropped.
+
+    Everything up to the last ``@`` after the scheme goes, so a password
+    holding ``/``, ``?``, ``#`` or a space goes with it.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The address without its userinfo ('' for none).
+    """
+    if not uri:
+        return ''
+    scheme, sep, rest = uri.partition('://')
+    if not sep:
+        scheme, rest = '', uri
+    at = rest.rfind('@')
+    return f'{scheme}{sep}{rest[at + 1 :]}' if at >= 0 else uri
+
+
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     """
     Derive the user-facing hint for a raised error.
@@ -123,6 +145,7 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     Returns:
         A hint sentence, possibly empty.
     """
+    uri = display_uri(uri)
     own_hint = getattr(err, 'hint', None)
     if isinstance(own_hint, str) and own_hint.strip() and '\n' not in own_hint.strip():
         return own_hint.strip()

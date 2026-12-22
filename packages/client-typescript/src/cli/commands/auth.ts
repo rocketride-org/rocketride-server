@@ -51,7 +51,7 @@ import { RocketRideClient } from '../../client/client';
 import type { ConnectResult, ServerInfoResult } from '../../client/types';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
+import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -580,7 +580,7 @@ const STATUS_TIMEOUT_MS = 15000;
 async function runStatus(options: ConnectionOptions, out: Output): Promise<number> {
 	const uri = options.uri ?? '';
 	// The address as printed: a user:password@ in it is a credential, and status output gets pasted
-	const shown = uri.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#]*@/, '$1');
+	const shown = displayUri(uri);
 
 	// step: the server, probed without the key: reachable, its kind, its version. A host that never
 	// answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
@@ -601,8 +601,9 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	const server = { uri: shown, mode, ...(version ? { version } : {}) };
 
 	// step: the protocol, which the server checks before the key: a mismatch is a version problem, not a key one
-	if (info.protocol !== undefined && info.protocol !== null && info.protocol !== WIRE_PROTOCOL) {
-		const hint = typeof info.protocol === 'number' && info.protocol > WIRE_PROTOCOL ? 'update the CLI (pip install -U rocketride, npm install -g rocketride)' : `update the server, or use an older CLI release that speaks protocol ${info.protocol}`;
+	// Only a number is checked, as in the Python CLI
+	if (typeof info.protocol === 'number' && info.protocol !== WIRE_PROTOCOL) {
+		const hint = info.protocol > WIRE_PROTOCOL ? 'update the CLI (pip install -U rocketride, npm install -g rocketride)' : `update the server, or use an older CLI release that speaks protocol ${info.protocol}`;
 		return out.fail(`This CLI speaks protocol ${WIRE_PROTOCOL}; the server speaks protocol ${info.protocol}`, hint);
 	}
 

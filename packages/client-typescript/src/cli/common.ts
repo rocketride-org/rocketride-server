@@ -259,6 +259,23 @@ export function takeInterrupt(): boolean {
 }
 
 /**
+ * A server address safe to print: its userinfo (`user:password@`) is dropped.
+ *
+ * Everything up to the last `@` after the scheme goes, so a password holding
+ * `/`, `?`, `#` or a space goes with it.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The address without its userinfo ('' for none).
+ */
+export function displayUri(uri?: string): string {
+	if (!uri) return '';
+	const sep = uri.indexOf('://');
+	const start = sep >= 0 ? sep + 3 : 0;
+	const at = uri.lastIndexOf('@');
+	return at >= start ? uri.slice(0, start) + uri.slice(at + 1) : uri;
+}
+
+/**
  * Derive the user-facing hint for a thrown error.
  *
  * An error that carries its own single-line `hint` (the SDK attaches one) wins.
@@ -270,6 +287,7 @@ export function takeInterrupt(): boolean {
  * @returns A hint sentence, possibly empty.
  */
 export function hintFor(err: unknown, uri?: string): string {
+	uri = displayUri(uri);
 	const ownHint = (err as { hint?: unknown } | null | undefined)?.hint;
 	if (typeof ownHint === 'string' && ownHint.trim() && !ownHint.trim().includes('\n')) {
 		return ownHint.trim();

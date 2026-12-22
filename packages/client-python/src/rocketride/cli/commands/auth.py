@@ -44,7 +44,6 @@ import asyncio
 import html
 import json
 import os
-import re
 import socket
 import sys
 import threading
@@ -77,7 +76,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
-from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
+from ..utils.common import connect_client, disconnect_all, display_uri, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
 # How long the loopback listener waits for the browser redirect (seconds)
@@ -914,7 +913,7 @@ async def run_status(args) -> int:
     async def action(out: Output) -> int:
         uri = args.uri
         # The address as printed: a user:password@ in it is a credential, and status output gets pasted
-        shown = re.sub(r'^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@', r'\1', uri)
+        shown = display_uri(uri)
 
         # step: the server, probed without the key: reachable, its kind, its version. A host that never
         # answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
@@ -932,9 +931,11 @@ async def run_status(args) -> int:
         server = {'uri': shown, 'mode': mode, **({'version': version} if version else {})}
 
         # step: the protocol, which the server checks before the key: a mismatch is a version problem, not a key one
+        # Only a number is checked, as in the TypeScript CLI (True is an int in Python, not a number there)
         protocol = info.get('protocol')
-        if protocol is not None and protocol != WIRE_PROTOCOL:
-            if isinstance(protocol, int) and protocol > WIRE_PROTOCOL:
+        is_number = isinstance(protocol, (int, float)) and not isinstance(protocol, bool)
+        if is_number and protocol != WIRE_PROTOCOL:
+            if protocol > WIRE_PROTOCOL:
                 hint = 'update the CLI (pip install -U rocketride, npm install -g rocketride)'
             else:
                 hint = f'update the server, or use an older CLI release that speaks protocol {protocol}'
