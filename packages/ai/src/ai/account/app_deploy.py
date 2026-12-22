@@ -2389,6 +2389,9 @@ async def resolve_app_pins(
                 entry[key] = url
         if snapshot.get('configuration'):
             entry['configuration'] = snapshot.get('configuration')
+        # The answering team on a team pin, as a pipe entry carries it (the Desktop names it: "In <team>")
+        if audience_type == 'team':
+            entry['teamId'] = str((row.get('audience') or {}).get('id') or '')
         resolved[app_id] = entry
         winners[app_id] = (row_org, version)
     await _stamp_uses(account, resolved, winners)

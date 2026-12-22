@@ -340,6 +340,12 @@ export interface AppManifestEntry {
 // APP DESCRIPTOR — what each app plugin contributes
 // =============================================================================
 
+/** How the shell's own windows are drawn (Settings, the checkout, buying
+ *  tokens): 'vscode', a settings editor's square corners, borders and accent
+ *  buttons, or 'desktop', the Desktop's floating windows with round corners,
+ *  white cards and ink buttons. */
+export type ShellLook = 'vscode' | 'desktop';
+
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -389,6 +395,12 @@ export interface AppDescriptor {
 	 * "collapsed" has no meaning.
 	 */
 	sidebar?: 'expanded' | 'collapsed';
+	/**
+	 * How the shell draws its own windows (Settings, the checkout, buying
+	 * tokens) while this app is active (default 'vscode'). The Desktop asks
+	 * for 'desktop'.
+	 */
+	look?: ShellLook;
 	/**
 	 * Optional cross-app component catalog. Never mounted by the shell —
 	 * entries are loadable by other apps via `useAppComponent()`.

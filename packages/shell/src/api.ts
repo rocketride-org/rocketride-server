@@ -198,7 +198,7 @@ import { BxPlus, BxEditAlt, BxTrash, BxDesktop, BxGridAlt, BxCog, BxListUl, BxSt
 // =============================================================================
 
 // Shell component prop contracts + workspace/config types
-export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, ShellConfig, ShellApiConfig, WorkspacePrefs, WorkspaceState, AppWorkspaceState, SettingValue, SettingSchema, SettingStore, AppConfiguration, ShellBrandingConfig, ShellThemeConfig, ShellThemeOption, ShellAccountConfig } from './components/workspace/types';
+export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, ShellConfig, ShellApiConfig, WorkspacePrefs, WorkspaceState, AppWorkspaceState, SettingValue, SettingSchema, SettingStore, ShellLook, AppConfiguration, ShellBrandingConfig, ShellThemeConfig, ShellThemeOption, ShellAccountConfig } from './components/workspace/types';
 
 // Settings — contributions are REGISTERED (builtin/dev tools, host blocks;
 // registration, not discovery) and the registry flattens them with the app
@@ -465,7 +465,9 @@ import { formatBytes, formatDate, formatDuration } from './util/format';
 // closed those paths: theme application (vscode webviews apply tokens at
 // mount), the vscode-host probe, the OAuth root, and the pipeline-schema
 // runtime values shared's project module re-exports.
-import { applyTheme } from './themes';
+import { applyTheme, themeIdForMode } from './themes';
+// A host that draws its own full frame hides the shell's corner watermark
+import { useHideWatermark } from './components/layout/HostChromeContext';
 import { isInVSCode } from './themes/vscode';
 import { OAUTH_ROOT_URL } from './auth/oauth';
 import { ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE } from './types/project';
@@ -536,7 +538,7 @@ export {
 	TurnController,
 	ConnectionCard, ConnectionCardAdd, ConnectionManagerView,
 	commonStyles,
-	applyTheme, isInVSCode, OAUTH_ROOT_URL,
+	applyTheme, themeIdForMode, useHideWatermark, isInVSCode, OAUTH_ROOT_URL,
 	ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE,
 	// The node-config form, its OAuth environment, the field frame and select
 	// widget, the form model, the validator, the credentials block, the
@@ -649,24 +651,33 @@ export type { IConfigProblem, IConfigProblems, IConfigWarning } from './componen
 
 import { formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime } from './util/formatters';
 import AccountView from './modules/account';
-import { DesktopView } from './modules/desktop';
+import { DesktopView, TileIcon, DesktopAppearanceCards, ShareConfirm, shareTargets } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
+import { Bell, BellPanel, useInbox } from './modules/bell';
+import { requestsActions } from './modules/requests/requestsActions';
+import { showToast, ToastHost } from './components/toast/Toast';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
-	AccountView, DesktopView, EnvironmentView,
+	AccountView, DesktopView, TileIcon, DesktopAppearanceCards, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
+	Bell,
 };
 
+// The bell's pieces for a host that draws the panel in its own box, and the toast
+export type { BellProps, BellPanelProps, IInbox, BellLine } from './modules/bell';
+export type { ToastAction, ToastHostProps } from './components/toast/Toast';
+export type { ApproveResult } from './modules/requests/requestsActions';
+
 // The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
-export type { PlatformPlan } from './modules/billing';
+export type { PlanAllowance, PlatformPlan } from './modules/billing';
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopQuote, DesktopVersionRow, DesktopVersionOverride } from './modules/desktop';
+export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopTourWho, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone, ShareConfirmProps, ShareTarget, ShareIdentity } from './modules/desktop';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
@@ -899,6 +910,11 @@ export const shellApi = {
 	// The shared desktop page (greeting + quote + app-card grid) — consumed
 	// by every launcher host (hello, home, rocket-ui's Desktop page).
 	get DesktopView() { return DesktopView; },
+	// An app's or agent's icon as the Desktop draws it, for every surface that shows one.
+	get TileIcon() { return TileIcon; },
+	// Settings > Appearance on the Desktop (Theme, Desktop tiles): the
+	// Desktop's host registers it as its own account:appearance section.
+	get DesktopAppearanceCards() { return DesktopAppearanceCards; },
 	// The org's plan and tokens, which a cloud desktop host places above its
 	// apps (DesktopView's aboveApps), and the platform app's id, name and
 	// "holds a plan" test for a host that gates on the plan.
@@ -907,6 +923,18 @@ export const shellApi = {
 	get PLATFORM_APP_NAME() { return PLATFORM_APP_NAME; },
 	get holdsPlatformPlan() { return holdsPlatformPlan; },
 	get isPlatformAppId() { return isPlatformAppId; },
+	get Bell() { return Bell; },
+	// The bell's panel and lines, for a host that owns the box (Bell's onToggle)
+	get BellPanel() { return BellPanel; },
+	get useInbox() { return useInbox; },
+	// One toast at a time, drawn by the first mounted ToastHost
+	get showToast() { return showToast; },
+	get ToastHost() { return ToastHost; },
+	// Approve and Decline a member's request for an app
+	get requestsActions() { return requestsActions; },
+	// Sharing an app with a team or the whole workspace: the lists a person may share with, and the box that asks first
+	get shareTargets() { return shareTargets; },
+	get ShareConfirm() { return ShareConfirm; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
@@ -1070,6 +1098,10 @@ export {
 	// A connection that is nothing but its key: whether a type takes a key
 	// alone, and adding the person's own from the key
 	keyFieldOf, addKeyConnection,
+	// The bell's panel and lines, the toast, and the answers to a request
+	BellPanel, useInbox, showToast, ToastHost, requestsActions,
+	// Sharing an app with a team or the whole workspace
+	shareTargets, ShareConfirm,
 };
 
 /**

@@ -399,6 +399,8 @@ class AppManifestEntry(TypedDict, total=False):
             block, label to URL. Absent on an app.
         defaultSource (str): The source an agent entry's address names
             when it names none. Absent on an app.
+        teamId (str): The answering team's id on a team-rung entry (the
+            Desktop says 'In <team>'); may be ''. Absent otherwise.
         uses (list[ConnectionUse]): What the entry's version uses: one
             entry per node of its pipelines that takes a connection (an
             app's carry ``pipe``). Absent for a version that records
@@ -439,7 +441,72 @@ class AppManifestEntry(TypedDict, total=False):
     tags: list[str]
     links: dict[str, str]
     defaultSource: str
+    teamId: str
     uses: list[ConnectionUse]
+
+
+class DesktopGroupApp(TypedDict):
+    """
+    One app in a Desktop group.
+
+    Attributes:
+        id (str): The app's id.
+        by (list[str]): Who put it there: ``'me'``, ``'team:<id>'`` or ``'org'``; an app can carry several.
+    """
+
+    id: str
+    by: list[str]
+
+
+class DesktopGroup(TypedDict):
+    """
+    One Desktop group. The first group of a layout has id ``'mine'``.
+
+    Attributes:
+        id (str): The group's id: 1 to 40 letters, digits, dashes or underscores.
+        name (str): The group's name, 1 to 40 characters.
+        collapsed (bool): Whether the group is drawn collapsed.
+        apps (list[DesktopGroupApp]): The group's apps, in order; an app sits in one group only.
+    """
+
+    id: str
+    name: str
+    collapsed: bool
+    apps: list[DesktopGroupApp]
+
+
+class DesktopLayout(TypedDict):
+    """
+    The person's Desktop groups in the active organization.
+
+    Pass ``rev`` back to ``client.account.set_desktop()``.
+
+    Attributes:
+        version (int): The document version, always 1.
+        rev (int): The stored revision; a save names the one it was built from.
+        groups (list[DesktopGroup]): The groups, ``'mine'`` first.
+        push (bool): Set when team and workspace apps arrive by push; a Remove on their tiles then sticks.
+    """
+
+    version: Literal[1]
+    rev: int
+    groups: list[DesktopGroup]
+    push: NotRequired[bool]
+
+
+class DesktopLayoutUpdate(TypedDict):
+    """
+    The Desktop groups ``client.account.set_desktop()`` stores.
+
+    A ``DesktopLayout`` from sign-in is one too: its ``rev`` and ``push`` are ignored.
+
+    Attributes:
+        version (int): The document version, always 1.
+        groups (list[DesktopGroup]): The groups, ``'mine'`` first.
+    """
+
+    version: Literal[1]
+    groups: list[DesktopGroup]
 
 
 class ConnectResult(TypedDict, total=False):
@@ -496,6 +563,8 @@ class ConnectResult(TypedDict, total=False):
     # status or '' when the org has no plan, 'plan': the plan's name or None}. Absent from a server
     # that sells no plans (open source): nothing is gated on a plan there.
     platformPlan: dict
+    # The person's Desktop groups in the active org. Absent from a server that does not store groups (open source).
+    desktopLayout: DesktopLayout
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None
