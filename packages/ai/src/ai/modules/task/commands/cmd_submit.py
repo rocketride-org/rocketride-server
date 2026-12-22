@@ -409,6 +409,11 @@ class SubmitCommands(DAPConn):
             await wait_running(task)
         except BaseException:
             control.end_request()
+            # The wait may have held the last request open on a control its
+            # creator released meanwhile (or one a restart moved off an
+            # engine): it settles now, in the background, so the wait's own
+            # failure (a timeout, a cancellation) is the one raised
+            self._server.settle_drains_soon(control)
             raise
 
         # One server-minted request id for the whole round trip: the open is
