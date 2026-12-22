@@ -24,10 +24,12 @@ import {
 	dropResult,
 	moveApp,
 	moveGroup,
+	onShownApps,
 	readLayout,
 	renameGroup,
 	setCollapsed,
 	showGroups,
+	withShownApps,
 	type EditResult,
 	type LayoutDoc,
 } from './groups';
@@ -419,6 +421,20 @@ test('an app the document does not hold yet is placed with no marks', () => {
 	const doc = three(['acme.planner'], ['acme.notes']);
 	const moved = done(moveApp(doc, 'acme.sheets', 'g_tools'));
 	assert.deepEqual(moved.groups[2].apps, [{ id: 'acme.sheets', by: [] }]);
+});
+
+test('a move among the apps My apps draws without the document holding them lands where the tiles show it', () => {
+	const doc = three(['acme.planner'], ['acme.notes']);
+	const apps = [PLANNER, NOTES, SHEETS];
+	// Drawn: My apps [Planner, Sheets]. Planner to the end goes after Sheets, its marks with it
+	const moved = done(onShownApps(doc, apps, (d) => moveApp(d, 'acme.planner', MINE)));
+	assert.deepEqual(ids(moved)[0], [MINE, ['acme.sheets', 'acme.planner']]);
+	assert.deepEqual(moved.groups[0].apps[1].by, ['me']);
+	assert.deepEqual(moved.groups[0].apps[0].by, []);
+	// A move that changes nothing gives back the document it was handed
+	assert.equal(done(onShownApps(doc, apps, (d) => moveApp(d, 'acme.sheets', MINE))), doc);
+	// Holding every drawn app already: the same document
+	assert.equal(withShownApps(doc, [PLANNER, NOTES]), doc);
 });
 
 test('a drop on a collapsed group puts the app at its end and leaves it collapsed', () => {

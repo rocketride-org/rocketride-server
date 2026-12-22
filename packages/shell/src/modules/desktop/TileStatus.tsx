@@ -16,10 +16,8 @@
 import React from 'react';
 import { TILE, TILE_IS } from './tileStyles';
 
-/** A tile's status. */
+/** A tile's status: a plan that ended. */
 export interface TileStatusLine {
-	/** What kind of status it is: a plan that ended. */
-	kind: 'plan';
 	/** The line's words. */
 	words: string;
 	/** Whether there is something to do (a dot, and the line is a button). */
@@ -42,10 +40,10 @@ export interface TileStatusLine {
 export function planStatus(lapsed: boolean, admin: boolean, canAsk: boolean, asked: boolean, pastDue = false): TileStatusLine | null {
 	if (!lapsed) return null;
 	const words = pastDue ? 'Payment past due' : 'Plan ended';
-	if (admin) return { kind: 'plan', words, act: true, menu: pastDue ? 'Fix payment' : 'Renew the plan' };
-	if (asked) return { kind: 'plan', words: 'Requested', act: false, menu: 'Requested' };
-	if (canAsk) return { kind: 'plan', words, act: true, menu: 'Request permission' };
-	return { kind: 'plan', words, act: false, menu: '' };
+	if (admin) return { words, act: true, menu: pastDue ? 'Fix payment' : 'Renew the plan' };
+	if (asked) return { words: 'Requested', act: false, menu: 'Requested' };
+	if (canAsk) return { words, act: true, menu: 'Request permission' };
+	return { words, act: false, menu: '' };
 }
 
 /** Props for {@link TileStatus}. */

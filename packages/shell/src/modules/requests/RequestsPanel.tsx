@@ -41,7 +41,7 @@ import { installKeyboardMode } from '../../util/keyboardMode';
 import { isAgent } from '../desktop/launch';
 import { TileIcon, tileToneOf } from '../desktop/TileIcon';
 import { requestLine } from './requestRule';
-import { approve, decline, dropApprove, shareWithTeam, takeApproved } from './requestsActions';
+import { approve, decline, shareWithTeam, takeApproved } from './requestsActions';
 
 // =============================================================================
 // STYLES
@@ -150,12 +150,8 @@ export function RequestsPanel(): ReactElement {
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
 		const offAccount = cm.on('shell:accountUpdate', () => void reload());
-		const offDismissed = cm.on('shell:checkoutDismissed', ({ appId }) => dropApprove(appId));
 		void reload();
-		return () => {
-			offAccount();
-			offDismissed();
-		};
+		return offAccount;
 	}, [reload]);
 
 	const onApprove = useCallback(

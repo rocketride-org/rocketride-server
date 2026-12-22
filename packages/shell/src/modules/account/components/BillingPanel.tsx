@@ -55,7 +55,7 @@ import { SettingsButton, SettingsCard } from '../../../components/settings/Setti
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
 import { InvoicesCard, PlanCard, TokensCard } from './BillingCards';
 import { choosePlatformPlan } from '../../billing/components/PlanTokensCard';
-import { holdsPlatformPlan, isPlatformAppId, type PlatformPlan } from '../../billing/platform';
+import { holdsPlatformPlan, isPlatformAppId, shownPlan, type PlatformPlan } from '../../billing/platform';
 
 // =============================================================================
 // STYLES
@@ -442,7 +442,7 @@ export interface BillingPanelProps {
 	 * such an org gets the Earnings row.
 	 */
 	isPublisher?: boolean;
-	/** The workspace's platform plan from the sign-in reply; absent where no plans are sold (then the balance card shows). */
+	/** The workspace's platform plan from the sign-in reply; absent where no plans are sold. Absent or unread (PLAN_UNREAD), the balance card shows in place of the plan cards. */
 	platformPlan?: PlatformPlan | null;
 	/** The workspace's name, for the plan's line. */
 	workspaceName?: string;
@@ -489,11 +489,13 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	const tokenPurchase = tokenPurchaseState({ isOrgAdmin, canPurchase: !!onPurchaseTopup, allPlans, pricesError });
 	const canBuyTokens = tokenPurchase === 'available';
 	const handleAddCapacity = useCallback(() => setShowTopUpModal(true), []);
-	const held = holdsPlatformPlan(platformPlan);
+	// A plan the server could not read is not shown: drawn, it would say Free plan and offer a paying org the checkout
+	const plan = shownPlan(platformPlan);
+	const held = holdsPlatformPlan(plan);
 	// Change plan: the plan's own change dialog where it can run, else the payment portal; with none held, the checkout
 	const platformSub = subscriptions.find((sub) => isPlatformAppId(sub.appId) && ['active', 'trialing', 'past_due'].includes(sub.status));
 	// A past-due plan's payment is fixed in the portal
-	const onPlan = platformPlan?.status === 'past_due' ? onOpenPortal : held ? (platformSub && allPlans && onUpgradeSubscription ? () => setUpgradeTarget(platformSub) : onOpenPortal) : (onSubscribe ?? choosePlatformPlan);
+	const onPlan = plan?.status === 'past_due' ? onOpenPortal : held ? (platformSub && allPlans && onUpgradeSubscription ? () => setUpgradeTarget(platformSub) : onOpenPortal) : (onSubscribe ?? choosePlatformPlan);
 
 	// The viewed record resolves LIVE from the subscriptions prop by appId.
 	const viewedSub = viewedAppId != null ? subscriptions.find((s) => s.appId === viewedAppId) ?? null : null;
@@ -627,10 +629,10 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 			{/* Error banner */}
 			{error && <p style={styles.error}>{error}</p>}
 
-			{/* The plan and its tokens; a server that sells no plans shows the balance card instead */}
-			{isConnected && platformPlan && <PlanCard plan={platformPlan} admin={isOrgAdmin} workspace={workspaceName ?? ''} onPlan={onPlan} />}
-			{isConnected && platformPlan && <TokensCard plan={platformPlan} tokens={creditBalance?.balances?.tokens ?? 0} onBuy={canBuyTokens ? handleAddCapacity : undefined} />}
-			{isConnected && !platformPlan && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
+			{/* The plan and its tokens; a server that sells no plans, or could not read the org's, shows the balance card instead */}
+			{isConnected && plan && <PlanCard plan={plan} admin={isOrgAdmin} workspace={workspaceName ?? ''} onPlan={onPlan} />}
+			{isConnected && plan && <TokensCard plan={plan} tokens={creditBalance?.balances?.tokens ?? 0} onBuy={canBuyTokens ? handleAddCapacity : undefined} />}
+			{isConnected && !plan && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
 
 			{/* A code that adds tokens to the workspace (anyone who sees Billing) */}
 			{isConnected && <RedeemCodeCard />}
@@ -671,12 +673,12 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 			)}
 
 			{/* Your tokens: one row per grant, with what was paid and the order used (the Tokens card stands for it under a plan) */}
-			{isConnected && reads && !platformPlan && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
+			{isConnected && reads && !plan && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
 
 			{/* Subscriptions grid — pure data; row click opens the record panel.
 			    The grid IS the card (headerless Card shell). With a plan card
 			    above, it shows only once there is a subscription to list. */}
-			{(!platformPlan || loading || subscriptions.length > 0) && (
+			{(!plan || loading || subscriptions.length > 0) && (
 			<Card noBodyPadding>
 				{loading ? (
 					<div style={styles.loadingRow}>Loading subscriptions…</div>

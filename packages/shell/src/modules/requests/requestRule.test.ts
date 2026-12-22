@@ -55,7 +55,8 @@ const record: AppRequestRecord = {
 	teamName: 'Team A',
 	status: 'open',
 	subscribed: false,
-	createdAt: '2026-12-20T10:00:00Z',
+	// Midday where the test runs: the day shown is the viewer's, so 20 Dec in every timezone
+	createdAt: new Date(2026, 11, 20, 12).toISOString(),
 	answeredAt: null,
 };
 
@@ -85,7 +86,7 @@ test('who must ask: only a member of a workspace that takes requests, for a paid
 });
 
 test('request wording: the first name, the day, and the team only when there is one', () => {
-	assert.equal(requestedLabel('2026-09-14T10:00:00Z'), 'Requested · 14 Sep');
+	assert.equal(requestedLabel(new Date(2026, 8, 14, 12).toISOString()), 'Requested · 14 Sep');
 	assert.equal(requestLine(record), 'Member asked · Team A · 20 Dec');
 	assert.equal(requestLine({ ...record, givenName: 'Alex', teamId: null, teamName: null }), 'Alex asked · 20 Dec');
 });

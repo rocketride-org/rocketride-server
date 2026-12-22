@@ -516,3 +516,13 @@ test('rule 0: Move to moves the tile with one layout write, never an add or a re
 	assert.deepEqual(groupTiles(tree), [['mine', ['acme.planner', 'acme.notes']]]);
 	assert.equal((find(tree, (element) => (element.props as AnyProps).role === 'status')?.props as AnyProps).children, 'Moved Notes to My apps.');
 });
+
+test('Alt+Right moves a tile past an app My apps draws that the stored layout does not hold yet', () => {
+	const sent: Array<[unknown, number]> = [];
+	mock.method(ConnectionManager.getInstance(), 'getClient', () => ({ account: { setDesktop: (layout: unknown, rev: number) => (sent.push([layout, rev]), new Promise(() => {})) } }));
+	const view = holdWithLayout(READING_LAYOUT, { apps: [...GROUP_APPS, { id: 'acme.sheets', moduleId: 'acme_sheets', name: 'Sheets' }] });
+	assert.deepEqual(groupTiles(view.render())[0], ['mine', ['acme.planner', 'acme.sheets']]);
+	cardsOf(view.render()).get('acme.planner')?.onKeyMove('ArrowRight');
+	assert.deepEqual(groupTiles(view.render())[0], ['mine', ['acme.sheets', 'acme.planner']]);
+	assert.equal(sent.length, 1);
+});

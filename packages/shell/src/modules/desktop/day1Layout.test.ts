@@ -138,6 +138,14 @@ test('Day 1 comes back once the groups the person made that ended it are empty a
 	assert.deepEqual(at(ended, 7, 0, 0), OFF);
 });
 
+test('Day 1 waits on another group the person made when the app moves there, and comes back once it is empty too', () => {
+	const at = (s: ComposedState, ...counts: number[]) => composedNext(s, { groups: gs(...counts), frozen: false, phone: false });
+	const ended = at(ON, 2, 1, 0);
+	const moved = at(ended, 2, 0, 1);
+	assert.deepEqual(moved, { on: false, endedBy: ['g2'] });
+	assert.deepEqual(at(moved, 3, 0, 0), ON);
+});
+
 test('a first day starts Day 1 with up to six apps at once; a reload only with four', () => {
 	const first = (n: number, firstDay: boolean) => composedNext(null, { groups: gs(n), frozen: false, phone: false, firstDay });
 	assert.deepEqual(first(6, true), ON);

@@ -29,6 +29,7 @@ import * as myRequests from '../requests/myRequests';
 import { dayOf, isOrgAdminOf, needsAppRequest, requestedLabel } from '../requests/requestRule';
 import { isAgent } from './launch';
 import { readLayout } from './groups';
+import { onOpenAppInfo } from './openAppInfo';
 import { removeNeedsConfirm, tileActions } from './tileActions';
 import { fromNames, listNames, removedLine, removeSticks } from './tileFrom';
 import { TileIcon, tileToneOf } from './TileIcon';
@@ -206,6 +207,16 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	const [menuAt, setMenuAt] = useState<{ tile: boolean; byKey: boolean }>({ tile: false, byKey: false });
 	const [infoOpen, setInfoOpen] = useState(false);
 	const [vanishing, setVanishing] = useState(false);
+	// Asked from outside the Desktop (the bell) to show this app's Info
+	useEffect(
+		() =>
+			onOpenAppInfo((id) => {
+				if (id !== app.id) return false;
+				setInfoOpen(true);
+				return true;
+			}),
+		[app.id],
+	);
 
 	/**
 	 * Opens the menu.

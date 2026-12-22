@@ -390,8 +390,15 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 				return <BillingPanel platformPlan={authUser?.platformPlan ?? profile?.platformPlan ?? null} workspaceName={workspaceName} isConnected={isConnected} subscriptions={subscriptions} loading={billingLoading} error={portalError ?? billingError} creditBalance={creditBalance} apps={apps} onCancelSubscription={onCancelSubscription} onOpenPortal={handlePortal} isOrgAdmin={isOrgAdmin} onSubscribe={onSubscribe} allPlans={allPlans} onPurchaseTopup={onPurchaseTopup} pricesError={pricesError} onRetryPrices={onRetryPrices} onUpgradeSubscription={onUpgradeSubscription} reads={billingReads} isPublisher={isPublisher} />;
 			case 'api-keys':
 				return <ApiKeysPanel keys={keys} teams={teams} homeTeamId={homeTeamId} onCreateKey={onCreateKey} onRevokeKey={onRevokeKey} />;
-			case 'organization':
-				return <OrganizationPanel profile={profile} authUser={authUser} onSwitch={async (id) => onSetDefaultOrg(id)} onRename={onRenameWorkspace ?? (async (_orgId, name) => onSaveOrgName(name))} onCreate={onCreateWorkspace} onLeave={onLeaveWorkspace} onDelete={onDeleteWorkspace} onDeletePrecheck={onDeleteWorkspacePrecheck} />;
+			case 'organization': {
+				// Without the by-id rename, onSaveOrgName renames the current workspace only
+				const { currentId } = workspacesOf(profile, authUser);
+				const renameCurrent = async (orgId: string, name: string): Promise<void> => {
+					if (orgId !== currentId) throw new Error('Switch to this workspace to rename it.');
+					await onSaveOrgName(name);
+				};
+				return <OrganizationPanel profile={profile} authUser={authUser} onSwitch={async (id) => onSetDefaultOrg(id)} onRename={onRenameWorkspace ?? renameCurrent} onCreate={onCreateWorkspace} onLeave={onLeaveWorkspace} onDelete={onDeleteWorkspace} onDeletePrecheck={onDeleteWorkspacePrecheck} />;
+			}
 			case 'teams':
 				return <TeamsPanel teams={teams} members={members} teamDetail={teamDetail} profile={identity} isOrgAdmin={isOrgAdmin} onLoadTeamDetail={onLoadTeamDetail} onCreateTeam={onCreateTeam} onDeleteTeam={onDeleteTeam} onAddTeamMember={onAddTeamMember} onEditTeamMemberPerms={onEditTeamMemberPerms} onRemoveTeamMember={onRemoveTeamMember} onNavigateSection={onNavigateSection} />;
 			case 'members':

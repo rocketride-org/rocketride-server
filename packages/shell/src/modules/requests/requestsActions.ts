@@ -65,6 +65,28 @@ function teamOf(r: AppRequestRecord): string {
 let pendingApprove: { id: string; appId: string } | null = null;
 
 /**
+ * Stops listening for the checkout's dismissal. Set exactly while an Approve
+ * waits, so a checkout closed with no screen open still turns it off.
+ */
+let offDismissed: (() => void) | null = null;
+
+/**
+ * Sets the Approve waiting on the checkout, listening for the checkout's
+ * dismissal while there is one.
+ *
+ * @param next - The waiting request, or null for none.
+ */
+function wait(next: { id: string; appId: string } | null): void {
+	pendingApprove = next;
+	if (next && !offDismissed) {
+		offDismissed = ConnectionManager.getInstance().on('shell:checkoutDismissed', ({ appId }) => dropApprove(appId));
+	} else if (!next && offDismissed) {
+		offDismissed();
+		offDismissed = null;
+	}
+}
+
+/**
  * The request an Approve left waiting on the checkout, once a list read
  * shows it subscribed. It is taken: a second read does not share again.
  * A list without it (answered elsewhere) drops it.
@@ -76,11 +98,11 @@ export function takeApproved(list: readonly AppRequestRecord[]): AppRequestRecor
 	if (!pendingApprove) return null;
 	const waiting = list.find((r) => r.id === pendingApprove?.id);
 	if (!waiting) {
-		pendingApprove = null;
+		wait(null);
 		return null;
 	}
 	if (!waiting.subscribed) return null;
-	pendingApprove = null;
+	wait(null);
 	return waiting;
 }
 
@@ -90,7 +112,7 @@ export function takeApproved(list: readonly AppRequestRecord[]): AppRequestRecor
  * @param appId - The app.
  */
 export function dropApprove(appId: string): void {
-	if (pendingApprove?.appId === appId) pendingApprove = null;
+	if (pendingApprove?.appId === appId) wait(null);
 }
 
 // =============================================================================
@@ -141,7 +163,7 @@ export async function approve(r: AppRequestRecord): Promise<ApproveResult> {
 	const s = seam();
 	if (!s) return { state: 'failed', error: `Couldn't share ${r.appName} with ${teamOf(r)}.` };
 	if (!r.subscribed) {
-		pendingApprove = { id: r.id, appId: r.appId };
+		wait({ id: r.id, appId: r.appId });
 		ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: r.appId, name: r.appName }, ...(r.teamName ? { team: r.teamName } : {}) });
 		return { state: 'checkout' };
 	}

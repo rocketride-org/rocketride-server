@@ -58,6 +58,9 @@ let generation = 0;
 /** The workspace the requests are for: another one starts empty, never with these. */
 let loadedOrg: string | null = null;
 
+/** Bumped whenever the requests change owner (another workspace, a sign-out), so an ask or cancel sent for the last one never lands here. */
+let owner = 0;
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -96,6 +99,7 @@ export async function load(): Promise<void> {
 	const mine = ++generation;
 	const s = seam();
 	if (!s || s.orgId !== loadedOrg) {
+		owner++;
 		loadedOrg = s?.orgId ?? null;
 		if (byApp.size > 0) set(new Map());
 		if (!s) return;
@@ -112,6 +116,7 @@ export async function load(): Promise<void> {
 /** Drops every request (a sign-out). */
 export function clear(): void {
 	generation++;
+	owner++;
 	loadedOrg = null;
 	set(new Map());
 }
@@ -125,7 +130,10 @@ export function clear(): void {
 export async function ask(appId: string): Promise<void> {
 	const s = seam();
 	if (!s) throw new Error('Requests are not available.');
+	const mine = owner;
 	const request = await s.account.askForApp(s.orgId, appId);
+	// Sent for the last workspace or person: the list now is another's, so it stays as it is
+	if (mine !== owner) return;
 	set(new Map(byApp).set(request.appId, request));
 	ConnectionManager.getInstance().emit('shell:requestsChanged', {});
 	await load();
@@ -140,7 +148,10 @@ export async function cancel(appId: string): Promise<void> {
 	const s = seam();
 	const request = byApp.get(appId);
 	if (!s || !request) return;
+	const mine = owner;
 	await s.account.cancelAppRequest(s.orgId, request.id);
+	// Cancelled for the last workspace or person: the list now is another's, so it stays as it is
+	if (mine !== owner) return;
 	const next = new Map(byApp);
 	next.delete(appId);
 	set(next);

@@ -34,8 +34,10 @@ import { isMinimised } from './planLayout';
 /** The session key that holds the choice ('true' or 'false'). */
 const PLAN_BOX_SESSION_KEY = 'rr:shell:planBoxMinimised';
 
-// The last press, for storage that throws (the choice then lasts for this page)
+// The last press, for storage that throws or refused it (the choice then lasts for this page)
 let pressed: boolean | undefined;
+// The last press could not be stored: what storage holds is older than it
+let unsaved = false;
 const listeners = new Set<() => void>();
 
 /**
@@ -44,6 +46,7 @@ const listeners = new Set<() => void>();
  * @returns True or false after a press, else undefined.
  */
 function readChoice(): boolean | undefined {
+	if (unsaved) return pressed;
 	try {
 		const raw = sessionStorage.getItem(PLAN_BOX_SESSION_KEY);
 		if (raw === 'true') return true;
@@ -63,8 +66,10 @@ function setChoice(next: boolean): void {
 	pressed = next;
 	try {
 		sessionStorage.setItem(PLAN_BOX_SESSION_KEY, String(next));
+		unsaved = false;
 	} catch {
 		// Kept for this page only
+		unsaved = true;
 	}
 	for (const listener of listeners) listener();
 }

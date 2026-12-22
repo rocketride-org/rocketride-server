@@ -256,7 +256,8 @@ export function composedFits(groups: readonly ComposedGroup[], fit: number, limi
  * (the first-use answer was given this session). Once on, it ends when the
  * apps stop fitting the look, unless the Desktop is frozen (edited, searched
  * or dragged in). When groups the person made ended it, it comes back once
- * all of them are empty again and the apps fit; a seventh app ends it for the
+ * all of them are empty again and the apps fit (another of their groups that
+ * holds apps by then is waited on in turn); a seventh app ends it for the
  * session. The window is never weighed here ({@link composedShows} does
  * that), so a narrow window does not end it. On a phone nothing changes.
  *
@@ -271,13 +272,21 @@ export function composedNext(s: ComposedState, i: { groups: readonly ComposedGro
 		return { on: composedFits(i.groups, FIT_MAX, i.firstDay ? FIT_MAX : FRESH_LIMIT), endedBy: null };
 	}
 	if (i.frozen) return s;
-	if (s.on) {
-		if (composedFits(i.groups, FIT_MAX)) return s;
-		const made = i.groups.filter((g, at) => at > 0 && g.n > 0).map((g) => g.id);
-		return { on: false, endedBy: made.length > 0 ? made : null };
-	}
-	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return { on: composedFits(i.groups, FIT_MAX), endedBy: null };
+	if (s.on) return composedFits(i.groups, FIT_MAX) ? s : endedState(i.groups);
+	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return composedFits(i.groups, FIT_MAX) ? { on: true, endedBy: null } : endedState(i.groups);
 	return s;
+}
+
+/**
+ * The latch off: waiting on the groups the person made that hold apps now,
+ * or (none of them does) off for the session.
+ *
+ * @param groups - The groups, the built-in one first.
+ * @returns The latch.
+ */
+function endedState(groups: readonly ComposedGroup[]): ComposedState {
+	const made = groups.filter((g, at) => at > 0 && g.n > 0).map((g) => g.id);
+	return { on: false, endedBy: made.length > 0 ? made : null };
 }
 
 /**

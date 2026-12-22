@@ -79,7 +79,7 @@ export function EditBar({ onDone, away, phone }: EditBarProps): React.ReactEleme
 
 	/** One button of a segment. */
 	const segButton = (on: boolean, icon: React.ReactNode, words: string, pick: () => void): React.ReactElement => (
-		<button type="button" className={on ? 'is-on' : undefined} aria-pressed={on} onClick={pick}>
+		<button type="button" className={on ? 'is-on' : undefined} aria-pressed={on} aria-label={words} onClick={pick}>
 			{icon}
 			<span>{words}</span>
 		</button>

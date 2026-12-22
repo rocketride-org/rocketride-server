@@ -8,7 +8,8 @@
  * an org admin is offered "Add more capacity" (on the balance card and the
  * owed-token banner), as the checkout it may open is an admin's; a price read that failed is said so with a retry, instead of
  * hiding the entry points as if no packs were sold; and a read that answered
- * with no pack on sale still hides them. Run via `./builder shell:test`.
+ * with no pack on sale still hides them. A plan the server could not read is
+ * not drawn as the Free plan. Run via `./builder shell:test`.
  *
  * The runner has no DOM: the panel is drawn by the shallow render (its
  * children are not drawn; their props are what the panel gave them) and
@@ -26,18 +27,21 @@ import { Button } from '../../../components/button/Button';
 import { findAll, shallow } from '../../../util/testShallow';
 import type { CheckoutPlan } from '../../checkout/types';
 import type { CreditBalance } from '../../billing/types';
+import { PLAN_UNREAD, PLATFORM_APP_ID } from '../../billing/platform';
 import type { BillingPanelProps } from './BillingPanel';
 
 // A stylesheet a component imports is the bundler's to load: under node it is nothing
 (Module as unknown as { _extensions: Record<string, (module: unknown) => void> })._extensions['.css'] = () => undefined;
 
-/** The panel's module, and the balance card it offers the purchase through. */
+/** The panel's module, the balance card it offers the purchase through, and the plan card. */
 let panel: typeof import('./BillingPanel');
 let CreditsPanel: unknown;
+let PlanCard: unknown;
 
 before(async () => {
 	panel = await import('./BillingPanel');
 	CreditsPanel = (await import('../../billing/components/CreditsPanel')).CreditsPanel;
+	PlanCard = (await import('./BillingCards')).PlanCard;
 });
 
 /** An element's props, read loosely. */
@@ -170,4 +174,19 @@ test('the purchase rule: admin, a handler, and a read that answered with an acti
 	assert.equal(state({ isOrgAdmin: true, canPurchase: false, allPlans: [PACK] }), 'none');
 	assert.equal(state({ isOrgAdmin: true, canPurchase: true, allPlans: [{ ...PACK, isActive: false }] }), 'none');
 	assert.equal(state({ isOrgAdmin: true, canPurchase: true, allPlans: [], pricesError: 'down' }), 'failed');
+});
+
+test('a plan the server could not read draws no plan card: the balance card shows, as the Desktop shows no plan box', () => {
+	const tree = draw({ platformPlan: { appId: PLATFORM_APP_ID, status: PLAN_UNREAD, plan: null } });
+
+	// Before the fix the unread plan reached the plan card, which called it the Free plan and offered the checkout
+	assert.equal(findAll(tree, (element) => element.type === PlanCard).length, 0, 'an unread plan drew the plan card');
+	assert.equal(findAll(tree, (element) => element.type === CreditsPanel).length, 1, 'no balance card for an unread plan');
+});
+
+test('a plan that was read draws the plan card', () => {
+	const tree = draw({ platformPlan: { appId: PLATFORM_APP_ID, status: '', plan: null } });
+
+	assert.equal(findAll(tree, (element) => element.type === PlanCard).length, 1);
+	assert.equal(findAll(tree, (element) => element.type === CreditsPanel).length, 0);
 });

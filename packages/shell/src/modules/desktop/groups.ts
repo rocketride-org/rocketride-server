@@ -187,6 +187,41 @@ export function showGroups<A extends { id: string }>(doc: LayoutDoc, apps: reado
 }
 
 /**
+ * The document holding every app it draws: the apps {@link showGroups} adds
+ * to the end of My apps without the document holding them are added there
+ * (in the host's order, with no marks), so a move among them lands where the
+ * tiles show it. Every other entry, drawn or not, keeps its place and marks.
+ *
+ * @param doc - The tidy document.
+ * @param apps - The host's apps, in its order.
+ * @returns The document; the same one when it already holds every drawn app.
+ */
+export function withShownApps(doc: LayoutDoc, apps: readonly { id: string }[]): LayoutDoc {
+	const held = new Set(doc.groups.flatMap((group) => group.apps.map((app) => app.id)));
+	const extra = (showGroups(doc, apps).find((group) => group.mine)?.apps ?? []).filter((app) => !held.has(app.id));
+	if (extra.length === 0) return doc;
+	const at = doc.groups.findIndex((group) => group.id === MINE);
+	const groups = [...doc.groups];
+	groups[at] = { ...groups[at], apps: [...groups[at].apps, ...extra.map((app) => ({ id: app.id, by: [] }))] };
+	return { ...doc, groups };
+}
+
+/**
+ * Runs an edit on {@link withShownApps}'s document. An edit that changes
+ * nothing gives back the document it was handed, so nothing is sent.
+ *
+ * @param doc - The tidy document.
+ * @param apps - The host's apps, in its order.
+ * @param edit - The edit.
+ * @returns What the edit gives.
+ */
+export function onShownApps<R extends { doc: LayoutDoc } | { error: string }>(doc: LayoutDoc, apps: readonly { id: string }[], edit: (d: LayoutDoc) => R): R {
+	const full = withShownApps(doc, apps);
+	const result = edit(full);
+	return full !== doc && 'doc' in result && result.doc === full ? { ...result, doc } : result;
+}
+
+/**
  * Whether the server places this app in the groups itself (a team or
  * workspace app), read structurally from the host's entry.
  *

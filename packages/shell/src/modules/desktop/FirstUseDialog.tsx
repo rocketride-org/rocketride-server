@@ -588,9 +588,15 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 	atRef.current = at;
 	const goRef = useRef(go);
 	goRef.current = go;
+	// The control focused when the dialog opened, where focus goes back on close: read in a layout effect, which
+	// runs before the first step's focus effect moves focus inside
+	const returnTo = useRef<Element | null>(null);
+	useLayoutEffect(() => {
+		returnTo.current = document.activeElement;
+	}, []);
 	useEffect(() => {
 		const layer = acquireOverlayLayer(true);
-		const before = document.activeElement;
+		const before = returnTo.current;
 		const onKey = (e: KeyboardEvent): void => {
 			if (!isTopOverlayLayer(layer)) return;
 			if (e.key === 'Escape') {

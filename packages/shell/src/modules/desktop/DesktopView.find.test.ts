@@ -18,6 +18,8 @@ import { find, findAll, shallow, type IShallow } from '../../util/testShallow';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
 import { FindField } from './FindField';
+import { FindOffDesktop } from './FindOffDesktop';
+import type { OffDesktopRow } from './findDesktop';
 import { DesktopView } from './DesktopView';
 import type { DesktopApp, DesktopViewProps } from './types';
 
@@ -84,14 +86,21 @@ test('the field shows only with find on and the header row drawn', () => {
 	assert.ok(field(draw({ find: true }).tree));
 });
 
-test('typing keeps the matching tiles and hides the add tile; Enter opens the first; Esc clears', () => {
+test('typing keeps the matching tiles and hides the add tile; Enter presses the first tile; Esc clears', () => {
 	const onLaunch = mock.fn((_id: string) => {});
 	const d = draw({ find: true, onLaunch });
 	let tree = type(d, 'NO');
 	assert.deepEqual(tileIds(tree), ['acme.notes', 'acme.notebook']);
 	assert.equal(addTile(tree), undefined);
+	// The root's DOM, standing in: which tile button Enter presses
+	const pressed: string[] = [];
+	(tree as unknown as { ref: { current: unknown } }).ref.current = {
+		querySelector: (selector: string) => ({ click: () => pressed.push(selector) }),
+	};
 	press(d, 'Enter');
-	assert.deepEqual(onLaunch.mock.calls.map((call) => call.arguments[0]), ['acme.notes']);
+	assert.deepEqual(pressed, ['[data-rr-desktop-tile="acme.notes"] .rr-dk-tile-hit']);
+	// The tile decides what a press does (open, a lapsed plan's fix, its menu while editing): Find never launches itself
+	assert.equal(onLaunch.mock.callCount(), 0);
 
 	tree = press(d, 'Escape');
 	assert.equal((field(tree)!.props as AnyProps).value, '');
@@ -116,6 +125,13 @@ test('with groups, a collapsed group with a match is drawn open without changing
 	// Folding it now would change nothing, so it offers no fold while the search holds it open
 	assert.equal(groups[0].controls.onToggle, undefined);
 	assert.deepEqual(tileIds(tree), ['acme.notebook']);
+});
+
+test('a row found off the Desktop offers Add only when the host can add apps', () => {
+	const rows: OffDesktopRow[] = [{ entry: { id: 'acme.sheets', name: 'Sheets' }, source: 'org', action: 'add' }];
+	const addButton = (tree: React.ReactElement | null) => find(tree, (element) => typeof element.type === 'function' && element.type.name === 'AddButton');
+	assert.ok(addButton(FindOffDesktop({ rows, onAdd: () => {} })));
+	assert.equal(addButton(FindOffDesktop({ rows })), undefined);
 });
 
 test('with no tile matching, Search the Catalog carries the trimmed text, else opens the Catalog, else is not drawn', () => {

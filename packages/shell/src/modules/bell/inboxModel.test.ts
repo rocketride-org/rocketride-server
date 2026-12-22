@@ -61,3 +61,18 @@ test('relTime: Just now under an hour, then Today, Yesterday, else the day', () 
 	assert.equal(relTime(at(new Date(2026, 11, 19, 23, 0)), now), 'Yesterday');
 	assert.equal(relTime(at(new Date(2026, 11, 13, 9, 0)), now), '13 Dec');
 });
+
+test('relTime: Yesterday is the previous calendar day across a clock change', () => {
+	// Deleting TZ does not bring the system zone back on every platform: restore it by name
+	const zone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	process.env.TZ = 'America/New_York';
+	try {
+		const at = (d: Date) => d.getTime() / 1000;
+		// 8 Mar 2026 is 23 hours long there: 24 hours before 9 Mar midnight is 7 Mar 23:00
+		assert.equal(relTime(at(new Date(2026, 2, 7, 23, 30)), new Date(2026, 2, 9, 12, 0).getTime()), '7 Mar');
+		// 1 Nov 2026 is 25 hours long there: 24 hours before 2 Nov midnight is 1 Nov 01:00
+		assert.equal(relTime(at(new Date(2026, 10, 1, 0, 30)), new Date(2026, 10, 2, 12, 0).getTime()), 'Yesterday');
+	} finally {
+		process.env.TZ = zone;
+	}
+});

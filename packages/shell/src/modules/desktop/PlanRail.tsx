@@ -48,13 +48,14 @@ export interface PlanRailAnchor {
  * @param anchor - Where the box hangs, or undefined when it does not.
  * @param open - Whether the box is open.
  * @param windowWidth - The window's width (only a trigger to measure again).
+ * @param marginApplied - Whether the root draws the room's margin (the Day 1 look does not).
  * @returns The room, in px.
  */
-export function useRailRoom(rootRef: React.RefObject<HTMLElement>, anchor: PlanRailAnchor | undefined, open: boolean, windowWidth: number): RailRoom {
+export function useRailRoom(rootRef: React.RefObject<HTMLElement>, anchor: PlanRailAnchor | undefined, open: boolean, windowWidth: number, marginApplied: boolean): RailRoom {
 	const [room, setRoom] = useState<RailRoom>(NO_ROOM);
 	// The margin on screen when the root is measured, taken back out so the measure never feeds on itself (padding does not move the root's edges)
 	const applied = useRef(0);
-	applied.current = room.margin;
+	applied.current = marginApplied ? room.margin : 0;
 	const right = anchor?.right;
 	useLayoutEffect(() => {
 		const root = rootRef.current;
@@ -65,7 +66,7 @@ export function useRailRoom(rootRef: React.RefObject<HTMLElement>, anchor: PlanR
 		const r = root.getBoundingClientRect();
 		const next = columnRoom({ left: r.left - applied.current, right: r.right - applied.current }, document.documentElement.clientWidth, right, open);
 		setRoom((was) => (was.margin === next.margin && was.left === next.left && was.right === next.right && was.ring === next.ring ? was : next));
-	}, [rootRef, right, open, windowWidth]);
+	}, [rootRef, right, open, windowWidth, marginApplied]);
 	return room;
 }
 

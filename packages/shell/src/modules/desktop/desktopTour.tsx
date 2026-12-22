@@ -85,7 +85,7 @@ export interface IDesktopTourInput {
 	workspace?: string;
 	/** The tiles a team or the workspace put on the Desktop, in Desktop order. */
 	teamTiles?: readonly string[];
-	/** The tiles on the desktop (names only are read, for the stops' words). */
+	/** The tiles on the desktop (their names, for the stops' words, and whether there are any). */
 	apps: readonly DesktopApp[];
 	/** The tile whose dots the tour may point at, or null when the desktop has none. */
 	menuAppId: string | null;
@@ -150,12 +150,14 @@ export function desktopTour({ mode, invite = false, first = true, admin = false,
 	const accountAt = hostStops.findIndex((stop) => stop.id === 'account');
 	const hostBefore = accountAt < 0 ? hostStops : hostStops.slice(0, accountAt);
 	const hostAfter = accountAt < 0 ? [] : hostStops.slice(accountAt);
+	// The first stop points at the tiles; an empty Desktop has none, so the header instead
+	const deskSelector = apps.length > 0 ? '[data-rr-desktop-tile]' : `[${HEADER_ATTR}]`;
 
 	if (invite) {
 		const stops: IGuidedTourStop[] = [
 			{
 				id: 'desk',
-				selector: '[data-rr-desktop-tile]',
+				selector: deskSelector,
 				title: 'Your Desktop',
 				text: first
 					? `${workspace || 'Your workspace'} has been set up for you. Your team\u2019s apps are here and ready, with nothing to connect.`
@@ -194,7 +196,7 @@ export function desktopTour({ mode, invite = false, first = true, admin = false,
 	const stops: IGuidedTourStop[] = [
 		{
 			id: 'desk',
-			selector: '[data-rr-desktop-tile]',
+			selector: deskSelector,
 			title: 'Your Desktop',
 			text: started
 				? `This is where your apps live. Only you see these. We\u2019ve started you with ${started}.`

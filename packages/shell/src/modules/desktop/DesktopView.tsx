@@ -44,7 +44,7 @@ import { confetti } from './confetti';
 import { isOrgAdminOf } from '../requests/requestRule';
 import { ConnectionManager } from '../../connection/connection';
 import { START_APPS, startAppName, startChanges } from './firstUseApps';
-import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, readLayout, renameGroup, setCollapsed, showGroups, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
+import { COPY, canMoveGroup, createGroup, day1Groups, deleteGroup, drawnGroups, dropResult, moveApp, moveGroup, newGroupId, onShownApps, readLayout, renameGroup, setCollapsed, showGroups, withShownApps, type EditResult, type LayoutDoc, type ShownGroup } from './groups';
 import { useDesktopLayout } from './useDesktopLayout';
 import { useDeskDrag } from './useDeskDrag';
 import { EditBar } from './EditBar';
@@ -52,7 +52,7 @@ import { DesktopWallpaper } from './DesktopWallpaper';
 import { useWallpaper } from './useWallpaper';
 import { PLAIN } from './wallpapers';
 import { GROUP, GROUP_IS, injectEditStyles } from './editStyles';
-import { EDIT_IN } from './tileStyles';
+import { EDIT_IN, TILE } from './tileStyles';
 import { LAND_MS, LAND_STYLE, injectTileMotion, prefersReducedMotion, useStaggerReveal } from './useStaggerReveal';
 import { APP_TRACK_MIN, DESK_CONTENT_MAX, DESK_ROW_GAP, tileGridStyle } from './tileStyle';
 import { useTileStyle } from './useTileStyle';
@@ -665,7 +665,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		let to = '';
 		let renamingId: string | undefined;
 		const result = apply((d): EditResult => {
-			const next = move(d);
+			const next = onShownApps(d, apps, move);
 			if ('doc' in next && next.doc !== d) {
 				to = next.doc.groups.find((group) => group.apps.some((entry) => entry.id === app.id))?.name ?? '';
 				renamingId = next.renaming;
@@ -678,13 +678,15 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	};
 
 	// Hold and drag: tiles and group headings, with the pointer or a finger
+	// A drag works on the document holding every drawn tile, so its preview and its drop land where the tiles show
+	const dragDoc = useMemo(() => (doc ? withShownApps(doc, apps) : null), [doc, apps]);
 	const { drag, cue, dragging: dragNow, pressTile, pressGroup } = useDeskDrag({
 		rootRef,
-		doc,
+		doc: dragDoc,
 		editing,
 		setEditing,
 		blocked: renaming !== null || query.trim() !== '',
-		apply,
+		apply: (op) => apply((d) => onShownApps(d, apps, op)),
 		toNewGroup: (appId) => {
 			const app = apps.find((a) => a.id === appId);
 			if (app) runMove(app, (d) => dropResult(d, appId, { well: true }));
@@ -841,7 +843,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const planAt = rail ? 'rail' : inFlow ? (open ? 'line' : 'head') : hasPlanBox ? 'side' : null;
 	const planBox = planAt === 'side' ? <PlanBox /> : <PlanBox minimised={fold.minimised} onMinimise={fold.onMinimise} instant={fold.instant} foldRef={fold.foldRef} />;
 	const planOpen = rail && open;
-	const room = useRailRoom(rootRef, rail ? planRail : undefined, open, windowWidth);
+	// The root takes the rail's room (margin and padding) only outside the Day 1 look
+	const railShift = rail && !day1.composed;
+	const room = useRailRoom(rootRef, rail ? planRail : undefined, open, windowWidth, railShift);
 
 	// Motion: the Day 1 look ending or coming back, a tile style swap and the plan box opening or minimising glide;
 	// a remove, a move or a group folding slides what moved; reduced motion is instant
@@ -1177,7 +1181,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		const shut = dest !== src && dest.collapsed;
 		const rest = dest.apps.filter((a) => a.id !== app.id).map((a) => a.id);
 		const index = shut ? rest.length : to;
-		const result = apply((d) => moveApp(d, app.id, dest.id, rest[index] ?? null));
+		const result = apply((d) => onShownApps(d, apps, (full) => moveApp(full, app.id, dest.id, rest[index] ?? null)));
 		if (!result || !('doc' in result)) return;
 		bumpMoves();
 		focusAfter.current = { appId: app.id, gid: dest.id };
@@ -1452,15 +1456,14 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		return () => document.removeEventListener('keydown', onKey);
 	}, [findOn]);
 
-	// Find: Enter opens the first match as its tile would; Esc clears the text, or leaves the field when it is empty
+	// Find: Enter presses the first match's tile, so it does what the tile does (opens the app, offers a lapsed
+	// plan's fix, or opens its menu while editing); Esc clears the text, or leaves the field when it is empty
 	const onFindKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
 		if (e.key === 'Enter') {
 			if (e.nativeEvent.isComposing) return;
 			e.preventDefault();
-			const app = found.firstId === null ? undefined : apps.find((a) => a.id === found.firstId);
-			if (!app) return;
-			if (isAgent(app)) launchAgent(app);
-			else launch(app.id);
+			if (found.firstId === null) return;
+			rootRef.current?.querySelector<HTMLElement>(`[data-rr-desktop-tile="${found.firstId.replace(/["\\]/g, '\\$&')}"] .${TILE.hit}`)?.click();
 		} else if (e.key === 'Escape') {
 			if (findText) setFindText('');
 			else e.currentTarget.blur();
@@ -1615,7 +1618,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 					rows={offRows}
 					workspaceName={authUser?.organization?.name}
 					resolveIcon={resolveIcon}
-					onAdd={(id) => adapter.addApp?.(id)}
+					onAdd={adapter.addApp ? (id) => adapter.addApp!(id) : undefined}
 				/>
 			)}
 
@@ -1634,7 +1637,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	);
 
 	// Beside the hung, open card the content moves left as far as the window allows, then narrows
-	const rootStyle: CSSProperties = rail && !day1.composed ? { ...S.root, ...style, marginLeft: room.margin || undefined, paddingLeft: room.left || undefined, paddingRight: room.right } : { ...S.root, ...style };
+	const rootStyle: CSSProperties = railShift ? { ...S.root, ...style, marginLeft: room.margin || undefined, paddingLeft: room.left || undefined, paddingRight: room.right } : { ...S.root, ...style };
 	// A wallpaper drawn in the Desktop's own box (no page scroll area around it): the root holds it, behind the content
 	if (wallInline && showHeader && wallpaper !== PLAIN) Object.assign(rootStyle, { position: 'relative', isolation: 'isolate' });
 

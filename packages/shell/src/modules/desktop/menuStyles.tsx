@@ -43,7 +43,8 @@ const SOFT = 'var(--k-soft,rgba(10,10,10,.05))';
 const CSS = [
 	'@-webkit-keyframes rr-dk-pop{from{opacity:0;-webkit-transform:scale(.96);transform:scale(.96)}}',
 	'@keyframes rr-dk-pop{from{opacity:0;-webkit-transform:scale(.96);transform:scale(.96)}}',
-	`.${MENU.box}{box-sizing:border-box;min-width:200px;max-width:300px;padding:4px;border-radius:12px;background:var(--k-panel,#f6f5f1);box-shadow:0 0 0 1px var(--k-line,rgba(10,10,10,.1)),var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));font-family:var(--rr-font-family);color:var(--rr-text-primary);outline:none;-webkit-animation:rr-dk-pop .14s cubic-bezier(.2,.8,.2,1) both;animation:rr-dk-pop .14s cubic-bezier(.2,.8,.2,1) both}`,
+	// At most the window's height less the popup's 8px clearance each side; a longer list (Move to group) scrolls
+	`.${MENU.box}{box-sizing:border-box;min-width:200px;max-width:300px;max-height:calc(100vh - 16px);overflow-y:auto;padding:4px;border-radius:12px;background:var(--k-panel,#f6f5f1);box-shadow:0 0 0 1px var(--k-line,rgba(10,10,10,.1)),var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));font-family:var(--rr-font-family);color:var(--rr-text-primary);outline:none;-webkit-animation:rr-dk-pop .14s cubic-bezier(.2,.8,.2,1) both;animation:rr-dk-pop .14s cubic-bezier(.2,.8,.2,1) both}`,
 	`.${MENU.head}{padding:8px 12px 4px;font-size:12px;font-weight:600;line-height:1.45;color:var(--rr-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
 	`.${MENU.note}{max-width:248px;margin:0;padding:8px 10px;font-size:13px;font-weight:400;line-height:1.5;color:var(--rr-text-primary);overflow-wrap:break-word;word-wrap:break-word}`,
 	`.${MENU.row},.${MENU.back}{display:flex;align-items:center;width:100%;margin:0;border:0;background:transparent;color:inherit;font-family:inherit;text-align:left;white-space:nowrap;cursor:pointer;box-sizing:border-box;outline:none}`,
@@ -89,6 +90,8 @@ export interface DeskMenuProps {
 	listRef: React.RefObject<HTMLDivElement>;
 	/** Keys inside the menu. */
 	onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+	/** Changes when the rows change (a menu's page): the menu is measured and placed again for its new size. */
+	layoutKey?: string;
 	/** The rows. */
 	children: React.ReactNode;
 }
@@ -99,11 +102,15 @@ export interface DeskMenuProps {
  * edge sits centred under the opener (still kept inside the window). A press
  * inside the opener still counts as inside.
  *
+ * A new stand-in for each `layoutKey` makes the popup measure and place the
+ * menu again.
+ *
  * @param anchorRef - The opener.
  * @param boxRef - The menu's own box.
+ * @param layoutKey - Changes when the menu's rows change.
  * @returns A stand-in anchor.
  */
-function useCentredAnchor(anchorRef: React.RefObject<HTMLElement | null>, boxRef: React.RefObject<HTMLElement | null>): React.RefObject<HTMLElement | null> {
+function useCentredAnchor(anchorRef: React.RefObject<HTMLElement | null>, boxRef: React.RefObject<HTMLElement | null>, layoutKey: string | undefined): React.RefObject<HTMLElement | null> {
 	return useMemo(() => {
 		const stand = {
 			getBoundingClientRect(): DOMRect {
@@ -118,7 +125,8 @@ function useCentredAnchor(anchorRef: React.RefObject<HTMLElement | null>, boxRef
 		return { get current() {
 			return anchorRef.current ? (stand as unknown as HTMLElement) : null;
 		} };
-	}, [anchorRef, boxRef]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- layoutKey only asks for a new stand-in, so the popup measures again
+	}, [anchorRef, boxRef, layoutKey]);
 }
 
 /**
@@ -127,9 +135,9 @@ function useCentredAnchor(anchorRef: React.RefObject<HTMLElement | null>, boxRef
  * @param props - See {@link DeskMenuProps}.
  * @returns The menu while open.
  */
-export function DeskMenu({ anchorRef, open, onClose, label, listRef, onKeyDown, children }: DeskMenuProps): React.ReactElement {
+export function DeskMenu({ anchorRef, open, onClose, label, listRef, onKeyDown, layoutKey, children }: DeskMenuProps): React.ReactElement {
 	injectMenuStyles();
-	const centred = useCentredAnchor(anchorRef, listRef);
+	const centred = useCentredAnchor(anchorRef, listRef, layoutKey);
 	return (
 		<AnchoredPopup anchorRef={centred} open={open} onClose={onClose} align="start" gap={6}>
 			<div ref={listRef} className={MENU.box} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown}>

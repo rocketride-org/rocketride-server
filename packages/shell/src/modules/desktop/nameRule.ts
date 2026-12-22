@@ -16,7 +16,10 @@
 //
 // Written without Unicode property escapes, which some supported browsers
 // cannot parse: a character counts as a letter unless it is one of the
-// digits, punctuation or symbols below.
+// digits (in every script), punctuation or symbols below. Above the first
+// plane, only the ideographs of planes 2 and 3 count; the rest there is
+// mostly emoji and symbols. Characters are read whole (code points), so a
+// letter outside the first plane is never split.
 
 /** The longest name a person can type. */
 export const NAME_MAX = 50;
@@ -36,18 +39,24 @@ export type NameRefusal = keyof typeof NAME_WHY;
 /** The punctuation a name may hold besides letters and spaces. */
 const NAME_MARKS = ` '\u2019.-`;
 
-/** Digits, punctuation, symbols, controls and emoji: never part of a name. */
+/** Digits, punctuation, symbols, controls and emoji in the first plane: never part of a name. */
 // eslint-disable-next-line no-control-regex, no-misleading-character-class -- controls, surrogates and variation selectors are listed on purpose, to be refused
 const NOT_LETTER = /[\u0000-\u001f!-,/-@[-`{-\u00bf\u00d7\u00f7\u2000-\u2018\u201a-\u206f\u20a0-\u2bff\u3000-\u303f\ud800-\udfff\ufe00-\ufe0f\ufe30-\ufe4f\uff01-\uff20\uff3b-\uff40\uff5b-\uff65]/;
+
+/** The decimal digits of the other scripts (Arabic-Indic, Devanagari, Thai...): never part of a name. */
+const SCRIPT_DIGIT =
+	/[\u0660-\u0669\u06f0-\u06f9\u07c0-\u07c9\u0966-\u096f\u09e6-\u09ef\u0a66-\u0a6f\u0ae6-\u0aef\u0b66-\u0b6f\u0be6-\u0bef\u0c66-\u0c6f\u0ce6-\u0cef\u0d66-\u0d6f\u0de6-\u0def\u0e50-\u0e59\u0ed0-\u0ed9\u0f20-\u0f29\u1040-\u1049\u1090-\u1099\u17e0-\u17e9\u1810-\u1819\u1946-\u194f\u19d0-\u19d9\u1a80-\u1a89\u1a90-\u1a99\u1b50-\u1b59\u1bb0-\u1bb9\u1c40-\u1c49\u1c50-\u1c59\ua620-\ua629\ua8d0-\ua8d9\ua900-\ua909\ua9d0-\ua9d9\ua9f0-\ua9f9\uaa50-\uaa59\uabf0-\uabf9]/;
 
 /**
  * Whether one character may be in a name.
  *
- * @param ch - One UTF-16 unit.
+ * @param ch - One character (a whole code point).
  * @returns True for a letter, a mark, or the punctuation a name may hold.
  */
 function allowed(ch: string): boolean {
-	return NAME_MARKS.includes(ch) || !NOT_LETTER.test(ch);
+	const code = ch.codePointAt(0) ?? 0;
+	if (code > 0xffff) return code >= 0x20000 && code <= 0x3ffff;
+	return NAME_MARKS.includes(ch) || !(NOT_LETTER.test(ch) || SCRIPT_DIGIT.test(ch));
 }
 
 /**
@@ -71,8 +80,7 @@ export function hasLetter(text: string): boolean {
 export function cleanName(text: string, given = ''): { value: string; why: NameRefusal | null } {
 	let why: NameRefusal | null = null;
 	let out = '';
-	for (let i = 0; i < text.length; i++) {
-		const ch = text.charAt(i);
+	for (const ch of text) {
 		if (!allowed(ch) && !given.includes(ch)) {
 			why = why ?? 'chars';
 			continue;
@@ -81,9 +89,11 @@ export function cleanName(text: string, given = ''): { value: string; why: NameR
 		if (ch === ' ' && (out === '' || out.endsWith(' '))) continue;
 		out += ch;
 	}
-	const max = Math.max(NAME_MAX, given.length);
-	if (out.length > max) {
-		out = out.slice(0, max);
+	// Counted and cut in whole characters
+	const chars = Array.from(out);
+	const max = Math.max(NAME_MAX, Array.from(given).length);
+	if (chars.length > max) {
+		out = chars.slice(0, max).join('');
 		why = why ?? 'long';
 	}
 	return { value: out, why };
@@ -109,5 +119,5 @@ export function nameReady(name: string, given: string): boolean {
  */
 export function nameInitials(name: string): string[] {
 	const words = name.trim().split(/\s+/).filter(Boolean);
-	return (words.length > 1 ? [words[0], words[words.length - 1]] : words).map((w) => w.charAt(0).toUpperCase());
+	return (words.length > 1 ? [words[0], words[words.length - 1]] : words).map((w) => Array.from(w)[0].toUpperCase());
 }

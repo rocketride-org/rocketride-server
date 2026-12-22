@@ -80,8 +80,8 @@ export interface IFindOffDesktopProps {
 	workspaceName?: string;
 	/** The Desktop's icon override, passed through. */
 	resolveIcon?: (app: DesktopApp) => string | undefined;
-	/** Adds an app to the person's Desktop. */
-	onAdd: (appId: string) => Promise<void> | void;
+	/** Adds an app to the person's Desktop; absent (the host cannot add apps), a row offers no Add. */
+	onAdd?: (appId: string) => Promise<void> | void;
 }
 
 /** Props for {@link AddButton}. */
@@ -141,7 +141,7 @@ export function FindOffDesktop({ rows, workspaceName, resolveIcon, onAdd }: IFin
 								<span className={C.name}>{entry.name}</span>
 								<span className={C.from}>{sourceLine(row, workspaceName)}</span>
 							</span>
-							{action === 'add' ? <AddButton entry={entry} onAdd={onAdd} /> : <RequestButton entry={entry} />}
+							{action !== 'add' ? <RequestButton entry={entry} /> : onAdd ? <AddButton entry={entry} onAdd={onAdd} /> : null}
 						</li>
 					);
 				})}

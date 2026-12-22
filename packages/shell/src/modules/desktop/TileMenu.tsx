@@ -244,7 +244,7 @@ export function TileMenu({ anchorRef, open, byKey, onClose, appName, from, fix, 
 
 	const label = page === 'move' ? `Move ${appName} to` : page === 'share' ? `Share ${appName} with` : appName;
 	return (
-		<DeskMenu anchorRef={anchorRef} open={open} onClose={onClose} label={label} listRef={listRef} onKeyDown={onKeyDown}>
+		<DeskMenu anchorRef={anchorRef} open={open} onClose={onClose} label={label} listRef={listRef} onKeyDown={onKeyDown} layoutKey={page}>
 			{page === 'move' && movePage ? movePage : page === 'share' && sharePage ? sharePage : main}
 		</DeskMenu>
 	);

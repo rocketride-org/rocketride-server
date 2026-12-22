@@ -89,7 +89,8 @@ export const RedeemCodeCard: React.FC = () => {
 		const next = await redeemCode(client.billing, orgId, trimmed);
 		setBusy(false);
 		setResult(next);
-		if (next.kind === 'done') setCode('');
+		// Clear the field only while it still holds the code just redeemed: one typed meanwhile stays
+		if (next.kind === 'done') setCode((current) => (current.trim() === trimmed ? '' : current));
 	};
 
 	const isError = result?.kind === 'error';

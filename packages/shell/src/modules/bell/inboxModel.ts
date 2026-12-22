@@ -288,6 +288,7 @@ export function relTime(at: number, now: number = Date.now()): string {
 	const today = new Date(now);
 	const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
 	if (t >= midnight) return 'Today';
-	if (t >= midnight - 24 * HOUR * 1000) return 'Yesterday';
+	// The previous calendar midnight: a local day is 23 or 25 hours across a clock change
+	if (t >= new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1).getTime()) return 'Yesterday';
 	return dayOf(new Date(t).toISOString());
 }

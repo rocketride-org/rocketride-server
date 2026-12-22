@@ -20,9 +20,13 @@ import { planName } from '../../billing/planBox';
 import { holdsPlatformPlan, type PlatformPlan } from '../../billing/platform';
 import { formatCount, type HistoryItem, type IBillingReads } from './billingReads';
 import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
+import { parseWireDate } from './shared';
 
 /** How many invoices the card lists. */
 const INVOICES_SHOWN = 6;
+
+/** How many history lines the invoices card reads per page while it looks for payments. */
+const HISTORY_PAGE = 50;
 
 /** Month names, for "Resets on 1 January" and an invoice's month. */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -61,7 +65,8 @@ export function planLine(held: boolean, admin: boolean, workspace: string, statu
 function nextPeriodDay(plan: PlatformPlan): string {
 	const a = plan.allowance;
 	if (!a?.periodStart) return '';
-	const start = new Date(a.periodStart);
+	// A zone-less wire datetime is UTC
+	const start = parseWireDate(a.periodStart);
 	if (Number.isNaN(start.getTime())) return '';
 	const next = new Date(start.getTime());
 	// The server's own period length (an annual plan's tokens come in 30-day blocks)
@@ -170,7 +175,8 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
  * @returns The month ("November 2026") and the words under it ("$140.00, paid").
  */
 function invoiceWords(item: HistoryItem): { month: string; sub: string } {
-	const d = item.date ? new Date(item.date) : null;
+	// A zone-less wire datetime is UTC
+	const d = item.date ? parseWireDate(item.date) : null;
 	const month = d && !Number.isNaN(d.getTime()) ? `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}` : item.description;
 	const amount = item.amountCents != null ? `$${(item.amountCents / 100).toFixed(2)}` : '';
 	return { month, sub: [amount, item.status ?? ''].filter(Boolean).join(', ') };
@@ -185,7 +191,9 @@ export interface IInvoicesCardProps {
 
 /**
  * Invoices: the latest payments, each with Download (the payment portal).
- * Draws nothing until a payment is on record.
+ * Draws nothing until a payment is on record. The history mixes payments
+ * with grants, usage and rollups, so the card reads page after page until it
+ * has its payments or the history ends.
  *
  * @param props - See {@link IInvoicesCardProps}.
  * @returns The card, or null.
@@ -194,12 +202,19 @@ export const InvoicesCard: React.FC<IInvoicesCardProps> = ({ reads, onOpenPortal
 	const [items, setItems] = useState<HistoryItem[]>([]);
 	useEffect(() => {
 		let alive = true;
-		reads.history(undefined, 50).then(
-			(page) => {
-				if (alive) setItems(page.items.filter((i) => i.kind === 'payment').slice(0, INVOICES_SHOWN));
-			},
-			() => undefined,
-		);
+		/** Reads history pages, newest first, until enough payments are found or the history ends. */
+		const load = async (): Promise<void> => {
+			const found: HistoryItem[] = [];
+			let cursor: string | undefined;
+			do {
+				const page = await reads.history(cursor, HISTORY_PAGE);
+				if (!alive) return;
+				found.push(...page.items.filter((i) => i.kind === 'payment'));
+				setItems(found.slice(0, INVOICES_SHOWN));
+				cursor = page.next ?? undefined;
+			} while (cursor && found.length < INVOICES_SHOWN);
+		};
+		load().catch(() => undefined);
 		return () => {
 			alive = false;
 		};

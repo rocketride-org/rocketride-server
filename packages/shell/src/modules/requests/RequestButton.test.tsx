@@ -61,7 +61,8 @@ const open: AppRequestRecord = {
 	teamName: 'Team A',
 	status: 'open',
 	subscribed: false,
-	createdAt: '2026-12-20T10:00:00Z',
+	// Midday where the test runs: the day shown is the viewer's, so 20 Dec in every timezone
+	createdAt: new Date(2026, 11, 20, 12).toISOString(),
 	answeredAt: null,
 };
 
@@ -163,5 +164,26 @@ test('the store: a slow answer never lands over a newer one, and another workspa
 	mock.method(console, 'log', () => undefined);
 	account.listMyAppRequests.mock.mockImplementation(async () => Promise.reject(new Error('down')));
 	await myRequests.load();
+	assert.equal(myRequests.get('pub.paid'), undefined);
+});
+
+test('the store: an ask answered after a workspace switch never lands in the new workspace', async () => {
+	const account = signIn([]);
+	await myRequests.load();
+	let answer: (request: AppRequestRecord) => void = () => undefined;
+	account.askForApp.mock.mockImplementation(() => new Promise<AppRequestRecord>((resolve) => {
+		answer = resolve;
+	}));
+	const asked = myRequests.ask('pub.paid');
+
+	// Switch to workspace Two, then its reads fail
+	mock.method(ConnectionManager.getInstance(), 'getAccountInfo', () => ({ ...member, organization: { ...member.organization, id: 'o2' } }));
+	await myRequests.load();
+	mock.method(console, 'log', () => undefined);
+	account.listMyAppRequests.mock.mockImplementation(async () => Promise.reject(new Error('down')));
+
+	// Workspace One's ask is answered: Two still shows no request
+	answer(open);
+	await asked;
 	assert.equal(myRequests.get('pub.paid'), undefined);
 });

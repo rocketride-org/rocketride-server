@@ -47,3 +47,31 @@ test('a fold the width makes is drawn at once; a press moves', () => {
 	const pressed = at();
 	assert.deepEqual([pressed.minimised, pressed.instant], [false, false]);
 });
+
+test('a press the session storage refuses still stands over the older choice it holds', () => {
+	const store = { value: null as string | null, fail: false };
+	const had = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+	Object.defineProperty(globalThis, 'sessionStorage', {
+		configurable: true,
+		value: {
+			getItem: () => store.value,
+			setItem: (_key: string, value: string) => {
+				if (store.fail) throw new Error('QuotaExceededError');
+				store.value = value;
+			},
+		},
+	});
+	try {
+		const box = shallow(((props: { width: number }) => usePlanBox(props.width)) as unknown as (props: { width: number }) => React.ReactElement, { width: 1300 });
+		const at = (): PlanBoxFold => box.render() as unknown as PlanBoxFold;
+		at().onMinimise(true);
+		assert.equal(at().minimised, true);
+		store.fail = true;
+		at().onMinimise(false);
+		assert.equal(store.value, 'true');
+		assert.equal(at().minimised, false);
+	} finally {
+		if (had) Object.defineProperty(globalThis, 'sessionStorage', had);
+		else Reflect.deleteProperty(globalThis, 'sessionStorage');
+	}
+});
