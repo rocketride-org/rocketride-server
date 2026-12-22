@@ -20,6 +20,7 @@ from ai.modules.task.pipeline import (
     format_marker_problem,
     node_name_problem,
     resolve_implied_source,
+    root_type_problem,
 )
 
 
@@ -367,3 +368,18 @@ def test_a_canvas_note_names_no_node_and_gets_no_namespace_sentence():
     # A node named bare beside it is still the one refused
     pipeline['components'].append({'id': 'llm_1', 'provider': 'llm_openai'})
     assert node_name_problem(pipeline).startswith('Pipeline component "llm_1" names its node "llm_openai"')
+
+
+@pytest.mark.parametrize('stored', [5, [], {'a': 1}, True])
+def test_a_root_type_that_is_not_text_is_refused_at_the_start_in_the_engines_words(stored):
+    # The engine's shape pass refuses it, but a start's task file carries empty configs, so the pass never saw it
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'src_1', 'provider': 'rocketride.webhook', 'config': {'type': stored}}],
+    }
+
+    assert root_type_problem(pipeline) == "Component src_1 config 'type' must be a string"
+    # Text, and a null (the value an older validate wrote), are what the engine takes
+    for taken in ('rocketride.webhook', '', None):
+        pipeline['components'][0]['config']['type'] = taken
+        assert root_type_problem(pipeline) is None

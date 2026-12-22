@@ -43,6 +43,7 @@ from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
 from .pipeline import (
+    empty_key_errors,
     engine_env_macro_errors,
     format_marker_problem,
     node_name_problem,
@@ -557,9 +558,11 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     The one check every deployment backend runs on a pipe before it writes a version, so the file and database
     registries refuse alike. What a pipe's name and project decide (``validate_pipe_name``, the file id, the
     component id grammar) is the caller's, which holds them. In order: the format marker; the engine's ``$ENV[...]``
-    macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; what a start refuses in a
+    macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; an empty key, on which the
+    engine's reader asserts; what a start refuses in a
     component (no provider, one no node serves, a config its node's schema refuses, a connection name on a node that
-    takes none, a node that takes a connection and names none); the shape the engine's validate
+    takes none, a node that takes a connection and names none, a scoped value its rule refuses whatever the connection,
+    such as a bucket holding "/"); the shape the engine's validate
     refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; one of
     its sources whose type is not its node's full name; a component one of its sources reaches deeper than the
     engine calls; a node's own rule (a reserved value) on a node one of them reaches; and the parameters map, which
@@ -589,15 +592,20 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     numbers = non_finite_number_errors(written)
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
+    # An empty key is no key the engine's reader takes: it asserts on one, naming nothing
+    empty = empty_key_errors(written)
+    if empty:
+        return '; '.join(entry['message'] for entry in empty)
 
     # What its first start would refuse in a component, in validate's words (a connection name on a node that takes
     # none in the start's; a node that takes one and names none), then the shape the engine's validate refuses: every
     # start runs that pass, and refuses what it refuses
-    from .connection_uses import unnamed_problems
+    from .connection_uses import scope_value_problems, unnamed_problems
 
     refused = component_problems(pipeline.get('components'), structural=True)
     refused += stray_connection_problems(pipeline.get('components'))
     refused += unnamed_problems(pipeline)
+    refused += scope_value_problems(pipeline)
     if not refused:
         refused = engine_problems(pipeline)
     # A pipe nothing can enter is no publication

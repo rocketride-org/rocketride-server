@@ -55,7 +55,7 @@ from ai.credentials.keyring import clean_name, is_internal_type, keyring_backend
 from . import task_credentials
 from .connection_scopes import typed_field
 from .pipeline import without_notes
-from .types import ADMIN_CONSENT_NEEDED
+from .types import ADMIN_CONSENT_NEEDED, TaskError
 
 #: The key of a version's metadata that holds what it uses; the server writes it, a client never does.
 USES_KEY = 'uses'
@@ -227,6 +227,32 @@ def unnamed_problems(pipeline: Any) -> List[Dict[str, Any]]:
         for _component, node_id, _provider, stored, decl in _connected(pipeline)
         if _name_of(node_id, stored) is None
     ]
+
+
+def scope_value_problems(pipeline: Any) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per node whose scoped value its own rule refuses, whatever the connection.
+
+    The start and validate read each node's scopes from the ``.pipe`` (``task_credentials.read_scopes``) and refuse a
+    value no connection could allow: one that is not a name, or one holding what its rule refuses (a "/" in a
+    bucket). A pipeline is refused for it before it becomes a version. A config that does not fit its schema is
+    the component check's to name, and what a connection allows is decided at each start.
+
+    Args:
+        pipeline: The flat pipeline (``components``).
+
+    Returns:
+        The entries, in the refusal's words.
+    """
+    problems: List[Dict[str, Any]] = []
+    for _component, node_id, provider, stored, decl in _connected(pipeline):
+        try:
+            task_credentials.read_scopes(decl, provider, stored, node_id)
+        except TaskError as error:
+            problems.append({'id': node_id, 'message': str(error)})
+        except Exception:
+            continue
+    return problems
 
 
 def unnamed_problem(pipeline: Any) -> Optional[str]:

@@ -153,6 +153,32 @@ def node_name_problem(
     return None
 
 
+def root_type_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
+    """
+    Why a start refuses a component's root ``config.type``, or None: one that is neither text nor null.
+
+    The engine's shape pass refuses it (``PipelineConfig::validateComponent``, Rule 5), and validate and publish run
+    that pass. A start does not reach it: its task file carries every component an empty config, and the config
+    rides each open resolved, where a node that declares a root ``type`` reads its constant. So the start door
+    refuses it here, in the engine's words.
+
+    Args:
+        pipeline: The pipeline document (flat: the root holds ``components``).
+
+    Returns:
+        The refusal of the first such component, or None.
+    """
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict) or is_note(component):
+            continue
+        config = component.get('config')
+        stored = config.get('type') if isinstance(config, dict) else None
+        if stored is not None and not isinstance(stored, str):
+            return f"Component {component.get('id')} config 'type' must be a string"
+    return None
+
+
 class MultipleSourcesError(ValueError):
     """Source inference requires an explicit choice between multiple source components."""
 
@@ -305,6 +331,49 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
         walk(component, owner, '')
 
     # Step 2: everything else the pipeline holds
+    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    return errors
+
+
+#: Why an empty key is refused. It names the place: the key has no text to name it by.
+EMPTY_KEY_REFUSED = (
+    '{where} is an empty key, which the engine cannot read: a key names what it holds. Name it, or remove it.'
+)
+
+
+def empty_key_errors(pipeline: Dict[str, Any]) -> list:
+    """
+    Every place a pipeline holds an object key that is the empty string, at any depth.
+
+    The engine's JSON reader asserts on one (``Json: assert json failed``), naming nothing, so validate, start and
+    publish refuse it first, each named by its component and path (``""`` for the empty key itself), as
+    :func:`non_finite_number_errors` names a number.
+
+    Args:
+        pipeline: The pipeline dict.
+
+    Returns:
+        Error entries ``{id, message}``, in the pipeline's order; empty when no key is empty.
+    """
+    errors: list = []
+
+    def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        if isinstance(value, dict):
+            for key, item in value.items():
+                segment = '""' if key == '' else str(key)
+                child = f'{path}.{segment}' if path else segment
+                if key == '':
+                    errors.append({'id': owner, 'message': EMPTY_KEY_REFUSED.format(where=f'{owner}: {child}')})
+                walk(item, owner, child)
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
+
+    # Step 1: each component, named by its id; then everything else the pipeline holds
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
     walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
 

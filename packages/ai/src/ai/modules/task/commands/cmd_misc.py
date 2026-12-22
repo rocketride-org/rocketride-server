@@ -69,6 +69,7 @@ from ..task_credentials import CredentialCheck, check_credentials
 from ..types import SessionChanged, TaskError, session_standing, standing_holds
 from ..pipeline import (
     format_marker_problem,
+    empty_key_errors,
     engine_env_macro_errors,
     non_finite_number_errors,
     resolve_implied_source,
@@ -441,6 +442,14 @@ class MiscCommands(DAPConn):
                 problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
                 if problem is not None:
                     raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
+
+            # An empty key, anywhere in it: the engine's reader asserts on one and names nothing, so each is named
+            # here, on the errors list, and the engine is not asked
+            empty = empty_key_errors(written)
+            if empty:
+                if by_reference and not self._validating_still(identity, team, standing):
+                    raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
+                return self.build_response(request, body={'errors': empty, 'warnings': []})
 
             # The node config panel validates one component at a time and sends
             # {version, component} — the IComponentValidatePayload shape the
