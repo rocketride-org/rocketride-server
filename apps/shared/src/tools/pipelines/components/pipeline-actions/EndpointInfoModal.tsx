@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * EndpointInfoModal — Plain React modal showing endpoint configuration details.
+ * EndpointInfoModal — the shell's Modal showing endpoint configuration details.
  *
  * Displays the endpoint URL and address, the minted key for the endpoint,
  * and the call examples the API Params page shows (JavaScript / TypeScript /
@@ -21,7 +21,7 @@ import { CallExamples } from '../../panels/params/CallExamplesBlock';
 import type { ICallExampleParam } from '../../panels/params/callExamples';
 import { acceptedLanes } from '../../panels/params/callBody';
 import type { EndpointKeyMinter, IMintedEndpointKey } from './endpointKey';
-import { Button, commonStyles } from 'shell';
+import { Button, Modal, commonStyles } from 'shell';
 
 // =============================================================================
 // Styles
@@ -30,47 +30,11 @@ import { Button, commonStyles } from 'shell';
 import type { CSSProperties } from 'react';
 
 const styles: Record<string, CSSProperties> = {
-	overlay: commonStyles.overlay,
-
-	modal: {
-		backgroundColor: 'var(--rr-bg-paper)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: '8px',
-		width: '100%',
-		maxWidth: '780px',
-		maxHeight: '90vh',
-		display: 'flex',
-		flexDirection: 'column',
-		overflow: 'hidden',
-		boxShadow: '0 8px 32px rgba(0, 0, 0, 0.3)',
-	},
-
-	header: {
-		...commonStyles.cardHeader,
-		borderRadius: '8px 8px 0 0',
-	},
-
-	title: {
-		fontSize: '14px',
-		fontWeight: 600,
-		color: 'var(--rr-text-primary, inherit)',
-	},
-
-	closeBtn: {
-		background: 'none',
-		border: 'none',
-		color: 'var(--rr-text-secondary)',
-		fontSize: '18px',
-		cursor: 'pointer',
-		padding: '4px 8px',
-		borderRadius: '4px',
-	},
-
+	// The body scrolls under the Modal's header on a long endpoint
 	body: {
 		padding: '20px',
 		overflowY: 'auto',
-		flex: 1,
-		minHeight: 0,
+		maxHeight: 'calc(90vh - 60px)',
 	},
 
 	configItem: {
@@ -344,116 +308,106 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 	const envHintText = isWebhookEndpoint ? (isLocalEndpoint ? 'This endpoint points to a local host. Use a public tunnel/domain before integrating external webhook providers.' : 'This endpoint uses a non-local host and can be used for external webhook integrations.') : 'This source has no URL. Open it in its app beside the canvas, or share a link that names the pipe (?appid=<app>&pipe=<address>); sign-in happens in the app, so no key rides a URL. The SDK reaches it by address.';
 
 	return createPortal(
-		/* Backdrop is inert: dismissal is deliberate-only (close button) per the
-		   2026-07-08 design decision — clicking outside must NOT close. */
-		<div style={styles.overlay}>
-			<div style={styles.modal}>
-				{/* Header */}
-				<div style={styles.header}>
-					{/* The display name; the address is the Address row's, below */}
-					<div style={styles.title}>{displayName ? `Endpoint — ${displayName}` : address ? `Endpoint — ${address}` : 'Endpoint'}</div>
-					<button style={styles.closeBtn} onClick={() => onCloseRef.current()}>
-						×
-					</button>
-				</div>
-
-				{/* Body */}
-				<div style={styles.body}>
-					{/* URL Section — the data door of a webhook */}
-					{endpointUrl ? (
-						<div style={styles.configItem}>
-							<div style={styles.envRow}>
-								<span style={styles.envLabel}>Environment</span>
-								<span style={isLocalEndpoint ? styles.envBadgeLocal : styles.envBadgeProd}>{isLocalEndpoint ? 'Local' : 'Production'}</span>
+		/* The shell's Modal: an inert backdrop, the close button and Escape close
+		   it, focus stays inside. Portaled out of the node's transformed layer.
+		   The title is the display name; the address is the Address row's, below */
+		<Modal title={displayName ? `Endpoint — ${displayName}` : address ? `Endpoint — ${address}` : 'Endpoint'} onClose={() => onCloseRef.current()} width={780} noBodyPadding>
+			{/* Body */}
+			<div style={styles.body}>
+				{/* URL Section — the data door of a webhook */}
+				{endpointUrl ? (
+					<div style={styles.configItem}>
+						<div style={styles.envRow}>
+							<span style={styles.envLabel}>Environment</span>
+							<span style={isLocalEndpoint ? styles.envBadgeLocal : styles.envBadgeProd}>{isLocalEndpoint ? 'Local' : 'Production'}</span>
+						</div>
+						<div style={styles.envHint}>{envHintText}</div>
+						<div style={styles.configLabel}>{processed['url-text']}</div>
+						<div style={styles.configValueRow}>
+							<div style={styles.configValueLink}>
+								<a
+									href="#"
+									style={styles.link}
+									onClick={(e) => {
+										e.preventDefault();
+										onOpenLink?.(endpointUrl, displayName);
+									}}
+								>
+									{endpointUrl}
+								</a>
 							</div>
-							<div style={styles.envHint}>{envHintText}</div>
-							<div style={styles.configLabel}>{processed['url-text']}</div>
+							<button style={iconBtn('url')} onClick={() => handleCopy(endpointUrl, 'url')}>
+								{copyFeedback === 'url' ? 'Copied!' : 'Copy'}
+							</button>
+						</div>
+					</div>
+				) : (
+					/* A front end without a door: the node's Open button, beside the address below */
+					<div style={styles.configItem}>
+						<div style={styles.envHint}>{envHintText}</div>
+						{tool && onOpenTool && (
 							<div style={styles.configValueRow}>
-								<div style={styles.configValueLink}>
-									<a
-										href="#"
-										style={styles.link}
-										onClick={(e) => {
-											e.preventDefault();
-											onOpenLink?.(endpointUrl, displayName);
-										}}
-									>
-										{endpointUrl}
-									</a>
-								</div>
-								<button style={iconBtn('url')} onClick={() => handleCopy(endpointUrl, 'url')}>
-									{copyFeedback === 'url' ? 'Copied!' : 'Copy'}
-								</button>
+								<Button small variant="primary" onClick={() => onOpenTool(tool.appId, tool.address, tool.nodeId)}>
+									{tool.label}
+								</Button>
 							</div>
-						</div>
-					) : (
-						/* A front end without a door: the node's Open button, beside the address below */
-						<div style={styles.configItem}>
-							<div style={styles.envHint}>{envHintText}</div>
-							{tool && onOpenTool && (
-								<div style={styles.configValueRow}>
-									<Button small variant="primary" onClick={() => onOpenTool(tool.appId, tool.address, tool.nodeId)}>
-										{tool.label}
-									</Button>
-								</div>
-							)}
-						</div>
-					)}
+						)}
+					</div>
+				)}
 
-					{/* Address — what a caller POSTs to and what a key is scoped to (plan §2.2) */}
-					{address && (
-						<div style={styles.configItem}>
-							<div style={styles.configLabel}>Address</div>
-							<div style={styles.configValueRow}>
-								<div style={styles.configValue}>{address}</div>
-								<button style={iconBtn('address')} onClick={() => handleCopy(address, 'address')}>
-									{copyFeedback === 'address' ? 'Copied!' : 'Copy'}
-								</button>
-							</div>
+				{/* Address — what a caller POSTs to and what a key is scoped to (plan §2.2) */}
+				{address && (
+					<div style={styles.configItem}>
+						<div style={styles.configLabel}>Address</div>
+						<div style={styles.configValueRow}>
+							<div style={styles.configValue}>{address}</div>
+							<button style={iconBtn('address')} onClick={() => handleCopy(address, 'address')}>
+								{copyFeedback === 'address' ? 'Copied!' : 'Copy'}
+							</button>
 						</div>
-					)}
+					</div>
+				)}
 
-					{/* Key for this endpoint — the modal MINTS it (plan §2.4, mockup 3.5):
+				{/* Key for this endpoint — the modal MINTS it (plan §2.4, mockup 3.5):
 					    task.data, this one address, the home team, shown once; it is
 					    listed and revoked in Settings › Account › API Keys. */}
-					{isWebhookEndpoint && address && (
-						<div style={styles.configItem}>
-							<div style={styles.configLabel}>Key for this endpoint</div>
-							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. Create API key mints a key scoped to task.data on {address}, frozen to your home team, with no expiry. Nothing broader.</div>
-							{minted ? (
-								<>
-									<div style={styles.configValueRow}>
-										<div style={styles.configValue}>{minted.key}</div>
-										<button style={iconBtn('mintedKey')} onClick={() => handleCopy(minted.key, 'mintedKey')}>
-											{copyFeedback === 'mintedKey' ? 'Copied!' : 'Copy'}
-										</button>
-									</div>
-									<div style={styles.securityNote}>
-										<strong>Shown once:</strong> copy it now. It is listed in Settings › Account › API Keys as &quot;{minted.name}&quot;{minted.teamId ? ' with its frozen team' : ''}; revoke it there. The examples below carry it.
-									</div>
-								</>
-							) : (
+				{isWebhookEndpoint && address && (
+					<div style={styles.configItem}>
+						<div style={styles.configLabel}>Key for this endpoint</div>
+						<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. Create API key mints a key scoped to task.data on {address}, frozen to your home team, with no expiry. Nothing broader.</div>
+						{minted ? (
+							<>
 								<div style={styles.configValueRow}>
-									{onCreateEndpointKey ? (
-										<button style={styles.iconBtn} disabled={minting} onClick={() => void handleMint()}>
-											{minting ? 'Creating…' : 'Create API key'}
-										</button>
-									) : (
-										<div style={styles.envHint}>This host cannot mint keys; create one in Settings › Account › API Keys with this address as its endpoint.</div>
-									)}
+									<div style={styles.configValue}>{minted.key}</div>
+									<button style={iconBtn('mintedKey')} onClick={() => handleCopy(minted.key, 'mintedKey')}>
+										{copyFeedback === 'mintedKey' ? 'Copied!' : 'Copy'}
+									</button>
 								</div>
-							)}
-							{mintError && <div style={styles.securityNote}>Could not create the key: {mintError}</div>}
-						</div>
-					)}
+								<div style={styles.securityNote}>
+									<strong>Shown once:</strong> copy it now. It is listed in Settings › Account › API Keys as &quot;{minted.name}&quot;{minted.teamId ? ' with its frozen team' : ''}; revoke it there. The examples below carry it.
+								</div>
+							</>
+						) : (
+							<div style={styles.configValueRow}>
+								{onCreateEndpointKey ? (
+									<button style={styles.iconBtn} disabled={minting} onClick={() => void handleMint()}>
+										{minting ? 'Creating…' : 'Create API key'}
+									</button>
+								) : (
+									<div style={styles.envHint}>This host cannot mint keys; create one in Settings › Account › API Keys with this address as its endpoint.</div>
+								)}
+							</div>
+						)}
+						{mintError && <div style={styles.securityNote}>Could not create the key: {mintError}</div>}
+					</div>
+				)}
 
-					{/* How the source is called: the block the API Params page shows, for
+				{/* How the source is called: the block the API Params page shows, for
 					    this address, with the pipeline's parameters and the key just
 					    minted (a placeholder before). */}
-					{address && <CallExamples address={address} params={params ?? NO_PARAMS} host={host} apiKey={minted?.key} {...(exampleLanes ? { lanes: exampleLanes } : {})} />}
-				</div>
+				{address && <CallExamples address={address} params={params ?? NO_PARAMS} host={host} apiKey={minted?.key} {...(exampleLanes ? { lanes: exampleLanes } : {})} />}
 			</div>
-		</div>,
+		</Modal>,
 		document.body
 	);
 }

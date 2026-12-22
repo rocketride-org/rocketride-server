@@ -48,49 +48,20 @@ import { fitsSlot } from '../templates/slotFit';
 import type { ITemplate, ITemplateSettings } from '../templates/types';
 import { IService, IServiceCapabilities } from '../types';
 import { Icon } from '../util/Icon';
-import { Button, InputField, commonStyles } from 'shell';
+import { Button, InputField, Modal, commonStyles } from 'shell';
 
 // =============================================================================
 // Styles
 // =============================================================================
 
 const styles = {
-	backdrop: {
-		...commonStyles.overlay,
-		zIndex: 100,
-	},
-	dialog: {
-		// Anchors the absolutely-positioned dialogClose button below.
-		position: 'relative' as const,
-		backgroundColor: 'var(--rr-bg-widget)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: '8px',
-		padding: '24px 28px',
-		maxWidth: '500px',
-		width: '100%',
-		maxHeight: '80vh',
+	// The body scrolls under the Modal's header and footer on a long template
+	body: {
+		maxHeight: '60vh',
 		overflowY: 'auto' as const,
 		fontFamily: 'var(--rr-font-family-widget)',
 		color: 'var(--rr-fg-widget)',
 		userSelect: 'none' as const,
-	},
-	// Close floats over the dialog's top-right corner (same pattern as the
-	// shell OverlayManager styles.dialogClose).
-	dialogClose: {
-		...commonStyles.buttonSecondary,
-		position: 'absolute' as const,
-		top: 12,
-		right: 12,
-		zIndex: 10,
-		fontFamily: 'var(--rr-font-family)',
-		lineHeight: 1,
-		padding: '4px 10px',
-	},
-	title: {
-		margin: '0 0 4px 0',
-		fontSize: '16px',
-		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
 	},
 	description: {
 		margin: '0 0 20px 0',
@@ -153,12 +124,6 @@ const styles = {
 		gap: '4px',
 		marginTop: '12px',
 		fontSize: '12px',
-	},
-	footer: {
-		display: 'flex',
-		justifyContent: 'flex-end',
-		gap: '8px',
-		marginTop: '20px',
 	},
 };
 
@@ -296,15 +261,23 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 	};
 
 	return (
-		/* Backdrop is inert: dismissal is deliberate-only (close button / Cancel)
-		   per the 2026-07-08 design decision — clicking outside must NOT close. */
-		<div style={styles.backdrop}>
-			<div style={styles.dialog}>
-				{/* Top-right close button (same dismissal as Cancel). */}
-				<button style={styles.dialogClose} onClick={onClose} aria-label="Close">
-					&#x2715;
-				</button>
-				<h3 style={styles.title}>{template.title}</h3>
+		// The shell's Modal: an inert backdrop, Escape and Cancel close it, focus stays inside
+		<Modal
+			title={template.title}
+			onClose={onClose}
+			width={500}
+			footer={
+				<>
+					<Button variant="secondary" onClick={onClose}>
+						Cancel
+					</Button>
+					<Button variant="primary" onClick={onCreate} disabled={!allSlotsFilled}>
+						Create
+					</Button>
+				</>
+			}
+		>
+			<div style={styles.body}>
 				<p style={styles.description}>{template.description}</p>
 
 				{Object.entries(template.requires).map(([slotKey, requirement]) => (
@@ -347,16 +320,7 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 						})}
 					</div>
 				))}
-
-				<div style={styles.footer}>
-					<Button variant="secondary" onClick={onClose}>
-						Cancel
-					</Button>
-					<Button variant="primary" onClick={onCreate} disabled={!allSlotsFilled}>
-						Create
-					</Button>
-				</div>
 			</div>
-		</div>
+		</Modal>
 	);
 }
