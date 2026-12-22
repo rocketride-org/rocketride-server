@@ -32,7 +32,7 @@ import { test } from 'node:test';
 import { CachedVfs, TurnController } from 'shell';
 import type { ChatMessage, ChatTurn, IVirtualFileSystem } from 'shell';
 
-import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION, PipeException } from 'rocketride';
+import { PipeException } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession, NO_MODEL_MESSAGE } from './agent';
 import { setAgentHost, type AgentHost } from './host';
@@ -49,11 +49,11 @@ import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard
 
 /**
  * A node's full definition as `getService(name)` serves it: an LLM chat node unless told otherwise.
- * Its model field lists `models` (id to title), or takes any name when there are none. Its summary in
- * the services list is the same without `properties` (summariesOf).
+ * Its model field lists `models` (id to its title, or to its branch's title and `deprecated` flag), or takes
+ * any name when there are none. Its summary in the services list is the same without `properties` (summariesOf).
  */
-function node(o: { title: string; credentials?: string; models?: Record<string, string>; default?: string; classType?: string[]; lanes?: Record<string, string[]> }): Record<string, unknown> {
-	const listed = o.models && { default: o.default, enum: Object.fromEntries(Object.entries(o.models).map(([model, title]) => [model, { title, properties: [] }])) };
+function node(o: { title: string; credentials?: string; models?: Record<string, string | { title: string; deprecated: true }>; default?: string; classType?: string[]; lanes?: Record<string, string[]> }): Record<string, unknown> {
+	const listed = o.models && { default: o.default, enum: Object.fromEntries(Object.entries(o.models).map(([model, branch]) => [model, { ...(typeof branch === 'string' ? { title: branch } : branch), properties: [] }])) };
 	return {
 		title: o.title,
 		classType: o.classType ?? ['llm'],
@@ -65,7 +65,7 @@ function node(o: { title: string; credentials?: string; models?: Record<string, 
 
 /** The engine's nodes in these tests: three providers, and the nodes the rule leaves out. */
 const SERVICES = {
-	'rocketride.llm_anthropic': node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-5-5', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6 (deprecated)', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5': 'Claude Opus 5', 'claude-fable-5-1': 'Anthropic: Claude Fable 5.1', custom: 'Custom model' } }),
+	'rocketride.llm_anthropic': node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-5-5', models: { 'claude-sonnet-4-6': { title: 'Claude Sonnet 4.6', deprecated: true }, 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5': 'Claude Opus 5', 'claude-fable-5-1': 'Anthropic: Claude Fable 5.1', custom: 'Custom model' } }),
 	'rocketride.llm_openai': node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.2', models: { 'gpt-5.2': 'GPT-5.2', 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6.1-sol': 'GPT-6.1 Sol', custom: 'Custom model' } }),
 	'rocketride.llm_openai_api': node({ title: 'OpenAI-Compatible API', credentials: 'openai_compatible' }),
 	// its key is still in its config, so it declares no credential type
@@ -96,18 +96,36 @@ function nodeReads(services: Record<string, Record<string, unknown>>, asked: str
 	};
 }
 
-/** One active connection of the person's, as `credentials.list` gives it. */
-function connection(scope: 'user' | 'team' | 'org', scopeId: string, type: string, problem?: string): Record<string, unknown> {
-	return { id: `${scope}-${type}`, scope, scopeId, scopeName: scopeId, type, name: type, origin: '', status: 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: true, ...(problem ? { problem } : {}) };
+/** A connection type as `credentials.types()` serves it: its standard name is its label unless said. */
+function connectionType(type: string, label: string, standardName: string | null = label): Record<string, unknown> {
+	return { type, label, standardName, description: '', fields: [] };
 }
+
+/** The connection types of the engine's nodes in these tests. */
+const TYPES = [connectionType('anthropic', 'Anthropic'), connectionType('openai', 'OpenAI'), connectionType('openai_compatible', 'OpenAI-compatible server'), connectionType('gemini', 'Google Gemini'), connectionType('mistral', 'Mistral AI'), connectionType('xai', 'xAI'), connectionType('kimi', 'Moonshot AI'), connectionType('exa', 'Exa')];
 
 /** The person's home team. */
 const HOME_TEAM = { id: 'team-home', name: 'Home' };
 
+/**
+ * One connection the person can see, as `credentials.list()` gives it: active, named with its type's standard
+ * name, and the one its name finds for the person (`used`), unless said.
+ */
+function connection(scope: 'user' | 'team' | 'org', type: string, o: { name?: string; status?: string; used?: boolean; problem?: string } = {}): Record<string, unknown> {
+	const name = o.name ?? (TYPES.find((t) => t.type === type)?.standardName as string | undefined) ?? type;
+	const scopeId = scope === 'user' ? 'u1' : scope === 'team' ? HOME_TEAM.id : 'org-1';
+	return { id: `${scope}-${type}-${name}`, scope, scopeId, scopeName: scopeId, type, name, origin: '', status: o.status ?? 'active', fields: {}, scopes: [], createdAt: null, updatedAt: null, canEdit: scope === 'user', used: o.used ?? true, ...(o.problem ? { problem: o.problem } : {}) };
+}
+
+/** The person's connections calls, answering from `rows` and the tests' types. */
+function connectionReads(rows: () => unknown[]): Record<string, unknown> {
+	return { types: async () => TYPES, list: async () => rows() };
+}
+
 /** The client calls a turn reads its model with: the engine's nodes, and the person's own Anthropic and OpenAI connections. */
 const MODEL_READS = {
 	...nodeReads(SERVICES),
-	credentials: { list: async () => [connection('user', 'u1', 'anthropic'), connection('user', 'u1', 'openai')], context: async () => ({ homeTeam: HOME_TEAM }), agents: async () => [] },
+	credentials: connectionReads(() => [connection('user', 'anthropic'), connection('user', 'openai')]),
 };
 
 /** What a node without native tool calling answers a turn question with, before any provider call. */
@@ -269,6 +287,18 @@ test('a conversation from another team is refused, one saved before scopes recor
 	assert.deepEqual({ group: grouped.meta().group, scopeKey: grouped.scopeKey }, { group: 'conn-x', scopeKey: undefined });
 });
 
+test("a pasted key the chat does not offer to save (the person has that provider's connection already, or it is no model provider's) is held back, saying in plain words where a key belongs", async () => {
+	store();
+	setAgentHost(hostOver(workspace({}).vfs));
+	for (const [key, kind] of [[`sk-proj-${'k'.repeat(40)}`, 'OpenAI-style'], [`sk_live_${'s'.repeat(24)}`, 'Stripe-style']]) {
+		const refused = await AgentSession.newSession()
+			.execute(`Use ${key}`, undefined, turn())
+			.catch((error: unknown) => error);
+		assert.ok(refused instanceof Error);
+		assert.equal(refused.message, `That message looks like it contains a key (${kind}). I did not send it to the model. To use it, add it as a connection in Settings › Agent Connections.`);
+	}
+});
+
 test('a key in a stored turn, its card or a run record is redacted when the session saves again', async () => {
 	const key = `sk-proj-${'s'.repeat(40)}`;
 	const written = store({}, [
@@ -330,7 +360,7 @@ test("Undo on the latest turn's card outlives a refused message, puts the file b
 	await until(() => chat.snapshot().phase === 'idle' && chat.snapshot().messages.some((m) => m.isError));
 	assert.ok(closingRows(session, chat)[0].card?.actions, 'the refused message took the Undo');
 	const notes: string[] = [];
-	const press = { openFile: () => undefined, openSettings: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
+	const press = { openFile: () => undefined, openConnection: () => undefined, send: () => undefined, note: (text: string) => void notes.push(text) };
 	// step: after a team switch the host has another workspace, and the turn's changes are not in it
 	setAgentHost(hostOver(workspace({}).vfs));
 	assert.equal(closingRows(session, chat)[0].card?.actions, undefined);
@@ -458,7 +488,7 @@ test("auto: a teammate's server edit to a file the agent created refuses the Und
 });
 
 // =============================================================================
-// THE MODEL'S CONNECTION — none chosen, a refused key, and one published pipeline per provider
+// THE MODEL'S CONNECTION — none to use, a refused key, and one published pipeline per provider
 // =============================================================================
 
 /**
@@ -491,19 +521,27 @@ function connectedEngine(key: { now: string }, replies: string[]): Record<string
 	};
 }
 
-/** The key the server keeps the choices for a provider's published pipeline under, and the address a send names. */
-const agentKey = (provider: string): string => `rocketride.rocket-agent-${provider}`;
-const addressOf = (provider: string): string => `${agentKey(provider)}.webhook_1`;
+/** The address a send names: the provider's published pipeline and its source. */
+const addressOf = (provider: string): string => `rocketride.rocket-agent-${provider}.webhook_1`;
 
-/** What submit() throws when the run's node has no connection to use. */
-const authRequired = (pipelineKey?: string): PipeException => new PipeException({ message: 'llm_1 has no connection to use', code: 'TASK_AUTH_REQUIRED', ...(pipelineKey ? { pipelineKey } : {}) });
+/**
+ * What submit() throws when the provider's node names a connection the person does not have: the server's
+ * refusal, whose entry for the node says why in the server's words.
+ */
+function authRequired(provider: string, type = provider): Error {
+	const known = TYPES.find((t) => t.type === type);
+	const label = (known?.label as string | undefined) ?? type;
+	const name = (known?.standardName as string | undefined) ?? type;
+	const text = `no ${label} connection called "${name}" is available to you`;
+	return Object.assign(new Error(`The pipeline needs a credential for "llm_${provider}_1" (${type}: ${text})`), { code: 'TASK_AUTH_REQUIRED', missing: [{ node: `llm_${provider}_1`, type, label, name, reason: 'name_not_found', text }] });
+}
 
-test("with no connection the turn ends on the connection card: Choose connections opens the agent's page, and Continue sends the reply", async () => {
+test("with no connection the turn ends on the connection card in the server's words: Add connection… asks for the connection screen for the type and the name, and Continue sends the reply", async () => {
 	let submits = 0;
 	store({
 		submit: async () => {
 			submits++;
-			throw authRequired(agentKey('anthropic'));
+			throw authRequired('anthropic');
 		},
 	});
 	setAgentHost(hostOver(workspace({}).vfs));
@@ -513,51 +551,69 @@ test("with no connection the turn ends on the connection card: Choose connection
 	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
 	const [row] = closingRows(session, chat);
 	assert.equal(submits, 1, 'a refused start is not tried again');
-	assert.equal(row.text, 'The agent has no Anthropic connection to use. Choose one in Agent Connections, then press Continue.');
+	assert.equal(row.text, 'The agent cannot ask Anthropic: no Anthropic connection called "Anthropic" is available to you. Add the connection, then press Continue.');
 	assert.deepEqual(
 		row.card?.actions?.map((action) => [action.id, action.label]),
 		[
-			[OPEN_CONNECTIONS, 'Choose connections'],
+			[OPEN_CONNECTIONS, 'Add connection…'],
 			[CONTINUE, 'Continue'],
 		]
 	);
 	assert.equal(session.turns[0].outcome, 'needs_input');
-	const opened: string[] = [];
+	const opened: Array<[type: string, name: string, service?: string]> = [];
 	const sent: string[] = [];
-	const press = { openFile: () => undefined, openSettings: (section: string) => void opened.push(section), send: (text: string) => void sent.push(text) };
+	const press = { openFile: () => undefined, openConnection: (type: string, name: string, service?: string) => void opened.push([type, name, service]), send: (text: string) => void sent.push(text) };
 	assert.equal(session.cardAction(row.id, { kind: 'action', id: OPEN_CONNECTIONS }, press), true);
-	assert.deepEqual(opened, [agentConnectionsSection(agentKey('anthropic'))]);
+	// The provider's chat node goes with it, so the screen opens on that node's choices
+	assert.deepEqual(opened, [['anthropic', 'Anthropic', 'rocketride.llm_anthropic']], 'the connection screen opens for the type and the name the pipeline gives, on its chat node');
 	assert.equal(session.cardAction(row.id, { kind: 'action', id: CONTINUE }, press), true);
 	assert.deepEqual(sent, [CONTINUE_TEXT]);
 });
 
-test("ask_user kind connection ends the turn on the connection card naming the node, and an agent Agent Connections doesn't list opens the landing", async () => {
-	const question = 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.';
-	store(scripted([planReply(['ask_user', { question, kind: 'connection', node: 'llm_openai_1', agent: 'dev:not-listed' }])]));
+test("ask_user kind connection ends the turn on the connection card naming the node, its type and the name in the server's words; a name the person has opens that connection", async () => {
+	const question = 'llm_openai_1 needs the OpenAI Prod connection. Add it, then press Continue.';
+	store(scripted([planReply(['ask_user', { question, kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod' }])]));
 	setAgentHost(hostOver(workspace({}).vfs));
 	const session = AgentSession.newSession();
 	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
 	assert.deepEqual(
-		{ outcome: asked.outcome, kind: asked.request?.kind, node: asked.request?.node, section: asked.request?.section },
-		{ outcome: 'needs_input', kind: 'connection', node: 'llm_openai_1', section: CONNECTIONS_LANDING_SECTION }
+		{ outcome: asked.outcome, kind: asked.request?.kind, node: asked.request?.node, type: asked.request?.type, name: asked.request?.name },
+		{ outcome: 'needs_input', kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod' }
 	);
 	assert.ok(asked.finalText.startsWith(question), 'the question is the answer the row shows');
 	const card = turnCard(asked);
-	assert.deepEqual(card.lines, ['llm_openai_1 needs a connection']);
+	assert.deepEqual(card.lines, ['llm_openai_1: no OpenAI connection called "OpenAI Prod" is available to you']);
 	assert.deepEqual(
 		card.actions?.map((action) => [action.id, action.label]),
 		[
-			[OPEN_CONNECTIONS, 'Choose connections'],
+			[OPEN_CONNECTIONS, 'Add connection…'],
 			[CONTINUE, 'Continue'],
 		]
 	);
+
+	// step: the person's own OpenAI connection: the node's trouble is what it allows, and the button opens it
+	store(scripted([planReply(['ask_user', { question, kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'openai' }])]));
+	const again = AgentSession.newSession();
+	const { turn: found } = await again.execute('Build the support bot.', undefined, turn());
+	const foundCard = turnCard(found);
+	assert.deepEqual(foundCard.lines, ['llm_openai_1: OpenAI (yours) does not allow everything it needs']);
+	assert.deepEqual(foundCard.actions?.[0], { id: OPEN_CONNECTIONS, label: 'Open connection…' });
 });
 
-test("a saved turn whose request is of a kind no longer asked (ask_user's old variable) still shows Continue, with where credentials live now, disabled once answered", () => {
+test("the connection card names the node by the title validate gives, by its id only when there is none", async () => {
+	const question = 'Summarize needs the OpenAI Prod connection. Add it, then press Continue.';
+	store(scripted([planReply(['ask_user', { question, kind: 'connection', node: 'llm_openai_1', title: 'Summarize', type: 'openai', name: 'OpenAI Prod' }])]));
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
+	assert.deepEqual(turnCard(asked).lines, ['Summarize: no OpenAI connection called "OpenAI Prod" is available to you']);
+});
+
+test("a saved turn whose request is of a kind no longer asked (ask_user's old variable) still shows Continue, disabled once answered", () => {
 	const saved = { kind: 'variable', id: 'v1', question: 'Set ROCKETRIDE_OPENAI_KEY in Variables, then press Continue.', variable: 'ROCKETRIDE_OPENAI_KEY' } as unknown as NonNullable<TurnResult['request']>;
 	const base = { outcome: 'needs_input', files: [], checks: [], finalText: saved.question, request: saved } as unknown as TurnResult;
 	const card = turnCard(base);
-	assert.deepEqual(card.lines, ['Credentials now live in Agent Connections: choose one there for the agent or the node that needs it, then press Continue.']);
+	assert.deepEqual(card.lines, ['This request is no longer asked here. Press Continue to go on.']);
 	assert.deepEqual(
 		card.actions?.map((action) => [action.id, action.label, action.disabled ?? false]),
 		[[CONTINUE, 'Continue', false]]
@@ -586,6 +642,61 @@ test("a server refusal with a code, such as out of credit, is sent once, keeps n
 	assert.deepEqual({ shown: failed.message, requests: failed.turn.usage.modelRequests, uncounted: failed.turn.usage.uncounted }, { shown: refusal, requests: 0, uncounted: undefined });
 });
 
+/** A refusal whose one use waits for its owner's answer, with the question it carries: the provider's node of the model pipeline, or `node` of a run the agent started. */
+function consentRefusal(node = 'llm_anthropic_1'): Error {
+	const text = 'Anthropic (yours) has not been allowed for this agent';
+	return Object.assign(new Error('Nodes cannot run on the connection they name'), {
+		code: 'TASK_AUTH_REQUIRED',
+		missing: [{ node, type: 'anthropic', label: 'Anthropic', name: 'Anthropic', reason: 'consent_needed', level: 'user', text }],
+		consent: {
+			subject: { kind: 'pipeline', publisherOrgId: 'o-rr', publisher: 'rocketride', name: 'rocketride.rocket-agent-anthropic', version: 1 },
+			uses: [{ node, type: 'anthropic', label: 'Anthropic', name: 'Anthropic', level: 'user', connectionId: 'user-anthropic-Anthropic', settings: {}, platformNode: true, answerable: true, granted: false }],
+		},
+	});
+}
+
+test("the model's own call refused until the person allows its connection ends the turn on a failure that says so, with no connection card, and is not tried again", async () => {
+	let submits = 0;
+	store({
+		submit: async () => {
+			submits++;
+			throw consentRefusal();
+		},
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const failed = await session.execute('Build it.', undefined, turn()).catch((error: unknown) => error);
+	assert.ok(failed instanceof TurnError, 'the turn fails: no card asks for a connection');
+	assert.equal(submits, 1);
+	assert.equal(failed.message, 'The agent cannot ask Anthropic until its connection is allowed for it: Anthropic (yours) has not been allowed for this agent.');
+	assert.equal(failed.turn.request, undefined);
+});
+
+test('a run the agent started that is refused until its uses are allowed asks the person over the conversation, and once they allow it the run starts', async () => {
+	let uses = 0;
+	store({
+		...scripted([planReply(['rocketride_client', { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }]), doneReply('Started.')]),
+		// no live run: the start reaches no run this conversation did not start
+		getTasks: async () => [],
+		getAccountInfo: async () => ({ userId: 'u1' }),
+		use: async () => {
+			uses++;
+			if (uses === 1) throw consentRefusal('llm_1');
+			return { token: 'tk_run', converged: 'started' };
+		},
+	});
+	setAgentHost(hostOver(workspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p-chat', components: [] }) }).vfs));
+	const session = AgentSession.newSession();
+	const running = session.execute('Start the chat pipeline.', undefined, turn());
+	await until(() => session.consentAsked !== null);
+	assert.equal(session.consentAsked?.uses[0].node, 'llm_1', 'the conversation shows the question the refusal carried');
+	session.answerConsent(true);
+	const { turn: ended } = await running;
+	assert.equal(session.consentAsked, null);
+	assert.equal(uses, 2, 'the refused start was made once more');
+	assert.deepEqual({ outcome: ended.outcome, finalText: ended.finalText }, { outcome: 'done', finalText: 'Started.' });
+});
+
 test('a refusal a new control repeats ends on the refused card, and after the fix Continue ends that control and starts another, which answers', async () => {
 	const key = { now: 'wrong' };
 	const engine = connectedEngine(key, [doneReply('Answered.')]);
@@ -594,8 +705,13 @@ test('a refusal a new control repeats ends on the refused card, and after the fi
 	const session = AgentSession.newSession();
 	const { turn: refused } = await session.execute('Build it.', undefined, turn());
 	assert.deepEqual(engine.terminated, [`tk_${addressOf('anthropic')}`], 'the refusal was tried once more, on a new control that read its connection again');
-	assert.deepEqual({ outcome: refused.outcome, kind: refused.request?.kind, section: refused.request?.section }, { outcome: 'needs_input', kind: 'connection', section: agentConnectionsSection(agentKey('anthropic')) });
-	assert.match(refused.finalText, /^Anthropic refused the key in the agent's connection\. Fix it in Agent Connections, then press Continue\.$/);
+	assert.deepEqual(
+		{ outcome: refused.outcome, kind: refused.request?.kind, type: refused.request?.type, name: refused.request?.name, found: refused.request?.found },
+		{ outcome: 'needs_input', kind: 'connection', type: 'anthropic', name: 'Anthropic', found: true }
+	);
+	assert.match(refused.finalText, /^Anthropic refused the key in the Anthropic connection\. Fix the key: the chat carries on once it is saved\.$/);
+	assert.equal(refused.request?.rejected, true, 'the request says the provider refused the key');
+	assert.deepEqual(turnCard(refused).actions?.[0], { id: OPEN_CONNECTIONS, label: 'Fix the key' });
 	// step: the running control still holds the wrong key, so the fix only shows once the fresh try ends it and starts another
 	key.now = 'good';
 	const { turn: fixed } = await session.execute(CONTINUE_TEXT, undefined, turn());
@@ -604,9 +720,9 @@ test('a refusal a new control repeats ends on the refused card, and after the fi
 	assert.deepEqual({ outcome: fixed.outcome, finalText: fixed.finalText }, { outcome: 'done', finalText: 'Answered.' });
 });
 
-test("every model of a provider is sent to the one pipeline RocketRide publishes for it, by name, with the model per call and nothing else, and a refusal naming no agent points at that pipeline's connections", async () => {
+test("every model of a provider is sent to the one pipeline RocketRide publishes for it, by name, with the model per call and nothing else, and a refusal names the type and the name in the server's words", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	for (const { id: provider, title, models } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
+	for (const { id: provider, title, models, credentialType } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
 		const picked = models.kind === 'listed' ? models.offers.slice(0, 2).map(({ model }) => model) : ['my-llama', 'my-qwen'];
 		const sent: Submitted[] = [];
 		const client = { ...MODEL_READS, submit: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
@@ -619,23 +735,32 @@ test("every model of a provider is sent to the one pipeline RocketRide publishes
 		);
 		assert.deepEqual(Object.keys(first).sort(), ['data', 'mimetype', 'name', 'params'], 'no pipeline body, key or ttl goes with a send');
 		assert.deepEqual({ mimetype: first.mimetype, questions: JSON.parse(first.data).questions }, { mimetype: 'application/rocketride-question', questions: [{ text: 'Hi.' }] });
-		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ ...MODEL_READS, submit: async () => Promise.reject(authRequired()) }) as never)
+		const failure = await openChatModel({ provider, model: picked[0] }, () => ({ ...MODEL_READS, submit: async () => Promise.reject(authRequired(provider, credentialType)) }) as never)
 			.send({ kind: 'text', spec: question })
 			.catch((error: unknown) => error);
 		assert.ok(failure instanceof ModelFailure);
-		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed, key: failure.key }, { retryable: false, billed: false, key: { state: 'missing', provider: title, section: agentConnectionsSection(agentKey(provider)) } });
+		const known = TYPES.find((t) => t.type === credentialType);
+		assert.deepEqual(
+			{ retryable: failure.retryable, billed: failure.billed, key: failure.key },
+			{ retryable: false, billed: false, key: { state: 'missing', provider: title, service: `rocketride.llm_${provider}`, type: credentialType, name: known?.standardName, text: `no ${known?.label} connection called "${known?.standardName}" is available to you`, found: false } }
+		);
 	}
 });
 
-test("a provider is a chat node that takes a connection, and offers the models its node lists, in its order and with its titles, but the custom branch and those it marks deprecated, starting on its node's default: vision nodes, nodes with the key in their config and other answering nodes are not providers", () => {
+test("a provider is a chat node that takes a connection, and offers the models its node lists, in its order and with its titles, but the custom branch and those its node flags deprecated, starting on its node's default: vision nodes, nodes with the key in their config and other answering nodes are not providers", () => {
 	const services = {
 		...SERVICES,
-		// its default is retired: it starts on the first model it still offers
-		'rocketride.llm_kimi': node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2', models: { 'kimi-k2': 'Kimi K2 (deprecated)', 'kimi-k2.6': 'Kimi K2.6', custom: 'Custom model' } }),
-		// every model it lists is retired: it offers nothing, so it is no provider
-		'rocketride.llm_minimax': node({ title: 'MiniMax', credentials: 'minimax', default: 'MiniMax-M1', models: { 'MiniMax-M1': 'MiniMax M1 (deprecated)', custom: 'Custom model' } }),
+		// its default is flagged deprecated: it starts on the first model it still offers; a title that only says the word is offered
+		'rocketride.llm_kimi': node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2', models: { 'kimi-k2': { title: 'Kimi K2', deprecated: true }, 'kimi-k2.6': 'Kimi K2.6', 'kimi-k1': 'Kimi K1 (deprecated)', custom: 'Custom model' } }),
+		// every model it lists is flagged deprecated: it offers nothing, so it is no provider
+		'rocketride.llm_minimax': node({ title: 'MiniMax', credentials: 'minimax', default: 'MiniMax-M1', models: { 'MiniMax-M1': { title: 'MiniMax M1', deprecated: true }, custom: 'Custom model' } }),
 	};
 	const providers = providersOf(summariesOf(services) as never, services as never);
+	// Each names its chat node, which the connection screen opens its choices on
+	assert.deepEqual(
+		providers.map((provider) => (provider as { service?: string }).service),
+		['rocketride.llm_anthropic', 'rocketride.llm_kimi', 'rocketride.llm_openai', 'rocketride.llm_openai_api'],
+	);
 	assert.deepEqual(
 		providers.map(({ id, title, credentialType }) => [id, title, credentialType]),
 		[
@@ -654,11 +779,16 @@ test("a provider is a chat node that takes a connection, and offers the models i
 				{ model: 'claude-opus-5', title: 'Claude Opus 5' },
 				{ model: 'claude-fable-5-1', title: 'Anthropic: Claude Fable 5.1' },
 			],
+			retired: [{ model: 'claude-sonnet-4-6', title: 'Claude Sonnet 4.6' }],
 			default: 'claude-sonnet-5-5',
 		},
-		"the node's order, titles and default, without its deprecated models and its custom branch"
+		"the node's order, titles and default, without its custom branch; its deprecated models apart, kept for the conversations that saved one"
 	);
-	assert.deepEqual(providers[1].models, { kind: 'listed', offers: [{ model: 'kimi-k2.6', title: 'Kimi K2.6' }], default: 'kimi-k2.6' }, 'a retired default is not offered, so the provider starts on its first model');
+	assert.deepEqual(
+		providers[1].models,
+		{ kind: 'listed', offers: [{ model: 'kimi-k2.6', title: 'Kimi K2.6' }, { model: 'kimi-k1', title: 'Kimi K1 (deprecated)' }], retired: [{ model: 'kimi-k2', title: 'Kimi K2' }], default: 'kimi-k2.6' },
+		'a flagged default is not offered, so the provider starts on its first model; a title that only says the word is offered'
+	);
 	assert.deepEqual(providers[3].models, { kind: 'typed' }, 'a free-text model field takes the name the user types');
 });
 
@@ -679,49 +809,74 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test("the picker has a tab per provider with a usable connection at the person's own, home-team or org level, reads each one's choice under its published pipeline, and counts only the home team's choice", async () => {
-	const agent = (provider: string, choices: Record<string, unknown>) => ({ key: agentKey(provider), name: `Agent: ${provider}`, nodes: [{ nodeId: `llm_${provider}_1`, title: 'LLM', type: provider, scopes: [], choices: { teams: {}, ...choices } }] });
+test("the model menu lists each provider with the connection its pipeline's name (the type's standard name) finds for the person: their own, their home team's, or none; a turn keeps the provider selected, and starts on one whose connection can serve it", async () => {
 	const services = {
 		...SERVICES,
 		'rocketride.llm_gemini': node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
 		'rocketride.llm_mistral': node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
 		'rocketride.llm_xai': node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
 	};
-	let connections = [
-		connection('user', 'u1', 'anthropic'),
-		connection('team', HOME_TEAM.id, 'gemini'),
-		connection('org', 'org-1', 'mistral'),
-		// another team's connection: the person's runs never read it
-		connection('team', 'team-other', 'openai'),
-		connection('user', 'u1', 'xai', 'saved with an address of its own'),
+	let rows = [
+		// their own, by the standard name in another case: names compare without regard to case
+		connection('user', 'anthropic', { name: 'anthropic' }),
+		// their home team's
+		connection('team', 'gemini'),
+		// the organization's, disabled: found, and it cannot serve, so nothing falls through to another
+		connection('org', 'mistral', { status: 'disabled' }),
+		// their own OpenAI connection under another name: not the one the pipeline names
+		connection('user', 'openai', { name: 'OpenAI Prod' }),
+		// the team's xAI connection is overridden by their own of the same name
+		connection('team', 'xai', { used: false }),
+		connection('user', 'xai'),
+		// found, and not served as saved
+		connection('user', 'openai_compatible', { problem: 'saved with an address of its own' }),
 	];
 	const asked: string[] = [];
-	const client = {
-		...nodeReads(services, asked),
-		credentials: {
-			list: async () => connections,
-			context: async () => ({ homeTeam: HOME_TEAM }),
-			agents: async () => [agent('anthropic', { teams: { 'team-other': 'c9' } }), agent('gemini', { teams: { [HOME_TEAM.id]: 'c2' } }), { ...agent('mistral', { user: 'c3' }), key: 'dev:rocket-agent-mistral' }],
-		},
-	};
+	const client = { ...nodeReads(services, asked), credentials: connectionReads(() => rows) };
 	const offers = await readModelOffers(() => client as never);
 	assert.deepEqual(
-		offers?.map(({ id, connection: chosen, section }) => [id, chosen, section]),
+		offers?.map((offer) => [offer.id, offer.connectionText]),
 		[
-			['anthropic', 'missing', agentConnectionsSection(agentKey('anthropic'))],
-			['gemini', 'chosen', agentConnectionsSection(agentKey('gemini'))],
-			// a choice kept under the browser-built pipeline's old key is not this pipeline's, and its org has not run it yet
-			['mistral', 'unknown', agentConnectionsSection(agentKey('mistral'))],
+			['anthropic', 'anthropic · yours'],
+			['gemini', "Google Gemini · your team's"],
+			['mistral', "Mistral AI · the organization's (disabled)"],
+			['openai', 'No OpenAI connection'],
+			['openai_api', 'OpenAI-compatible server · yours (saved with an address of its own)'],
+			['xai', 'xAI · yours'],
 		]
 	);
+	assert.deepEqual(
+		offers?.map((offer) => [offer.id, offer.connectionName, offer.connection?.id ?? null]),
+		[
+			['anthropic', 'Anthropic', 'user-anthropic-anthropic'],
+			['gemini', 'Google Gemini', 'team-gemini-Google Gemini'],
+			['mistral', 'Mistral AI', 'org-mistral-Mistral AI'],
+			['openai', 'OpenAI', null],
+			['openai_api', 'OpenAI-compatible server', 'user-openai_compatible-OpenAI-compatible server'],
+			['xai', 'xAI', 'user-xai-xAI'],
+		],
+		'each offer names the connection its pipeline gives, and the one that name finds'
+	);
+	// step: a turn asks the provider the person selected, whether or not its connection can serve it now: one that
+	// cannot is refused on that provider, whose card says so; it never moves to another provider
+	const choiceOf = async (provider: string, model: string) => (await turnModel(() => client as never, [{ provider, model }, undefined])).choice;
+	assert.deepEqual(await choiceOf('gemini', 'models/gemini-3.1-pro-preview'), { provider: 'gemini', model: 'models/gemini-3.1-pro-preview' });
+	assert.deepEqual(await choiceOf('xai', 'grok-3'), { provider: 'xai', model: 'grok-3' });
+	for (const [provider, model] of [['mistral', 'mistral-large-2512'], ['openai', 'gpt-5.4']]) assert.deepEqual(await choiceOf(provider, model), { provider, model }, `${provider} has no connection that can serve it, and is kept`);
+	// step: with nothing selected the turn starts on a provider whose connection can serve it
+	assert.deepEqual((await turnModel(() => client as never, [undefined, undefined])).choice, { provider: 'anthropic', model: 'claude-sonnet-5-5' });
 	await readModelOffers(() => client as never);
 	assert.deepEqual(asked, ['rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api', 'rocketride.llm_gemini', 'rocketride.llm_mistral', 'rocketride.llm_xai'], "only the providers' nodes are read singly, once per page");
-	connections = [];
-	assert.deepEqual(await readModelOffers(() => client as never), [], 'no usable connection, no tab');
+	rows = [];
+	assert.deepEqual(
+		(await readModelOffers(() => client as never))?.map((offer) => offer.connectionText),
+		['No Anthropic connection', 'No Google Gemini connection', 'No Mistral AI connection', 'No OpenAI connection', 'No OpenAI-compatible server connection', 'No xAI connection'],
+		'with no connection every provider still shows, saying so'
+	);
 	const offline = {
 		...client,
 		credentials: {
-			...client.credentials,
+			...connectionReads(() => rows),
 			list: async () => {
 				throw new Error('offline');
 			},
@@ -749,14 +904,25 @@ test('a provider whose node cannot be read is left out of that read alone, and t
 	assert.deepEqual(asked, [], 'no node is read without the list');
 	listFails = false;
 	const partial = await readModelOffers(() => client as never);
-	assert.deepEqual(partial?.map(({ id }) => id), ['anthropic'], "OpenAI's node could not be read, so only it is missing");
+	assert.deepEqual(partial?.map(({ id }) => id), ['anthropic', 'openai_api'], "OpenAI's node could not be read, so only it is missing");
 	assert.ok(logged.includes('[agent] could not read the rocketride.llm_openai node: no rocketride.llm_openai node'), 'the failed node is logged');
 	failing.clear();
 	const whole = await readModelOffers(() => client as never);
-	assert.deepEqual(whole?.map(({ id }) => id), ['anthropic', 'openai']);
+	assert.deepEqual(whole?.map(({ id }) => id), ['anthropic', 'openai', 'openai_api']);
 	assert.deepEqual(asked, ['rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api', 'rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api'], 'the incomplete read was not kept');
 	await readModelOffers(() => client as never);
 	assert.equal(asked.length, 6, 'the complete read is kept');
+});
+
+test("a send whose control the server ended (its connection deleted, disabled or signed out) is tried once more fresh: the fresh send starts a control that looks the name up again", async () => {
+	const [{ id: provider }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	for (const code of ['TASK_STOPPED', 'TASK_NOT_REGISTERED']) {
+		const ended = Object.assign(new Error('the run ended: connection revoked'), { code });
+		const failure = await openChatModel({ provider, model: 'any' } as never, () => ({ ...MODEL_READS, submit: async () => Promise.reject(ended) }) as never)
+			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
+			.catch((error: unknown) => error);
+		assert.deepEqual([code, (failure as ModelFailure).retryable, (failure as ModelFailure).billed], [code, true, false]);
+	}
 });
 
 test('a send to a provider whose node could not be read fails as retryable, and one the engine lacks does not', async (t) => {
@@ -801,6 +967,17 @@ test("a turn keeps the conversation's model when its provider's node could not b
 	const other = nodeReads(withoutOpenAi, [], new Set(['rocketride.llm_openai_api']));
 	const otherUnread = { ...MODEL_READS, getServices: other.getServices, getService: other.getService };
 	assert.deepEqual((await turnModel(() => otherUnread as never, [own, last])).choice, last, 'an unrelated failed read does not hold the turn on a provider the engine lacks');
+});
+
+test("a turn of a conversation saved on a model its node now marks deprecated asks that model, and a turn with nothing of its own never starts on one", async (t) => {
+	t.mock.method(console, 'log', () => undefined);
+	const retired = { provider: 'anthropic', model: 'claude-sonnet-4-6' } as const;
+	const reads = nodeReads(SERVICES);
+	const client = { ...MODEL_READS, getServices: reads.getServices, getService: reads.getService };
+
+	const { choice, listed } = await turnModel(() => client as never, [retired, undefined]);
+	assert.deepEqual({ choice, listed }, { choice: retired, listed: true }, "the node's own id, so telemetry may name it");
+	assert.deepEqual((await turnModel(() => client as never, [undefined, retired])).choice, { provider: 'anthropic', model: 'claude-sonnet-5-5' });
 });
 
 // =============================================================================
@@ -850,12 +1027,38 @@ test("the model a turn asks: the conversation's own while offered, then the last
 	assert.deepEqual(modelAmong([anthropic, openai], [own, last]), own);
 	assert.deepEqual(modelAmong([anthropic], [own, last]), last, 'its provider is out of reach');
 	assert.deepEqual(modelAmong([anthropic, openai], [{ provider: 'openai', model: 'gpt-6-1-sol' }, undefined]), anthropicStart, 'its model is gone, and nothing was picked');
-	assert.deepEqual(modelAmong([anthropic, openai], [{ provider: 'anthropic', model: 'claude-sonnet-4-6' }, undefined]), anthropicStart, 'its model is one its node marks deprecated, so it is not taken');
+	const retired = { provider: 'anthropic', model: 'claude-sonnet-4-6' };
+	assert.deepEqual(modelAmong([anthropic, openai], [retired, undefined]), retired, 'its model is one its node marks deprecated: the conversation keeps it');
+	assert.deepEqual(modelAmong([anthropic, openai], [retired, last]), retired, 'kept over the last pick too');
+	assert.deepEqual(modelAmong([anthropic, openai], [undefined, retired]), anthropicStart, 'a deprecated last pick is never where a conversation starts');
 	assert.deepEqual(modelAmong([openai, anthropic], [undefined, undefined]), anthropicStart, 'nothing picked: Anthropic first, whatever the order');
 	assert.deepEqual(modelAmong([openai], [last, last]), { provider: 'openai', model: 'gpt-5.2' }, "no Anthropic: OpenAI's node default");
 	assert.deepEqual(modelAmong([typed, openai], [{ provider: 'openai_api', model: 'my-llama' }, undefined]), { provider: 'openai_api', model: 'my-llama' }, 'a typed name is taken as typed');
 	assert.equal(modelAmong([typed], [last, undefined]), undefined, 'a provider that takes typed names has no default');
 	assert.equal(modelAmong([], [own, last]), undefined);
+});
+
+test("the model a turn asks keeps the selected provider when only its connection is out of reach: the start among those that can serve is for nothing selected", () => {
+	const [anthropic, openai, typed] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	const own = { provider: 'openai', model: 'gpt-6-sol' };
+	const mock = { provider: 'openai_api', model: 'mock-model' };
+	// OpenAI shows but its connection cannot serve (only Anthropic's can): the selection is kept
+	assert.deepEqual(modelAmong([anthropic, openai], [own, undefined], [anthropic] as never), own);
+	assert.deepEqual(modelAmong([anthropic, typed], [mock, undefined], [anthropic] as never), mock, 'a typed name too');
+	// Nothing selected: the start is among those whose connection can serve
+	assert.deepEqual(modelAmong([openai, anthropic], [undefined, undefined], [anthropic] as never), { provider: 'anthropic', model: 'claude-sonnet-5-5' });
+	assert.deepEqual(modelAmong([anthropic, openai], [undefined, undefined], [openai] as never), { provider: 'openai', model: 'gpt-5.2' });
+});
+
+test("the start screen's pick keeps the conversation's own model on a provider whose node could not be read, as the turn does", () => {
+	const [anthropic] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	let last: ModelChoice | undefined;
+	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
+	const session = AgentSession.newSession();
+	const own = { provider: 'openai', model: 'gpt-6-sol' };
+	session.setModel(own);
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic], ['openai']), own, "OpenAI's node could not be read: the conversation's model is kept");
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic]), { provider: 'anthropic', model: 'claude-sonnet-5-5' }, 'OpenAI is gone: the start among those that can serve');
 });
 
 test("a new conversation with nothing picked starts on Anthropic's node default and keeps it; with no model to give it and none readable, its turn fails saying so and sends nothing", async () => {
@@ -882,6 +1085,16 @@ test("a new conversation with nothing picked starts on Anthropic's node default 
 	assert.ok(failed instanceof Error);
 	assert.equal(failed.message, NO_MODEL_MESSAGE);
 	assert.equal(engine.started.length, sends, 'nothing was sent');
+});
+
+test("a new conversation whose last pick its node now marks deprecated starts on the node's default and keeps it", async () => {
+	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.')]);
+	store(engine);
+	let last: ModelChoice | undefined = { provider: 'anthropic', model: 'claude-sonnet-4-6' };
+	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
+	const session = AgentSession.newSession();
+	const { turn: ended } = await session.execute('Build it.', undefined, turn());
+	assert.deepEqual({ asked: ended.model, kept: session.model }, { asked: 'claude-sonnet-5-5', kept: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
 });
 
 // =============================================================================
@@ -917,4 +1130,71 @@ test('a turn reports its end, each model request and each tool call, with real t
 	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'models/gemini-3.1-pro-preview', modelListed: true })('agent_tool:call', call);
 	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'acme-private-llama', modelListed: false })('agent_tool:call', call);
 	assert.deepEqual(named, ['models/gemini-3.1-pro-preview', 'other']);
+});
+
+// =============================================================================
+// THE FIRST RUN: THE MODEL'S OWN CONNECTION
+// =============================================================================
+
+test("a node's sentence for a key its provider refused is the provider refusing the key in the connection the pipeline names", async () => {
+	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
+	const said = '**LLM error** — llm_anthropic_1: Anthropic refused the key: fix the connection';
+	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, submit: async () => ({ token: 'tk', answers: [said] }) }) as never)
+		.send({ kind: 'text', spec: question })
+		.catch((error: unknown) => error);
+	assert.ok(failure instanceof ModelFailure);
+	assert.deepEqual({ state: failure.key?.state, name: failure.key?.name, billed: failure.billed }, { state: 'rejected', name: 'Anthropic', billed: false });
+});
+
+test("a first turn that ends on the model's own connection card keeps no model, so Continue asks the provider that can serve by then", async () => {
+	let rows = [connection('user', 'anthropic')];
+	const asked: string[] = [];
+	store({
+		submit: async (o: Submitted) => {
+			asked.push(o.name);
+			// step: the list said Anthropic's connection serves, but the start finds none by its name
+			if (o.name === addressOf('anthropic')) throw authRequired('anthropic');
+			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
+			return { token: `tk_${o.name}`, answers: [doneReply('Answered.')] };
+		},
+		credentials: connectionReads(() => rows),
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: refused } = await session.execute('Build it.', undefined, turn());
+	assert.deepEqual({ kind: refused.request?.kind, node: refused.request?.node, model: session.model, open: session.hasOpenRequest }, { kind: 'connection', node: undefined, model: undefined, open: true });
+	// step: Anthropic's connection is off now, and the person added their own OpenAI one
+	rows = [connection('user', 'anthropic', { status: 'disabled' }), connection('user', 'openai')];
+	const { turn: answered } = await session.execute(CONTINUE_TEXT, undefined, turn());
+	assert.deepEqual({ outcome: answered.outcome, asked: asked[asked.length - 1], model: session.model, open: session.hasOpenRequest }, { outcome: 'done', asked: addressOf('openai'), model: { provider: 'openai', model: 'gpt-5.2' }, open: false });
+});
+
+test('a first turn that ends on a connection ask_user asked for (a node of a pipeline) keeps the model it ran on for Continue', async () => {
+	const sent: Array<[string, string]> = [];
+	const replies = [planReply(['ask_user', { question: 'llm_openai_1 needs the OpenAI Prod connection.', kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod' }]), doneReply('Answered.')];
+	store({
+		submit: async (o: Submitted) => {
+			sent.push([o.name, o.params.model]);
+			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
+			return { token: `tk_${o.name}`, answers: [replies.shift()] };
+		},
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
+	assert.deepEqual({ kind: asked.request?.kind, node: asked.request?.node, model: session.model }, { kind: 'connection', node: 'llm_openai_1', model: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
+	await session.execute(CONTINUE_TEXT, undefined, turn());
+	assert.deepEqual(sent[sent.length - 1], [addressOf('anthropic'), 'claude-sonnet-5-5']);
+});
+
+test('a conversation remembers the error row it was loaded ending on, and only that one', async () => {
+	const failed = '44444444-4444-4444-8444-444444444441';
+	const answered = '44444444-4444-4444-8444-444444444442';
+	const row = (id: number, sender: 'user' | 'bot', isError?: true): ChatMessage => ({ id, text: `row ${id}`, sender, timestamp: '09:00', ...(isError ? { isError } : {}) });
+	store({}, [
+		{ version: 2, sessionId: failed, title: 'Failed', date: 1, contextRefs: [], messages: [row(1, 'user'), row(2, 'bot', true)] },
+		{ version: 2, sessionId: answered, title: 'Answered', date: 1, contextRefs: [], messages: [row(1, 'user'), row(2, 'bot', true), row(3, 'user'), row(4, 'bot')] },
+	]);
+	assert.equal((await AgentSession.getSession(failed)).restoredError, 2);
+	assert.equal((await AgentSession.getSession(answered)).restoredError, undefined, 'an error the thread went on from is not its last row');
 });

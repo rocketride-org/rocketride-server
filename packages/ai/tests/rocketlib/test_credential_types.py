@@ -148,15 +148,15 @@ def test_a_type_comes_back_resolved():
     assert 'required' not in key
 
     qdrant = types['qdrant']
-    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
-    assert qdrant['properties'][2]['type'] == 'array'
+    # What a connection allows is kept beside its fields: no form has a field at scopes
+    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'caCertificate']
     assert qdrant['properties'][1]['secret'] is True and 'required' not in qdrant['properties'][1]
     # A CA's PEM text is many lines, kept exactly as given
-    assert qdrant['properties'][3]['format'] == 'textarea'
+    assert qdrant['properties'][2]['format'] == 'textarea'
 
 
 def test_the_login_types_come_back_resolved():
-    """The database types: a host and port, a user and a read-only one, each password kept exactly."""
+    """The database types: a host and port, a user and a read-only one, "May write", each password kept exactly."""
     types = _types()
     for name in ('postgres', 'mysql', 'mariadb'):
         kind = types[name]
@@ -169,16 +169,21 @@ def test_the_login_types_come_back_resolved():
             'password',
             'readUser',
             'readPassword',
+            'mayWrite',
             'sslmode',
             'sslrootcert',
             'sslcert',
             'sslkey',
             'sslpassword',
             *(['options', 'targetSessionAttrs'] if name == 'postgres' else []),
-            'scopes',
         ]
         by_path = {field['path']: field for field in kind['properties']}
         assert by_path['password']['secret'] is True and by_path['password']['trim'] is False
+        # Whether the write login is handed: a plain boolean field, never a secret
+        assert by_path['mayWrite']['type'] == 'boolean' and 'secret' not in by_path['mayWrite']
+        # A new connection may write until its owner says otherwise, and saying so needs no key: it decides which
+        # login a node is handed, never where a key goes
+        assert (by_path['mayWrite'].get('default'), by_path['mayWrite'].get('sending')) == (True, False), name
     assert [types[name]['label'] for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
 
 

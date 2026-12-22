@@ -112,10 +112,10 @@
 			"param": true,
 			"default": "eleven_multilingual_v2",
 			"enum": {
-				"eleven_multilingual_v2": { "title": "Multilingual v2 - High quality, 29 languages" },
-				"eleven_turbo_v2_5": { "title": "Turbo v2.5      - Low latency, 32 languages" },
-				"eleven_flash_v2_5": { "title": "Flash v2.5      - Lowest latency" },
-				"eleven_v3": { "title": "Eleven v3       - Most expressive" }
+				"eleven_v3": { "title": "Eleven v3" },
+				"eleven_flash_v2_5": { "title": "Eleven Flash v2.5" },
+				"eleven_multilingual_v2": { "title": "Eleven Multilingual v2" },
+				"eleven_turbo_v2_5": { "title": "Turbo v2.5", "deprecated": true }
 			}
 		},
 		"tts_elevenlabs.voice"
@@ -131,7 +131,8 @@
 		"type": "elevenlabs",
 		"label": "ElevenLabs",
 		"description": "The ElevenLabs API, with an API key.",
-		"properties": ["tts_elevenlabs.apikey"]
+		"properties": ["tts_elevenlabs.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -147,7 +148,7 @@
 			// (ROCKETRIDE_TTS_ELEVENLABS_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_ELEVENLABS_KEY"],
 			"avoidMocks": true,
-			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_ELEVENLABS_KEY}" } },
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_ELEVENLABS_KEY}" }, "scopes": { "model": "*" } },
 			"profiles": ["eleven_multilingual_v2"],
 			"outputs": ["audio"],
 			"cases": [
