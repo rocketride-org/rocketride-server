@@ -1695,13 +1695,17 @@ class DockerLauncher(Launcher):
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
 
-    async def _container_address(self, container_id: str, process: asyncio.subprocess.Process) -> str:
+    async def _container_address(
+        self, container_id: str, process: asyncio.subprocess.Process, failures: list[str]
+    ) -> str:
         """
         The container's IP on its network, polled until the daemon has started it.
 
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
+            failures: Filled with why the last inspect failed, and emptied once one answers, for a
+                caller whose timeout cancels the polling.
 
         Returns:
             ``ip:5570``.
@@ -1709,14 +1713,12 @@ class DockerLauncher(Launcher):
         Raises:
             DockerError: If no address appears.
         """
-        # Why the last inspect failed; '' once one answers
-        failed = ''
         for _ in range(40):
             result = await self._cli.run(
                 ['inspect', '--format', '{{json .NetworkSettings.Networks}}', container_id],
                 check=False,
             )
-            failed = result.stderr.strip() or f'exit {result.returncode}' if result.returncode != 0 else ''
+            failures[:] = [result.stderr.strip() or f'exit {result.returncode}'] if result.returncode != 0 else []
             ip = _network_ip(result.stdout, self.config['network']) if result.returncode == 0 else ''
             if ip:
                 return f'{ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
@@ -1727,9 +1729,9 @@ class DockerLauncher(Launcher):
             raise DockerError(
                 f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read'
             )
-        if failed:
+        if failures:
             raise DockerError(
-                f'Container {container_id[:12]} address could not be read: docker inspect failed: {failed}'
+                f'Container {container_id[:12]} address could not be read: docker inspect failed: {failures[0]}'
             )
         raise DockerError(
             f'Container {container_id[:12]} has no IPv4 address on network {self.config["network"]} '
@@ -1798,17 +1800,22 @@ class DockerLauncher(Launcher):
                 stdin=task_tar(spec.task_file, *owner, files=staged),
             )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
+            # Why the last address inspect failed, if it did: kept here so a timeout can still say
+            failures: list[str] = []
             try:
                 # Counted looks that each answer slowly would stretch a start without end
                 await asyncio.wait_for(self._wait_started(container_id, process, spec.scrub), CONST_CLI_TIMEOUT)
                 address = (
                     f'127.0.0.1:{port}'
                     if port
-                    else await asyncio.wait_for(self._container_address(container_id, process), CONST_CLI_TIMEOUT)
+                    else await asyncio.wait_for(
+                        self._container_address(container_id, process, failures), CONST_CLI_TIMEOUT
+                    )
                 )
             except asyncio.TimeoutError:
+                why = f': docker inspect failed: {failures[0]}' if failures else ''
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s'
+                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{why}'
                 ) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,

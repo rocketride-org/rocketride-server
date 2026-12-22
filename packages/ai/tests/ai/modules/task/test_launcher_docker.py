@@ -1313,6 +1313,33 @@ async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkey
         await _launcher(cli).start(_spec())
 
 
+async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(monkeypatch):
+    """Slow, failing inspects can use up the start's time before the polling ends (#4537)."""
+    monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 0.2)
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The state reads; the address does not."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', 'Error response from daemon: permission denied\n')
+
+    cli.responses['inspect'] = refused
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI, whose address inspect takes a while to answer."""
+        if args[0] == 'inspect' and '{{.State.Status}}' not in args:
+            await asyncio.sleep(0.05)
+        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+
+    cli.run = run
+    with pytest.raises(DockerError, match=r'did not start within 0\.2 s: docker inspect failed: .*permission denied'):
+        await _launcher(cli).start(_spec())
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+
+
 # ---------------------------------------------------------------------------
 # Whether the kernel's out-of-memory killer ended the container (#3397)
 # ---------------------------------------------------------------------------
