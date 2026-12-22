@@ -69,14 +69,14 @@ describe('saved queries', () => {
 		assert.match(editSavedQueries(prefs, KEY, { action: 'add', query: newSavedQuery('More', 'SELECT 2') }) ?? '', /saved queries are full/);
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'rename', id: 'q0', name: 'Q' }), null);
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'remove', id: 'q0' }), null);
-		assert.equal(editSavedQueries(prefs, 'many', { action: 'add', query: newSavedQuery('More', 'SELECT 2') }), 'Not saved: this connection keeps 52 saved queries, past the 50 shown. Delete 3 to save another.');
+		assert.equal(editSavedQueries(prefs, 'many', { action: 'add', query: newSavedQuery('More', 'SELECT 2') }), 'Not saved: this database keeps 52 saved queries, past the 50 shown. Delete 3 to save another.');
 	});
 
 	it('caps the whole key across connections, and names a save from a leading -- comment', () => {
 		const prefs = prefsFile();
 		const near = newSavedQuery('Near', 'x'.repeat(16 * 1024));
 		const results = Array.from({ length: 20 }, (_, i) => editSavedQueries(prefs, `c${i}`, { action: 'add', query: near }));
-		assert.equal(results.find(Boolean), 'Not saved: saved queries are full (256 KB across all connections). Delete some to save more.');
+		assert.equal(results.find(Boolean), 'Not saved: saved queries are full (256 KB across all databases). Delete some to save more.');
 		assert.equal(savedQueries.suggestQueryName('-- Open orders\nSELECT 1'), 'Open orders');
 	});
 
