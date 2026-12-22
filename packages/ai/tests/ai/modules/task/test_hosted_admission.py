@@ -37,6 +37,7 @@ from ai.modules.task.task_engine import (
     HOSTED_PIPELINE_NON_OPTION_REFUSED,
     HOSTED_PIPELINE_OPTION_REFUSED,
 )
+from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart, _snapshot
@@ -72,11 +73,12 @@ async def test_a_hosted_restart_with_arguments_its_launch_would_refuse_touches_n
     before = _snapshot(control)
     monkeypatch.setattr(task_server_module, '_is_saas_engine', lambda: True)
 
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(TaskError) as err:
         await _restart(ts, control, _pipeline(), args=args)
 
-    # The launch's sentence, which names the option and never a value; nothing moved and nothing stopped
-    assert str(err.value) == refusal
+    # The launch's sentence, which names the option and never a value, coded as the start door's other refusals;
+    # nothing moved and nothing stopped
+    assert (str(err.value), err.value.code, err.value.field) == (refusal, TaskError.INVALID_ARGUMENT, 'args')
     assert _snapshot(control) == before and ts._task_control[control.key] is control
     assert engines == [] and list(ts._engines) == [control.task.engine_key]
 

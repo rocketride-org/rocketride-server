@@ -32,6 +32,9 @@ no engine.
   names one is refused at the identity boundary, before its spec is read.
 - A sent pipeline's org pays: a sent start whose org may not spend is refused
   with the out-of-credits error before any engine is built.
+- A pipeline without its format marker is refused for that first, as validate
+  refuses it, before its source is resolved; a published version refused so
+  on a call or a run-now leaves a row in its deployment's failure record.
 """
 
 from __future__ import annotations
@@ -43,7 +46,9 @@ import pytest
 
 import ai.account
 from ai.account.base import OutOfCreditsError
+from ai.modules.task import deployment_failures
 from ai.modules.task.task_control import DeploymentRef
+from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _pipeline, _server, _start
@@ -150,4 +155,75 @@ async def test_a_sent_start_whose_org_may_not_spend_is_refused_and_builds_no_eng
     assert err.value.code == 'OUT_OF_CREDITS'
     assert str(err.value) == f'{REFUSAL} ({sharing.ADDRESS})'
     check.assert_awaited_once_with('org-1')
+    assert _nothing_started(ts)
+
+
+# =============================================================================
+# THE FORMAT MARKER FIRST
+# =============================================================================
+
+
+def _unmarked_two_sources() -> Dict[str, Any]:
+    """A pipeline saved without its format marker, with two sources and no default one."""
+    pipeline = _pipeline()
+    pipeline.pop('schema')
+    pipeline.pop('source')
+    pipeline['components'].append({'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}})
+    return pipeline
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_pipeline_with_two_sources_is_refused_for_its_marker(catalog, engines):
+    """Pins task_server.py start_task: the marker is checked before the source, so the start says what validate says."""
+    ts = _server()
+
+    with pytest.raises(TaskError) as err:
+        await _start(ts, _unmarked_two_sources())
+
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert 'add "schema": 2 to the pipeline' in str(err.value)
+    assert _nothing_started(ts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('trigger, rows', [('submit', 1), ('manual', 1), ('schedule', 0)])
+async def test_a_published_version_refused_for_its_marker_is_in_its_failure_record(
+    catalog, engines, monkeypatch, trigger, rows
+):
+    """A call's or a run-now's refusal is a failed_to_start row; a schedule's refusal is the scheduler's to record."""
+    record = AsyncMock(return_value=True)
+    monkeypatch.setattr(deployment_failures, 'record', record)
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.docBrain')
+    unmarked = _pipeline()
+    unmarked.pop('schema')
+
+    with pytest.raises(TaskError, match='publish it again'):
+        await ts.start_task(
+            _request(unmarked),
+            None,
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            owner_kind='team',
+            developer_id='acme',
+            deployment=deployment,
+            rung='team',
+            version=3,
+            trigger=trigger,
+        )
+
+    assert record.await_count == rows
+    if rows:
+        _, org, project, version, kind, sentence = record.await_args.args
+        assert (org, project, version, kind, sentence) == (
+            'org-1',
+            'acme.docBrain',
+            3,
+            deployment_failures.KIND_FAILED_TO_START,
+            deployment_failures.START_REFUSED_SENTENCE,
+        )
+        assert 'publish it again' in record.await_args.kwargs['text']
+        assert record.await_args.kwargs['audience'] == '=team/team-1'
     assert _nothing_started(ts)

@@ -2507,7 +2507,7 @@ async def test_the_hosted_policy_holds_for_a_control_attaching_to_a_warm_engine(
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
 
-    with pytest.raises(ValueError, match='stdio'):
+    with pytest.raises(TaskError, match='stdio'):
         await _start(ts, _pipeline(instructions=['stdio']), user='user-a')
     assert list(ts._task_control) == [a.key] and a.task.holds == {a.key}
 
@@ -3891,8 +3891,9 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     prompt.setdefault('config', {})['instructions'] = ['$ENV[ROCKETRIDE_OPENAI_KEY]']
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
-    with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+    with pytest.raises(TaskError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]') as refused:
         await ts.ensure_engine(control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert control.dormant and control.task is stopped
 
 
