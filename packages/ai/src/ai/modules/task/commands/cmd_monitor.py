@@ -232,6 +232,14 @@ class MonitorCommands(DAPConn):
         # Format: "apikey:token" -> EVENT_TYPE mapping
         self._monitors: Dict[str, EVENT_TYPE] = {}
 
+        # What each token spelling asked for under one key: a control id and
+        # its address both name the control's key (control_key), and a client
+        # counts them as two subscriptions. The key holds the union, so adding
+        # or removing one spelling leaves the other's types in place. Entries
+        # of a key no longer in _monitors (a session ended, a run was removed)
+        # are stale and dropped when the key is next set
+        self._monitor_spellings: Dict[str, Dict[str, EVENT_TYPE]] = {}
+
         # Held while this connection is sent its task-channel snapshot
         # (``running``) or one task-lifecycle event (begin, end, restart), so
         # the two reach it in one order (R222): a snapshot built after an end
@@ -944,6 +952,32 @@ class MonitorCommands(DAPConn):
         # already had its monitors cleared, and this key is the previous
         # session's, so nothing is registered or removed
         require_session(self, epoch, session_changed)
+
+        # The key holds the union of what each spelling of it asked for: a
+        # control id and an address of the same run share the key, and
+        # removing (or re-adding) one leaves the other's types
+        by_key = getattr(self, '_monitor_spellings', None)
+        if by_key is None:
+            by_key = self._monitor_spellings = {}
+        if event_key not in self._monitors:
+            by_key.pop(event_key, None)
+        spellings = by_key.setdefault(event_key, {})
+        spelling = token if token and token != '*' else ''
+        if type == EVENT_TYPE.NONE:
+            spellings.pop(spelling, None)
+            if spellings:
+                # Another spelling still holds the key: it keeps what that one asked for
+                merged = EVENT_TYPE.NONE
+                for asked in spellings.values():
+                    merged |= asked
+                self._monitors[event_key] = merged
+                self.debug_message(f'Removed one spelling of "{filter_name}", still monitoring {merged}')
+                return event_id
+            by_key.pop(event_key, None)
+        else:
+            spellings[spelling] = type
+            for asked in spellings.values():
+                type |= asked
 
         try:
             if type == EVENT_TYPE.NONE:

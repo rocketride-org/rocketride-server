@@ -169,6 +169,8 @@ ATTR_UNMATCHED_LEAVES = 'rocketride.flow.unmatched_leaves'
 ATTR_SSE_TYPE = 'rocketride.sse.type'
 ATTR_SSE_DATA = 'rocketride.sse.data'
 ATTR_ERROR_TYPE = 'error.type'
+ATTR_EXIT_CODE = 'rocketride.task.exit_code'
+ATTR_OBJECTS_FAILED = 'rocketride.objects.failed'
 
 GEN_AI_OPERATION_NAME = 'gen_ai.operation.name'
 GEN_AI_PROVIDER_NAME = 'gen_ai.provider.name'
@@ -329,6 +331,38 @@ class FlowSpanMapper:
             # Other event types (status updates, output, ...) are not span-shaped.
         finally:
             self._event_ns = None
+
+    def handle_status(self, body: dict) -> None:
+        """
+        Mark a tracked run's task span ERROR when its apaevt_status_update reports a failure.
+
+        The engine reports a crash or abnormal exit only as ``exitCode`` (with
+        ``exitMessage``) in its status, sent before the task's ``end``, and a
+        cancelled or failed object only as ``failedCount``: no flow event
+        carries an error for either. A status never opens a run.
+        """
+        if not isinstance(body, dict):
+            return
+        run_id, project_id, source = self._identity(body)
+        run = self._runs.get(self._resolve_key(run_id, project_id, source))
+        if run is None or run.task_span is None:
+            return
+        exit_code = body.get('exitCode')
+        failed = body.get('failedCount')
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+            run.task_span.set_attribute(ATTR_EXIT_CODE, exit_code)
+            message = body.get('exitMessage')
+            if self._include_content and isinstance(message, str) and message:
+                description = _serialize_content(message)
+            else:
+                description = f'task exited with code {exit_code}'
+        elif isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+            run.task_span.set_attribute(ATTR_OBJECTS_FAILED, failed)
+            description = f'{failed} objects failed'
+        else:
+            return
+        run.task_span.set_attribute(ATTR_ERROR_TYPE, ERROR_TYPE_FALLBACK)
+        run.task_span.set_status(self._status(self._status_code.ERROR, description))
 
     def _now_ns(self) -> int:
         """Return the current event's engine time, or the bridge clock (arrival)."""

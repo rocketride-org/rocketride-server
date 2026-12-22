@@ -805,6 +805,24 @@ async def test_set_monitor_unsubscribe_removes_key():
 
 
 @pytest.mark.asyncio
+async def test_a_control_id_and_an_address_of_one_run_keep_each_others_types():
+    """Both spellings name the control's key: adding or removing one leaves what the other asked for."""
+    server = MagicMock()
+    server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
+    server.broadcast_server_event = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    await MonitorCommands.set_monitor(conn, token=KEY, type=EVENT_TYPE.SUMMARY | EVENT_TYPE.FLOW)
+    await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.SUMMARY)
+    assert conn._monitors[BY_TOKEN] == EVENT_TYPE.SUMMARY | EVENT_TYPE.FLOW
+
+    await MonitorCommands.set_monitor(conn, token=ADDRESS, type=EVENT_TYPE.NONE)
+    assert conn._monitors[BY_TOKEN] == EVENT_TYPE.SUMMARY | EVENT_TYPE.FLOW
+
+    await MonitorCommands.set_monitor(conn, token=KEY, type=EVENT_TYPE.NONE)
+    assert BY_TOKEN not in conn._monitors
+
+
+@pytest.mark.asyncio
 async def test_set_monitor_rejects_token_and_project_id_together():
     """Specifying BOTH token and project_id raises ValueError."""
     conn = _make_conn(account_info=_account_info())

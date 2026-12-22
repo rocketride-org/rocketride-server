@@ -587,6 +587,26 @@ def test_task_restart_closes_and_reopens():
     assert sum(1 for span in task_spans if (span.attributes or {}).get(ATTR_TASK_RESTARTED)) == 1
 
 
+def test_failed_status_marks_the_task_span_error():
+    """A crash (exitCode) or a cancelled object (failedCount) reaches traces only through the status."""
+    mapper, exporter = make_mapper()
+    mapper.handle_event('apaevt_task', task('begin', name='crash'))
+    mapper.handle_status({'__id': RUN_ID, 'exitCode': -9, 'exitMessage': 'Stopped unexpectedly', 'failedCount': 0})
+    mapper.handle_event('apaevt_task', task('end', name='crash'))
+    mapper.handle_event('apaevt_task', task('begin', run_id='other', name='cancel'))
+    mapper.handle_status({'__id': 'other', 'exitCode': 0, 'failedCount': 1})
+    mapper.close_all()
+
+    crashed = spans_by_name(exporter, 'task crash')[0]
+    assert crashed.status.status_code == StatusCode.ERROR
+    assert crashed.attributes['rocketride.task.exit_code'] == -9
+    assert crashed.attributes['error.type'] == '_OTHER'
+    assert 'Stopped unexpectedly' not in crashed.status.description
+    cancelled = spans_by_name(exporter, 'task cancel')[0]
+    assert cancelled.status.status_code == StatusCode.ERROR
+    assert cancelled.attributes['rocketride.objects.failed'] == 1
+
+
 def test_close_all_closes_everything_and_is_reentrant():
     mapper, exporter = make_mapper()
     mapper.handle_event('apaevt_task', task('begin', name='demo'))
