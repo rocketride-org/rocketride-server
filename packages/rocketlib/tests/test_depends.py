@@ -1912,7 +1912,9 @@ class TestConflict:
             names = [pin.split('==')[0] for pin in together]
             clashing = [pin for pin in together if names.count(pin.split('==')[0]) > 1]
             if clashing:
-                raise RuntimeError(f'Failed to compile constraints: Because {" and ".join(clashing)} conflict')
+                raise RuntimeError(
+                    f'Failed to compile constraints: Because {" and ".join(clashing)} conflict, unsatisfiable'
+                )
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('\n'.join(solved) + '\n')
 
@@ -1942,7 +1944,7 @@ class TestConflict:
 
         assert (
             str(conflict.value)
-            == 'acme__old_base cannot be installed with the engine: Because base==1 and base==2 conflict'
+            == 'acme__old_base cannot be installed with the engine: Because base==1 and base==2 conflict, unsatisfiable'
         )
         # The base by itself, the two nodes together under it, then each node under it: the good one is probed and
         # not named. No base file is among those probed, so nothing is probed "without any node"
@@ -1956,6 +1958,39 @@ class TestConflict:
         assert not (exe_dir / 'cache' / 'constraints.txt').exists()
         assert not (exe_dir / 'cache' / 'requirements.hash').exists()
         assert (exe_dir / 'cache' / 'base-constraints.txt').read_text(encoding='utf-8') == 'base==1\n'
+
+    @pytest.mark.parametrize(
+        'reason',
+        [
+            'error sending request for url',
+            'Request failed after 3 retries',
+            'numpy needs to be downloaded, we can conclude that acme is unsatisfiable',
+            'hint: the network was disabled | we can conclude your requirements are unsatisfiable',
+        ],
+    )
+    def test_a_probe_that_fails_for_want_of_the_network_names_no_node(self, exe_dir, solver, monkeypatch, reason):
+        """A request that failed is no conflict: the refusal keeps the resolver's own error."""
+        self._node(exe_dir, 'acme__old_base', 'base==2\n')
+        probed = []
+
+        def fake_probe(req_files, override_files, base_path=None, excludes=None):
+            probed.append(req_files)
+            # The files of no node resolve; the node's probe fails
+            return None if len(probed) == 1 else reason
+
+        monkeypatch.setattr(depends, '_probe', fake_probe)
+
+        with pytest.raises(RuntimeError) as refused:
+            depends.ensure_constraints()
+
+        assert not isinstance(refused.value, depends.RequirementsConflict)
+
+    def test_only_the_last_attempt_of_a_probe_is_judged(self):
+        """What the cache alone lacked does not hide a conclusion reached with the network."""
+        offline = f'{depends._FROM_CACHE_ALONE}alpha needs to be downloaded'
+
+        assert depends._is_conflict(f'we can conclude it is unsatisfiable | {offline}')
+        assert not depends._is_conflict(f'Request failed | {depends._FROM_CACHE_ALONE}we can conclude')
 
     def test_a_node_folder_the_process_did_not_name_is_neither_compiled_nor_named(self, exe_dir, solver):
         """A folder under nodes/ that would clash with the base is no input of a process that did not name it."""
@@ -1982,7 +2017,7 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert str(conflict.value) == (
-            'store_a and store_b cannot be installed together: Because shared==1 and shared==2 conflict'
+            'store_a and store_b cannot be installed together: Because shared==1 and shared==2 conflict, unsatisfiable'
         )
         # Every probe wrote only files of its own, and removed them
         after = {name: (cache / name).read_text(encoding='utf-8') for name in sorted(os.listdir(cache))}
@@ -1998,7 +2033,8 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert (
-            str(conflict.value) == 'n00 and n01 cannot be installed together: Because shared==1 and shared==2 conflict'
+            str(conflict.value)
+            == 'n00 and n01 cannot be installed together: Because shared==1 and shared==2 conflict, unsatisfiable'
         )
 
     def test_over_twelve_node_folders_skips_the_pair_probes(self, exe_dir, solver):
@@ -2011,7 +2047,10 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert not isinstance(failed.value, depends.RequirementsConflict)
-        assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
+        assert (
+            str(failed.value)
+            == 'Failed to compile constraints: Because shared==1 and shared==2 conflict, unsatisfiable'
+        )
         # The base, the nodes together, then each of the 13 nodes alone: no pair
         assert len(solver) == 1 + 1 + 13
         assert all(len(solved) == 1 and kept == ['base==1'] for solved, kept in solver[2:])
@@ -2040,7 +2079,10 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert not isinstance(failed.value, depends.RequirementsConflict)
-        assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
+        assert (
+            str(failed.value)
+            == 'Failed to compile constraints: Because shared==1 and shared==2 conflict, unsatisfiable'
+        )
         # The base and the nodes together, then store_a and store_b (100s of probes): the time is up, store_c is
         # not probed, nor any pair
         assert solver == [
@@ -2066,7 +2108,10 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert isinstance(failed.value, RuntimeError)
-        assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
+        assert (
+            str(failed.value)
+            == 'Failed to compile constraints: Because shared==1 and shared==2 conflict, unsatisfiable'
+        )
         # The probe was reached, and was to resolve under the base
         assert probed == [depends._base_constraints_path()]
 
@@ -2079,7 +2124,7 @@ class TestConflict:
             depends.ensure_constraints()
 
         assert not isinstance(failed.value, depends.RequirementsConflict)
-        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict'
+        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict, unsatisfiable'
         # The base, compiled by itself, fails: the node is neither compiled nor probed
         assert solver == [(['base==1', 'base==2'], None)]
 
@@ -2094,7 +2139,7 @@ class TestConflict:
             depends.ensure_constraints(str(harness))
 
         assert not isinstance(failed.value, depends.RequirementsConflict)
-        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict'
+        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict, unsatisfiable'
         # The base, the node and the harness file together under it, then the harness file without any node
         assert solver == [
             (['base==1'], None),
@@ -2112,7 +2157,10 @@ class TestConflict:
         with pytest.raises(depends.RequirementsConflict) as conflict:
             depends.ensure_constraints(str(harness))
 
-        assert str(conflict.value) == 'llm_x cannot be installed with the engine: Because tool==1 and tool==2 conflict'
+        assert (
+            str(conflict.value)
+            == 'llm_x cannot be installed with the engine: Because tool==1 and tool==2 conflict, unsatisfiable'
+        )
         assert solver[2:] == [(['tool==1'], ['base==1']), (['tool==1', 'tool==2'], ['base==1'])]
 
     def test_a_set_with_no_node_file_is_not_probed(self, exe_dir, solver):
@@ -2123,7 +2171,7 @@ class TestConflict:
             depends.ensure_constraints(str(baseline))
 
         assert not isinstance(failed.value, depends.RequirementsConflict)
-        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict'
+        assert str(failed.value) == 'Failed to compile constraints: Because base==1 and base==2 conflict, unsatisfiable'
         # The base, then the installed file under it: no probe follows
         assert solver == [(['base==1'], None), (['base==2'], ['base==1'])]
 
