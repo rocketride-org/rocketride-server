@@ -1579,6 +1579,42 @@ def test_list_target_and_yield_from_keep_the_items_refused(stand_in, body):
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+def test_yield_from_a_generator_from_outside_keeps_send_throw_close_and_its_return_value():
+    """The item check sits between the two generators without cutting either direction of ``yield from``."""
+    from ai.common import sandbox
+
+    events = []
+
+    def outside():
+        try:
+            events.append((yield 'a'))
+            try:
+                yield 'b'
+            except KeyError:
+                events.append('caught')
+            yield 'c'
+            return 'done'
+        finally:
+            events.append('closed')
+
+    def delegating(value):
+        returned = yield from sandbox._guarded_delegate(value, foreign={id(value): value})
+        events.append(returned)
+
+    generator = delegating(outside())
+    assert next(generator) == 'a'
+    assert generator.send('sent') == 'b'
+    assert generator.throw(KeyError()) == 'c'
+    assert list(generator) == []
+    assert events == ['sent', 'caught', 'closed', 'done']
+
+    events.clear()
+    generator = delegating(outside())
+    next(generator)
+    generator.close()
+    assert events == ['closed']
+
+
 @pytest.mark.parametrize(
     'code, expected',
     [

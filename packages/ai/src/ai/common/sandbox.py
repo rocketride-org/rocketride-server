@@ -1207,6 +1207,65 @@ def _guarded_getiter(
     return _remembering(iter(ob), granted, foreign, admitted)
 
 
+class _Delegate:
+    """
+    What ``yield from`` delegates to when the value is from outside the script.
+
+    Each item it yields, and what it returns, gets the item check and is remembered. ``send``, ``throw`` and
+    ``close`` reach the iterator as they do without the sandbox.
+    """
+
+    def __init__(self, iterator: Any, check: Callable[[Any], Any]) -> None:
+        self._iterator, self._check = iterator, check
+
+    def __iter__(self) -> '_Delegate':
+        return self
+
+    def __next__(self) -> Any:
+        return self._advance(next, self._iterator)
+
+    def send(self, value: Any) -> Any:
+        return self._advance(self._iterator.send, value)
+
+    def throw(self, *error: Any) -> Any:
+        throw = getattr(self._iterator, 'throw', None)
+        if throw is None:
+            raise error[0]  # as ``yield from`` does with an iterator that takes no exceptions
+        return self._advance(throw, *error)
+
+    def close(self) -> None:
+        close = getattr(self._iterator, 'close', None)
+        if close is not None:
+            close()
+
+    def _advance(self, step: Callable, *args: Any) -> Any:
+        try:
+            item = step(*args)
+        except StopIteration as stop:
+            returned = stop.value
+        else:
+            return self._check(item)
+        # Outside the handler: a check that refuses is the script's error, never an end of the iteration
+        raise StopIteration(self._check(returned))
+
+
+def _guarded_delegate(
+    ob: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """``yield from``: a value from outside the script is delegated to through the item check."""
+    if ob is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    ob = default_guarded_getiter(ob)
+    if not _not_the_scripts(ob, foreign):
+        return ob
+    check = functools.partial(_outside_item, granted=granted, foreign=foreign, admitted=admitted)
+    return _Delegate(iter(ob), check)
+
+
 def _mark_result_items(
     result: Any, granted: FrozenSet[str], foreign: Dict[int, Any] | None, admitted: Dict[int, ModuleType] | None
 ) -> None:
@@ -1713,7 +1772,7 @@ class _SandboxTransformer(RestrictingNodeTransformer):
 
     def visit_YieldFrom(self, node: ast.YieldFrom) -> Any:
         node = super().visit_YieldFrom(node)
-        node.value = _wrapped_call('_getiter_', [node.value], node.value)
+        node.value = _wrapped_call('_delegate_', [node.value], node.value)
         return node
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
@@ -1924,6 +1983,7 @@ def execute_sandboxed(
         '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
         '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
         '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
+        '_delegate_': functools.partial(_guarded_delegate, granted=granted, foreign=foreign, admitted=admitted),
         # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
         '_iter_unpack_sequence_': _iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
