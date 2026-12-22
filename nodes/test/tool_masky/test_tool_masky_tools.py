@@ -3155,7 +3155,9 @@ def test_rename_avatar_is_blocked_by_read_only_but_not_gated_by_allow_delete():
 # A status check that fails after a paid request keeps the job id
 # ---------------------------------------------------------------------------
 
-POLL_DOWN = MaskyError('Could not reach Masky (ConnectionError). Check the network and the base URL.')
+POLL_DOWN = MaskyError(
+    "Could not reach Masky (ConnectionError). Check the network and the Masky connection's endpoint."
+)
 
 
 def test_speak_wait_keeps_the_job_id_when_the_status_check_fails():

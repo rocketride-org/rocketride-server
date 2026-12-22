@@ -23,9 +23,10 @@
 """The live chat tests' LLM node runs on a keyring connection, never a config key — no server required.
 
 The converted LLM schemas refuse a config ``apikey``: the chat pipeline
-carries none, and ``connect_chat_llm`` makes a connection from the env key
-and chooses it for the node under the run's ``dev:<project id>`` key. The
-TypeScript side is ``tests/chat-pipeline-connection.test.ts``.
+carries none. ``connect_chat_llm`` makes a connection of the caller's own from
+the env key, under a name of its own, and the pipeline's LLM node names it
+(``"connection": "<name>"``). The TypeScript side is
+``tests/chat-pipeline-connection.test.ts``.
 """
 
 import asyncio
@@ -45,20 +46,13 @@ DUMMY = 'sk-test-dummy'  # gitleaks:allow
 class _Credentials:
     """Records what ``client.credentials`` was asked."""
 
-    def __init__(self, refuse_choose: bool = False, refuse_delete: bool = False) -> None:
+    def __init__(self, refuse_delete: bool = False) -> None:
         self.calls = []
-        self.refuse_choose = refuse_choose
         self.refuse_delete = refuse_delete
 
     async def create(self, **params):
         self.calls.append(('create', params))
         return {'id': 'cred-1', 'name': params['name']}
-
-    async def choose(self, agent_key, node_id, changes):
-        self.calls.append(('choose', agent_key, node_id, changes))
-        if self.refuse_choose:
-            raise RuntimeError('That level is not yours to choose for')
-        return {}
 
     async def delete(self, credential_id):
         self.calls.append(('delete', credential_id))
@@ -67,8 +61,8 @@ class _Credentials:
 
 
 class _Client:
-    def __init__(self, refuse_choose: bool = False, refuse_delete: bool = False) -> None:
-        self.credentials = _Credentials(refuse_choose, refuse_delete)
+    def __init__(self, refuse_delete: bool = False) -> None:
+        self.credentials = _Credentials(refuse_delete)
 
 
 @pytest.fixture
@@ -96,73 +90,47 @@ def only(monkeypatch):
         ('ROCKETRIDE_GEMINI_KEY', 'gemini', 'llm_gemini_1'),
     ],
 )
-def test_the_key_becomes_a_connection_chosen_for_the_node(only, variable, credential_type, node):
+def test_the_key_becomes_a_connection_the_node_names(only, variable, credential_type, node):
     only(variable)
-    pipeline = get_chat_pipeline()
-    [llm] = [component for component in pipeline['components'] if component['id'] == node]
-    assert 'apikey' not in llm['config']
+    [plain] = [component for component in get_chat_pipeline()['components'] if component['id'] == node]
+    assert 'apikey' not in plain['config']
 
     client = _Client()
-    connection = asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
-    create, choose = client.credentials.calls
+    connection = asyncio.run(connect_chat_llm(client))
+    [create] = client.credentials.calls
     assert create[0] == 'create'
-    assert (create[1]['type'], create[1]['scope'], create[1]['secret_fields']) == (
+    assert (create[1]['type'], create[1]['scope'], create[1]['name'], create[1]['secret_fields']) == (
         credential_type,
         'user',
+        connection['name'],
         {'apikey': DUMMY},
     )
-    assert choose == ('choose', 'dev:py-chat-1234', node, [{'level': {'kind': 'user'}, 'connectionId': 'cred-1'}])
+
+    # The node names the connection; nothing else of the pipeline changes
+    [llm] = [component for component in get_chat_pipeline(connection)['components'] if component['id'] == node]
+    assert llm['config'] == {**plain['config'], 'connection': connection['name']}
 
     asyncio.run(disconnect_chat_llm(client, connection))
     assert client.credentials.calls[-1] == ('delete', 'cred-1')
 
 
-def test_the_choice_is_kept_under_the_run_token_not_the_pipelines_own_project_id(only):
-    """The live tests pass use() a token, which the server makes the spec's project_id: the key is dev:<token>.
-
-    The server's half is test_credentials.py's
-    test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token.
-    """
-    only('ROCKETRIDE_OPENAI_KEY')
-    client = _Client()
-    asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
-    [choose] = [call for call in client.credentials.calls if call[0] == 'choose']
-    assert choose[1] == 'dev:py-chat-1234'
-    assert choose[1] != f'dev:{get_chat_pipeline()["project_id"]}'
-
-
 def test_ollama_needs_no_connection(only):
     only('ROCKETRIDE_OLLAMA_HOST', 'http://localhost:11434')
     client = _Client()
-    assert asyncio.run(connect_chat_llm(client, 'py-chat-1234')) is None
-    asyncio.run(disconnect_chat_llm(client, None))
+    connection = asyncio.run(connect_chat_llm(client))
+    assert connection is None
+    asyncio.run(disconnect_chat_llm(client, connection))
     assert client.credentials.calls == []
-
-
-def test_a_connection_that_could_not_be_chosen_is_removed(only):
-    """A connection made but never chosen (choose failed) goes, and the failure reaches the test."""
-    only('ROCKETRIDE_OPENAI_KEY')
-    client = _Client(refuse_choose=True)
-    with pytest.raises(RuntimeError, match='not yours to choose'):
-        asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
-    assert [call[0] for call in client.credentials.calls] == ['create', 'choose', 'delete']
-    assert client.credentials.calls[-1] == ('delete', 'cred-1')
+    [llm] = [
+        component for component in get_chat_pipeline(connection)['components'] if component['id'] == 'llm_ollama_1'
+    ]
+    assert 'connection' not in llm['config']
 
 
 def test_a_failed_removal_in_teardown_is_raised(only):
     """Normal teardown never hides a connection left behind."""
     only('ROCKETRIDE_OPENAI_KEY')
     client = _Client(refuse_delete=True)
-    connection = asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
+    connection = asyncio.run(connect_chat_llm(client))
     with pytest.raises(RuntimeError, match='keyring unavailable'):
         asyncio.run(disconnect_chat_llm(client, connection))
-
-
-def test_a_failed_rollback_keeps_the_choose_error_and_names_the_connection_left(only, capsys):
-    """Setup rollback: the choose failure is the one raised; the connection left is reported by id, never the key."""
-    only('ROCKETRIDE_OPENAI_KEY')
-    client = _Client(refuse_choose=True, refuse_delete=True)
-    with pytest.raises(RuntimeError, match='not yours to choose'):
-        asyncio.run(connect_chat_llm(client, 'py-chat-1234'))
-    reported = capsys.readouterr().err
-    assert 'cred-1' in reported and 'delete it by hand' in reported and DUMMY not in reported

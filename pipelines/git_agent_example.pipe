@@ -64,6 +64,7 @@
       "provider": "rocketride.llm_gemini",
       "name": "Gemini LLm",
       "config": {
+        "connection": "Google Gemini",
         "custom": {
           "modelTotalTokens": 1000000,
           "customModel": "gemini-3.1-flash-lite-preview"
@@ -94,6 +95,7 @@
       "provider": "rocketride.tool_git",
       "name": "Git",
       "config": {
+        "connection": "Git server",
         "type": "rocketride.tool_git",
         "repoPath": "/path/to/your/repository",
         "authType": "connection",

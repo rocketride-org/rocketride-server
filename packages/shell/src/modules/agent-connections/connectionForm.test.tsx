@@ -33,7 +33,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionTestOutcome, credentialNamePlaceholder, credentialNameProblem, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
+import { buildCreateInput, connectionTestOutcome, credentialNameProblem, credentialTypeLabel, errorMessage, seamError } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -86,14 +86,6 @@ test('a create puts secret fields apart and keys every field by its path; the se
 	assert.deepEqual(buildCreateInput({ type: 'qdrant', level: ME, name: 'local', properties: QDRANT_FIELDS, config: { url: 'http://localhost:6333' } }).secretFields, {});
 });
 
-test('a branch that holds a sign-in is recognised, which the panel cannot finish', () => {
-	// The default branch (service account) has no sign-in; the user branch is one
-	assert.equal(signInRequired(GOOGLE_FIELDS, {}), false);
-	assert.equal(signInRequired(GOOGLE_FIELDS, { authType: 'service' }), false);
-	assert.equal(signInRequired(GOOGLE_FIELDS, { authType: 'user' }), true);
-	assert.equal(signInRequired(QDRANT_FIELDS, {}), false);
-});
-
 test('a create follows the chosen branch, writes defaults, and leaves constants out', () => {
 	// Nothing chosen: the default branch (service), its selector value written as typed-or-default
 	const service = buildCreateInput({ type: 'google', level: WORKSPACE, name: 'acme-workspace', properties: GOOGLE_FIELDS, config: { service: { adminEmail: 'admin@acme.io', serviceKey: { client_email: 'svc@acme.io' } } } });
@@ -111,28 +103,23 @@ test('a create follows the chosen branch, writes defaults, and leaves constants 
 // THE NAME RULE
 
 
-test("the name rule is the keyring's: 1 to 64 letters, digits, - or _, judged trimmed", () => {
-	// Accepted: the rule's whole alphabet, exactly 64 characters, and spaces that trimming removes
+test("the name rule is the keyring's: 1 to 64 letters, digits, spaces, -, _ or ., judged as stored", () => {
+	// Accepted: the rule's whole alphabet, spaces and dots included, exactly 64 characters, and spaces the keyring removes
 	assert.equal(credentialNameProblem('Prod_vectors-2'), null);
+	assert.equal(credentialNameProblem('Sales DB'), null);
+	assert.equal(credentialNameProblem('prod.vectors v2'), null);
 	assert.equal(credentialNameProblem('a'.repeat(64)), null);
 	assert.equal(credentialNameProblem('  prod-vectors '), null);
+	// A run of spaces is one as stored, so it counts once towards the length
+	assert.equal(credentialNameProblem(`${'a'.repeat(32)}   ${'b'.repeat(31)}`), null);
 
 	// Refused, each with the words the form shows under the field
 	assert.equal(credentialNameProblem(''), 'is required');
 	assert.equal(credentialNameProblem('   '), 'is required');
 	assert.equal(credentialNameProblem('a'.repeat(65)), 'must be at most 64 characters');
-	assert.equal(credentialNameProblem('prod vectors'), 'may use only letters, digits, - and _');
-	assert.equal(credentialNameProblem('prod.vectors'), 'may use only letters, digits, - and _');
-	assert.equal(credentialNameProblem('prod/vectors'), 'may use only letters, digits, - and _');
-	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, - and _');
-});
-
-test('the name field’s placeholder is an example the name rule accepts', () => {
-	assert.equal(credentialNamePlaceholder('qdrant'), 'work-qdrant');
-	assert.equal(credentialNameProblem(credentialNamePlaceholder('qdrant')), null);
-	// A type id the rule would refuse still gives an accepted example
-	assert.equal(credentialNamePlaceholder('openai compatible.v2'), 'work-openai-compatible-v2');
-	assert.equal(credentialNameProblem(credentialNamePlaceholder('x'.repeat(80))), null);
+	assert.equal(credentialNameProblem('prod/vectors'), 'may use only letters, digits, spaces, -, _ and .');
+	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, spaces, -, _ and .');
+	assert.equal(credentialNameProblem('SharePoint (app)'), 'may use only letters, digits, spaces, -, _ and .');
 });
 
 // =============================================================================

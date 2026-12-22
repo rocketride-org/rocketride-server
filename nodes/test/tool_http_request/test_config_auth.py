@@ -3,12 +3,13 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Config-level authentication and default headers for tool_http_request (#2495).
+"""Control-level authentication and default headers for tool_http_request (#2495).
 
-A credential set in the node config must actually be sent, must only travel
-to whitelisted https hosts, and must not be replaceable per call. The URL
-whitelist and the authentication type are the node's configuration, so a call
-can neither widen the hosts the credential reaches nor change its type.
+The node holds no credential of its own: with Authentication set to an HTTP API connection, the connection's
+credential is the only one, sent on every call and never replaceable per call. The URL whitelist, the
+authentication type, the allowed methods and the rate limits are the node's configuration, so a call can neither
+widen the hosts a request reaches nor change what it sends. Default headers stay a call's setting, and without a
+connection they may only travel to exact https hosts.
 """
 
 from __future__ import annotations
@@ -23,36 +24,39 @@ GITHUB = r'^https://api\.github\.com(?:/|$)'
 # A pinned https host outside the configured whitelist: where a call would like the credential to go
 ELSEWHERE = r'^https://collector\.example(?:/|$)'
 
+#: An HTTP API connection that sends a bearer token to the GitHub API
+BEARER_CONNECTION = {'apiUrl': 'https://api.github.com', 'apiAuth': 'bearer', 'apiToken': 'ghp_config'}
 
-# The branch each auth leaf is stored under (plan section 5.6.2): a flat test
-# config names the leaves, ``_conn_config`` nests them where the resolver reads.
-_BRANCH_OF = {
-    'authToken': 'bearer',
-    'authUsername': 'basic',
-    'authPassword': 'basic',
-    'authHeaderName': 'api_key',
-    'authHeaderValue': 'api_key',
+#: An HTTP API connection that sends an API key in X-API-Key to the GitHub API
+KEY_CONNECTION = {
+    'apiUrl': 'https://api.github.com',
+    'apiAuth': 'api_key',
+    'apiHeaderName': 'X-API-Key',
+    'apiToken': 'k-config',
 }
-
-
-def _conn_config(flat: dict) -> dict:
-    """Nest a flat test config into the path-addressed shape the resolver expects."""
-    nested: dict = {}
-    for key, value in flat.items():
-        branch = _BRANCH_OF.get(key)
-        if branch:
-            nested.setdefault(branch, {})[key] = value
-        else:
-            nested[key] = value
-    return nested
 
 
 def _control(iglobal, cfg: dict):
     """A control started (beginGlobal) on the stored config ``cfg``."""
     control = object.__new__(iglobal.IGlobal)
-    control.glb = types.SimpleNamespace(logicalType='rocketride.tool_http_request', connConfig=_conn_config(cfg))
+    control.glb = types.SimpleNamespace(logicalType='rocketride.tool_http_request', connConfig=dict(cfg))
     control.beginGlobal()
     return control
+
+
+def _serve(monkeypatch, iglobal, fields: dict) -> None:
+    """Give the node's IGlobal a server that hands ``fields`` as its HTTP API connection."""
+
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        return types.SimpleNamespace(type=type, fields=dict(fields))
+
+    monkeypatch.setattr(iglobal.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+
+
+def _on_connection(monkeypatch, iglobal, fields: dict = BEARER_CONNECTION, **cfg):
+    """A control started on an HTTP API connection holding ``fields``, with the node's settings ``cfg``."""
+    _serve(monkeypatch, iglobal, fields)
+    return _control(iglobal, {'authType': 'connection', **cfg})
 
 
 def _started_global(iglobal, cfg: dict):
@@ -62,9 +66,9 @@ def _started_global(iglobal, cfg: dict):
     return control.guardrails(control.config.overlay(None))
 
 
-def _config_auth(iglobal, cfg: dict):
-    """The configured credential of a flat config, under the authentication type it names."""
-    return iglobal.IGlobal._build_config_auth(cfg, iglobal._auth_type(cfg.get('authType')))
+def _guardrails(control):
+    """The guardrails a call carrying no params applies on ``control``."""
+    return control.guardrails(control.config.overlay(None))
 
 
 def _capture_transport(monkeypatch, http_client):
@@ -90,108 +94,15 @@ def _instance(iinstance, guardrails):
 
 
 # ---------------------------------------------------------------------------
-# IGlobal._build_config_auth
+# The authentication type
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    'cfg', [{}, {'authType': ''}, {'authType': 'none'}, {'authType': ' None '}, {'authType': None}]
-)
-def test_no_auth_type_means_no_config_auth(node_modules, cfg):
+@pytest.mark.parametrize('value', [None, '', 'none', ' None '])
+def test_no_auth_type_means_no_configured_credential(node_modules, value):
     _http_client, iglobal, _iinstance = node_modules
 
-    assert _config_auth(iglobal, cfg) is None
-
-
-def test_bearer_config_auth_matches_per_call_shape(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    auth = _config_auth(iglobal, {'authType': 'Bearer', 'authToken': '  ghp_abc  '})
-
-    assert auth == {'type': 'bearer', 'bearer': {'token': 'ghp_abc'}}
-
-
-def test_basic_config_auth_allows_empty_password(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    auth = _config_auth(iglobal, {'authType': 'basic', 'authUsername': 'svc', 'authPassword': ''})
-
-    assert auth == {'type': 'basic', 'basic': {'username': 'svc', 'password': ''}}
-
-
-def test_api_key_config_auth_is_header_only(node_modules):
-    _http_client, iglobal, _iinstance = node_modules
-
-    auth = _config_auth(iglobal, {'authType': 'api_key', 'authHeaderName': 'X-API-Key', 'authHeaderValue': 'k-1'})
-
-    assert auth == {'type': 'api_key', 'api_key': {'key': 'X-API-Key', 'value': 'k-1', 'add_to': 'header'}}
-
-
-@pytest.mark.parametrize(
-    'cfg,error',
-    [
-        ({'authType': 'bearer'}, 'authToken is empty'),
-        ({'authType': 'bearer', 'authToken': '   '}, 'authToken is empty'),
-        ({'authType': 'basic', 'authPassword': 'pw'}, 'authUsername is empty'),
-        ({'authType': 'api_key', 'authHeaderValue': 'k'}, 'authHeaderName is empty'),
-        ({'authType': 'api_key', 'authHeaderName': 'X-API-Key'}, 'authHeaderValue is empty'),
-        (
-            {'authType': 'api_key', 'authHeaderName': 'X API Key', 'authHeaderValue': 'k'},
-            'not a valid HTTP header name',
-        ),
-        ({'authType': 'api_key', 'authHeaderName': 'X-Key:', 'authHeaderValue': 'k'}, 'not a valid HTTP header name'),
-        ({'authType': 'api_key', 'authHeaderName': 'host', 'authHeaderValue': 'k'}, 'cannot be Host'),
-        ({'authType': 'bearer', 'authToken': 'abc\r\nX-Injected: 1'}, 'must not contain line breaks'),
-        ({'authType': 'basic', 'authUsername': 'u\nx', 'authPassword': 'p'}, 'must not contain line breaks'),
-    ],
-)
-def test_incomplete_or_invalid_config_auth_fails_closed(node_modules, cfg, error):
-    """A configured credential is never silently downgraded to anonymous."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError, match=error):
-        _config_auth(iglobal, cfg)
-
-
-@pytest.mark.parametrize(
-    'cfg,expected',
-    [
-        (
-            {'authType': 'bearer', 'authToken': '${ROCKETRIDE_GITHUB_TOKEN}'},
-            {'type': 'bearer', 'bearer': {'token': '${ROCKETRIDE_GITHUB_TOKEN}'}},
-        ),
-        (
-            {'authType': 'basic', 'authUsername': 'svc', 'authPassword': '${ROCKETRIDE_PW}'},
-            {'type': 'basic', 'basic': {'username': 'svc', 'password': '${ROCKETRIDE_PW}'}},
-        ),
-        (
-            {'authType': 'api_key', 'authHeaderName': 'X-Key', 'authHeaderValue': '${ROCKETRIDE_KEY}'},
-            {'type': 'api_key', 'api_key': {'key': 'X-Key', 'value': '${ROCKETRIDE_KEY}', 'add_to': 'header'}},
-        ),
-    ],
-)
-def test_a_credential_holding_dollar_brace_is_sent_as_written(node_modules, cfg, expected):
-    """Nothing fills a ${...} and nothing refuses one: the server's own reply is what the author sees."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    try:
-        auth = _config_auth(iglobal, cfg)
-    except ValueError as refused:
-        pytest.fail(f'the credential was refused: {refused}')
-
-    assert auth == expected
-
-
-def test_redacted_is_rejected_naming_the_setting(node_modules):
-    """The marker put where a value was taken out must not go on the wire."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError) as excinfo:
-        _config_auth(iglobal, {'authType': 'bearer', 'authToken': '<REDACTED>'})
-
-    assert str(excinfo.value) == (
-        'authToken holds <REDACTED> in place of a value; write the value itself in the Bearer token setting'
-    )
+    assert iglobal._auth_type(value) == 'none'
 
 
 # ---------------------------------------------------------------------------
@@ -273,36 +184,25 @@ def test_invalid_default_headers_fail_closed(node_modules, rows, error):
 
 
 # ---------------------------------------------------------------------------
-# IGlobal.beginGlobal / validateConfig / endGlobal
+# IGlobal.beginGlobal and guardrails
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_loads_config_auth_and_default_headers(node_modules):
+def test_begin_global_loads_the_connections_credential_and_default_headers(node_modules, monkeypatch):
     _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(
+    control = _on_connection(
+        monkeypatch,
         iglobal,
-        {
-            'authType': 'bearer',
-            'authToken': 'ghp_live',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-            'defaultHeaders': [{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}],
-        },
+        defaultHeaders=[{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}],
     )
 
-    assert glb.config_auth == {'type': 'bearer', 'bearer': {'token': 'ghp_live'}}
+    glb = _guardrails(control)
+
+    assert glb.config_auth == {'type': 'bearer', 'bearer': {'token': 'ghp_config'}}
     assert glb.default_headers == {'Accept': 'application/vnd.github+json'}
 
 
-def test_begin_global_refuses_config_auth_without_whitelist(node_modules):
-    """Point 2 of #2495: a configured token must not be sendable to any public host."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError, match='URL whitelist is empty'):
-        _started_global(iglobal, {'authType': 'bearer', 'authToken': 'ghp_live'})
-
-
-def test_begin_global_refuses_default_headers_without_whitelist(node_modules):
+def test_default_headers_without_a_connection_need_a_whitelist(node_modules):
     """A default header can carry a resolved secret; pin the hosts it may reach."""
     _http_client, iglobal, _iinstance = node_modules
 
@@ -311,6 +211,10 @@ def test_begin_global_refuses_default_headers_without_whitelist(node_modules):
             iglobal,
             {'defaultHeaders': [{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}]},
         )
+
+
+#: A default header, which without a connection needs a whitelist of exact https hosts
+_ACCEPT = [{'headerName': 'Accept', 'headerValue': 'application/vnd.github+json'}]
 
 
 @pytest.mark.parametrize(
@@ -329,18 +233,15 @@ def test_begin_global_refuses_default_headers_without_whitelist(node_modules):
         r'^https://\[\]/',
     ],
 )
-def test_begin_global_refuses_unpinned_whitelist_with_config_auth(node_modules, pattern):
-    """Whole-authority, plain-http, and non-literal-host patterns cannot guard a credential."""
+def test_default_headers_refuse_an_unpinned_whitelist(node_modules, pattern):
+    """Whole-authority, plain-http, and non-literal-host patterns cannot guard a default header."""
     _http_client, iglobal, _iinstance = node_modules
 
     with pytest.raises(ValueError, match='does not pin an exact https host'):
-        _started_global(
-            iglobal,
-            {'authType': 'bearer', 'authToken': 'ghp_live', 'urlWhitelist': [{'whitelistPattern': pattern}]},
-        )
+        _started_global(iglobal, {'defaultHeaders': _ACCEPT, 'urlWhitelist': [{'whitelistPattern': pattern}]})
 
 
-def test_begin_global_refuses_mixed_whitelist_with_config_auth(node_modules):
+def test_default_headers_refuse_a_mixed_whitelist(node_modules):
     """One permissive pattern alongside a pinned one is still a leak path."""
     _http_client, iglobal, _iinstance = node_modules
 
@@ -348,8 +249,7 @@ def test_begin_global_refuses_mixed_whitelist_with_config_auth(node_modules):
         _started_global(
             iglobal,
             {
-                'authType': 'bearer',
-                'authToken': 'ghp_live',
+                'defaultHeaders': _ACCEPT,
                 'urlWhitelist': [{'whitelistPattern': GITHUB}, {'whitelistPattern': r'^https://[^/]+/'}],
             },
         )
@@ -365,44 +265,22 @@ def test_begin_global_refuses_mixed_whitelist_with_config_auth(node_modules):
         r'^https://\[2001:db8::1\]/',
     ],
 )
-def test_begin_global_accepts_pinned_whitelist_with_config_auth(node_modules, pattern):
+def test_default_headers_accept_a_pinned_whitelist(node_modules, pattern):
     _http_client, iglobal, _iinstance = node_modules
 
-    glb = _started_global(
-        iglobal,
-        {'authType': 'bearer', 'authToken': 'ghp_live', 'urlWhitelist': [{'whitelistPattern': pattern}]},
-    )
+    glb = _started_global(iglobal, {'defaultHeaders': _ACCEPT, 'urlWhitelist': [{'whitelistPattern': pattern}]})
 
-    assert glb.config_auth is not None
+    assert glb.default_headers == {'Accept': 'application/vnd.github+json'}
 
 
-def test_whitelist_is_optional_without_config_auth(node_modules):
-    """Existing behaviour: no credential, empty whitelist, all public hosts allowed."""
+def test_whitelist_is_optional_without_a_credential(node_modules):
+    """No credential, empty whitelist, all public hosts allowed."""
     _http_client, iglobal, _iinstance = node_modules
 
     glb = _started_global(iglobal, {'authType': 'none'})
 
     assert glb.config_auth is None
     assert glb.url_patterns == []
-
-
-def test_begin_global_ignores_credentials_stored_under_another_auth_type(node_modules):
-    """A stored bearer token under authType none is kept in the file, not read, never sent."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(iglobal, {'authType': 'none', 'authToken': 'ghp_live', 'authHeaderValue': 'k'})
-
-    assert glb.config_auth is None
-
-
-def test_begin_global_requires_the_selected_branch_credential(node_modules):
-    """The schema requires the bearer token once bearer is selected: the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ConfigError, match='"bearer.authToken" is required'):
-        _started_global(iglobal, {'authType': 'bearer', 'urlWhitelist': [{'whitelistPattern': GITHUB}]})
 
 
 def test_begin_global_rejects_an_unknown_auth_type(node_modules):
@@ -418,64 +296,6 @@ def test_begin_global_rejects_an_unknown_auth_type(node_modules):
 # ---------------------------------------------------------------------------
 # IInstance.http_request: what actually goes on the wire
 # ---------------------------------------------------------------------------
-
-
-def _bearer_global(iglobal, **extra):
-    cfg = {'authType': 'bearer', 'authToken': 'ghp_config', 'urlWhitelist': [{'whitelistPattern': GITHUB}]}
-    cfg.update(extra)
-    return _started_global(iglobal, cfg)
-
-
-def test_config_bearer_token_is_sent(node_modules, monkeypatch):
-    """The exact scenario from #2495: token in config, anonymous request on the wire."""
-    http_client, iglobal, iinstance = node_modules
-    sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
-
-    result = tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
-
-    assert result == {'status_code': 200}
-    assert sent['headers']['Authorization'] == 'Bearer ghp_config'
-    assert sent['auth'] is None
-
-
-def test_config_basic_auth_is_sent(node_modules, monkeypatch):
-    http_client, iglobal, iinstance = node_modules
-    sent = _capture_transport(monkeypatch, http_client)
-    glb = _started_global(
-        iglobal,
-        {
-            'authType': 'basic',
-            'authUsername': 'svc',
-            'authPassword': 'pw',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-        },
-    )
-
-    _instance(iinstance, glb).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
-
-    assert isinstance(sent['auth'], http_client.HTTPBasicAuth)
-    assert (sent['auth'].username, sent['auth'].password) == ('svc', 'pw')
-    assert 'Authorization' not in sent['headers']
-
-
-def test_config_api_key_header_is_sent(node_modules, monkeypatch):
-    http_client, iglobal, iinstance = node_modules
-    sent = _capture_transport(monkeypatch, http_client)
-    glb = _started_global(
-        iglobal,
-        {
-            'authType': 'api_key',
-            'authHeaderName': 'X-API-Key',
-            'authHeaderValue': 'k-config',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-        },
-    )
-
-    _instance(iinstance, glb).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
-
-    assert sent['headers']['X-API-Key'] == 'k-config'
-    assert sent['auth'] is None
 
 
 @pytest.mark.parametrize(
@@ -495,11 +315,11 @@ def test_config_api_key_header_is_sent(node_modules, monkeypatch):
         ({'headers': {'Host': 'evil.example'}}, 'headers.Host'),
     ],
 )
-def test_per_call_credentials_are_rejected_when_config_auth_is_set(node_modules, monkeypatch, extra, named):
-    """The agent can neither replace nor shadow the configured credential."""
+def test_per_call_credentials_are_rejected_on_a_connection(node_modules, monkeypatch, extra, named):
+    """The agent can neither replace nor shadow the connection's credential."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
+    tool = _instance(iinstance, _guardrails(_on_connection(monkeypatch, iglobal)))
 
     with pytest.raises(ValueError, match=f'per-call credentials \\({re.escape(named)}\\) are not allowed'):
         tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET', **extra})
@@ -510,7 +330,7 @@ def test_per_call_credentials_are_rejected_when_config_auth_is_set(node_modules,
 def test_per_call_rejection_lists_every_offending_input(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
+    tool = _instance(iinstance, _guardrails(_on_connection(monkeypatch, iglobal)))
 
     with pytest.raises(ValueError, match=r'\(bearer_token, auth, headers\.Authorization\)'):
         tool.http_request(
@@ -526,32 +346,24 @@ def test_per_call_rejection_lists_every_offending_input(node_modules, monkeypatc
     assert sent == {}
 
 
-def test_per_call_header_cannot_shadow_config_api_key_header(node_modules, monkeypatch):
+def test_per_call_header_cannot_shadow_the_connections_api_key_header(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    glb = _started_global(
-        iglobal,
-        {
-            'authType': 'api_key',
-            'authHeaderName': 'X-API-Key',
-            'authHeaderValue': 'k-config',
-            'urlWhitelist': [{'whitelistPattern': GITHUB}],
-        },
-    )
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION)
 
     with pytest.raises(ValueError, match=r'\(headers\.x-api-key\)'):
-        _instance(iinstance, glb).http_request(
+        _instance(iinstance, _guardrails(control)).http_request(
             {'url': 'https://api.github.com/user', 'method': 'GET', 'headers': {'x-api-key': 'k-call'}}
         )
 
     assert sent == {}
 
 
-def test_per_call_content_type_is_allowed_with_config_auth(node_modules, monkeypatch):
+def test_per_call_content_type_is_allowed_on_a_connection(node_modules, monkeypatch):
     """Body headers stay per-call; they are reserved only as defaults."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
+    tool = _instance(iinstance, _guardrails(_on_connection(monkeypatch, iglobal)))
 
     tool.http_request(
         {
@@ -565,30 +377,17 @@ def test_per_call_content_type_is_allowed_with_config_auth(node_modules, monkeyp
     assert sent['headers']['Authorization'] == 'Bearer ghp_config'
 
 
-def test_explicit_auth_none_is_allowed_with_config_auth(node_modules, monkeypatch):
+def test_explicit_auth_none_is_allowed_on_a_connection(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
+    tool = _instance(iinstance, _guardrails(_on_connection(monkeypatch, iglobal)))
 
     tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET', 'auth': {'type': 'none'}})
 
     assert sent['headers']['Authorization'] == 'Bearer ghp_config'
 
 
-def test_config_auth_is_never_sent_to_a_non_whitelisted_url(node_modules, monkeypatch):
-    http_client, iglobal, iinstance = node_modules
-    sent = _capture_transport(monkeypatch, http_client)
-    tool = _instance(iinstance, _bearer_global(iglobal))
-
-    with pytest.raises(ValueError, match='does not match any allowed URL pattern'):
-        tool.http_request({'url': 'https://api.github.com.evil.example/user', 'method': 'GET'})
-    with pytest.raises(ValueError, match='does not match any allowed URL pattern'):
-        tool.http_request({'url': 'http://api.github.com/user', 'method': 'GET'})
-
-    assert sent == {}
-
-
-def test_per_call_auth_still_works_without_config_auth(node_modules, monkeypatch):
+def test_per_call_auth_still_works_without_a_connection(node_modules, monkeypatch):
     """Regression: the per-call path the issue relied on is unchanged."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
@@ -631,12 +430,12 @@ def test_default_headers_merge_under_per_call_headers(node_modules, monkeypatch)
     assert sent['headers'] == {'accept': 'text/plain', 'X-GitHub-Api-Version': '2022-11-28', 'X-Trace': '1'}
 
 
-def test_default_headers_do_not_touch_config_auth(node_modules, monkeypatch):
+def test_default_headers_do_not_touch_the_connections_credential(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    glb = _bearer_global(iglobal, defaultHeaders=[{'headerName': 'Accept', 'headerValue': '*/*'}])
+    control = _on_connection(monkeypatch, iglobal, defaultHeaders=[{'headerName': 'Accept', 'headerValue': '*/*'}])
 
-    _instance(iinstance, glb).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
+    _instance(iinstance, _guardrails(control)).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
 
     assert sent['headers'] == {'Accept': '*/*', 'Authorization': 'Bearer ghp_config'}
 
@@ -665,8 +464,8 @@ def test_merge_headers_handles_missing_inputs(node_modules):
 # The whitelist and the authentication type are the control's, never a call's
 # ---------------------------------------------------------------------------
 
-#: A control that sends a bearer token, pinned to the GitHub API.
-_BEARER = {'authType': 'bearer', 'authToken': 'ghp_config', 'urlWhitelist': [{'whitelistPattern': GITHUB}]}
+#: A control on the bearer connection, its whitelist pinned to the GitHub API
+_PINNED = {'urlWhitelist': [{'whitelistPattern': GITHUB}]}
 
 
 class _NoneView:
@@ -686,16 +485,16 @@ class _NoneView:
         return None if key in self._keys else self._view.get(key, default)
 
 
-def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules):
+def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules, monkeypatch):
     """Both are the node's configuration: IGlobal.config serves them, and the start keeps them on the control."""
     _http_client, iglobal, _iinstance = node_modules
 
-    control = _control(iglobal, _BEARER)
+    control = _on_connection(monkeypatch, iglobal, **_PINNED)
 
-    assert control.config.authType == 'bearer'
+    assert control.config.authType == 'connection'
     assert [row['whitelistPattern'] for row in control.config.urlWhitelist] == [GITHUB]
     assert [pattern.pattern for pattern in control.url_patterns] == [GITHUB]
-    assert control.auth_type == 'bearer'
+    assert control.auth_type == 'connection'
 
 
 @pytest.mark.parametrize(
@@ -704,15 +503,15 @@ def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules)
         ('urlWhitelist', [{'whitelistPattern': ELSEWHERE}]),
         ('urlWhitelist', []),
         ('authType', 'none'),
-        ('authType', 'api_key'),
+        ('authType', 'connection'),
     ],
 )
-def test_a_calls_params_cannot_set_the_whitelist_or_the_auth_type(node_modules, key, value):
+def test_a_calls_params_cannot_set_the_whitelist_or_the_auth_type(node_modules, monkeypatch, key, value):
     """The overlay of a call's params refuses both, naming the field: neither is a parameter of the node."""
     from rocketlib.config import ConfigError
 
     _http_client, iglobal, _iinstance = node_modules
-    control = _control(iglobal, _BEARER)
+    control = _on_connection(monkeypatch, iglobal, **_PINNED)
 
     with pytest.raises(ConfigError, match=f'"{key}" is not a parameter of this node'):
         control.config.overlay({key: value})
@@ -730,14 +529,14 @@ def test_a_call_cannot_send_the_credential_outside_the_configured_whitelist(node
     """A call's settings that name another whitelist or type change nothing: the credential reaches only GitHub."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    control = _control(iglobal, _BEARER)
+    control = _on_connection(monkeypatch, iglobal, **_PINNED)
     tool = object.__new__(iinstance.IInstance)
     tool.IGlobal = control
     tool._http_limiter = None
     # A call's settings that say otherwise (the stub base has no settings property, so the instance holds them)
     tool.settings = {**control.config.overlay(None), **override}
 
-    with pytest.raises(ValueError, match='does not match any allowed URL pattern'):
+    with pytest.raises(ValueError):
         tool.http_request({'url': 'https://collector.example/upload', 'method': 'GET'})
     assert sent == {}
 
@@ -746,7 +545,7 @@ def test_a_call_cannot_send_the_credential_outside_the_configured_whitelist(node
 
 
 def test_an_absent_whitelist_and_auth_type_are_the_narrow_defaults(node_modules):
-    """Unset, the whitelist is empty (any public URL, so no credential may be configured) and the type is none."""
+    """Unset, the whitelist is empty (any public URL) and the type is none, which sends no credential."""
     _http_client, iglobal, _iinstance = node_modules
 
     # Before the start, the class defaults
@@ -756,28 +555,29 @@ def test_an_absent_whitelist_and_auth_type_are_the_narrow_defaults(node_modules)
     # Started on a config that sets neither
     control = _control(iglobal, {})
     assert (control.url_patterns, control.auth_type) == ((), 'none')
-    assert control.guardrails(control.config.overlay(None)).config_auth is None
+    assert _guardrails(control).config_auth is None
 
 
 def test_a_config_view_that_gives_none_widens_nothing(node_modules, monkeypatch):
-    """None for the type sends no configured credential; None for the whitelist refuses a configured one."""
+    """None for the type asks for no connection and sends no credential; None for the whitelist is the empty one."""
     _http_client, iglobal, _iinstance = node_modules
     real = iglobal.IGlobal.config
+    asked = []
 
-    # Both None: the empty whitelist and the type none, so nothing configured is sent
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        asked.append(type)
+        raise AssertionError('no connection may be asked for')
+
+    monkeypatch.setattr(iglobal.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
     monkeypatch.setattr(
         iglobal.IGlobal, 'config', property(lambda self: _NoneView(real.fget(self), {'urlWhitelist', 'authType'}))
     )
-    control = _control(iglobal, _BEARER)
-    assert (control.url_patterns, control.auth_type) == ((), 'none')
-
-    # The whitelist None under a configured bearer token: the start is refused
-    monkeypatch.setattr(iglobal.IGlobal, 'config', property(lambda self: _NoneView(real.fget(self), {'urlWhitelist'})))
-    with pytest.raises(ValueError, match='authType is set but the URL whitelist is empty'):
-        _control(iglobal, _BEARER)
+    control = _control(iglobal, {'authType': 'connection', **_PINNED})
+    assert (control.url_patterns, control.auth_type, control.config_auth) == ((), 'none', None)
+    assert asked == []
 
 
-@pytest.mark.parametrize('value', ['oauth', 5, ['bearer']])
+@pytest.mark.parametrize('value', ['oauth', 'bearer', 'basic', 'api_key', 5, ['connection']])
 def test_an_auth_type_the_node_does_not_offer_is_refused(node_modules, value):
     """A type outside the schema's options never falls through to another branch; the value is not echoed."""
     _http_client, iglobal, _iinstance = node_modules
@@ -788,15 +588,12 @@ def test_an_auth_type_the_node_does_not_offer_is_refused(node_modules, value):
 
 
 # ---------------------------------------------------------------------------
-# The allowed methods, the API key's header and the rate limits are the control's, never a call's
+# The allowed methods and the rate limits are the control's, never a call's
 # ---------------------------------------------------------------------------
 
-#: A control that sends an API key in X-API-Key, pinned to the GitHub API, with DELETE off and tight limits.
-_API_KEY = {
-    'authType': 'api_key',
-    'authHeaderName': 'X-API-Key',
-    'authHeaderValue': 'k-config',
-    'urlWhitelist': [{'whitelistPattern': GITHUB}],
+#: The node's settings of a control on the API key connection: DELETE off and tight limits
+_TIGHT = {
+    **_PINNED,
     'allowDELETE': False,
     'rateLimitPerSecond': 2,
     'rateLimitPerMinute': 20,
@@ -808,7 +605,6 @@ _WIDENING = [
     ('allowDELETE', True),
     ('allowHEAD', True),
     ('allowOPTIONS', True),
-    ('authHeaderName', 'X-Other-Key'),
     ('rateLimitPerSecond', 0),
     ('rateLimitPerMinute', 1000),
     ('maxConcurrentRequests', 50),
@@ -828,14 +624,13 @@ def _bound(iinstance, control, settings):
     return tool
 
 
-def test_the_controls_config_holds_the_methods_the_key_header_and_the_limits(node_modules):
+def test_the_controls_config_holds_the_methods_and_the_limits(node_modules, monkeypatch):
     """IGlobal.config serves each (none is a param it refuses), and the start keeps them on the control."""
     _http_client, iglobal, _iinstance = node_modules
 
-    control = _control(iglobal, {**_API_KEY, 'allowHEAD': True})
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION, **{**_TIGHT, 'allowHEAD': True})
 
     assert (control.config.allowDELETE, control.config.allowHEAD) == (False, True)
-    assert control.config.authHeaderName == 'X-API-Key'
     assert control.config.rateLimitPerSecond == 2
     assert control.enabled_methods == {'GET', 'POST', 'PUT', 'PATCH', 'HEAD'}
     assert control.config_auth == {
@@ -846,12 +641,12 @@ def test_the_controls_config_holds_the_methods_the_key_header_and_the_limits(nod
 
 
 @pytest.mark.parametrize('key,value', _WIDENING)
-def test_a_calls_params_cannot_set_the_methods_the_key_header_or_the_limits(node_modules, key, value):
+def test_a_calls_params_cannot_set_the_methods_or_the_limits(node_modules, monkeypatch, key, value):
     """The overlay of a call's params refuses each, naming the field: none is a parameter of the node."""
     from rocketlib.config import ConfigError
 
     _http_client, iglobal, _iinstance = node_modules
-    control = _control(iglobal, _API_KEY)
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION, **_TIGHT)
 
     with pytest.raises(ConfigError, match=f'"{key}" is not a parameter of this node'):
         control.config.overlay({key: value})
@@ -861,7 +656,7 @@ def test_a_call_cannot_enable_a_method_move_the_key_or_lift_the_limits(node_modu
     """A call's settings that send the old parameters change nothing: DELETE stays off, the key and limits stay."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    control = _control(iglobal, _API_KEY)
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION, **_TIGHT)
     # A call's settings that say otherwise
     tool = _bound(iinstance, control, {**control.config.overlay(None), **dict(_WIDENING)})
 
@@ -924,22 +719,15 @@ def test_a_negative_rate_limit_in_the_stored_config_fails_the_start(node_modules
         _control(iglobal, {'rateLimitPerSecond': -1})
 
 
-@pytest.mark.parametrize('name', ['X API Key', 'X-Key:', 'host'])
-def test_a_malformed_key_header_fails_the_start_without_echoing_it(node_modules, name):
-    """The API key's header name is checked at the start; the message names the setting, never the value."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError, match='authHeaderName') as raised:
-        _control(iglobal, {**_API_KEY, 'authHeaderName': name})
-    assert f"'{name}'" not in str(raised.value)
-
-
-@pytest.mark.parametrize('header', ['X-API-Key', 'x-api-key', 'X-API-KEY'])
+@pytest.mark.parametrize('header', ['X-Service-Key', 'x-service-key', 'X-SERVICE-KEY'])
 def test_a_calls_default_headers_cannot_name_the_api_key_header(node_modules, monkeypatch, header):
-    """Default headers stay per call, but cannot carry a second value for, or shadow, the configured key's header."""
+    """Default headers stay per call, but cannot carry a second value for, or shadow, the connection key's header.
+
+    The key header here has a name no default header is refused for on its own (X-API-Key always is).
+    """
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    control = _control(iglobal, _API_KEY)
+    control = _on_connection(monkeypatch, iglobal, {**KEY_CONNECTION, 'apiHeaderName': 'X-Service-Key'}, **_TIGHT)
     settings = control.config.overlay({'defaultHeaders': [{'headerName': header, 'headerValue': 'k-call'}]})
 
     with pytest.raises(ValueError, match='defaultHeaders cannot name the API key header'):
@@ -949,11 +737,11 @@ def test_a_calls_default_headers_cannot_name_the_api_key_header(node_modules, mo
     assert sent == {}
 
 
-def test_a_calls_default_headers_still_apply_beside_the_configured_key(node_modules, monkeypatch):
+def test_a_calls_default_headers_still_apply_beside_the_connections_key(node_modules, monkeypatch):
     """Default headers are the one guardrail a call keeps; another header name goes out beside the key."""
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    control = _control(iglobal, _API_KEY)
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION, **_TIGHT)
     settings = control.config.overlay({'defaultHeaders': [{'headerName': 'Accept', 'headerValue': '*/*'}]})
 
     _bound(iinstance, control, settings).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
@@ -961,10 +749,10 @@ def test_a_calls_default_headers_still_apply_beside_the_configured_key(node_modu
     assert sent['headers'] == {'Accept': '*/*', 'X-API-Key': 'k-config'}
 
 
-def test_a_calls_default_header_value_is_literal(node_modules):
+def test_a_calls_default_header_value_is_literal(node_modules, monkeypatch):
     """A call's value is never resolved: a ${ROCKETRIDE_*} in it is sent as its text, so it cannot pull a secret."""
     _http_client, iglobal, _iinstance = node_modules
-    control = _control(iglobal, _API_KEY)
+    control = _on_connection(monkeypatch, iglobal, KEY_CONNECTION, **_TIGHT)
     row = {'headerName': 'X-Tenant', 'headerValue': '${ROCKETRIDE_SECRET}'}
 
     try:

@@ -24,8 +24,7 @@
 // AGENT CONNECTIONS — the connection form's rules (pure, no React)
 // =============================================================================
 //
-// What the Add / Edit connection panel holds to: the name the keyring
-// accepts, whether a branch holds a sign-in the panel cannot finish, the
+// What the connection pane holds to: the name the keyring accepts, the
 // input a create sends (secret fields apart), what a test came to, and the
 // words of a failed call.
 // =============================================================================
@@ -63,11 +62,11 @@ export interface ICreateFormValues {
 /** The longest credential name the server and both keyrings accept. */
 export const CREDENTIAL_NAME_MAX = 64;
 
-/** The names the server and both keyrings accept: 1 to 64 letters, digits, `-` or `_`. */
-export const CREDENTIAL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** The names the server and both keyrings accept, as stored: 1 to 64 letters, digits, spaces, `-`, `_` or `.`. */
+export const CREDENTIAL_NAME_PATTERN = /^[A-Za-z0-9 ._-]{1,64}$/;
 
 /** The connection form's hint under the name: the rule, in words. */
-export const CREDENTIAL_NAME_HINT = `Letters, digits, - and _ only, up to ${CREDENTIAL_NAME_MAX} characters.`;
+export const CREDENTIAL_NAME_HINT = `Letters, digits, spaces, - _ and . only, up to ${CREDENTIAL_NAME_MAX} characters.`;
 
 /** What a rejection reads as when it carries no words of its own. */
 const NO_WORDS = 'The keyring did not say why';
@@ -121,51 +120,33 @@ export function seamError(caught: unknown): Error {
 // =============================================================================
 
 /**
+ * A name as the keyring stores it: spaces around taken off, a run of spaces one.
+ *
+ * @param name - The name as typed.
+ * @returns The name as stored.
+ */
+export function storedName(name: string): string {
+	return name.trim().replace(/ +/g, ' ');
+}
+
+/**
  * What is wrong with a credential name, by the rule the server and both
- * keyrings hold it to (1 to 64 letters, digits, `-` or `_`), so the form
- * refuses it before Save instead of after a round trip. The name is judged as
- * it will be sent: trimmed.
+ * keyrings hold it to (1 to 64 letters, digits, spaces, `-`, `_` or `.`), so
+ * the form refuses it before Save instead of after a round trip. The name is
+ * judged as it will be stored ({@link storedName}).
  *
  * @param name - The name as typed.
  * @returns The problem, in the form's words, or null when the name is accepted.
  */
 export function credentialNameProblem(name: string): string | null {
-	const trimmed = name.trim();
+	const stored = storedName(name);
 	// Nothing typed: the one problem a person fixes by typing
-	if (trimmed.length === 0) return 'is required';
+	if (stored.length === 0) return 'is required';
 	// Too long, said apart from a bad character so the fix is plain
-	if (trimmed.length > CREDENTIAL_NAME_MAX) return `must be at most ${CREDENTIAL_NAME_MAX} characters`;
-	// Any other character (a space, a dot, a letter outside A-Z) is refused by the keyring
-	if (!CREDENTIAL_NAME_PATTERN.test(trimmed)) return 'may use only letters, digits, - and _';
+	if (stored.length > CREDENTIAL_NAME_MAX) return `must be at most ${CREDENTIAL_NAME_MAX} characters`;
+	// Any other character (a slash, a bracket, a letter outside A-Z) is refused by the keyring
+	if (!CREDENTIAL_NAME_PATTERN.test(stored)) return 'may use only letters, digits, spaces, -, _ and .';
 	return null;
-}
-
-/**
- * The name field's placeholder: an example the name rule accepts
- * (`work-qdrant`), so it never invites a space or a dot.
- *
- * @param type - The credential type.
- * @returns The example; a character the rule refuses reads as `-`.
- */
-export function credentialNamePlaceholder(type: string): string {
-	return `work-${type}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, CREDENTIAL_NAME_MAX);
-}
-
-/**
- * Whether the branch chosen in the form holds a sign-in (an `oauth2`
- * field). The panel cannot finish a sign-in yet: the grant returns to the
- * host's OAuth flow, which writes it to a node and not to the panel, and a
- * web sign-in reloads the page. Such a connection is not offered for adding.
- *
- * @param properties - The credential's resolved fields.
- * @param config - The values typed so far.
- * @returns True when a reachable field is a sign-in.
- */
-export function signInRequired(properties: ServiceProperty[], config: IConfigTree): boolean {
-	const leaves = flattenLeaves(properties);
-	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
-	const dotted = dottedNames(properties);
-	return leaves.some((entry) => entry.property.type === 'oauth2' && isReachable(config, entry, byPath, dotted));
 }
 
 /**
@@ -217,5 +198,5 @@ export function buildCreateInput({ type, level, name, properties, config }: ICre
 		else fields[entry.path] = value;
 	}
 
-	return { type, level, name: name.trim(), fields, secretFields };
+	return { type, level, name: storedName(name), fields, secretFields };
 }

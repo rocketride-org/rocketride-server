@@ -514,6 +514,7 @@ for custom layouts.
 | `placeholder` | `string` | in | Input placeholder. Default "Ask anything...". |
 | `emptyTitle` / `emptyDescription` | `string` | in | EmptyState text when there are no messages. |
 | `leadingInputSlot` | `ReactNode` | in | Node before the input (reserved for attachments). |
+| `controlsRow` | `{ start?: ReactNode; end?: ReactNode }` | in | The composer becomes one bordered box with these controls along its bottom edge: `start` at the left, `end` before Stop and Send at the right. |
 | `turn` | `ChatTurnView` | in | From `useChatMessages().turn`: a Stop button (and Esc in the composer) while a turn runs, and Edit and Remove on queued messages. Leave it out for a plain chat. |
 | `onSend` | `(text: string) => void` | out (req) | User submitted a message. |
 | `onCardAction` | `(messageId: number, action: { kind: 'file', path: string } \| { kind: 'action', id: string }) => void` | out | User pressed a file link or a button on a row's `card`. Without it the card's links and buttons show disabled. |

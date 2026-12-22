@@ -57,7 +57,8 @@
       "provider": "rocketride.llm_openai",
       "name": "LLM",
       "config": {
-        "model": "gpt-4o"
+        "connection": "OpenAI",
+        "model": "gpt-6.2-sol"
       },
       "ui": {
         "position": {
@@ -87,6 +88,7 @@
       "provider": "rocketride.aparavi_aql",
       "name": "Aparavi AQL",
       "config": {
+        "connection": "Aparavi",
         "db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
       },
       "ui": {
