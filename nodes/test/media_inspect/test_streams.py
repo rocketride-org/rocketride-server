@@ -552,3 +552,174 @@ def test_close_logs_a_failed_release_and_runs_the_rest(monkeypatch):
     assert any('stuck handle' in line for line in warned)
     assert not workspace.root.exists()
     assert instance._workspace is None
+
+
+# ---------------------------------------------------------------------------
+# an object that brings no audio or video is left alone
+# ---------------------------------------------------------------------------
+
+NOTHING_TO_INSPECT = f'{IInstance.node}: a file brought it no audio or video, so there was nothing to inspect'
+
+
+@pytest.fixture
+def caller(monkeypatch):
+    """One caller's IGlobal after its real beginGlobal, and the warnings its objects leave."""
+    import depends
+
+    monkeypatch.setattr(depends, 'load_depends', lambda *args: None)
+    warned = []
+    monkeypatch.setattr(importlib.import_module(f'{NODE}._support.instance'), 'warning', warned.append)
+
+    def start():
+        glb = IGlobal()
+        glb.beginGlobal()
+        return glb
+
+    return SimpleNamespace(start=start, warned=warned)
+
+
+def _object(glb, request=None, listens=True):
+    """One object of the caller ``glb``, opened; ``listens`` is whether anything reads the node's results."""
+    instance = node(request)
+    instance.IGlobal = glb
+    instance.instance.hasListener = lambda lane: listens
+    return instance
+
+
+def test_an_object_without_media_gets_no_result_and_no_error(caller):
+    """The bug: a text file failed here, and its error stopped the object's other branches."""
+    instance = _object(caller.start())
+    instance.flush()
+    instance.close()
+    assert (instance.instance.answers, instance.instance.texts, instance.instance.files) == ([], [], {})
+    assert caller.warned == [NOTHING_TO_INSPECT]
+
+
+@pytest.mark.parametrize(
+    ('request_', 'listens', 'sentence'),
+    [
+        ({'mode': 'no such mode'}, True, 'mode must be one of'),
+        ({'mode': 'probe'}, False, 'Connect a text or answers consumer'),
+    ],
+)
+def test_a_wrong_request_or_no_consumer_shows_only_on_an_object_with_media(
+    caller, tmp_path, request_, listens, sentence
+):
+    """A text file is not where a wrong setting shows; the next recording still reports it."""
+    glb = caller.start()
+    text = _object(glb, request_, listens)
+    text.flush()
+    text.close()
+
+    source = tmp_path / 'input.mp4'
+    source.write_bytes(b'media bytes')
+    recording = _object(glb, request_, listens)
+    try:
+        feed(recording, source)
+        with pytest.raises(ValueError, match=sentence):
+            recording.flush()
+    finally:
+        recording.close()
+
+
+def test_the_warning_comes_once_for_each_caller_and_never_names_the_file(caller):
+    """Many files without media leave one warning a caller; a second flush of a file adds none."""
+    first, second = caller.start(), caller.start()
+    for glb in (first, first, second, first, second):
+        instance = _object(glb)
+        instance.flush()
+        instance.flush()
+        instance.close()
+    # (node() opens each object as source.mp4)
+    assert caller.warned == [NOTHING_TO_INSPECT] * 2
+
+
+def test_files_that_arrive_together_leave_one_warning(caller):
+    """The caller's objects run at once on one engine."""
+    import threading
+
+    glb, size = caller.start(), 16
+    objects, together, told = [_object(glb) for _ in range(size)], threading.Barrier(size), []
+
+    # Every object asks at the same moment, and each reads the flag slowly
+    class Slow(IGlobal):
+        @property
+        def _without_media(self):
+            value = self.__dict__.get('flag', False)
+            threading.Event().wait(0.005)
+            return value
+
+        @_without_media.setter
+        def _without_media(self, value):
+            self.__dict__['flag'] = value
+
+    glb.__class__ = Slow
+
+    def flush(instance):
+        together.wait()
+        instance.flush()
+        told.append(True)
+
+    threads = [threading.Thread(target=flush, args=(instance,)) for instance in objects]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for instance in objects:
+        instance.close()
+    assert len(told) == size
+    assert caller.warned == [NOTHING_TO_INSPECT]
+
+
+def test_an_instance_reused_for_the_next_object_starts_without_media_again(caller, tmp_path):
+    """The engine opens one instance for object after object: a recording before a text file changes nothing."""
+    instance = _object(caller.start())
+    processed = []
+    instance._process = lambda *args: processed.append(sorted(instance._inputs))
+    source = tmp_path / 'input.mp4'
+    source.write_bytes(b'media bytes')
+    feed(instance, source, name='a.mp4')
+    instance.flush()
+    instance.close()
+    assert caller.warned == []
+
+    instance.open(SimpleNamespace(name='notes.txt'))
+    instance.flush()
+    instance.close()
+    assert processed == [['a.mp4']]
+    assert caller.warned == [NOTHING_TO_INSPECT]
+
+
+BEGIN, WRITE, END = AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END
+
+
+@pytest.mark.parametrize(
+    ('actions', 'refused', 'sentence'),
+    [
+        ([(BEGIN, b'{"size": 10}'), (WRITE, b'12345')], None, 'An input media stream did not finish'),
+        ([(BEGIN, b'{"size": 0}'), (END, b'')], 'Empty or truncated media stream', 'No media stream received'),
+        ([(BEGIN, b'{"size": 99}')], 'exceeds the configured max_input_mb', 'No media stream received'),
+        ([(BEGIN, b'[]')], 'Media descriptor must be an object', 'No media stream received'),
+        ([(WRITE, b'12345')], 'received without BEGIN', 'No media stream received'),
+        ([(END, b'')], 'received without BEGIN', 'No media stream received'),
+    ],
+    ids=['cut_off', 'empty', 'too_large', 'bad_descriptor', 'write_first', 'end_first'],
+)
+def test_a_stream_that_began_is_not_an_object_without_media(caller, actions, refused, sentence):
+    """Cut off, empty or refused, it fails the object in the node's own words, and leaves no such warning."""
+    instance = _object(caller.start())
+    instance._input_limit = 50
+    try:
+        for action, data in actions[:-1] if refused else actions:
+            deliver(instance, 'video', action, data)
+        if refused:
+            with pytest.raises(ValueError, match=refused):
+                deliver(instance, 'video', *actions[-1])
+        with pytest.raises(ValueError, match=sentence):
+            instance.flush()
+        # A second flush has nothing new to say; the object stays failed by the first
+        instance.flush()
+        assert instance.instance.answers == []
+    finally:
+        instance.close()
+    assert caller.warned == []

@@ -70,7 +70,7 @@ def _ask(monkeypatch):
     spec.loader.exec_module(sys.modules[package])
     monkeypatch.setattr(importlib.import_module(f'{package}.openai_vision').openai_sdk, 'DefaultHttpxClient', client)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'openai': {'apikey': KEY}})
+    cls.server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',

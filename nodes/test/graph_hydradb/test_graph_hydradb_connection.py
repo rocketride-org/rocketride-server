@@ -138,7 +138,7 @@ def _begun(monkeypatch, fields: Dict[str, str], operator: bool = False):
 def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(monkeypatch):
     iglobal, server = _begun(monkeypatch, {'apikey': CONNECTION_KEY})
 
-    assert server.fetches == [('hydradb', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['hydradb'], 'one fetch, in beginGlobal'
     (client,) = _Client.built
     kwargs = dict(client.kwargs)
     # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils

@@ -39,6 +39,7 @@ import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
 import { refuseUnsafeIntegers } from '../client/json-integers';
+import { DAPException } from '../client/exceptions';
 import { Output, JsonOption } from './output';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE } from './env';
 
@@ -286,6 +287,19 @@ export function hintFor(err: unknown, uri?: string): string {
 /** A command's body: runs with the command's output channel and returns its exit code. */
 export type CommandBody = (out: Output) => Promise<number>;
 
+/**
+ * The lines that say which node of a refused run needs which connection:
+ * one per `missing` entry of a `TASK_AUTH_REQUIRED` refusal, its node and
+ * its sentence (`  db_1: Sales DB (yours) is disabled`).
+ *
+ * @param err - What the command threw.
+ * @returns The lines, in the server's order; none for any other failure.
+ */
+export function missingLines(err: unknown): string[] {
+	if (!(err instanceof DAPException)) return [];
+	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
+}
+
 /** The local files a command reads, as the command line named them; an argument not given is undefined. */
 export type LocalInputs = ReadonlyArray<string | undefined>;
 
@@ -337,6 +351,10 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		// A refused run: which node needs which connection, beneath the error, on stderr with it
+		for (const line of missingLines(err)) {
+			if (!Output.silenced) console.error(line);
+		}
 	} finally {
 		await disconnectAll();
 		out.finish();
