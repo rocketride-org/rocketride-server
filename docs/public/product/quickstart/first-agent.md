@@ -1,7 +1,7 @@
 ---
 title: Build your first agent
 sidebar_label: Build your first agent
-description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and a connection for the model key.
+description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and a named connection for the model key.
 ---
 
 # Build your first agent
@@ -47,10 +47,10 @@ The Python client also reads a `.env` file in the current folder. A variable
 exported in the shell wins over the same name in `.env`. Keep `.env` out of
 version control.
 
-The model key is not in the environment or the pipeline: it is a connection.
-Add an Anthropic or OpenAI connection in Settings > Agent Connections, where it
-is stored encrypted. You choose it for the model node (`llm` in the pipelines
-below) after you validate the pipeline.
+The model key is not in the environment or the pipeline: it is a field of a
+**connection**, stored encrypted in the keyring and managed in Settings > Agent
+Connections. The model node names the connection in the pipeline file; you add a
+connection by that name below.
 
 ## The pipeline
 
@@ -68,7 +68,7 @@ Anthropic:
     {
       "id": "llm",
       "provider": "rocketride.llm_anthropic",
-      "config": { "model": "claude-sonnet-4-6" },
+      "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -88,7 +88,7 @@ OpenAI:
     {
       "id": "llm",
       "provider": "rocketride.llm_openai",
-      "config": { "model": "gpt-4o-mini" },
+      "config": { "connection": "OpenAI", "model": "gpt-6.1-terra" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -97,28 +97,36 @@ OpenAI:
 }
 ```
 
-The two files differ only in the model node: `provider` and `model`, and the
-connection you choose for it. `model` picks the model. Every pipeline file starts
+The two files differ only in the model node: `provider`, `model`, and the
+connection it names. `"connection"` is the first key of the model node's config:
+it names the connection the node runs on, `Anthropic` or `OpenAI` (each type's
+standard name). `model` picks the model. Every pipeline file starts
 with `"schema": 2`, the format marker; the server refuses one without it. Keep `"source": "in"`:
 the webhook has an empty config, so the engine cannot work out the source by
 itself.
 
-Validate the file before the first run. Validating records which connection
-each node needs, so the pipeline then appears in Settings > Agent Connections:
+Set up the connection before the first run.
 
-```bash
-rocketride validate agent.pipe
-```
+1. In Settings > Agent Connections, add an Anthropic (or OpenAI) connection with
+   your API key. The screen offers the type's standard name, `Anthropic` (or
+   `OpenAI`); keep it, so it matches the name the node gives.
+2. Validate the file:
 
-The first `validate` reports `agent.pipe: invalid` with
-`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
-expected: it still records what the pipeline needs.
+   ```bash
+   rocketride validate agent.pipe
+   ```
 
-Refresh Settings > Agent Connections and choose your connection for the
-pipeline's `llm` node. A run whose model node has no connection chosen is
-refused (`TASK_AUTH_REQUIRED`). If you switch `agent.pipe` to the other
-provider, validate it again before you choose the new connection. Once the
-connection is chosen, `validate` reports `valid`; then run the script.
+   It reports `agent.pipe: valid` once the name finds a connection you may use.
+   A run looks the name up as your own connection, then your home team's, then
+   the workspace's, and uses the first it finds. When none has it, `validate`
+   reports `agent.pipe: invalid`, prints
+   `connection: llm: no Anthropic connection called "Anthropic" is available to you`,
+   and exits with status 1.
+
+If your home team or the workspace already has a connection by that name, the
+first step is not needed. A run whose model node cannot use the connection it
+names is refused (`TASK_AUTH_REQUIRED`). Once `validate` reports `valid`, run the
+script.
 
 ## The script
 
@@ -200,7 +208,7 @@ memory and tool nodes have no `input`. They attach to the agent through
     {
       "id": "llm",
       "provider": "rocketride.llm_anthropic",
-      "config": { "model": "claude-sonnet-4-6" },
+      "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
       "control": [{ "classType": "llm", "from": "agent" }]
     },
     { "id": "memory", "provider": "rocketride.memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
@@ -211,8 +219,8 @@ memory and tool nodes have no `input`. They attach to the agent through
 }
 ```
 
-The script does not change. `agent_rocketride` needs exactly one `llm` connection
-and a `memory` connection; `tool` connections are optional. The node is marked
+The script does not change. `agent_rocketride` needs exactly one node attached
+as its `llm` and one as its `memory`; `tool` nodes are optional. The node is marked
 experimental. For OpenAI, swap the model node as in the pipeline above. See
 [`agent_rocketride`](/nodes/agent_rocketride), [Agents & Tools](/concepts/agents-tools-skills)
 and [Advanced Agents](/guides/advanced-agents) for more patterns.

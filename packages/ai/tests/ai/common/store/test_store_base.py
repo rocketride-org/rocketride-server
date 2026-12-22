@@ -8,10 +8,8 @@ lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolv
 params overlaid, as ``IInstance.settings`` builds them. The config is the real
 resolver's view of a converted definition registered with the engine: the
 chroma node (its server and key a connection's, its tenant and database
-configuration, no tool switches), the atlas node (its connection string,
-a secret, still a setting of its own, optional since a connection can
-stand in for it) and the RocketRide vector node (both tool switches
-declared, off by default).
+configuration, no tool switches) and the RocketRide vector node (both tool
+switches declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
 silently break across all nine store nodes at once, including the lane
@@ -27,7 +25,7 @@ from rocketlib.config import ConfigError
 
 from ai.common.schema import Doc, DocMetadata
 from ai.common.store.store_global_base import StoreGlobalBase
-from ai.common.targets import TargetRefused
+from rocketlib.credentials import CredentialRefused
 from ai.common.store.store_instance_base import NO_STORE_MESSAGE, StoreInstanceBase
 
 
@@ -87,8 +85,7 @@ def _make(conn_config=None, logical_type='rocketride.chroma', cls=_TestableGloba
 
     Chroma is the reference: a store whose collection is a per-call
     parameter and whose tenant and database are configuration (its server
-    and key are its keyring connection's, as qdrant's and milvus's are). The
-    tests of a secret still in a node's config use atlas (``_keyed``).
+    and key are its keyring connection's, as qdrant's and milvus's are).
     """
     g = cls(store=store if store is not None else _FakeStore())
     g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
@@ -116,14 +113,14 @@ def test_begin_global_opens_no_store():
 
 def test_store_for_hands_the_calls_settings_to_the_driver():
     """The hook receives the logical type, the call's settings (defaults applied, active branch flat) and the bag."""
-    g = _make({'tenant': 't1', 'collection': 'docs'})
+    g = _make({'tenant': 't1', 'database': 'db1', 'collection': 'docs'})
     g.beginGlobal()
 
     store = g.store_for(_call(g))
 
     logical_type, config, bag = g.opened_with
     assert logical_type == 'rocketride.chroma'
-    assert (config['tenant'], config['database'], config['collection']) == ('t1', 'default_database', 'docs')
+    assert (config['tenant'], config['database'], config['collection']) == ('t1', 'db1', 'docs')
     assert 'apikey' not in config and 'host' not in config
     assert bag == {'bag': 1}
     assert store is g._store_to_return
@@ -217,11 +214,13 @@ def test_server_name_taken_from_the_call_when_present():
     assert g.serverName == 'defaultname'
 
 
-def test_a_blank_server_name_keeps_the_class_default():
-    """A blank value names no namespace: the class default stands."""
-    g = _make({'serverName': ''})
+def test_a_blank_server_name_is_a_config_error():
+    """The schema asks for a name (minLength 1) and has one to default to: a blank is refused, a null is the default."""
+    with pytest.raises(ConfigError, match='"serverName" must be at least 1 characters'):
+        _make({'serverName': ''}).beginGlobal()
+    g = _make({'serverName': None})
     g.beginGlobal()
-    assert _instance_on(g)._vectordb_server_name() == 'defaultname'
+    assert _instance_on(g)._vectordb_server_name() == 'chroma'
 
 
 def test_a_non_string_server_name_is_a_config_error():
@@ -253,7 +252,9 @@ def test_end_global_drops_the_stores():
 
 
 class _OneStoreGlobal:
-    """A stand-in IGlobal: one store for every call, or no cache at all when ``store`` is None."""
+    """A stand-in IGlobal on a connection that may write: one store for every call, or no cache when ``store`` is None."""
+
+    may_write = True
 
     def __init__(self, store):
         self.store = store
@@ -399,41 +400,6 @@ def test_a_switch_the_definition_does_not_declare_is_a_config_error():
 
 
 # ---------------------------------------------------------------------------
-# 6. A credential is sent as written, a ${...} in it included
-# ---------------------------------------------------------------------------
-
-
-def _written(secret):
-    """An atlas config whose connection string, a secret, is written in the node."""
-    return {'host': secret}
-
-
-def _keyed(conn_config):
-    """A global on the atlas node (``mongodb``), whose connection string (a secret) is still its own config."""
-    return _make(conn_config, logical_type='rocketride.mongodb', cls=_TestableGlobal)
-
-
-@pytest.mark.parametrize('secret', ['mongodb+srv://cluster0.example.mongodb.net/', '${ROCKETRIDE_ATLAS_URI}'])
-def test_a_written_key_opens_the_store_as_written(secret):
-    g = _keyed(_written(secret))
-
-    g.beginGlobal()
-    g.store_for(_call(g))
-
-    assert g.opened and g.opened_with[1]['host'] == secret
-
-
-def test_a_node_without_its_own_key_opens_the_store():
-    """Atlas's string is optional (a connection stands in for it), and the store opens without one."""
-    g = _keyed({})
-
-    g.beginGlobal()
-    g.store_for(_call(g))
-
-    assert g.opened
-
-
-# ---------------------------------------------------------------------------
 # 5. One client per caller: fetched and built in beginGlobal, closed in endGlobal
 # ---------------------------------------------------------------------------
 
@@ -487,6 +453,7 @@ class _ConnectedGlobal(StoreGlobalBase):
 
     def _open_store(self, logical_type, config, bag, client=None):
         self.opened_on.append(client)
+        self.opened_with = (logical_type, config, bag)
         return _ClosingStore(self.closed_order)
 
 
@@ -500,17 +467,21 @@ def _connected(**grant):
 
 
 class _ScopedGlobal(_ConnectedGlobal):
-    """A node whose connection lists the collections its calls may name."""
+    """A node whose service scopes the collection its calls name."""
 
-    CREDENTIAL_TARGET = 'collection'
+    SCOPED_SETTINGS = ('collection',)
 
 
-def _scoped(scopes):
-    """A global on a connection listing ``scopes``, past beginGlobal."""
+def _scoped(allowed):
+    """A global on a connection allowing ``allowed`` for ``collection``, past beginGlobal."""
     from rocketlib.testing.credentials import StandInServer
 
     g = _make({}, cls=_ScopedGlobal)
-    g.server = StandInServer({'qdrant': {'url': 'https://q.example:6333', 'scopes': list(scopes)}})
+    g.server = StandInServer(
+        {'qdrant': {'url': 'https://q.example:6333'}},
+        scopes={'qdrant': {'collection': allowed}},
+        names={'qdrant': 'Docs'},
+    )
     g.beginGlobal()
     return g
 
@@ -523,7 +494,7 @@ def test_the_credential_is_fetched_once_and_the_client_built_once_per_caller():
     first = g.store_for(_call(g, collection='docs'))
     second = g.store_for(_call(g, collection='other'))
 
-    assert g.server.fetches == [('qdrant', ())]
+    assert g.server.fetches == ['qdrant']
     assert g.built == 1
     assert first is not second
     assert g.opened_on[0] is g.client and g.opened_on[1] is g.client
@@ -543,12 +514,12 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_reason():
     from rocketlib.testing.credentials import CredentialRefused
 
     g = _connected()
-    g.server.refuse('qdrant', 'connection_not_chosen', 'No Qdrant connection is chosen for this component')
+    g.server.refuse('qdrant', 'unavailable', 'the connection is gone, inactive or of another type now')
 
     with pytest.raises(CredentialRefused) as refusal:
         g.beginGlobal()
 
-    assert refusal.value.code == 'connection_not_chosen'
+    assert refusal.value.code == 'unavailable'
     assert g.client is None and g.built == 0
 
 
@@ -600,11 +571,11 @@ def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
 
 
 # ---------------------------------------------------------------------------
-# 6. A call may only name what the caller's connection lists
+# 6. A call may only name what the caller's connection allows
 # ---------------------------------------------------------------------------
 
 
-def test_a_collection_the_connection_lists_is_served():
+def test_a_collection_the_connection_allows_is_served():
     g = _scoped(['docs', 'notes'])
 
     store = g.store_for(_call(g, collection='docs'))
@@ -612,48 +583,68 @@ def test_a_collection_the_connection_lists_is_served():
     assert store is not None and len(g.opened_on) == 1
 
 
-def test_a_pattern_the_connection_lists_covers_the_collections_under_it():
-    """The one rule for every type: a list holding logs-* admits logs-2026, and not logbook."""
+def test_a_pattern_the_connection_allows_covers_the_collections_under_it():
+    """The one rule for every type: a connection allowing logs-* allows logs-2026, and not logbook."""
     g = _scoped(['logs-*'])
 
     g.store_for(_call(g, collection='logs-2026'))
 
-    with pytest.raises(TargetRefused):
+    with pytest.raises(CredentialRefused):
         g.store_for(_call(g, collection='logbook'))
 
 
-def test_a_connection_listing_everything_admits_every_collection():
-    g = _scoped(['*'])
+def test_a_connection_allowing_every_collection_admits_any():
+    g = _scoped('*')
 
     g.store_for(_call(g, collection='anything-at-all'))
 
     assert len(g.opened_on) == 1
 
 
-def test_a_collection_the_connection_does_not_list_is_refused_before_anything_is_sent():
-    """No store is opened and nothing is sent: the connection says which collections it covers."""
+def test_a_collection_the_connection_does_not_allow_is_refused_before_anything_is_sent():
+    """No store is opened and nothing is sent: the refusal names the connection and the collection."""
     g = _scoped(['docs'])
 
-    with pytest.raises(TargetRefused) as refusal:
+    with pytest.raises(CredentialRefused) as refusal:
         g.store_for(_call(g, collection='private'))
 
-    assert "'private'" in str(refusal.value) and "'docs'" in str(refusal.value)
-    assert refusal.value.code == 'target_not_granted'
+    assert refusal.value.code == 'not_allowed'
+    assert str(refusal.value) == 'Docs (yours) does not allow private'
     assert g.opened_on == [] and len(g._stores) == 0
 
 
-def test_a_connection_listing_nothing_admits_nothing():
-    """An empty list covers no collection, which is what a pipeline's start says of such a connection too."""
+def test_a_collection_given_as_a_call_parameter_is_checked_on_that_call():
+    """The node's own collection is allowed; a call naming another as its parameter is refused, and only it."""
+    g = _scoped(['docs'])
+
+    g.store_for(_call(g, collection='docs'))
+    with pytest.raises(CredentialRefused):
+        g.store_for(_call(g, collection='other'))
+
+    assert len(g.opened_on) == 1
+
+
+def test_a_connection_allowing_nothing_admits_nothing():
+    """A connection that names no collection allows none, which is what a pipeline's start says of it too."""
     g = _scoped([])
 
-    with pytest.raises(TargetRefused) as refusal:
+    with pytest.raises(CredentialRefused):
         g.store_for(_call(g, collection='docs'))
 
-    assert 'it covers none' in str(refusal.value)
+    assert g.opened_on == []
 
 
-def test_a_node_whose_connection_lists_something_its_calls_do_not_name_is_not_checked():
-    """A connection listing tenants or databases is not a list of collections: the base checks no call."""
+def test_a_call_naming_no_collection_uses_the_one_the_connection_allows():
+    g = _scoped(['docs'])
+
+    g.store_for(_call(g, collection=''))
+
+    logical_type, config, bag = g.opened_with
+    assert config['collection'] == 'docs'
+
+
+def test_a_node_whose_service_scopes_nothing_is_not_checked():
+    """A connection that allows nothing for a setting the node does not scope stops no call."""
     g = _connected()
     g.beginGlobal()
 
@@ -668,54 +659,104 @@ def test_a_node_whose_connection_lists_something_its_calls_do_not_name_is_not_ch
 
 
 class _ConfigScopedGlobal(_ConnectedGlobal):
-    """A node whose connection lists what the node itself names: a tenant and a database."""
+    """A node whose service scopes what the node itself names: a tenant and a database."""
 
-    CREDENTIAL_CONFIG_TARGETS = ('tenant', 'database')
+    SCOPED_SETTINGS = ('tenant', 'database')
 
 
-def _config_scoped(scopes, **config):
-    """A global whose config names a tenant and a database, on a connection listing ``scopes``."""
+def _config_scoped(tenants, databases, **config):
+    """A global whose config names ``config`` (a tenant, a database), on a connection allowing the two lists."""
     from rocketlib.testing.credentials import StandInServer
 
-    g = _make({'tenant': config.get('tenant', 't1'), 'collection': 'docs'}, cls=_ConfigScopedGlobal)
-    g.server = StandInServer({'qdrant': {'url': 'https://q.example:6333', 'scopes': list(scopes)}})
+    g = _make({'collection': 'docs', **config}, cls=_ConfigScopedGlobal)
+    g.server = StandInServer(
+        {'qdrant': {'url': 'https://q.example:6333'}},
+        scopes={'qdrant': {'tenant': tenants, 'database': databases}},
+        names={'qdrant': 'Chroma prod'},
+    )
     return g
 
 
-def test_the_tenant_and_database_the_node_names_must_both_be_listed():
-    """Chroma's shape: the connection lists tenants and databases, and the node names one of each."""
-    g = _config_scoped(['t1', 'default_database'])
+def test_the_tenant_and_database_the_node_names_must_both_be_allowed():
+    """Chroma's shape: the connection allows tenants and databases, and the node names one of each."""
+    g = _config_scoped(['t1'], ['db1'], tenant='t1', database='db1')
 
     g.beginGlobal()
 
     assert g.built == 1
 
 
-def test_a_tenant_the_connection_does_not_list_fails_the_start():
+def test_a_tenant_the_connection_does_not_allow_fails_the_start():
     """It is known before any call, so the pipeline does not start rather than failing every call."""
-    g = _config_scoped(['default_database'], tenant='other')
+    g = _config_scoped(['t1'], ['db1'], tenant='other', database='db1')
 
-    with pytest.raises(TargetRefused) as refusal:
+    with pytest.raises(CredentialRefused) as refusal:
         g.beginGlobal()
 
-    assert "does not cover the tenant 'other'" in str(refusal.value)
+    assert str(refusal.value) == 'Chroma prod (yours) does not allow other'
     assert g.built == 0 and g.client is None
 
 
-def test_a_database_the_connection_does_not_list_fails_the_start():
-    g = _config_scoped(['t1'])
+def test_a_database_the_connection_does_not_allow_fails_the_start():
+    g = _config_scoped(['t1'], ['db1'], tenant='t1', database='db2')
 
-    with pytest.raises(TargetRefused) as refusal:
+    with pytest.raises(CredentialRefused) as refusal:
         g.beginGlobal()
 
-    assert "does not cover the database 'default_database'" in str(refusal.value)
+    assert 'does not allow db2' in str(refusal.value)
     assert g.built == 0
 
 
-def test_a_pattern_the_connection_lists_covers_what_the_node_names():
-    """The same one rule as a call's: a list holding t* covers the tenant t1."""
-    g = _config_scoped(['t*', 'default_*'])
+def test_a_pattern_the_connection_allows_covers_what_the_node_names():
+    """The same one rule as a call's: a connection allowing t* allows the tenant t1."""
+    g = _config_scoped(['t*'], ['db*'], tenant='t1', database='db1')
 
     g.beginGlobal()
 
     assert g.built == 1
+
+
+def test_a_node_naming_no_tenant_or_database_uses_the_ones_the_connection_allows():
+    """Neither is set: the connection's one tenant and one database are the node's, at start and in every store."""
+    g = _config_scoped(['acme'], ['sales'])
+
+    g.beginGlobal()
+    g.store_for(_call(g, collection='docs'))
+
+    assert getattr(g, 'scoped', None) == {'tenant': 'acme', 'database': 'sales'}
+    logical_type, config, bag = g.opened_with
+    assert (config['tenant'], config['database']) == ('acme', 'sales')
+
+
+def test_a_node_naming_no_database_on_a_connection_allowing_several_is_refused():
+    """With several databases allowed there is no one to take: the start is refused, naming the empty setting."""
+    g = _config_scoped(['acme'], ['sales', 'logs'], tenant='acme')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert 'allows more than one database: choose one' in str(refusal.value)
+    assert g.built == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. A caller whose connection may not write cannot write
+# ---------------------------------------------------------------------------
+
+
+def test_documents_are_not_written_when_the_connection_may_not_write():
+    """The data lane's write is refused before the store is touched, naming the connection."""
+    store = _FakeStore()
+    inst = _TestableInstance.__new__(_TestableInstance)
+    inst.IGlobal = SimpleNamespace(
+        may_write=False,
+        connection=SimpleNamespace(name='Read only'),
+        store_for=lambda settings: store,
+    )
+    inst._settings = {}
+
+    with pytest.raises(CredentialRefused) as refusal:
+        inst.writeDocuments([Doc(page_content='x', metadata=DocMetadata(objectId='o', chunkId=0))])
+
+    assert refusal.value.code == 'not_allowed' and 'Read only' in str(refusal.value)
+    assert store.calls == []

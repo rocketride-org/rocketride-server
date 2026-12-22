@@ -105,7 +105,7 @@ class MaskyClient:
         except requests.RequestException as e:
             if method.upper() == 'GET':
                 raise MaskyError(
-                    f'Could not reach Masky ({type(e).__name__}). Check the network and the base URL.'
+                    f"Could not reach Masky ({type(e).__name__}). Check the network and the Masky connection's endpoint."
                 ) from None
             # The connection can drop after the request was sent, so a write may have landed.
             raise MaskyError(

@@ -43,7 +43,9 @@
 //              This APPEND is the release-time act: once a version reaches a
 //              published branch it is permanent.
 //   --check    CI mode — nonzero exit if the live surface differs from the newest
-//              frozen version (no freeze committed).
+//              frozen version (no freeze committed). The failure names
+//              `--remint` while that version is unreleased and the full
+//              freeze once it is released.
 //   --remint   RE-MINT the in-progress, UNRELEASED newest version vN in place:
 //              re-bundles the live surface into versions/vN.d.ts and regenerates
 //              the derived files exactly as a freeze does (N does not change, so
@@ -713,6 +715,41 @@ function hasActionableChange(prev, candidateBody) {
 }
 
 /**
+ * What to run once the live surface has moved past the newest frozen version.
+ * An unreleased vN takes the change in place (`--remint`); a released one is
+ * permanent and is followed by v(N+1) (the full freeze). Appending while vN is
+ * unreleased puts two versions in one release, and two branches that both
+ * froze vN must re-mint one vN from the merged source, not append.
+ *
+ * @param {number} prev - The newest frozen version.
+ * @param {boolean|null} published - publishedLocally(prev): true when a
+ *   published ref holds vN, false when none does, null when that is unknown.
+ * @returns {string} The advice, one sentence or two.
+ */
+function driftAdvice(prev, published) {
+	const next = prev + 1;
+	if (published === true) {
+		return (
+			`v${prev} is released (on origin/develop or origin/main): ` +
+			`run \`./builder shell:freeze\` to append v${next}.`
+		);
+	}
+	const deployed = ` If a build with v${prev} is already deployed, run \`./builder shell:freeze\` instead.`;
+	if (published === false) {
+		return (
+			`v${prev} is not on origin/develop or origin/main as last fetched: run \`./builder shell:remint\` ` +
+			`to fold the change into v${prev}; \`./builder shell:freeze\` would append v${next}, a second version ` +
+			`in the same release.${deployed}`
+		);
+	}
+	return (
+		`While v${prev} is unreleased (on neither origin/develop nor origin/main), ` +
+		`run \`./builder shell:remint\` to fold the change into v${prev}; ` +
+		`once it is released, run \`./builder shell:freeze\` to append v${next}.${deployed}`
+	);
+}
+
+/**
  * Auto-write the shell-api version into src/apiver.ts. Keeps `SHELL_API_VERSION`
  * in lock-step with the newest frozen version with zero manual steps; the app
  * registration step reads the same file to stamp each app's apps.json entry.
@@ -1034,6 +1071,43 @@ function remintFloorVersion(prev) {
 const PUBLISHED_REFS = ['origin/develop', 'origin/main'];
 
 /**
+ * Is versions/v<n>.d.ts on a published ref, as this clone last fetched it?
+ * No fetch, so the answer can be stale: it only chooses which advice to
+ * print, never whether to write (the re-mint's own guard fetches and fails
+ * closed).
+ *
+ * @param {number} n - The version number.
+ * @returns {boolean|null} True when a published ref holds it, false when every
+ *   published ref resolves and none does, null when a ref is missing (as on a
+ *   shallow CI checkout).
+ */
+function publishedLocally(n) {
+	const rel = path
+		.relative(REPO_ROOT, path.join(VERSIONS_DIR, `v${n}.d.ts`))
+		.split(path.sep)
+		.join('/');
+	let missing = false;
+	for (const ref of PUBLISHED_REFS) {
+		try {
+			execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+				cwd: REPO_ROOT,
+				stdio: 'ignore',
+			});
+		} catch {
+			missing = true;
+			continue;
+		}
+		try {
+			execFileSync('git', ['cat-file', '-e', `${ref}:${rel}`], { cwd: REPO_ROOT, stdio: 'ignore' });
+			return true;
+		} catch {
+			// Not on this ref.
+		}
+	}
+	return missing ? null : false;
+}
+
+/**
  * Find the published refs that already carry versions/v<n>.d.ts. The refs are
  * fetched first, so the answer reflects the remote, not the last fetch. Fails
  * closed: a ref that cannot be fetched or resolved is reported as `missing`,
@@ -1311,10 +1385,18 @@ function main() {
 		const changes = actionableChanges(prev, candidateBody);
 		if (changes.length === 0) {
 			log(`Up to date with v${prev} (no actionable change).`);
+			// Comments are not part of the contract, so a stale doc comment passes, but
+			// app authors read them: say so without failing.
+			const prevBody = extractBundleBody(fs.readFileSync(path.join(VERSIONS_DIR, `v${prev}.d.ts`), 'utf8'));
+			if (prevBody !== null && prevBody !== candidateBody.trim()) {
+				log(
+					`v${prev}'s doc comments or layout differ from the source (not a contract change). ` +
+						`While v${prev} is unreleased, \`./builder shell:remint\` refreshes them.`
+				);
+			}
 		} else {
-			console.error(
-				`[shell:freeze --check] Shell API surface changed since v${prev}. Run \`./builder shell:freeze\`.`
-			);
+			const advice = driftAdvice(prev, publishedLocally(prev));
+			console.error(`[shell:freeze --check] Shell API surface changed since v${prev}. ${advice}`);
 			for (const c of changes) console.error(`  - ${c}`);
 			cleanup();
 			process.exit(1);
@@ -1333,6 +1415,16 @@ function main() {
 		return;
 	}
 
+	// Appending is the release-time act. While vN is unreleased the change
+	// belongs in vN (--remint); say so, but do not refuse: the local refs may be
+	// stale and the append may be deliberate.
+	if (prev >= 0 && publishedLocally(prev) === false) {
+		log(
+			`Note: v${prev} is not on origin/develop or origin/main as last fetched, so it is not released yet. ` +
+				`Appending v${next} puts two versions in one release; ` +
+				`\`./builder shell:remint\` folds the change into v${prev} instead.`
+		);
+	}
 	writeVersion(next, candidateBody);
 	try {
 		regenerateBarrels(next);
@@ -1361,4 +1453,4 @@ function main() {
 // re-mint's floor rule, without running a freeze.
 if (require.main === module) main();
 
-module.exports = { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint };
+module.exports = { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint, driftAdvice };

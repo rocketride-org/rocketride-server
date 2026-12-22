@@ -20,27 +20,20 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// DIRECT PIPE — the names of a direct connection's temp pipeline
+// DIRECT PIPE — a direct database's temp pipeline
 //
-// A direct record's temp pipeline runs under a project id that names BOTH the
-// record and the keyring connection it was started with:
-// `sqlconn-<record id>-<connection id>`. Its run reads its connection choice
-// under that id's dev key, and the resolver only ever chooses that very
-// connection there, so any live control under the id, started from any realm,
-// before a reload or left behind by a stop that failed, was started with that
-// connection. A record that moves to another connection gets another project
-// id, and `useExisting` can never reach a control still holding the old login.
-//
-// The cost is one choice and one recorded requirement per record and
-// connection pair. When a pair is retired (its record deleted, or naming
-// another connection), the owner realm forgets both: the choice is cleared and
-// the pipeline is validated with no credentialed node, which removes the
-// person's recorded requirements under that key from the Agent Connections
-// listing. Both are best effort.
+// A direct record's temp pipeline is two nodes: a `tools` source hosting the
+// record's database node. The database node names the record's keyring
+// connection (`"connection": "<name>"`) and the database on it, and allows
+// raw statements, which is what the app runs. The server looks the name up
+// for the person when the run starts: their own connection of that type and
+// name, else their home team's, else the organization's. The run's project
+// id names the record, `sqldb-<record id>`.
 // =============================================================================
 
 import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
-import type { RocketRideClient } from 'rocketride';
+import type { PipelineConfig } from 'rocketride';
+import type { DirectDatabase } from './savedDatabases';
 
 // =============================================================================
 // CONSTANTS
@@ -48,43 +41,45 @@ import type { RocketRideClient } from 'rocketride';
 
 /** The source that hosts tool nodes without moving data. */
 export const TOOLS_PROVIDER = 'rocketride.tools';
-/** The source component id of a direct connection's temp pipeline. */
+/** The source component id of a direct database's temp pipeline. */
 export const TOOLS_SOURCE_ID = 'tools_1';
 /** Project-id prefix of the temp pipelines, and of a direct endpoint's key. */
-export const DIRECT_PROJECT_PREFIX = 'sqlconn-';
-/**
- * The prefix of the key an unpublished pipeline's run reads its connection
- * choices under: `dev:<project id>` (the server's `pipeline_key_for`). An
- * `appId` on the start never changes it.
- */
-const DEV_AGENT_KEY_PREFIX = 'dev:';
+export const DIRECT_PROJECT_PREFIX = 'sqldb-';
 /** One address segment, as the server's project-id grammar takes it. */
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 // =============================================================================
-// TYPES
+// THE APP THE TEMP PIPELINES RUN FOR
 // =============================================================================
 
-/** The record and connection a temp pipeline is started for. */
-export interface DirectPair {
-	/** The saved record's id. */
-	recordId: string;
-	/** The record's database provider, e.g. `rocketride.db_mysql`. */
-	provider: string;
-	/** The keyring connection the node logs in with. */
-	connectionId: string;
+/**
+ * The shell's active app id in this realm, passed as `appId` when a temp
+ * pipeline starts: the run is attributed to that app and lives in its
+ * namespace, so a user whose organization has no developer id can open a
+ * direct database. Undefined until the realm's root says which app is
+ * active; a temp pipeline then starts with no `appId`, in the account's own
+ * namespace.
+ */
+let activeAppId: string | undefined;
+
+/**
+ * Names the app this realm's temp pipelines run for: the app the user has
+ * open in the shell. Called by the mount that knows it (`useWorkspace()`);
+ * a realm that cannot know it never calls this.
+ *
+ * @param appId - The shell's active app id, or undefined to send none.
+ */
+export function setDirectAppId(appId: string | undefined): void {
+	activeAppId = appId || undefined;
 }
 
-/** What {@link retiredPairs} reads of a saved record (either mode). */
-export interface ListedRecord {
-	/** The record's id. */
-	id: string;
-	/** `direct` or `pipeline`. */
-	mode: string;
-	/** A direct record's provider. */
-	provider?: string;
-	/** A direct record's keyring connection. */
-	connectionId?: string;
+/**
+ * The app this realm's temp pipelines run for now.
+ *
+ * @returns The shell's active app id, or undefined when none was named.
+ */
+export function directAppId(): string | undefined {
+	return activeAppId;
 }
 
 // =============================================================================
@@ -92,21 +87,21 @@ export interface ListedRecord {
 // =============================================================================
 
 /**
- * The temp pipeline's project id for one record and connection.
+ * The temp pipeline's project id for one record.
  *
- * @param pair - The record and its connection.
- * @returns `sqlconn-<record id>-<connection id>`.
- * @throws When either id is not one address segment (letters, digits, `_`, `-`).
+ * @param recordId - The saved record's id.
+ * @returns `sqldb-<record id>`.
+ * @throws When the id is not one address segment (letters, digits, `_`, `-`).
  */
-export function directProjectId(pair: DirectPair): string {
-	if (!SEGMENT.test(pair.recordId) || !SEGMENT.test(pair.connectionId)) {
-		throw new Error('A saved connection or keyring connection id holds characters a pipeline id cannot carry');
+export function directProjectId(recordId: string): string {
+	if (!SEGMENT.test(recordId)) {
+		throw new Error('A saved database id holds characters a pipeline id cannot carry');
 	}
-	return `${DIRECT_PROJECT_PREFIX}${pair.recordId}-${pair.connectionId}`;
+	return `${DIRECT_PROJECT_PREFIX}${recordId}`;
 }
 
 /**
- * The database node id inside a direct connection's temp pipeline.
+ * The database node id inside a direct database's temp pipeline.
  *
  * @param provider - The record's provider.
  * @returns `<the provider's name without its namespace>_1`: a component id holds no dot. A node named `tools` gets `tools_2`.
@@ -117,87 +112,89 @@ export function directNodeId(provider: string): string {
 	return id === TOOLS_SOURCE_ID ? 'tools_2' : id;
 }
 
-/**
- * The agent key a temp pipeline reads its connection choices under: the dev
- * key of its project id.
- *
- * @param pair - The record and its connection.
- * @returns `dev:sqlconn-<record id>-<connection id>`.
- */
-export function directAgentKey(pair: DirectPair): string {
-	return `${DEV_AGENT_KEY_PREFIX}${directProjectId(pair)}`;
-}
-
 // =============================================================================
-// FORGETTING A RETIRED PAIR
+// THE PIPELINE
 // =============================================================================
 
 /**
- * Forget what a retired record and connection pair left in the keyring: the
- * person's choice for its node, then the requirements recorded for them
- * under its key (a validation of the pipeline with no credentialed node
- * records none, which removes them). Never throws; each step that fails is
- * logged and the next still runs.
+ * The resolved leaves of a full service definition, groups opened.
  *
- * @param client - The owner realm's client.
- * @param pair - The retired pair.
+ * @param properties - The definition's `properties`.
+ * @returns Each leaf: its path and its short name.
  */
-export async function forgetDirectPair(client: RocketRideClient, pair: DirectPair): Promise<void> {
-	let projectId: string;
-	try {
-		projectId = directProjectId(pair);
-	} catch {
-		// No temp pipeline ever ran under ids that break the grammar
-		return;
-	}
-
-	// Step 1: the choice, cleared at the person's own level, where the resolver made it
-	try {
-		await client.credentials.choose(`${DEV_AGENT_KEY_PREFIX}${projectId}`, directNodeId(pair.provider), [{ level: { kind: 'user' }, connectionId: null }]);
-	} catch (err) {
-		console.log('[sql-ui] could not clear the connection choice of a retired temp pipeline', projectId, err);
-	}
-
-	// Step 2: the recorded requirements, replaced by none
-	try {
-		await client.validate({
-			pipeline: { schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, source: TOOLS_SOURCE_ID, components: [{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} }] },
-			source: TOOLS_SOURCE_ID,
-		});
-	} catch (err) {
-		console.log('[sql-ui] could not remove the recorded requirements of a retired temp pipeline', projectId, err);
-	}
+function leavesOf(properties: unknown): Array<{ path: string; name: string }> {
+	if (!Array.isArray(properties)) return [];
+	return properties.flatMap((property: Record<string, unknown> | null) => {
+		if (!property || typeof property !== 'object') return [];
+		if (Array.isArray(property.properties)) return leavesOf(property.properties);
+		if (typeof property.path !== 'string' || !property.path) return [];
+		const name = typeof property.name === 'string' && property.name ? property.name : property.path;
+		return [{ path: property.path, name: name.slice(name.lastIndexOf('.') + 1) }];
+	});
 }
 
 /**
- * The pairs a change to the saved list retires: each direct record naming a
- * connection that the new list deletes, turns into a pipeline-bound record,
- * or moves to another connection or provider.
+ * The setting a database node holds the database it opens in, read from its
+ * full service definition: the setting its connection narrows (a scope of
+ * its credentials block that the schema declares), else the setting the
+ * schema names for the database (`database`, or `database_id` for a node
+ * whose databases are known by id).
  *
- * @param before - The list before the change.
- * @param after - The list after it.
- * @returns The retired pairs.
+ * @param service - The node's full service definition.
+ * @returns The setting's path, or null when the schema gives none: such a
+ *   node is not opened directly.
  */
-export function retiredPairs(before: ReadonlyArray<ListedRecord>, after: ReadonlyArray<ListedRecord>): DirectPair[] {
-	const retired: DirectPair[] = [];
-	for (const old of before) {
-		if (old.mode !== 'direct' || !old.connectionId || !old.provider) continue;
-		const pair = { recordId: old.id, provider: old.provider, connectionId: old.connectionId };
-		if (!isCurrentPair(pair, after)) retired.push(pair);
+export function databaseSettingOf(service: unknown): string | null {
+	if (!service || typeof service !== 'object') return null;
+	const { credentials, properties } = service as { credentials?: { scopes?: unknown }; properties?: unknown };
+	const leaves = leavesOf(properties);
+	const scopes = Array.isArray(credentials?.scopes) ? credentials.scopes : [];
+	for (const scope of scopes as Array<{ field?: unknown } | null>) {
+		const leaf = typeof scope?.field === 'string' ? leaves.find(({ path, name }) => name === scope.field || path === scope.field) : undefined;
+		if (leaf) return leaf.path;
 	}
-	return retired;
+	for (const named of ['database', 'database_id']) {
+		const leaf = leaves.find(({ name }) => name === named);
+		if (leaf) return leaf.path;
+	}
+	return null;
 }
 
 /**
- * Whether a list still has a direct record on this pair: its record, direct,
- * naming the same connection and provider. A pair one write retired and a
- * later write brought back (a record moved A -> B -> A) is current again, and
- * its keyring choice must not be forgotten.
+ * The database node's settings in a record's temp pipeline: the connection
+ * it logs in with, by name, the database on it under the node's own setting
+ * ({@link databaseSettingOf}), and raw statements allowed.
  *
- * @param pair - The pair.
- * @param list - The list.
- * @returns True when the list has the pair.
+ * @param record - The direct record.
+ * @param setting - The path of the setting that holds the database.
+ * @returns The node config.
  */
-export function isCurrentPair(pair: DirectPair, list: ReadonlyArray<ListedRecord>): boolean {
-	return list.some((conn) => conn.id === pair.recordId && conn.mode === 'direct' && conn.connectionId === pair.connectionId && conn.provider === pair.provider);
+export function directNodeConfig(record: DirectDatabase, setting: string): Record<string, unknown> {
+	const config: Record<string, unknown> = { connection: record.connection.name };
+	const segments = setting.split('.');
+	let at = config;
+	for (const segment of segments.slice(0, -1)) at = (at[segment] = {}) as Record<string, unknown>;
+	at[segments[segments.length - 1]] = record.database;
+	config.allow_execute = true;
+	return config;
+}
+
+/**
+ * A record's temp pipeline: the tools source and the database node it hosts.
+ *
+ * @param record - The direct record.
+ * @param setting - The path of the setting that holds the database ({@link databaseSettingOf}).
+ * @returns The pipeline, for `client.use()`.
+ * @throws When the record's id cannot be a project id.
+ */
+export function directPipeline(record: DirectDatabase, setting: string): PipelineConfig {
+	return {
+		schema: PIPELINE_FORMAT_SCHEMA,
+		project_id: directProjectId(record.id),
+		source: TOOLS_SOURCE_ID,
+		components: [
+			{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} },
+			{ id: directNodeId(record.provider), provider: record.provider, config: directNodeConfig(record, setting), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
+		],
+	};
 }

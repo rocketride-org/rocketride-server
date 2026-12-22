@@ -213,7 +213,8 @@
 			"title": "Include paths",
 			"type": "array",
 			"minItems": 1,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["include.path", "include.permissions", "include.signing"]
 			}
@@ -229,7 +230,8 @@
 			"title": "Exclude paths",
 			"type": "array",
 			"optional": true,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["exclude.path"]
 			}
@@ -277,7 +279,8 @@
 			"title": "Provide the path to your data",
 			"type": "array",
 			"minItems": 1,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["DTC.include.path"]
 			}
@@ -293,7 +296,8 @@
 			"title": "Provide the path to exclude",
 			"type": "array",
 			"optional": true,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["DTC.exclude.path"]
 			}
@@ -341,7 +345,8 @@
 			"title": "Provide the path to your data",
 			"type": "array",
 			"minItems": 1,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["Pipe.include.path"]
 			}
@@ -357,7 +362,8 @@
 			"title": "Provide the path to exclude",
 			"type": "array",
 			"optional": true,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["Pipe.exclude.path"]
 			}

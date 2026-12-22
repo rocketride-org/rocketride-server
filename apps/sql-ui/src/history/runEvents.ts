@@ -33,7 +33,7 @@ import type { HistoryEntry } from './types';
 
 const runs = createRunEvents<HistoryEntry>();
 
-/** Announce that one statement finished on one connection. */
+/** Announce that one statement finished on one database. */
 export const emitRun = runs.emitRun;
 
 /** Subscribe to finished statements; returns unsubscribe. */
