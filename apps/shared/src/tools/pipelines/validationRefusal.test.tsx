@@ -83,6 +83,37 @@ test("the deployment view's readonly canvas: a call that throws before it return
 	assertSentenceShown(reply);
 });
 
+/** A raised `TASK_AUTH_REQUIRED`, as the SDK throws it for a node whose connection does not allow its choice. */
+function authRefusal(): Error & Record<string, unknown> {
+	return Object.assign(new Error('The pipeline needs a credential for "llm_anthropic_1" (anthropic: Claude Narrow (yours) does not allow model claude-opus-4-6)'), {
+		code: 'TASK_AUTH_REQUIRED',
+		missing: [{ node: 'llm_anthropic_1', type: 'anthropic', label: 'Anthropic', name: 'Claude Narrow', reason: 'not_allowed', level: 'user', credentialId: 'c-9', text: 'Claude Narrow (yours) does not allow model claude-opus-4-6', title: 'Anthropic' }],
+	});
+}
+
+test('a raised TASK_AUTH_REQUIRED becomes each node\'s connection entry, never the raw sentence', async () => {
+	const reply = await validatedOrRefusal(() => Promise.reject(authRefusal()));
+	assert.deepEqual(reply, {
+		errors: [],
+		warnings: [],
+		credentials: [{ node: 'llm_anthropic_1', type: 'anthropic', label: 'Anthropic', name: 'Claude Narrow', status: 'insufficient', reason: 'not_allowed', message: 'Claude Narrow (yours) does not allow model claude-opus-4-6', level: 'user', connection: { id: 'c-9', name: 'Claude Narrow' }, title: 'Anthropic' }],
+	});
+	// Nothing for the error banner to print
+	assert.equal(validationProblemFromResponse(reply), null);
+});
+
+test('a raised TASK_AUTH_REQUIRED that only waits for consent says each use as a sentence, never the raw sentence', () => {
+	const refusal = Object.assign(new Error('The pipeline needs a credential for "llm_1" (openai: consent)'), {
+		code: 'TASK_AUTH_REQUIRED',
+		missing: [{ node: 'llm_1', type: 'openai', label: 'OpenAI', name: 'OpenAI', reason: 'consent_needed', text: 'OpenAI (yours) is not allowed for this agent yet' }],
+	});
+	assert.deepEqual(validationRefusal(refusal), { errors: [{ id: 'llm_1', message: 'OpenAI (yours) is not allowed for this agent yet.' }], warnings: [] });
+});
+
+test('a validation reply with only warnings refuses nothing: the error banner has nothing to print', () => {
+	assert.equal(validationProblemFromResponse({ errors: [], warnings: [{ id: 'llm_1', message: 'Model: "Claude Opus 4.1" is deprecated' }] }), null);
+});
+
 test('a refusal with no text adds no error; a string rejection is its own sentence', () => {
 	assert.deepEqual(validationRefusal(new Error('   ')), { errors: [], warnings: [] });
 	assert.deepEqual(validationRefusal(undefined), { errors: [], warnings: [] });

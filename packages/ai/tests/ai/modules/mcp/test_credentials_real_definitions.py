@@ -303,10 +303,13 @@ def _catalog_reply(spec) -> str:
     )
 
 
-def test_every_source_node_with_a_secret_and_no_block_is_set_on_the_node():
+def test_no_shipped_source_node_takes_its_secret_in_its_own_setting():
+    """No secret is ever a node setting: every shipped node that needs one names a connection, and the catalog's
+    walk agrees with an independent read of the resolved definitions.
+    """
     definitions = _resolved_source_definitions()
     catalog = creds.catalog_from_definitions(definitions)
-    # Read independently of the catalog's walk: a resolved setting flagged secret anywhere in the node
+    # Read independently of the catalog's walk: a resolved setting flagged secret anywhere in a node with no block
     with_block = _with_credentials_block(definitions)
     with_secret = {
         name
@@ -315,17 +318,9 @@ def test_every_source_node_with_a_secret_and_no_block_is_set_on_the_node():
     }
     secret_only = {name for name, spec in catalog.items() if spec.connection is None}
 
-    # Guard against a vacuous pass: some shipped node takes its secret in its own setting
-    assert secret_only, 'the walk found no node that takes its secret in its own setting'
-    assert secret_only == with_secret
-    for name in sorted(secret_only):
-        spec = catalog[name]
-        described = creds.describe_state(spec, creds.evaluate(spec))
-        assert described['status'] == creds.SET_ON_NODE, name
-        settings = described['setup']['settings']
-        assert settings, name
-        assert all(set(row) == {'title', 'path', 'required'} for row in settings), name
-        assert all(isinstance(row['path'], str) and row['path'] for row in settings), name
+    # Guard against a vacuous pass: the walk read the shipped nodes, and some of them take a connection
+    assert with_block, 'the walk found no node that takes a connection'
+    assert secret_only == with_secret == set()
 
 
 @pytest.mark.parametrize('resolved', [False, True], ids=['as_authored', 'resolved'])

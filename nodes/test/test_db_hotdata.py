@@ -1061,7 +1061,7 @@ def _begun(connection=_WORKSPACE, server=None, **cfg):
 def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from_its_key():
     g = _begun()
     try:
-        assert g.server.fetches == [('hotdata', ())], 'one fetch, in beginGlobal'
+        assert g.server.fetches == ['hotdata'], 'one fetch, in beginGlobal'
         api = g.client.http
         # Hotdata's API, with the connection's key and workspace on every request
         assert str(api.base_url) == 'https://api.hotdata.dev'

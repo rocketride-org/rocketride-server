@@ -42,13 +42,39 @@
 				"exclude_patterns": ["embedding", "tts", "whisper", "dall-e", "audio", "realtime", "davinci", "babbage", "curie", "ada", "instruct", "search", "transcribe", "codex", "image"],
 				// Pro-tier models are Responses-API-only (not v1/chat/completions).  The
 				// chat smoke test would fail every run, so list them explicitly here.
-				"exclude_exact": ["o1-pro", "gpt-5-pro", "gpt-5.2-pro", "gpt-5.5-pro"]
+				// The rest are ids OpenAI's model pages do not list (each page answers 404):
+				// a fallback source must not add them back.
+				"exclude_exact": [
+					"o1-pro",
+					"gpt-5-pro",
+					"gpt-5.2-pro",
+					"gpt-5.5-pro",
+					"gpt-5.6-luna-pro",
+					"gpt-5.6-sol-pro",
+					"gpt-5.6-terra-pro",
+					"gpt-6-astra-pro",
+					"gpt-latest",
+					"gpt-chat-latest",
+					"gpt-mini-latest",
+					"o3-mini-high",
+					"o4-mini-high",
+					"gpt-oss-safeguard-20b",
+					"gpt-5.2-chat",
+					"gpt-3.5-turbo-16k"
+				]
 			},
 			// Drop models with dated snapshot suffixes like -2024-04-09 or -0613.
 			// These are point-in-time snapshots; keep only the canonical aliases.
 			"exclude_dated_snapshots": true,
 			// Per-provider protected profiles (merged with default_protected_profiles).
-			"protected_profiles": [["custom", "2126-04-09"]],
+			"protected_profiles": [
+				["custom", "2126-04-09"],
+				// Listed as current on OpenAI's model pages (developers.openai.com/api/docs/models)
+				// but absent from the /v1/models listing a project key sees, so a run would
+				// deprecate them.
+				["chat-latest", "2027-06-20"],
+				["gpt-5.5-pro", "2027-06-20"]
+			],
 			// Fallback context window for brand-new models when API + litellm have no data.
 			"default_context_window": 128000,
 			// Override token limits when the provider API and litellm are unreliable.
@@ -63,7 +89,6 @@
 				"gpt-5.2-chat-latest": 128000,
 				"gpt-5.3-chat-latest": 128000,
 				// "gpt-3.5-turbo": 16385,
-				// "gpt-3.5-turbo-16k": 16385,
 				// "gpt-3.5-turbo-1106": 16385,
 				// "gpt-3.5-turbo-0125": 16385,
 				// "gpt-4": 8192,
@@ -147,7 +172,17 @@
 				"exclude_patterns": ["@"],
 				// OpenRouter has listed claude-haiku-latest, but Anthropic's API answers it
 				// with 404 not_found_error. Keep it out so a fallback sync cannot add it back.
-				"exclude_exact": ["claude-haiku-latest"]
+				// The same holds for the other -latest names and the dateless ids below:
+				// Anthropic documents none of them (models/model-ids-and-versions).
+				"exclude_exact": [
+					"claude-haiku-latest",
+					"claude-opus-latest",
+					"claude-sonnet-latest",
+					"claude-fable-latest",
+					"claude-3-haiku",
+					"claude-opus-4",
+					"claude-sonnet-4"
+				]
 			},
 			// Authoritative context windows (from https://docs.anthropic.com/en/docs/about-claude/models/overview):
 			//   claude-opus-4-6, claude-sonnet-4-6 → 1,000,000 tokens
@@ -196,7 +231,7 @@
 				"models/gemini-2.5-pro": 1048576,
 				"models/gemini-2.5-flash": 1048576,
 				"models/gemini-2.5-flash-lite": 1048576,
-				"models/gemini-2.5-flash-image": 32768,
+				"models/gemini-2.5-flash-image": 65536,
 				"models/gemini-3.1-pro-preview-customtools": 1048576
 			}
 		},
@@ -246,12 +281,30 @@
 					"transcribe", // audio transcription
 					"tts" // text-to-speech
 				],
-				// Legacy alias with no version info — superseded by mistral-medium-2505
-				"exclude_exact": ["mistral-medium"]
+				// Legacy alias with no version info — superseded by mistral-medium-2505.
+				// The rest are ids Mistral's pages do not list (several are OpenRouter's
+				// spellings of Mistral models): a fallback source must not add them back.
+				"exclude_exact": [
+					"mistral-medium",
+					"mistral-large-latest",
+					"mistral-medium-2604",
+					"mistral-medium-c21211-r0-75",
+					"mistral-tiny-2407",
+					"mistral-tiny-latest",
+					"mistral-vibe-cli-fast",
+					"mistral-vibe-cli-latest",
+					"mistral-vibe-cli-with-tools",
+					"mistral-medium-3",
+					"mistral-medium-3.1",
+					"mistral-nemo",
+					"mistral-saba",
+					"mistral-small-24b-instruct-2501",
+					"mistral-small-3.1-24b-instruct",
+					"mistral-small-3.2-24b-instruct"
+				]
 			},
 			"token_limit_overrides": {
 				// "mistral-medium-latest": 131072,
-				// "mistral-large-latest": 131072,
 				// "mistral-large-2512": 131072,
 				// "mistral-medium-2505": 131072,
 				// "mistral-small-latest": 32768,
@@ -272,6 +325,14 @@
 				// "ministral-8b-latest": 131072,
 				// "ministral-3b-2410": 131072,
 				// "ministral-3b-latest": 131072
+				// Mistral's model cards write these windows as "256K" and "128K"
+				// (docs.mistral.ai/models/<model>); the vision node pins the same figures
+				"mistral-large-2512": 256000,
+				"mistral-medium-2508": 128000,
+				"mistral-small-2506": 128000,
+				"ministral-14b-2512": 256000,
+				"ministral-8b-2512": 256000,
+				"mistral-small-2603": 256000
 			}
 		},
 		// ----------------------------------------------------------------------
@@ -289,7 +350,22 @@
 			"model_filter": {
 				"include_prefixes": ["deepseek-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": []
+				"exclude_patterns": [],
+				// Never DeepSeek API ids (OpenRouter's names for model versions the API serves
+				// under deepseek-flash and deepseek-v4-pro): a fallback source must not add them back.
+				"exclude_exact": [
+					"deepseek-chat-v3-0324",
+					"deepseek-chat-v3.1",
+					"deepseek-r1",
+					"deepseek-r1-0528",
+					"deepseek-r1-distill-llama-70b",
+					"deepseek-v3.1-terminus",
+					"deepseek-v3.2",
+					"deepseek-v3.2-exp",
+					"deepseek-v4-flash-0731",
+					"deepseek-v4-flash-latest",
+					"deepseek-v4-pro-0813"
+				]
 			},
 			"protected_profiles": [["custom", "2126-04-09"]],
 			"token_limit_overrides": {
@@ -312,7 +388,10 @@
 			"model_filter": {
 				"include_prefixes": ["grok-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["image", "embed", "vision"]
+				"exclude_patterns": ["image", "embed", "vision"],
+				// xAI documents only <model>-latest aliases, never a bare grok-latest:
+				// a fallback source must not add it back.
+				"exclude_exact": ["grok-latest"]
 			},
 			// grok-4-1-fast-reasoning / grok-4-1-fast-non-reasoning use all-hyphen model IDs
 			// while OpenRouter lists them as grok-4.1-fast-reasoning (dot form). The merger matches
@@ -349,7 +428,9 @@
 			"model_filter": {
 				"include_prefixes": ["sonar"],
 				"exclude_prefixes": [],
-				"exclude_patterns": []
+				"exclude_patterns": [],
+				// Not a Perplexity id: a fallback source must not add it back.
+				"exclude_exact": ["sonar-pro-search"]
 			},
 			"token_limit_overrides": {
 				// "sonar-pro": 200000,
@@ -378,7 +459,17 @@
 			"model_filter": {
 				"include_prefixes": ["qwen"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["embed", "vision", "audio", "vl", "omni", "ocr", "asr", "tts"]
+				"exclude_patterns": ["embed", "vision", "audio", "vl", "omni", "ocr", "asr", "tts"],
+				// Not Alibaba ids (on no Model Studio page): a fallback source must not add them back.
+				"exclude_exact": [
+					"qwen3.5-9b",
+					"qwen3-max-thinking",
+					"qwen3-235b-a22b-2507",
+					"qwen3.5-flash-02-23",
+					"qwen3.5-plus-02-15",
+					"qwen3.5-plus-20260420",
+					"qwen3-coder"
+				]
 			},
 			// qwen-max, qwen-plus, qwen-flash and qwen-turbo are DashScope stable
 			// aliases that always resolve to the current snapshot. OpenRouter lists
@@ -426,7 +517,10 @@
 					"image",
 					"video",
 					"speech"
-				]
+				],
+				// Not MiniMax API ids (its own are MiniMax-Text-01, MiniMax-M1 and M2-her):
+				// a fallback source must not add them back.
+				"exclude_exact": ["minimax-01", "minimax-m1", "minimax-m2-her"]
 			},
 			// MiniMax cloud profiles don't always appear in OpenRouter — protect
 			// so the fallback path doesn't deprecate them on no-key runs.
@@ -477,7 +571,10 @@
 			"model_filter": {
 				"include_prefixes": ["kimi-", "moonshot-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["vision", "embed", "audio", "tts", "ocr", "speech"]
+				"exclude_patterns": ["vision", "embed", "audio", "tts", "ocr", "speech"],
+				// Kimi lists kimi-k2-0711-preview and kimi-k2-0905-preview, never these:
+				// a fallback source must not add them back.
+				"exclude_exact": ["kimi-k2", "kimi-k2-0905"]
 			},
 			// Moonshot's /v1/models endpoint does not return context_window, so lock
 			// each model at its docs-stated context. https://platform.moonshot.ai/docs/models
@@ -615,17 +712,12 @@
 			// until that list has been reviewed once, so a first run cannot retire it.
 			"protected_profiles": [
 				["custom", "2126-04-09"],
-				["meta-llama/Llama-4-Scout-17B-16E-Instruct", "2027-03-17"],
 				["meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8", "2027-03-17"],
 				["Qwen/Qwen3-235B-A22B-FP8", "2027-03-17"],
 				["Qwen/Qwen3-32B-FP8", "2027-03-17"],
-				["Qwen/Qwen3-30B-A3B", "2027-03-17"],
 				["Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "2027-03-17"],
 				["deepseek-ai/DeepSeek-V3.2", "2027-03-17"],
 				["deepseek-ai/DeepSeek-V3-0324", "2027-03-17"],
-				["deepseek-ai/DeepSeek-R1", "2027-03-17"],
-				["deepseek-ai/DeepSeek-R1-Distill-Qwen-32B", "2027-03-17"],
-				["deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B", "2027-03-17"],
 				["deepseek-ai/DeepSeek-Prover-V2-671B", "2027-03-17"],
 				["openai/gpt-5.2", "2027-03-17"],
 				["openai/gpt-5.1", "2027-03-17"],
@@ -667,7 +759,6 @@
 			"protected_profiles": [
 				["custom", "2126-04-09"],
 				["meta-llama/Llama-3.3-70B-Instruct", "2027-03-17"],
-				["Qwen/Qwen3-235B-A22B", "2027-03-17"],
 				["deepseek-ai/DeepSeek-V3", "2027-03-17"]
 			],
 			"default_context_window": 131072
@@ -881,18 +972,39 @@
 			// Zhipu AI GLM — hybrid-reasoning models; Z.ai's /models publishes no
 			// output limit, so pin a budget large enough that thinking + answer
 			// are not truncated.
-			"glm-5.2": 32768,
+			"glm-5.2": 128000,
 			"glm-5.1": 32768,
 			"glm-5": 32768,
 			"glm-5-turbo": 32768,
 			"glm-4.7": 32768,
 			"glm-4.6": 32768,
 			"glm-4.5": 32768,
-			"glm-4.5-air": 32768
+			"glm-4.5-air": 32768,
+			// xAI states no output maximum; max_completion_tokens "Defaults to 128,000 when unset"
+			// and counts no reasoning (https://docs.grok.com/developers/rest-api-reference/inference/chat-completions.md)
+			"grok-4.6": 128000,
+			"grok-4.5": 128000,
+			"grok-4.3": 128000,
+			"grok-4.20-multi-agent": 128000,
+			// Mistral states no output maximum and counts input and output against the window
+			// (https://docs.mistral.ai/resources/known-limitations): room to reason, the rest for the prompt
+			"mistral-large-4-0": 128000,
+			// Nebius states no output maximum; Nemotron reasons by default inside max_tokens
+			// (https://docs.nvidia.com/nim/large-language-models/2.0.10/get-started/advanced/get-started-nemotron-3.5-lightning.html)
+			"nvidia/Nemotron-3_5-Lightning": 131072,
+			// DeepSeek V4: "MAXIMUM: 384K" (https://api-docs.deepseek.com/quick_start/pricing)
+			"deepseek-ai/DeepSeek-V4.1-Flash-1017": 384000,
+			"deepseek-ai/DeepSeek-V4-Pro-0813": 384000
 		}
 	},
 	// --------------------------------------------------------------------------
 	// Deprecation policy (informational — not yet enforced by the tool).
+	// The lists are kept by hand to one rule: a model its provider released more
+	// than about six months ago is marked deprecated unless people still select it
+	// (still sold, no retirement announced, nothing newer at its tier); a retired or
+	// retiring model is deprecated whatever its age; an id the provider never lists
+	// is deleted and named in its provider's exclude_exact. The sync never lifts a
+	// hand-set flag, and it inserts a new model first in its selector.
 	// deprecated_since_key: field name written into deprecated profiles.
 	// grace_period_releases: number of releases before a deprecated profile
 	//   is eligible for removal.

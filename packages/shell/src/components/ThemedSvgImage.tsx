@@ -53,6 +53,18 @@ import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
 const svgCache = new Map<string, string>();
 
 /**
+ * Reads SVG text as an XML document.
+ *
+ * @param text - The SVG text.
+ * @returns The root `<svg>` element, or null when the text is not well-formed SVG.
+ */
+export function parseSvg(text: string): Element | null {
+	const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+	const root = doc.documentElement;
+	return root.tagName.toLowerCase() !== 'svg' || doc.querySelector('parsererror') ? null : root;
+}
+
+/**
  * Fetches and sanitizes one SVG. Strips every element class that can carry
  * active or externally-loading content (script, foreignObject, style,
  * iframe/embed/object, SMIL animation), every on* handler, and every
@@ -68,10 +80,9 @@ async function loadSvg(src: string): Promise<string | null> {
 	try {
 		const res = await fetch(src, { signal: AbortSignal.timeout(10_000) });
 		if (!res.ok) return null;
-		const text = await res.text();
-		const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-		const root = doc.documentElement;
-		if (root.tagName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) return null;
+		const root = parseSvg(await res.text());
+		if (!root) return null;
+		const doc = root.ownerDocument;
 		// step: whole element classes go, not just scripts — <style> can
 		// @import/url() external CSS, iframe/embed/object embed documents,
 		// and SMIL animation (<animate attributeName="href" values="js:…">)

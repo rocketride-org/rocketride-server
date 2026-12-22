@@ -57,6 +57,13 @@ test('the same dev tool is added for an org that holds a plan, and for the publi
 	assert.equal(catalogActionRoute(monitor, viewer('', 'rocketride')), 'add');
 });
 
+test('a RocketRide dev tool tagged freeOnEveryPlan is added without a plan', () => {
+	const playground = entry({ id: 'rocketride.playground', categories: ['tools', 'devTool', 'freeOnEveryPlan'] });
+	assert.equal(needsPlatformPlan(playground, viewer('')), false);
+	assert.equal(catalogActionLabel(playground, viewer('')), 'Get App');
+	assert.equal(catalogActionRoute(playground, viewer('')), 'add');
+});
+
 test('on a server that sells no plans (no platformPlan) nothing is locked', () => {
 	const oss = { organization: { developerId: 'rocketride' }, apps: [] };
 	assert.equal(catalogActionLabel(monitor, oss), 'Get App');
@@ -82,4 +89,53 @@ test('a subscription app keeps its own subscribe, open and add routes', () => {
 	assert.equal(catalogActionRoute({ ...paid, appStatus: 'subscribed', onDesktop: true }, viewer('active')), 'open');
 	assert.equal(catalogActionRoute({ ...paid, appStatus: 'subscribed' }, viewer('active')), 'add');
 	assert.equal(catalogActionRoute({ ...paid, appStatus: 'canceled', mode: 'free' }, viewer('active')), 'none');
+});
+
+// -- Request permission ---------------------------------------------------------
+
+/** A signed-in viewer; `push` says whether the server takes app requests. */
+const member = (push: boolean, admin = false) => ({
+	organization: { developerId: 'acme', name: 'Workspace One', permissions: admin ? ['org.admin'] : [] },
+	desktopLayout: { push },
+	apps: [],
+});
+
+const paidApp = entry({ id: 'pub.paid', name: 'Paid App', mode: 'subscription', appStatus: 'unsubscribed', categories: ['tools'] });
+
+test('a member asks the workspace for a paid app that does not reach them', () => {
+	assert.equal(catalogActionLabel(paidApp, member(true)), 'Request permission');
+	assert.equal(catalogActionRoute(paidApp, member(true)), 'request');
+	// A lapsed plan, and a subscribed app shared with no team of theirs, are asked for too
+	assert.equal(catalogActionRoute({ ...paidApp, appStatus: 'canceled' }, member(true)), 'request');
+	assert.equal(catalogActionRoute({ ...paidApp, appStatus: 'subscribed', rung: 'public' } as AppManifestEntry, member(true)), 'request');
+});
+
+test('an open request shows its day and the click does nothing', () => {
+	// Noon on 20 December in the viewer's own time zone: the label shows the local day
+	const askedAt = new Date(2026, 11, 20, 12).toISOString();
+	assert.equal(catalogActionLabel(paidApp, member(true), askedAt), 'Requested · 20 Dec');
+	assert.equal(catalogActionRoute(paidApp, member(true), askedAt), 'none');
+});
+
+test('with requests off the member keeps Subscribe', () => {
+	assert.equal(catalogActionLabel(paidApp, member(false)), 'Subscribe');
+	assert.equal(catalogActionRoute(paidApp, member(false)), 'checkout');
+	const noLayout = { organization: { developerId: 'acme', permissions: [] }, apps: [] };
+	assert.equal(catalogActionRoute(paidApp, noLayout), 'checkout');
+});
+
+test('an admin subscribes rather than asks', () => {
+	assert.equal(catalogActionLabel(paidApp, member(true, true)), 'Subscribe');
+	assert.equal(catalogActionRoute(paidApp, member(true, true)), 'checkout');
+});
+
+test('a free app is added, and a paid app shared with their team is added', () => {
+	const free = entry({ id: 'pub.free', name: 'Free App', categories: ['tools'] });
+	assert.equal(catalogActionLabel(free, member(true)), 'Get App');
+	assert.equal(catalogActionRoute(free, member(true)), 'add');
+	const shared = { ...paidApp, appStatus: 'subscribed', rung: 'team' } as AppManifestEntry;
+	assert.equal(catalogActionLabel(shared, member(true)), 'Get App');
+	assert.equal(catalogActionRoute(shared, member(true)), 'add');
+	const paywall = entry({ id: 'pub.wall', name: 'Wall App', mode: 'paywall', categories: ['tools'] });
+	assert.equal(catalogActionRoute(paywall, member(true)), 'add');
 });
