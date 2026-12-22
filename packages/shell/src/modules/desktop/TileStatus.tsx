@@ -7,9 +7,8 @@
 // TILE STATUS: the one line under a tile's name
 // =============================================================================
 //
-// A tile shows at most one status, the first that applies: a paid plan that
-// ended (or, once a member asked for it, "Requested"), then anything else the
-// Desktop learns about the app. A status with something to do carries a dot,
+// A tile shows at most one status: a paid plan that ended (or, once a member
+// asked for it, "Requested"). A status with something to do carries a dot,
 // and its line is a quiet button that does it; the tile menu's first row is
 // the same fix. Every tile keeps the line's height, empty or not, so a row
 // never changes height when a status comes or goes.
@@ -19,8 +18,8 @@ import { TILE, TILE_IS } from './tileStyles';
 
 /** A tile's status. */
 export interface TileStatusLine {
-	/** What kind of status it is: a plan that ended, or a newer version for a list the person may update. */
-	kind: 'plan' | 'update';
+	/** What kind of status it is: a plan that ended. */
+	kind: 'plan';
 	/** The line's words. */
 	words: string;
 	/** Whether there is something to do (a dot, and the line is a button). */
@@ -47,17 +46,6 @@ export function planStatus(lapsed: boolean, admin: boolean, canAsk: boolean, ask
 	if (asked) return { kind: 'plan', words: 'Requested', act: false, menu: 'Requested' };
 	if (canAsk) return { kind: 'plan', words, act: true, menu: 'Request permission' };
 	return { kind: 'plan', words, act: false, menu: '' };
-}
-
-/**
- * The status of an app one of whose team or workspace lists is on an older
- * version, for someone who may update that list.
- *
- * @param to - The newest version.
- * @returns The status.
- */
-export function updateStatus(to: number): TileStatusLine {
-	return { kind: 'update', words: 'Update ready', act: true, menu: `Update to version ${to}` };
 }
 
 /** Props for {@link TileStatus}. */
