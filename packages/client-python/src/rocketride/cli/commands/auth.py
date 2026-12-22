@@ -908,7 +908,9 @@ def _unreachable_reason(err: BaseException, uri: str) -> str:
     is the error's own message, unless it quotes part of the address's ``user:password@``.
     """
     cause = err
-    while cause is not None:
+    for _ in range(16):  # bounded: `raise a from b` inside `except A` makes a loop
+        if cause is None:
+            break
         if isinstance(cause, ConnectionRefusedError):
             return 'connection refused'
         if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):

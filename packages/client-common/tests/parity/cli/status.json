@@ -44,7 +44,7 @@
 		"name": "status-server-text",
 		"why": "status prints the probe's version on one line.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
-		"server": { "rrext_public_probe": { "version": "a\nb" } },
+		"server": { "rrext_public_probe": { "version": "a\n\u001b\u202eb\u2028" } },
 		"expect": {
 			"exit": 0,
 			"stdout": "Server: {URI} (self-hosted, version ab)\nAPI key: accepted\n"

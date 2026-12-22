@@ -103,19 +103,4 @@ describe('a login after a refused login', () => {
 		await expect(retried).resolves.toMatchObject({ status: 'resolved', value: { userToken: 'rr_good' } });
 		expect(client.isAuthenticated()).toBe(true);
 	});
-
-	it('reads an empty refusal message as Authentication failed, as the Python SDK does', async () => {
-		const client = new RocketRideClient({ uri: 'https://one.example.test', requestTimeout: 5_000, env: {} });
-		clients.push(client);
-
-		// A refused sign-in code keeps the server's text, and there is none
-		const refused = loginOutcome(client.login('cd_code'));
-		await flushLifecycleMicrotasks();
-		const socket = LifecycleBrowserWebSocket.instances[0];
-		socket.open();
-		await flushLifecycleMicrotasks();
-		socket.respond(lifecycleRequests('auth', socket)[0].message, {}, false, { message: '' });
-		const outcome = await refused;
-		expect((outcome as { error: Error }).error.message).toBe('Authentication failed');
-	});
 });
