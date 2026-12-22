@@ -99,6 +99,7 @@
 			"description": "Name of the AGE graph to query in your RocketRide cloud database"
 		},
 		"rocketridegraph.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max validation attempts",
 			"default": 5,
@@ -109,6 +110,7 @@
 			"description": "Maximum number of times to re-ask the LLM if validation rejects the generated Cypher"
 		},
 		"rocketridegraph.max_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max read rows",
 			"default": 1000,
@@ -119,6 +121,7 @@
 			"description": "Row ceiling for read queries on the questions lane and get_data tool"
 		},
 		"rocketridegraph.query_timeout_ms": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Query timeout (ms)",
 			"default": 30000,
@@ -135,6 +138,7 @@
 			"description": "Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
 		"rocketridegraph.max_execute_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max execute rows",
 			"default": 25000,

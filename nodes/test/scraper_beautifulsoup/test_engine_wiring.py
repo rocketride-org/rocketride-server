@@ -239,6 +239,45 @@ def test_validate_config_rejects_an_unpinned_allow_list():
         endpoint.validateConfig(False)
 
 
+#: A password a person wrote into a source
+TYPED = 'S3cret-typed'
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        {'name': 'a', 'kind': 'feed', 'url': f'https://reader:{TYPED}@news.example/feed'},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://reader@news.example/feed'},
+        {'name': 'a', 'kind': 'feed', 'urls': ['https://news.example/ok', f'https://reader:{TYPED}@news.example/x']},
+        {'name': 'a', 'kind': 'feed', 'urls': [{'url': f'https://reader:pa/{TYPED}@news.example/feed'}]},
+        {'name': 'a', 'kind': 'feed', 'url': f'https://reader:{TYPED}@news.example/feed', 'enabled': False},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'Authorization': TYPED}},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'x-api-key': TYPED}},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'Cookie': f'sid={TYPED}'}},
+    ],
+    ids=['url', 'user-only', 'second-url', 'slash-in-password', 'disabled', 'authorization', 'api-key', 'cookie'],
+)
+def test_a_source_that_carries_a_login_is_refused_saying_what_to_use(source):
+    """Red on the code that fetched a source with the login it held, stored and shown in clear in the pipeline."""
+    endpoint = make_endpoint([source, {'name': 'b', 'kind': 'feed', 'url': 'https://news.example/b'}])
+    with pytest.raises(ValueError) as refused:
+        endpoint.validateConfig(False)
+    said = str(refused.value)
+    assert said.startswith("Web Scraper source 'a': ")
+    assert 'holds a login' in said and 'HTTP Request tool with an HTTP API connection' in said
+    assert TYPED not in said and 'reader' not in said and 'news.example' not in said
+
+
+@pytest.mark.parametrize(
+    'url', ['https://medium.com/@someone/feed', 'https://news.example/search?q=a@b', 'https://news.example:8443/feed']
+)
+def test_an_at_sign_outside_the_host_part_is_no_login(url):
+    endpoint = make_endpoint(
+        [{'name': 'a', 'kind': 'feed', 'url': url, 'headers': {'Accept-Language': 'en', 'User-Agent': 'me@example'}}]
+    )
+    endpoint.validateConfig(False)
+
+
 # -- tools through IInstance ----------------------------------------------
 
 

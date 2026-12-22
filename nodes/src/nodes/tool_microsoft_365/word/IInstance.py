@@ -50,17 +50,16 @@ invoke-time parameters — never node config.
 
 from __future__ import annotations
 
-import urllib.parse
-
 from io import BytesIO
 
 from rocketlib import tool_function
 
 from ai.common.utils import normalize_tool_input, require_str, require_str_list
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
-from .client import SERVICE, WORD_CONTENT_TYPE, _seg, clean_item, download_docx, it, request, upload_docx
+from .client import SERVICE, WORD_CONTENT_TYPE, clean_item, download_docx, it, request, upload_docx
 from .IGlobal import IGlobal
 
 
@@ -125,7 +124,7 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
 
     # =======================================================================
     # DIAGNOSTICS
@@ -227,7 +226,7 @@ class IInstance(MicrosoftToolInstanceBase):
         data = request(
             self._auth(),
             'PUT',
-            f'{base}/drive/root:/{urllib.parse.quote(path, safe=chr(47))}:/content',
+            f'{base}/drive/root:/{path_of(path)}:/content',
             data=buf.getvalue(),
             content_type=WORD_CONTENT_TYPE,
         )
@@ -359,6 +358,6 @@ class IInstance(MicrosoftToolInstanceBase):
         pdf_name = f'{stem}.pdf'
         parent = meta.get('parentReference') or {}
         parent_path = parent.get('path') or '/drive/root:'
-        dest = f'{base}{parent_path}/{_seg(pdf_name)}:/content'
+        dest = f'{base}{parent_path}/{path_segment(pdf_name, "file name")}:/content'
         data = request(auth, 'PUT', dest, data=pdf_bytes, content_type='application/pdf')
         return clean_item(data)
