@@ -19,7 +19,9 @@
  */
 
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { ConfigManager } from '../../config';
+import { starterReadme, withStoreBlock } from './pipeFileDecision';
 
 // =============================================================================
 // SETTINGS
@@ -112,8 +114,45 @@ export async function savePipelineDocument(document: vscode.TextDocument): Promi
 	// the content as it is (the id inside it stands), drop the untitled buffer
 	// without a discard prompt (its content is on disk now), then reopen the
 	// saved file in the grid editor via the *.pipe custom-editor association.
-	await vscode.workspace.fs.writeFile(target, Buffer.from(document.getText(), 'utf8'));
+	// A save stamps the default store block when the pipe has none (plan §9),
+	// as the will-save hook does for titled files.
+	const text = document.getText();
+	const stamped = withStoreBlock(text) ?? text;
+	await vscode.workspace.fs.writeFile(target, Buffer.from(stamped, 'utf8'));
+	if (stamped !== text) {
+		try {
+			await ensureStarterReadme(target, stamped);
+		} catch (error) {
+			vscode.window.showWarningMessage(`The pipeline is saved, but its starter README could not be written (${error instanceof Error ? error.message : String(error)}).`);
+		}
+	}
 	await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 	await vscode.commands.executeCommand('vscode.openWith', target, 'rocketride.page.project');
+	return target;
+}
+
+/**
+ * Writes the starter README beside a pipe that was just given the default
+ * store block, when the folder has no such file: the block names
+ * `./README.md`, and the file it names exists from the start. A README that
+ * is already there is never replaced: two pipes may share a folder and its
+ * README.
+ *
+ * @param uri - The pipe file.
+ * @param text - The pipe's text as written (with the default block).
+ * @returns The README written, or undefined when none was needed.
+ * @throws When the README could not be written.
+ */
+export async function ensureStarterReadme(uri: vscode.Uri, text: string): Promise<vscode.Uri | undefined> {
+	const readme = starterReadme(text, path.basename(uri.fsPath).replace(/\.pipe$/i, ''));
+	if (!readme) return undefined;
+	const target = vscode.Uri.joinPath(uri, '..', ...readme.relPath.split('/'));
+	try {
+		await vscode.workspace.fs.stat(target);
+		return undefined;
+	} catch {
+		// Not there: written below
+	}
+	await vscode.workspace.fs.writeFile(target, Buffer.from(readme.content, 'utf8'));
 	return target;
 }

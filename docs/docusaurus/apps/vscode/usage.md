@@ -12,7 +12,7 @@ description: "How to use the RocketRide VS Code extension: create, run, debug an
 3. Drag components from the component palette onto the canvas.
 4. Configure each component's properties in the properties panel.
 5. Connect component outputs to inputs by drawing connections between lanes.
-6. Save the file, changes are auto-saved.
+6. Save with **Ctrl+S** (**Cmd+S** on macOS). Edits are not saved on their own: the file on disk changes when you save, or when you run the pipeline, which saves first. A new pipeline asks where to save it.
 
 ## Running a Pipeline
 

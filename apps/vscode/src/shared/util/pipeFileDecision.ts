@@ -52,9 +52,7 @@ export type PipeFileDecision =
 	/** A pipeline with no usable project_id: write one. */
 	| { kind: 'assign-id' }
 	/** The id carries a dot (an address, not a short id): tell the user, write nothing (B5). */
-	| { kind: 'refuse-dotted'; projectId: string }
-	/** A pipeline with an id but no store block (plan §9): write the default one. */
-	| { kind: 'assign-store' };
+	| { kind: 'refuse-dotted'; projectId: string };
 
 /**
  * A pipeline's SHORT id: one dot-free address segment (plan §2.1, B5), the
@@ -92,10 +90,10 @@ export function decidePipeFile(input: PipeFileDecisionInput): PipeFileDecision {
 
 	// Two files carrying one id are the publisher's own pipeline: the id is chosen by the author now, so the duplicate prompt
 	// that guarded minted GUIDs is gone; the server resolves by address.
-	// A saved pipe without a store block gets the default one (plan §9): the
-	// block is implicit, every saved pipe is listable, the author fills it in
-	// on PACKAGE.
-	if (!isPlainObject(parsed.target.store)) return { kind: 'assign-store' };
+	// A pipe without a store block is left alone here: the default block is
+	// written when the pipe is saved in the editor (PipelineFiles'
+	// will-save hook, savePipelineDocument), packed or deployed, never because
+	// the file appeared or changed on disk (a checkout, a pull, another tool).
 	return { kind: 'leave', reason: 'id-ok' };
 }
 
