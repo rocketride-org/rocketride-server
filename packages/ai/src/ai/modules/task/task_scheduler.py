@@ -516,7 +516,7 @@ class TaskScheduler:
                     return
                 # A run refused for credentials (the unattended run's own
                 # connections) refuses the same way every tick until a person
-                # chooses or fixes a connection: this schedule is paused, with
+                # adds or fixes a connection: this schedule is paused, with
                 # the refusal's own sentence as the reason. The deployment
                 # keeps serving: a caller's run reads the caller's connections
                 await self._record_refusal(entry.key, org_id, dep, str(e))

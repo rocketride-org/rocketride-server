@@ -251,16 +251,16 @@ export interface PublicationUsage {
 	/** Published pipe name, `developerId.pipeId`. */
 	pipe: string;
 
-	/** Rung that answered: `dev`, `me`, `team` or `public`. */
+	/** Rung that answered: `me`, `team`, `org` or `public`. A pipeline a person sent answers on `me`. */
 	rung: string;
 
-	/** Answering team (the publication's audience slot), or null for a development run. */
+	/** Answering team (the publication's audience slot), or null when no publication answered (a pipeline a person sent). */
 	team: string | null;
 
 	/** Display name of the answering team when it is one of the org's own teams, else null. */
 	teamName: string | null;
 
-	/** Artifact version that answered, or null for a development run. */
+	/** Artifact version that answered, or null when no publication answered (a pipeline a person sent). */
 	version: number | null;
 
 	/** Requests served in the period. */

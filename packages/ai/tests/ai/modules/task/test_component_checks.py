@@ -897,6 +897,9 @@ async def test_build_spec_refuses_tool_pipe_as_top_level_source(monkeypatch):
         nodes={},
         platform_nodes={},
         node_requirements={},
+        # A sent pipeline's run: no publication, so require_publisher does not ask
+        caller_id='user-1',
+        deployment=None,
     )
 
     with pytest.raises(TaskError) as exc_info:

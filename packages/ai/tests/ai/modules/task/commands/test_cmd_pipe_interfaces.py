@@ -53,10 +53,12 @@ class _Control:
 
     address = 'acme.docBrain.chat_1'
 
-    def __init__(self, rung: str = 'spec') -> None:
+    def __init__(self, rung: str = 'spec', version=None) -> None:
         self.pipeline = OLD
         self.rung = rung
         self.owner_id = 'team-1'
+        # The publication version it serves (None for a pipeline its caller sent)
+        self.version = version
         # The nodes its spec resolved at its start: none from the rail
         self.nodes = {}
         self.platform_nodes = {}
@@ -72,6 +74,7 @@ def _catalog_reads(monkeypatch, control: _Control) -> list:
         control.pipeline = NEW
         control.rung = 'spec'
         control.owner_id = 'someone-else'
+        control.version = None
         return {'chat_1': {'kind': 'chat'}}
 
     async def sources(pipeline, developer_id, pipe_id, lookup):
@@ -122,3 +125,17 @@ async def test_a_live_team_runs_answer_names_the_team_it_began_with(monkeypatch)
     body = await conn._interfaces_of_control(control)
 
     assert (body['rung'], body['teamId'], body['handle']) == ('team', '=team/team-1', '@Development')
+
+
+@pytest.mark.asyncio
+async def test_a_live_publication_runs_answer_names_the_version_it_serves(monkeypatch):
+    """A live control of a publication reports the version it serves, read with the spec; a sent run's is None."""
+    control = _Control(rung='team', version=3)
+    _catalog_reads(monkeypatch, control)
+
+    conn = DeployPipeCommands.__new__(DeployPipeCommands)
+    team = {'id': 'team-1', 'name': 'Development'}
+    conn._account_info = SimpleNamespace(userId='user-1', organization={'id': 'org-1', 'teams': [team]})
+    body = await conn._interfaces_of_control(control)
+
+    assert (body['rung'], body['version'], body['teamId']) == ('team', 3, '=team/team-1')

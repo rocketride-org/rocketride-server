@@ -228,13 +228,11 @@ def _driver(model: str, provider=None):
     config = {
         'model': 'custom',
         'custom': _settings(model, provider),
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
-    chat = module.Chat('llm_bedrock', resolveConfig(schema, config), {})
+    chat = module.Chat('llm_bedrock', resolveConfig(schema, config), {}, 'AKIDEXAMPLE', 'secret-example')
     chat.getTokens = lambda value: (len(value) + 3) // 4
     return module, chat
 

@@ -36,6 +36,7 @@
 //   4. re-minting the in-progress version regenerates it from the current
 //      surface, which may lose a member only that version froze;
 //   5. a member a released version froze still cannot be lost.
+//   6. --check never advises a re-mint of a released version.
 //
 // Built-in runner; loads the script's typescript devDependency, as a freeze does:
 //     node --test packages/shell/scripts/freeze-shell-api.test.js
@@ -49,7 +50,13 @@ const assert = require('node:assert/strict');
 
 const ts = require(require.resolve('typescript', { paths: [path.resolve(__dirname, '..')] }));
 
-const { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint } = require('./freeze-shell-api');
+const {
+	declarationTexts,
+	conformanceSource,
+	remintFloorVersion,
+	recoverFailedRemint,
+	driftAdvice,
+} = require('./freeze-shell-api');
 
 /**
  * A bundle body: the given import lines ahead of one declaration that uses them.
@@ -199,17 +206,17 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	}
 });
 
-test('v16 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
+test('v17 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
 	const shellRoot = path.resolve(__dirname, '..');
-	const v16Path = path.join(shellRoot, 'contract', 'versions', 'v16.d.ts');
-	const v16Text = fs.readFileSync(v16Path, 'utf8');
+	const v17Path = path.join(shellRoot, 'contract', 'versions', 'v17.d.ts');
+	const v17Text = fs.readFileSync(v17Path, 'utf8');
 
-	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v16
-	assert.doesNotMatch(v16Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
-	assert.match(v16Text, /\bpromotionCodeId\?:\s*string\b/);
-	assert.match(v16Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
+	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v17
+	assert.doesNotMatch(v17Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
+	assert.match(v17Text, /\bpromotionCodeId\?:\s*string\b/);
+	assert.match(v17Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
 
-	// Type-check an external consumer against both live src/index.ts and frozen v16.d.ts
+	// Type-check an external consumer against both live src/index.ts and frozen v17.d.ts
 	const consumerSrc = [
 		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
 			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
@@ -245,7 +252,7 @@ test('v16 exports unshadowed SDK billing types and ClientAppManifestEntry alongs
 
 		for (const [label, shellTarget] of [
 			['src/index.ts', path.join(shellRoot, 'src', 'index.ts')],
-			['contract/versions/v16.d.ts', v16Path],
+			['contract/versions/v17.d.ts', v17Path],
 		]) {
 			const program = ts.createProgram([consumerPath], {
 				target: ts.ScriptTarget.ES2022,
@@ -273,4 +280,10 @@ test('v16 exports unshadowed SDK billing types and ClientAppManifestEntry alongs
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test('drift advice offers the re-mint only while the version may be unreleased, never for a released one', () => {
+	assert.match(driftAdvice(16, false), /shell:remint/);
+	assert.match(driftAdvice(16, null), /shell:remint[^]*shell:freeze/);
+	assert.doesNotMatch(driftAdvice(16, true), /remint/);
 });

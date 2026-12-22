@@ -1221,7 +1221,7 @@ async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_onl
 async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_delivered_under(catalog, engines):
     """A flow begin numbered again on delivery: the analytics keep the seq that was recorded and sent, never the one it was built with."""
     ts = _server()
-    control = await _start(ts, _pipeline())
+    control = await _start(ts, _pipeline(), args=['--isolated'])
     engine = control.task
     writer = _Writer(5000)
 
@@ -1285,8 +1285,8 @@ async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engine
 async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
     """What keeps a pinned DVR stream from going quiet: every copy of its run's events names the version, pinned."""
     ts = _server()
-    pinned = await _start(ts, _pipeline())
-    unpinned = await _start(ts, _copy())
+    pinned = await _start(ts, _pipeline(), args=['--isolated'])
+    unpinned = await _start(ts, _copy(), args=['--isolated'])
     assert pinned.task is unpinned.task
     engine = pinned.task
     # Both serve version 3 of a team publication; only one was called as :3
@@ -1382,7 +1382,8 @@ async def test_an_engine_appends_through_another_engines_live_writer_of_the_stre
     other = _StreamWriter(control, 40)
     monkeypatch.setattr(run_log, 'WRITERS', {other.key: other})
 
-    assert await asyncio.wait_for(engine._shared_run_log(control.key), 5) is other
+    shared, _stream = await asyncio.wait_for(engine._shared_run_log(control.key), 5)
+    assert shared is other
     assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] == 41
 
 
@@ -1440,8 +1441,8 @@ async def test_an_event_whose_shared_writer_closes_while_its_writers_are_resolve
     from ai.modules.task import run_log
 
     ts = _server()
-    first = await _start(ts, _pipeline())
-    second = await _start(ts, _copy())
+    first = await _start(ts, _pipeline(), args=['--isolated'])
+    second = await _start(ts, _copy(), args=['--isolated'])
     engine = first.task
     assert second.task is engine
     ts.broadcast_task_event = AsyncMock()
@@ -1610,7 +1611,7 @@ async def test_shape_restart_during_drain_hands_off_writer_and_gives_new_engine_
     monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
 
     # Simulate shape restart while an open pipe keeps engine_a draining and engine_b starts for the new shape
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     assert engine_b is not engine_a
     # Rebind control onto engine_b with engine_a in control.draining
@@ -1660,7 +1661,7 @@ async def test_concurrent_draining_engine_run_log_lookup_serializes_across_hando
     ts = _server()
     control = await _start(ts, _pipeline())
     engine_a = control.task
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -1718,7 +1719,7 @@ async def test_handoff_preserves_writer_still_shared_with_active_holder_on_old_e
     engine_a = control.task
     assert active_sibling.task is engine_a
 
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -1749,7 +1750,7 @@ async def test_handoff_preserves_writer_when_same_stream_sibling_in_holds_not_ye
     engine_a = control.task
     assert active_sibling.task is engine_a
 
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -1775,7 +1776,7 @@ async def test_handoff_end_run_failure_restores_writer_and_does_not_self_deadloc
     ts = _server()
     control = await _start(ts, _pipeline())
     engine_a = control.task
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -1895,7 +1896,7 @@ async def test_handoff_closes_multiple_back_to_back_draining_engines(catalog, en
     engine_a = control.task
     c2 = await _start(ts, dict(_rewired(), project_id='shapeB'))
     engine_b = c2.task
-    c3 = await _start(ts, dict(_rewired(), project_id='shapeC'), user='user-c')
+    c3 = await _start(ts, dict(_rewired('documents'), project_id='shapeC'), user='user-c')
     engine_c = c3.task
     assert len({engine_a, engine_b, engine_c}) == 3
     control.draining = [
@@ -1939,7 +1940,7 @@ async def test_draining_engine_does_not_reopen_chapter_if_new_engine_open_fails(
     ts = _server()
     control = await _start(ts, _pipeline())
     engine_a = control.task
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -1972,7 +1973,7 @@ async def test_handoff_bounds_slow_end_run_and_preserves_ownership_on_cancel_dur
     ts = _server()
     control = await _start(ts, _pipeline())
     engine_a = control.task
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -2195,7 +2196,7 @@ async def test_handoff_transfers_seq_floor_and_records_handed_off_on_exceptional
     ts = _server()
     control = await _start(ts, _pipeline())
     engine_a = control.task
-    control2 = await _start(ts, _rewired())
+    control2 = await _start(ts, _rewired(), user='user-b')
     engine_b = control2.task
     control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
     control.task = engine_b
@@ -2265,11 +2266,11 @@ async def test_writerless_successor_renumbers_pending_event_and_retains_watermar
     ts = _server()
     control = await _start(ts, _pipeline(), threads=1)
     engine_a = control.task
-    control2 = await _start(ts, _rewired(), threads=2)
+    control2 = await _start(ts, _rewired(), user='user-b', threads=2)
     engine_b = control2.task
-    control3 = await _start(ts, _pipeline(), threads=3)
+    control3 = await _start(ts, _rewired('documents'), user='user-c', threads=3)
     engine_c = control3.task
-    control4 = await _start(ts, _rewired(), threads=4)
+    control4 = await _start(ts, _rewired('image'), user='user-d', threads=4)
     engine_d = control4.task
     assert len({engine_a, engine_b, engine_c, engine_d}) == 4
 
@@ -2314,8 +2315,11 @@ async def test_writerless_successor_renumbers_pending_event_and_retains_watermar
 
     # B continues broadcasting writerless events without adding any writer to _run_logs
     assert control.key not in engine_b._run_logs
-    await engine_b._forward_task_event(EVENT_TYPE.OUTPUT, {'event': 'output', 'body': {'output': 'b-1'}})
-    await engine_b._forward_task_event(EVENT_TYPE.OUTPUT, {'event': 'output', 'body': {'output': 'b-2'}})
+    # (status events: an output event with no traceId is routed to no control)
+    for _ in range(2):
+        await engine_b._forward_task_event(
+            EVENT_TYPE.SUMMARY, engine_b.build_event('apaevt_status_update', id=engine_b.id, body={'state': 3})
+        )
     assert [e['body']['logSeq'] for e in broadcasted[-2:]] == [44, 45]
 
     # Later restart B -> C: B has no writer, and C's replacement writer restores only A's old catalog floor (10)
@@ -2327,6 +2331,9 @@ async def test_writerless_successor_renumbers_pending_event_and_retains_watermar
     writer_c.last_offered_seq = 10
 
     async def open_writer_c(_key):
+        # engine_c also holds control3 (its own run, another stream): only the moved control opens writer_c
+        if _key != control.key:
+            return None
         # Simulate RunLogWriter._open_stream stamping run-begin with engine_c.stamp_log_event
         begin_ev = engine_c.stamp_log_event({'event': 'apaevt_log', 'body': {'action': 'run-begin'}})
         writer_c.chapter_begin_seq = begin_ev['body']['logSeq']

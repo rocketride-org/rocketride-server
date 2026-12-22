@@ -467,6 +467,146 @@ async def test_an_app_without_pipes_records_an_empty_list_and_writes_no_source(s
     assert not any('/source/' in path for path in store)
 
 
+#: A model node whose service declares an Anthropic connection scoped by its model.
+_LLM = 'rocketride.llm_test'
+
+
+def _rail_serves(monkeypatch, *providers):
+    """The rail serves ``providers`` (and nothing else) to each pipe that names them, as ``node_store.resolve``."""
+    from ai.modules.task import node_store
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        named = {component.get('provider') for component in pipeline.get('components') or []}
+        return {provider: {'definition': {}, 'entry': {}, 'schema': {}} for provider in providers if provider in named}
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+
+
+def _connected_pipe_bytes(project_id, connection):
+    """A webhook -> _LLM pipe in the file's wrapper form, naming ``connection``."""
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    llm = {
+        'id': 'llm_1',
+        'provider': _LLM,
+        'config': {'connection': connection, 'model': 'claude-haiku-4-5'},
+        'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+    }
+    pipeline = {'schema': 2, 'project_id': project_id, 'source': 'webhook_1', 'components': [hook, llm]}
+    return json.dumps({'pipeline': pipeline}).encode()
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_version_records_what_its_pipes_use_as_a_deploy_of_them_records_it(
+    static_apps, store, monkeypatch
+):
+    """metadata.uses is what the app deploy records for a bundle holding the same pipes."""
+    import io
+    import zipfile
+
+    from ai.account.app_deploy import pipes_of_zip, uses_of_zip
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+    monkeypatch.setattr(task_credentials, 'service_credential', lambda provider: decl if provider == _LLM else None)
+    _rail_serves(monkeypatch)
+    files = {
+        PIPE_PATH: _connected_pipe_bytes('home-query', 'Anthropic'),
+        'shared/other.pipe': _connected_pipe_bytes('home-other', 'Corp'),
+        'notes/broken.pipe': b'{nope',
+    }
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', files)
+    # The same pipes in a deployed bundle
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as archive:
+        for rel in sorted(files):
+            archive.writestr(rel, files[rel])
+    with zipfile.ZipFile(data) as archive:
+        deployed = uses_of_zip(archive, pipes_of_zip(archive))
+    registry = _OrgRegistry()
+
+    await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+
+    assert registry.published[0].get('uses') == deployed
+    assert [(use['pipe'], use['node'], use['name']) for use in deployed] == [
+        (PIPE_PATH, 'llm_1', 'Anthropic'),
+        ('shared/other.pipe', 'llm_1', 'Corp'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_with_a_node_that_takes_a_connection_and_names_none_is_refused_as_a_deploy_refuses_it(
+    static_apps, store, monkeypatch
+):
+    """The seed mints no version for it, and says why in the app deploy's own words."""
+    import io
+    import zipfile
+
+    from ai.account.app_deploy import pipes_of_zip, unmarked_pipe
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+    monkeypatch.setattr(task_credentials, 'service_credential', lambda provider: decl if provider == _LLM else None)
+    _rail_serves(monkeypatch)
+    files = {PIPE_PATH: _connected_pipe_bytes('home-query', 'Anthropic'), 'shared/other.pipe': PIPE_BYTES}
+    files['shared/unnamed.pipe'] = _connected_pipe_bytes('home-unnamed', None)
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', files)
+    # The same pipes in a deployed bundle, and the deploy's refusal of it
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as archive:
+        for rel in sorted(files):
+            archive.writestr(rel, files[rel])
+    with zipfile.ZipFile(data) as archive:
+        deployed = unmarked_pipe(archive, pipes_of_zip(archive))
+    assert deployed is not None and deployed.startswith('shared/unnamed.pipe: Node "llm_1" takes a')
+    registry = _OrgRegistry()
+
+    try:
+        await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+        refused = None
+    except ValueError as error:
+        refused = str(error)
+
+    assert (refused, registry.published, store) == (deployed, [], {})
+
+
+@pytest.mark.parametrize('connection', ['Anthropic', None], ids=['recorded', 'refused'])
+@pytest.mark.asyncio
+async def test_a_node_the_rail_alone_serves_is_resolved_before_the_seed_checks_and_records_its_pipes(
+    static_apps, store, monkeypatch, connection
+):
+    """Its declaration is known only once resolved: the seed resolves the app's pipes as the deploy does."""
+    from ai.modules.task import node_store, task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+    _rail_serves(monkeypatch, _LLM)
+    monkeypatch.setattr(
+        task_credentials,
+        'service_credential',
+        lambda provider: decl if provider == _LLM and _LLM in node_store._resolved.get() else None,
+    )
+    _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: _connected_pipe_bytes('q', connection)})
+    registry = _OrgRegistry()
+
+    try:
+        await seed_app(registry, 'platform-org', ENTRY, seed_apps.SYSTEM_ACTOR)
+        refused = None
+    except ValueError as error:
+        refused = str(error)
+
+    published = registry.published[0] if registry.published else None
+    recorded = None if published is None else [(use['node'], use['name']) for use in published.get('uses') or []]
+    if connection:
+        assert (refused, recorded) == (None, [('llm_1', 'Anthropic')])
+    else:
+        assert (bool(refused and refused.startswith(f'{PIPE_PATH}: Node "llm_1" takes a')), recorded) == (True, None)
+
+
 @pytest.mark.asyncio
 async def test_a_change_to_a_pipe_alone_reseeds_the_app(static_apps):
     """The digest covers the source folder, so a pipe-only change reads as a changed build."""

@@ -127,6 +127,7 @@ def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_ty
 
     assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
     assert block['label'] == 'Qdrant'
-    assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
+    # What a connection allows is kept beside its fields: no form holds a field at scopes
+    assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'caCertificate']
     # The form alone: where its key goes is the node's own
     assert not {'origin', 'auth', 'allow', 'deny'} & set(block)
