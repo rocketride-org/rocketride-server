@@ -894,6 +894,144 @@ async def test_failed_auto_stop_ownership_clears_when_long_lived_caller_reuses(f
 
 
 @pytest.mark.asyncio
+async def test_failed_auto_stop_ownership_ends_when_a_new_run_takes_the_address(fake_engine):
+    """A run whose auto-stop failed stops being owned once a new control id runs at its address."""
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'owned-bound'}
+    fail_terminate = {'on': True}
+    current = {'token': 'ctrl-old'}
+
+    async def scripted_terminate(tok):
+        if fail_terminate['on']:
+            raise ConnectionError('transport dropped')
+        fake_engine.terminated.append(tok)
+
+    async def fresh_use(**kwargs):
+        return {
+            'token': current['token'],
+            'address': FAKE_ADDRESS,
+            'projectId': 'owned-bound',
+            'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
+            'reused': False,
+        }
+
+    fake_engine.use = fresh_use
+    fake_engine.terminate = scripted_terminate
+    runs = execution._one_shot_runs(tasks)
+
+    first = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a', 'ttl': 0})
+    assert first['terminated'] is False
+    assert runs.owned == {'ctrl-old'}
+
+    # The old run expired on its own; the engine starts a new control at the same address
+    current['token'] = 'ctrl-new'
+    fail_terminate['on'] = False
+    second = await handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b', 'ttl': 0})
+    assert second['terminated'] is True
+    assert fake_engine.terminated == ['ctrl-new']
+    assert runs.owned == set()
+    assert runs._owned_at == {} and runs._address_of == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('b_attaches', [False, True])
+async def test_cancel_cleanup_past_the_lock_budget_still_settles_the_owned_run(fake_engine, monkeypatch, b_attaches):
+    """A cancelled owner that cannot get the lock in time hands its hold off instead of dropping its termination.
+
+    B holds the project lock in a slow use() when A is cancelled. If B's start fails,
+    the run A started is terminated once B lets go of the lock, and A's claimed client
+    is closed only after that. If B attaches, the run stays up for B, and B's own
+    one-shot call ends it.
+    """
+    from ai.modules.mcp import identity
+
+    monkeypatch.setattr(execution, 'CANCEL_CLEANUP_TIMEOUT_SECONDS', 0.05)
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('run_pipeline')
+    pipe = {**PIPE, 'project_id': 'deferred-cleanup'}
+    token = 'ctrl-deferred'
+    a_in_send = asyncio.Event()
+    b_in_use = asyncio.Event()
+    release_b = asyncio.Event()
+    events = []
+
+    async def on_use(uses, kwargs):
+        if uses == 2:
+            b_in_use.set()
+            await release_b.wait()
+            if not b_attaches:
+                raise RuntimeError('B could not start')
+
+    async def scripted_send(tok, data, objinfo=None, mimetype=None):
+        if data == 'a':
+            a_in_send.set()
+            await asyncio.Event().wait()
+        return {'echo': data}
+
+    async def rec_terminate(tok):
+        events.append(('terminate', tok))
+        fake_engine.terminated.append(tok)
+
+    async def rec_close():
+        events.append(('close',))
+        fake_engine.close_calls += 1
+
+    fake_engine.use = _shared_use(token, pipe['project_id'], on_use=on_use)
+    fake_engine.send = scripted_send
+    fake_engine.terminate = rec_terminate
+    fake_engine.close = rec_close
+    runs = execution._one_shot_runs(tasks)
+
+    bucket = [fake_engine]
+    tok = identity.REQUEST_CLIENTS.set(bucket)
+    try:
+        a = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'a', 'ttl': 0}))
+        await a_in_send.wait()
+    finally:
+        identity.REQUEST_CLIENTS.reset(tok)
+    # B runs on the shared client (nothing to claim)
+    b = asyncio.create_task(handler(fake_engine, tasks, {'pipeline': pipe, 'inputs': 'b', 'ttl': 0}))
+    await b_in_use.wait()
+
+    a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(a, timeout=2.0)
+    # A gave up on the lock, but its hold and its claimed client went to the deferred cleanup
+    assert fake_engine.terminated == []
+    assert fake_engine.close_calls == 0
+    assert runs.active == {token: 1}
+
+    release_b.set()
+    if b_attaches:
+        result = await asyncio.wait_for(b, timeout=2.0)
+        assert result['reused'] is True and result['terminated'] is True
+    else:
+        with pytest.raises(RuntimeError, match='B could not start'):
+            await asyncio.wait_for(b, timeout=2.0)
+    for _ in range(50):
+        if not execution._DEFERRED_CLEANUPS:
+            break
+        await asyncio.sleep(0.01)
+
+    assert not execution._DEFERRED_CLEANUPS
+    assert fake_engine.terminated == [token]
+    if b_attaches:
+        # B's own last release ends the run; A's client closes when its hand-off settles
+        assert sorted(events) == [('close',), ('terminate', token)]
+    else:
+        # The deferred cleanup terminates on A's client, then closes it
+        assert events == [('terminate', token), ('close',)]
+    assert runs.active == {} and runs.owned == set()
+    assert tasks.get(token) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('reused', [False, True])
 async def test_run_dropper_pipe_cancel_during_use_terminates_only_if_owned(fake_engine, reused):
     """Cancelling run_dropper_pipe while use() is in flight terminates a newly started run only."""

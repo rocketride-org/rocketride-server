@@ -29,7 +29,7 @@ normalizer's hard-failure set.
 import asyncio
 import contextlib
 import weakref
-from typing import Any, AsyncIterator, Dict, Set, Tuple
+from typing import Any, AsyncIterator, Dict, Optional, Set, Tuple
 
 import anyio
 
@@ -51,6 +51,16 @@ DEFAULT_TIMEOUT_SECONDS = 120
 CANCEL_CLEANUP_TIMEOUT_SECONDS = 10
 CANCEL_CLOSE_TIMEOUT_SECONDS = 5
 
+# A cancelled one-shot caller that cannot take the pipeline lock within
+# CANCEL_CLEANUP_TIMEOUT_SECONDS (another call holds it in a slow ``use()``)
+# hands its hold to a tracked background task. That task waits this long for
+# the lock, then releases the hold and terminates the run if it was the last
+# one, so the run's termination is not dropped with the hold.
+DEFERRED_CLEANUP_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
+
+# Strong references to the deferred cleanups above, so none is collected mid-run
+_DEFERRED_CLEANUPS: Set[asyncio.Task] = set()
+
 _OPTIONAL_USE_KWARGS = ('ttl', 'use_existing', 'source', 'threads', 'pipelineTraceLevel')
 
 
@@ -68,6 +78,11 @@ class _OneShotRuns:
     def __init__(self) -> None:
         self.active: Dict[str, int] = {}
         self.owned: Set[str] = set()
+        # address -> the owned control id last seen there, and back. A new
+        # control id at an address means the engine replaced the run there, so
+        # an earlier owned id at that address names a run that is gone.
+        self._owned_at: Dict[str, str] = {}
+        self._address_of: Dict[str, str] = {}
         self._locks: weakref.WeakValueDictionary[Tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
     def lock_for(self, key: Tuple[str, str]) -> asyncio.Lock:
@@ -77,10 +92,37 @@ class _OneShotRuns:
             self._locks[key] = lock
         return lock
 
-    def acquire(self, token: str, *, reused: bool) -> None:
+    def observe(self, address: Optional[str], token: str) -> None:
+        """Record that ``token`` is the run at ``address`` now.
+
+        An owned control id still recorded at ``address`` (its auto-stop failed)
+        is gone once another control id runs there: drop its ownership so failed
+        stops cannot grow ``owned`` without bound.
+        """
+        previous = self._owned_at.get(address) if address else None
+        if previous is not None and previous != token:
+            self.disown(previous)
+
+    def own(self, token: str, address: Optional[str]) -> None:
+        """Mark ``token`` (the run at ``address``) as started by a one-shot caller, so it is terminated."""
+        self.observe(address, token)
+        self.owned.add(token)
+        if address:
+            self._owned_at[address] = token
+            self._address_of[token] = address
+
+    def disown(self, token: str) -> None:
+        """Drop one-shot ownership of ``token``."""
+        self.owned.discard(token)
+        address = self._address_of.pop(token, None)
+        if address is not None and self._owned_at.get(address) == token:
+            del self._owned_at[address]
+
+    def acquire(self, token: str, *, reused: bool, address: Optional[str] = None) -> None:
+        self.observe(address, token)
         self.active[token] = self.active.get(token, 0) + 1
         if not reused:
-            self.owned.add(token)
+            self.own(token, address)
 
     def release(self, token: str, *, keep_alive: bool = False) -> bool:
         """Drop one active one-shot caller; return True if this caller should terminate ``token``.
@@ -90,7 +132,7 @@ class _OneShotRuns:
         or timed-out auto-stop leaves the control eligible for cleanup if reused.
         """
         if keep_alive:
-            self.owned.discard(token)
+            self.disown(token)
         remaining = self.active.get(token, 0) - 1
         if remaining > 0:
             self.active[token] = remaining
@@ -100,7 +142,7 @@ class _OneShotRuns:
 
     def confirm_terminated(self, token: str) -> None:
         """Clear one-shot ownership after ``terminate()`` has succeeded."""
-        self.owned.discard(token)
+        self.disown(token)
 
 
 _ONE_SHOT_RUNS: weakref.WeakKeyDictionary[Any, _OneShotRuns] = weakref.WeakKeyDictionary()
@@ -365,7 +407,7 @@ async def _start_or_cleanup_on_cancel(
                     started, err = None, None
                 token = (started or {}).get('token')
                 if not err and token and not started.get('reused') and not runs.active.get(token):
-                    runs.owned.add(token)
+                    runs.own(token, started.get('address'))
                     if await _terminate_best_effort(client, token):
                         runs.confirm_terminated(token)
         finally:
@@ -374,14 +416,68 @@ async def _start_or_cleanup_on_cancel(
         raise
 
 
+class _ClientClaim:
+    """Whether the call closes its claimed per-request client on exit; a deferred cleanup can take that over."""
+
+    def __init__(self, owns_client: bool) -> None:
+        self.owns_client = owns_client
+
+
+async def _close_client_quietly(client: Any) -> None:
+    with anyio.move_on_after(CANCEL_CLOSE_TIMEOUT_SECONDS, shield=True):
+        try:
+            await client.close()
+        except Exception:  # noqa: BLE001 - best-effort close of claimed per-request client
+            pass
+
+
+async def _settle_hold_after_lock(
+    client: Any,
+    tasks: Any,
+    runs: _OneShotRuns,
+    lock: asyncio.Lock,
+    token: str,
+    close_client: bool,
+) -> None:
+    """Release a cancelled caller's hold once the lock is free; terminate the run if it was the last hold.
+
+    Waiting for the lock lets an overlapping ``use()`` settle first: if it attached
+    to the run, its own hold keeps the run alive for it; if it did not, this
+    release is the last one and the owned run is terminated. Bounded by
+    ``DEFERRED_CLEANUP_TIMEOUT_SECONDS``; past it the hold is released without
+    the lock, which is no worse than giving up at once.
+    """
+    released = False
+    try:
+        with anyio.move_on_after(DEFERRED_CLEANUP_TIMEOUT_SECONDS):
+            async with lock:
+                should_terminate = runs.release(token)
+                released = True
+                if should_terminate and await _terminate_best_effort(client, token):
+                    runs.confirm_terminated(token)
+                    tasks.remove(token)
+    finally:
+        if not released:
+            runs.release(token)
+        if close_client:
+            await _close_client_quietly(client)
+
+
 async def _release_and_terminate_on_cancel(
     client: Any,
     tasks: Any,
     runs: _OneShotRuns,
     lock: asyncio.Lock,
     token: str,
-) -> bool:
-    """Release a one-shot hold on cancellation; terminate only if this was the last caller on an owned run."""
+    claim: Optional[_ClientClaim] = None,
+) -> None:
+    """Release a one-shot hold on cancellation; terminate only if this was the last caller on an owned run.
+
+    If the lock is not free within ``CANCEL_CLEANUP_TIMEOUT_SECONDS``, the hold
+    goes to a tracked background task (``_settle_hold_after_lock``) instead of
+    being dropped with its termination. That task also takes over closing a
+    claimed per-request client, so the client stays usable until it is done.
+    """
     released = False
     with anyio.move_on_after(CANCEL_CLEANUP_TIMEOUT_SECONDS, shield=True):
         async with lock:
@@ -390,26 +486,30 @@ async def _release_and_terminate_on_cancel(
             if should_terminate and await _terminate_best_effort(client, token):
                 runs.confirm_terminated(token)
                 tasks.remove(token)
-    return released
+    if released:
+        return
+    close_client = claim is not None and claim.owns_client
+    if claim is not None:
+        claim.owns_client = False
+    deferred = asyncio.create_task(_settle_hold_after_lock(client, tasks, runs, lock, token, close_client))
+    _DEFERRED_CLEANUPS.add(deferred)
+    deferred.add_done_callback(_DEFERRED_CLEANUPS.discard)
+    deferred.add_done_callback(_consume_task_exception)
 
 
 @contextlib.asynccontextmanager
-async def _claim_request_client(client: Any, *, enabled: bool = True) -> AsyncIterator[None]:
+async def _claim_request_client(client: Any, *, enabled: bool = True) -> AsyncIterator[_ClientClaim]:
     """Claim a per-request client out of ``REQUEST_CLIENTS`` so disconnect closes it after cancel teardown."""
     bucket = identity.REQUEST_CLIENTS.get()
-    owns_client = False
+    claim = _ClientClaim(owns_client=False)
     if enabled and bucket is not None and client in bucket:
         bucket.remove(client)
-        owns_client = True
+        claim.owns_client = True
     try:
-        yield
+        yield claim
     finally:
-        if owns_client:
-            with anyio.move_on_after(CANCEL_CLOSE_TIMEOUT_SECONDS, shield=True):
-                try:
-                    await client.close()
-                except Exception:  # noqa: BLE001 - best-effort close of claimed per-request client
-                    pass
+        if claim.owns_client:
+            await _close_client_quietly(client)
 
 
 async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
@@ -422,11 +522,11 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     # handle_request before cancelling the background dispatcher task, so letting
     # handle_mcp close the socket first would abort an in-flight use() reply or
     # force a reconnect during cancel-time terminate().
-    async with _claim_request_client(client, enabled=inputs is not None):
-        return await _run_pipeline_body(client, tasks, args, inputs)
+    async with _claim_request_client(client, enabled=inputs is not None) as claim:
+        return await _run_pipeline_body(client, tasks, args, inputs, claim)
 
 
-async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -> dict:
+async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any, claim: _ClientClaim) -> dict:
     runs = _one_shot_runs(tasks)
     lock = runs.lock_for(_pipeline_lock_key(args))
 
@@ -453,11 +553,12 @@ async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -
 
         reused = bool(started.get('reused'))
         if inputs is not None:
-            runs.acquire(token, reused=reused)
+            runs.acquire(token, reused=reused, address=address)
         else:
             # A long-lived caller attached to (or started) this control: keep an
             # overlapping one-shot call from terminating it underneath.
-            runs.owned.discard(token)
+            runs.observe(address, token)
+            runs.disown(token)
 
     # ``reused`` says whether this call started the run or the server answered
     # with the caller's live run of the same pipeline (or, with use_existing,
@@ -518,7 +619,8 @@ async def _run_pipeline_body(client, tasks, args: Dict[str, Any], inputs: Any) -
                         )
         except asyncio.CancelledError:
             if not released:
-                released = await _release_and_terminate_on_cancel(client, tasks, runs, lock, token)
+                await _release_and_terminate_on_cancel(client, tasks, runs, lock, token, claim)
+                released = True
             raise
         finally:
             if not released:
@@ -545,11 +647,11 @@ async def _run_dropper_pipe(client, tasks, args: Dict[str, Any]) -> dict:
     if not args.get('pipeline'):
         return _bad('pipeline is required', 'pass an inline pipeline object')
 
-    async with _claim_request_client(client):
-        return await _run_dropper_pipe_body(client, tasks, args)
+    async with _claim_request_client(client) as claim:
+        return await _run_dropper_pipe_body(client, tasks, args, claim)
 
 
-async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
+async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any], claim: _ClientClaim) -> dict:
     runs = _one_shot_runs(tasks)
     lock = runs.lock_for(_pipeline_lock_key(args))
 
@@ -567,7 +669,7 @@ async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
             )
 
         reused = bool(started.get('reused'))
-        runs.acquire(token, reused=reused)
+        runs.acquire(token, reused=reused, address=address)
 
     released = False
     try:
@@ -618,7 +720,8 @@ async def _run_dropper_pipe_body(client, tasks, args: Dict[str, Any]) -> dict:
             released = True
     except asyncio.CancelledError:
         if not released:
-            released = await _release_and_terminate_on_cancel(client, tasks, runs, lock, token)
+            await _release_and_terminate_on_cancel(client, tasks, runs, lock, token, claim)
+            released = True
         raise
     finally:
         if not released:
