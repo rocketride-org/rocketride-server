@@ -509,7 +509,7 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
     ``interfaces()`` of it on its rung, as a pipe run reads it. A deployment that is not enabled
     answers no ``interfaces()``; for a call that arms a schedule, the version's pipeline from the
     registry is then judged by the same rule (``pipe_permission``) over the components the engine
-    lists to the caller. A caller the registry won't show it gets None.
+    serves the caller. A caller the registry won't show it gets None.
     """
     try:
         return (await engine.with_sdk(lambda sdk: sdk.interfaces(target))).get('permission')
@@ -524,13 +524,23 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
 
 
 async def _spec_permission(engine: Any, pipeline: Dict[str, Any]) -> str:
-    """A pipeline spec's permission (``pipe_permission``) over the components the engine lists to the caller."""
+    """A pipeline spec's permission (``pipe_permission``) over the components the engine serves the caller.
+
+    The catalog leaves out the engine's internal nodes (``rocketride.response``), which a pipeline may
+    still use, so a node it doesn't list is asked for by name; one the engine refuses counts as
+    destructive.
+    """
     from ai.modules.task.interfaces import pipe_permission
 
-    services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
+    services = dict((await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {})
 
     async def lookup(provider: str) -> Optional[Dict[str, Any]]:
-        return services.get(provider)
+        if provider not in services:
+            try:
+                services[provider] = await engine.with_sdk(lambda sdk: sdk.get_service(provider))
+            except CommandException:
+                services[provider] = None
+        return services[provider]
 
     return await pipe_permission(pipeline, lookup)
 

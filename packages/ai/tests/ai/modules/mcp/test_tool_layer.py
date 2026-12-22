@@ -492,9 +492,16 @@ class InlineSDK(PipeSDK):
         'rocketride.tool_python': {'permission': 'destructive'},
         'acme.reader': {'permission': 'read'},
     }
+    # What get_service answers for the engine's internal nodes, which its catalog leaves out
+    INTERNAL = {'rocketride.response': {'permission': 'read'}, 'rocketride.hidden': {'permission': 'destructive'}}
 
     async def get_services(self):
         return {'services': self.SERVICES}
+
+    async def get_service(self, name):
+        if name in self.INTERNAL:
+            return self.INTERNAL[name]
+        raise CommandException({'message': f'Service {name!r} not found.'})
 
     async def use(self, **kwargs):
         self.ran.append(('use', None))
@@ -516,7 +523,10 @@ def _inline(*providers):
         (['rocketride.reader'], 'execute_write'),
         (['rocketride.reader', 'rocketride.writer'], 'execute_write'),
         (['rocketride.reader', 'rocketride.tool_python'], 'execute_destructive'),
-        # a node outside rocketride.*, or one the engine does not list, counts as destructive
+        # an internal node the catalog leaves out counts as it declares
+        (['rocketride.reader', 'rocketride.response'], 'execute_write'),
+        (['rocketride.reader', 'rocketride.hidden'], 'execute_destructive'),
+        # a node outside rocketride.*, or one the engine does not serve, counts as destructive
         (['acme.reader'], 'execute_destructive'),
         (['rocketride.unknown'], 'execute_destructive'),
     ],

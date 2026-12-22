@@ -162,7 +162,7 @@ tool names the right one:
 - `submit`, `use` and `restart` with an inline `pipeline` run through `execute_write`, or through
   `execute_destructive` when one of the pipeline's nodes can delete, and then ask first. The nodes
   are judged as a published pipe's are: a node outside `rocketride.*`, or one the engine doesn't
-  list to you, counts as destructive.
+  serve you, counts as destructive.
 
 - `deploy.run` starts a deployed pipe now, so it runs through the tool for that pipe's permission,
   like a [published pipe](#run-a-published-pipe), and asks first when the pipe is destructive.
