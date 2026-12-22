@@ -68,8 +68,8 @@ class TraceUsage:
         billing: Who pays (plan 8.3): the request's caller and their home team.
         address: The control's address (``developerId.pipeId.source``).
         rung: The rung the control resolved on.
-        team: The answering publication's audience slot (``''`` on a dev run).
-        version: The answering artifact version (None on a dev run).
+        team: The answering publication's audience slot (``''`` for a sent pipeline).
+        version: The answering artifact version (None for a sent pipeline).
         app_id: The app a spec run was started for (``''`` for none).
     """
 
@@ -1084,14 +1084,11 @@ class TaskMetrics:
                 bindings, a scan's items), so busy CPU while no request holds a
                 pipe is its own work, not a pipe nobody put back: no
                 busy-window line (R106)
-            own_source: A private engine runs its own source's run (a scan):
-                the run is in progress from service-up until it ends, so
-                every sample after service-up is busy, a request in flight or
-                not. False for every engine whose work arrives as requests the
-                server forwards, and for a listener: the bindings a listener
-                opens itself never pass through the server, so neither its
-                loop nor its message handling is busy (the listener switch,
-                ``TaskEngine._runs_own_source``, until Rod rules on listeners)
+            own_source: A private engine runs its own source's run (a scan or
+                a listener, ``TaskEngine._runs_own_source``): the run is in
+                progress from service-up until it ends, so every sample after
+                service-up is busy, a request in flight or not. False for every
+                engine whose work arrives as requests the server forwards
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -1980,24 +1977,33 @@ class TaskMetrics:
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(
-        self, shares: Dict[str, float], weights: Dict[str, float], in_flight_ms: Optional[Dict[str, float]] = None
+        self,
+        shares: Dict[str, float],
+        weights: Dict[str, float],
+        in_flight_ms: Optional[Dict[str, float]] = None,
+        spread: bool = True,
     ) -> Dict[str, float]:
         """
-        CPU shares held to the per-control bound, the excess moved to the controls with headroom.
+        CPU shares held to the per-control bound, the excess moved to the controls with headroom or charged to nobody.
 
         Each control keeps what fits its room: for a window's split, the
         window's bound (``_window_room``, given its in-flight time) held to
         what is left of the cumulative one (``_headroom``); for a share
-        settled outside a window, the cumulative one alone. What is over goes to the other controls of the same split
-        that still have room, in proportion to their weights, via weighted
-        water-filling in O(N log N) until it is placed or no control has room
-        left. What no control can take is charged to nobody.
+        settled outside a window, the cumulative one alone. With ``spread``,
+        what is over goes to the other controls of the same split that still
+        have room, in proportion to their weights, via weighted water-filling
+        in O(N log N) until it is placed or no control has room left. What no
+        control can take is charged to nobody, and so is all of the excess
+        without ``spread``.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
             weights: The controls' weights in that split.
             in_flight_ms: The window's in-flight milliseconds per control, for a window's split; None for a
                 share settled outside a window.
+            spread: Whether the excess goes to the split's other controls with room: True for a split of the
+                window by in-flight time, False for shares of each control's own measured CPU, which never
+                carry another control's.
 
         Returns:
             The bounded CPU ms per control key (the same keys).
@@ -2016,7 +2022,7 @@ class TaskMetrics:
             bounded[key] = take
             room[key] -= take
             excess += max(0.0, ms) - take
-        if excess > 1e-9:
+        if spread and excess > 1e-9:
             # Weighted water-filling in O(N log N): sort open controls by ascending
             # room / weight (using log difference to avoid float overflow across
             # extreme weight spans) and precompute right-to-left suffix weight sums
@@ -2407,40 +2413,47 @@ class TaskMetrics:
 
     def _bill_cpu(self) -> None:
         """
-        Charge the engine's CPU since the last report: all to the owner of a private engine, split on a shared one.
+        Charge the engine's CPU since the last report: all to the owner of a private engine, by measure on a shared one.
 
-        What is charged is ``S``, the server's own measurement of the
+        What is charged is at most ``S``, the server's own measurement of the
         window: the engine's process-tree CPU in the samples that were busy
         (``_accumulate_sample``: a request the server forwarded to the engine
-        was in flight, or a private engine runs its own source), from
-        service-up on. Idle samples are never charged, an open pipe with
-        nothing in flight included, and neither is the engine block, which
-        is reported from inside the engine process and feeds the health
-        lines only.
+        was in flight, or a private engine runs its own source, a scan or a
+        listener), from service-up on. Idle samples are never charged, an
+        open pipe with nothing in flight included, and neither is the engine
+        block, which is reported from inside the engine process and feeds the
+        health lines only.
 
-        A private engine's owner pays ``S``. On a shared engine ``S`` is split
-        over the window's controls (and the trees nobody has claimed yet) by
-        their requests' measured CPU, the thread CPU plus the CPU of the
-        programs the request started (``cpu_thread`` + ``cpu_child``,
-        ``_cpu_weight``: ``S`` is the whole process tree, so a request pays
-        for its own children, never its neighbours), in-process figures used
-        as a weight only, and only for a control that had a request in flight
+        A private engine's owner pays all of ``S``. On a shared engine each
+        control pays the CPU its own requests measured in the window: the
+        thread CPU plus the CPU of the programs the request started
+        (``cpu_thread`` + ``cpu_child``, ``_cpu_weight``: ``S`` is the whole
+        process tree, so a request pays for its own children, never its
+        neighbours), counted only for a control that had a request in flight
         in the window (a figure of a control with none is dropped: deltas are
-        taken once, so it never weighs later either): a control with weight
-        ``t`` of a total ``T`` pays ``S * t / T``. That is its own measured
-        ``t`` plus its share of the unmeasured remainder when ``T < S``, and
-        ``t`` scaled down when ``T > S``, so the window's charges total ``S``
-        and never more. A window in which no request measured any CPU
-        is split by each control's in-flight milliseconds in the window, from
-        the server's own records (``request_began``). A control with no
-        weight in the window pays nothing. Each control's charge for the
-        window is bounded by its in-flight wall time in that window times the
-        engine's logical CPU count (``_bounded``, ``_window_room``): the
-        excess goes to the window's other controls with room, by weight, else
-        to nobody, so the window's charges never total more than ``S``. A tree nobody has claimed
-        yet weighs in like a control, its share reserved until its claim
-        lands (``_settle_claim``); a tree given up is charged to nobody
-        (``_give_up``), never to another caller.
+        taken once, so it never weighs later either). With ``t`` a control's
+        measured CPU and ``T`` the window's total (the controls', the trees
+        nobody has claimed yet, and the trees given up since the last
+        split), the control pays ``t * min(1, S / T)``: its own ``t`` when
+        ``T <= S``, scaled down when ``T > S``, never up. What no request
+        measured (``S - T`` when ``T < S``) is charged to nobody.
+
+        A window in which no request measured any CPU is paid by the controls
+        that had a request in flight in it, all of ``S`` split by their
+        in-flight milliseconds in the window from the server's own records
+        (``request_began``); a window with no request in flight is charged to
+        nobody. A control with no weight in the window pays nothing.
+
+        Each control's charge for the window is bounded by its in-flight wall
+        time in that window times the engine's logical CPU count
+        (``_bounded``, ``_window_room``). What is over a share of the
+        control's own measured CPU is charged to nobody; what is over a share
+        of the in-flight split goes to the window's other controls with room,
+        by in-flight time, else to nobody. The window's charges never total
+        more than ``S``. A tree nobody has claimed yet weighs in like a
+        control, its share reserved until its claim lands (``_settle_claim``);
+        a tree given up is charged to nobody (``_give_up``), never to another
+        caller.
 
         At an engine's end that measured no CPU after the loop's last sample
         (a missing reading), ``S`` ends at that sample, and so does each
@@ -2453,8 +2466,7 @@ class TaskMetrics:
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
-        engine). The health lines (plan 4.4, and the busy window of R106) are noted
-        for the report to send.
+        engine). The health lines are noted for the report to send.
 
         The window (its busy CPU, in-flight time and admitted bindings) and
         what each control's requests measured in it are read first and taken
@@ -2470,8 +2482,9 @@ class TaskMetrics:
         a request is open), so at a window's edges a share trails the work by
         up to that, and where the engine cannot read a thread's CPU from
         another thread (it warns once) a running step weighs at its end only;
-        and a node can skew the split among one engine's callers through the
-        in-process weights, within the per-control bound.
+        and a node's in-process figures can raise its own caller's charge,
+        within ``S`` and the per-control bound, and lower its neighbours' when
+        they push ``T`` over ``S``.
         """
         from ai.account import account
 
@@ -2519,7 +2532,7 @@ class TaskMetrics:
         # Step 3: the health lines, diagnostics only, from the engine block
         self._note_health(deltas)
 
-        # Step 4: one payer (a @spec run, a listener, a scan) takes all of the
+        # Step 4: one payer (an isolated run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
             commit_window()
@@ -2528,12 +2541,14 @@ class TaskMetrics:
                 self._post_requests(key, count)
             return
 
-        # Step 5: a shared engine: S split by measured CPU, thread and child
-        # (the controls' and the unclaimed trees'). A tree nobody has claimed
-        # yet weighs in by what it measured since it was last weighed: its
-        # share is reserved, posted to its control when the claim lands
-        # (_settle_claim), or charged to nobody when the tree is given up
-        # (_give_up)
+        # Step 5: a shared engine: each control pays what its own requests
+        # measured, thread and child, scaled down when the window's weights
+        # (the controls', the unclaimed trees' and the given-up trees')
+        # together exceed S, never up: what no request measured is charged to
+        # nobody. A tree nobody has claimed yet weighs in by what it measured
+        # since it was last weighed: its share is reserved, posted to its
+        # control when the claim lands (_settle_claim), or charged to nobody
+        # when the tree is given up (_give_up)
         trees = self._unclaimed_trees()
         tree_weights: Dict[int, float] = {}
         tree_weighed: Dict[int, Dict[str, float]] = {}
@@ -2557,18 +2572,28 @@ class TaskMetrics:
             key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
-        if sum(weights.values()) + sum(tree_weights.values()) + given_up <= 0:
+        measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
+        if not measured:
             # No request measured any CPU: the server's in-flight time
-            # names the payers. A tree's request is its control's, so the
-            # trees weigh nothing here
+            # names the payers, and they pay all of S by it. A tree's request
+            # is its control's, so the trees weigh nothing here
             weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
             tree_weights = {trace_id: 0.0 for trace_id in tree_weights}
         total_weight = sum(weights.values()) + sum(tree_weights.values()) + given_up
-        shares = {
-            key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
-        }
-        # Each control's share held to this window's bound: its in-flight time in the window times the cores
-        shares = self._bounded(shares, weights, in_flight_ms)
+        # The ms charged per ms of weight: each one's own measured CPU, scaled
+        # down only, or S over the window's in-flight time
+        if total_weight <= 0:
+            scale = 0.0
+        elif measured:
+            scale = min(1.0, busy_ms / total_weight)
+        else:
+            scale = busy_ms / total_weight
+        shares = {key: weight * scale for key, weight in weights.items() if weight > 0 and total_weight > 0}
+        # Each control's share held to this window's bound: its in-flight time
+        # in the window times the cores. What is over a measured share is
+        # charged to nobody (it is no other control's measured CPU); over an
+        # in-flight share, it goes to the window's other controls with room
+        shares = self._bounded(shares, weights, in_flight_ms, spread=not measured)
 
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
@@ -2588,7 +2613,7 @@ class TaskMetrics:
         # What each tree holds from this window: its reserved share, posted to
         # its claimer when the claim lands, charged to nobody if it never does
         for trace_id, weight in tree_weights.items():
-            held = busy_ms * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
+            held = weight * scale if weight > 0 else 0.0
             if held > 0:
                 self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + held
 

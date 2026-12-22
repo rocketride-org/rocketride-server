@@ -624,7 +624,8 @@ class EventMixin(DAPClient):
 
         A ``"team_id"`` in the key addresses the team's DEPLOYED run.
         Without it the server binds the subscription to the caller's OWN
-        run — the dev run by default, or the caller's PERSONAL (@me) deploy
+        run — the run of a pipeline they sent by default (run kind
+        ``"dev"``), or the caller's PERSONAL (@me) deploy
         run when ``"run_kind": "deploy"`` is set (deploy-kind but
         user-owned, the one case team-presence cannot express).
 

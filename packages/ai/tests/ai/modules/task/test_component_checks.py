@@ -807,7 +807,7 @@ def test_node_schema_caches_builtin_and_respects_monkeypatch(monkeypatch):
     assert node_config.node_schema('rocketride.webhook') == custom
 
 
-def test_pipeline_requirements_memoizes_service_credential_per_provider(monkeypatch):
+def test_service_credential_scope_memoizes_the_declaration_per_provider(monkeypatch):
     """Regression for R07-C07-03-b2: repeated providers (any casing) compute credential_decl once; when still varies."""
     from ai.common import node_config
     from ai.modules.task import task_credentials
@@ -823,34 +823,26 @@ def test_pipeline_requirements_memoizes_service_credential_per_provider(monkeypa
         return real(service, schema)
 
     monkeypatch.setattr(task_credentials, 'credential_decl', counting)
-    pipeline = {
-        'schema': 2,
-        'components': [
-            {
-                'id': f'llm_{i}',
-                'provider': 'rocketride.llm_anthropic' if i % 2 == 0 else 'RocketRide.LLM_Anthropic',
-                'config': {'profile': 'default'},
-            }
-            for i in range(25)
-        ],
-    }
-    reqs = task_credentials.pipeline_requirements(pipeline)
-    assert len(reqs) == 25
+    providers = ['rocketride.llm_anthropic' if i % 2 == 0 else 'RocketRide.LLM_Anthropic' for i in range(25)]
+    with task_credentials._service_credential_scope():
+        decls = [task_credentials.node_credential(provider, {'profile': 'default'}) for provider in providers]
+    assert all(decl is not None for decl in decls)
     assert len(calls) == 1
+
+    # Outside a pass nothing is kept: each read computes it again
+    task_credentials.service_credential('rocketride.llm_anthropic')
+    assert len(calls) == 2
 
     # A when-conditioned declaration still evaluates per component while memoizing service_credential
     when_decl = task_credentials.CredentialDecl(type='anthropic', when=(('model', ('claude-sonnet-4-6',)),))
     when_calls = []
     monkeypatch.setattr(task_credentials, 'credential_decl', lambda service, schema: when_calls.append(1) or when_decl)
-    when_pipe = {
-        'schema': 2,
-        'components': [
-            {'id': 'a', 'provider': 'rocketride.llm_anthropic', 'config': {'model': 'claude-sonnet-4-6'}},
-            {'id': 'b', 'provider': 'rocketride.llm_anthropic', 'config': {'model': 'claude-opus-4-6'}},
-        ],
-    }
-    when_reqs = task_credentials.pipeline_requirements(when_pipe)
-    assert [r['node_id'] for r in when_reqs] == ['a']
+    with task_credentials._service_credential_scope():
+        applied = [
+            task_credentials.node_credential('rocketride.llm_anthropic', {'model': model})
+            for model in ('claude-sonnet-4-6', 'claude-opus-4-6')
+        ]
+    assert [decl is not None for decl in applied] == [True, False]
     assert len(when_calls) == 1
 
 

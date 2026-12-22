@@ -1,0 +1,82 @@
+{
+	"title": "Outlook Mail (app)",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_outlook_mail_app://",
+	"classType": ["tool"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	//
+	// Required:
+	//		The same package as Outlook Mail: the node reads its provider to know it
+	//		acts as an app through a Microsoft 365 users connection.
+	//
+	"path": "nodes.tool_microsoft_365.outlook_mail",
+	"prefix": "outlook_mail",
+	"icon": "outlook_mail.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_mail",
+	"description": ["Exposes Microsoft Outlook Mail operations as agent tools.", "List, search, and read messages, send mail and replies/forwards, manage drafts, move/organize messages and folders, manage attachments, and mark read state, on the acting user's mailbox via the Microsoft Graph mail API.", "Sending requires the send or modify tier; drafts, moves, and other mutations require the modify tier; permanent delete is additionally gated behind an explicit config flag. Authenticates as an Entra app through a Microsoft 365 users connection."],
+	"tile": ["Outlook Mail (${parameters.outlook_mail.outlookMailAccess})"],
+	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions: the fields of the Microsoft 365 users
+	//		connection (the app registration), and the
+	//		node's own settings. The Acting User is the shared microsoft.userPrincipalName.
+	//
+	"propertyDefinitions": {
+		"outlook_mail.tenantId": {
+			"type": "string",
+			"title": "Tenant ID",
+			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
+			"required": true
+		},
+		"outlook_mail.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The app registration's Application (client) ID.",
+			"required": true
+		},
+		"outlook_mail.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "A client secret of the app registration: its Value, not its Secret ID.",
+			"secret": true,
+			"required": true
+		},
+		"outlook_mail.outlookMailAccess": {
+			"type": "string",
+			"title": "Access level",
+			"description": "Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default): drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send.",
+			"default": "modify",
+			"enum": [
+				["readonly", "Read-only"],
+				["send", "Read + send"],
+				["modify", "Read/write + send"]
+			]
+		},
+		"outlook_mail.allowHardDelete": {
+			"type": "boolean",
+			"title": "Allow permanent delete",
+			"description": "Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Turn on to allow permanent delete.",
+			"default": false
+		}
+	},
+	"properties": ["type", "microsoft.userPrincipalName", "outlook_mail.outlookMailAccess", "outlook_mail.allowHardDelete"],
+	//
+	// Optional:
+	//		The fields of this node's Microsoft 365 users connection: the app
+	//		registration (its tenant, client ID and client secret), defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('microsoft_users'). The users the app may act
+	//		as are what the connection allows of userPrincipalName: the node
+	//		refuses to start for any other.
+	//
+	"credentials": {
+		"type": "microsoft_users",
+		"label": "Microsoft 365 users (app)",
+		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
+		"properties": ["outlook_mail.tenantId", "outlook_mail.clientId", "outlook_mail.clientSecret"],
+		"scopes": [{ "field": "userPrincipalName", "segment": true }]
+	}
+}

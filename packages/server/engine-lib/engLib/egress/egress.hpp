@@ -70,11 +70,12 @@ inline constexpr char CredentialKey[] = "credential";
 /// itself.
 ///
 /// The request names the node from the engine's own record of it (the
-/// component id the server put in its config), and names no binding: a
-/// client is built in beginEndpoint, which is the control's own work rather
-/// than any one request's, and the server answers it as such on a private
-/// engine holding one control. It BLOCKS for one round trip, and takes the
-/// GIL only around that call - never around the client build.
+/// component id the server put in its config), and the binding current on
+/// the thread when one is (its correlationId). A client built in
+/// beginEndpoint is engine-level work with no binding current, which the
+/// server answers as the control's own only on an engine holding one
+/// control. It BLOCKS for one round trip, and takes the GIL only around that
+/// call - never around the client build.
 ///
 /// Fails closed, with one message naming what is missing, when the config
 /// holds no credential record, the engine has no channel to its server, or

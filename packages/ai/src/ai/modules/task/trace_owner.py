@@ -65,9 +65,9 @@ class TraceOwner:
         rung: The rung the control resolved on, for the row's key and context.
         team: The audience of the publication that answered (``=user/<uid>``,
             ``=team/<tid>``, ``=org/<oid>`` or ``@public``, composed by
-            ``audience.py``); ``''`` for a dev run. Part of the
+            ``audience.py``); ``''`` for a sent pipeline's run. Part of the
             usage row's key, so two publications never share a row (plan 8.2).
-        version: The artifact version that answered; None for a dev run.
+        version: The artifact version that answered; None for a sent pipeline's run.
         app_id: The app a spec run was started for (``''`` for none): part
             of the usage row's key, and what the account side pays the
             app's publisher from.
@@ -136,8 +136,8 @@ class TraceOwners:
             billing: The caller's paying unit for this tree (plan 8.3).
             address: The control's address.
             rung: The control's rung.
-            team: The answering publication's audience slot (``''`` on a dev run).
-            version: The answering artifact version (None on a dev run).
+            team: The answering publication's audience slot (``''`` for a sent pipeline).
+            version: The answering artifact version (None for a sent pipeline).
             app_id: The app the control's spec run was started for (``''`` for none).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
         """

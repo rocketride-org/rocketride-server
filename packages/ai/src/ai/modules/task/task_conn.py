@@ -84,6 +84,7 @@ from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
 from .commands.cmd_credentials import CredentialsCommands
+from .commands.cmd_consent import ConsentCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -218,6 +219,7 @@ class TaskConn(
     AccountCommands,
     AppCommands,
     CredentialsCommands,
+    ConsentCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -258,6 +260,7 @@ class TaskConn(
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
     - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
+    - ConsentCommands: rrext_consent, a connection owner's answers to a run's questions (answer, request, list)
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
@@ -320,6 +323,7 @@ class TaskConn(
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
         CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
+        ConsentCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)
@@ -385,8 +389,9 @@ class TaskConn(
         The base packet carries ``message`` and, for an exception that has
         one, ``code``. A ``TaskError`` adds the fields its code declares for
         the wire (``TaskError.wire_fields``), so a client reads them without
-        reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``,
-        ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
+        reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``, a
+        ``reason`` when it has no entry, and, on a host with a public origin,
+        ``authUrl``.
 
         Args:
             request: The request that failed.
@@ -1041,7 +1046,7 @@ class TaskConn(
         UNION of its team memberships — the resolver expands org.admin, and
         the sys.admin/internal superusers pass outright (they may hold no
         membership rows at all). The session's devTeam carries NO
-        authorization meaning: it exists for dev-run billing and
+        authorization meaning: it exists for the billing of sent pipelines and
         the run's team layer only. Commands that target a SPECIFIC object
         use verify_team_permission against the addressed team instead.
 

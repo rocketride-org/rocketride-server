@@ -76,9 +76,10 @@ class NoAccountCheck(RuntimeError):
     """A doors hook was asked of an edition that checks nothing: a multi-tenant account with no override.
 
     Raised by ``AccountBase.credential_limits``'s default off the
-    single-tenant edition, and by ``AccountBase.person_teams``'s default on
-    any edition that did not override it; the doors refuse the open on it
-    (its type is logged, never its text).
+    single-tenant edition, and by ``AccountBase.person_teams``'s and
+    ``AccountBase.is_org_member``'s defaults on any edition that did not
+    override them; the doors refuse the open on it (its type is logged, never
+    its text), and a start refuses the run.
     """
 
 
@@ -230,6 +231,26 @@ class AccountBase(ABC):
             The owning org id, or ``None`` when no other org claims it.
         """
         return None
+
+    async def org_names(self, org_ids: Iterable[str]) -> Dict[str, str]:
+        """
+        The display names of organizations, by id: how a person is shown which organization published an agent.
+
+        Read from each org's record (``get_organization``). An org with no record, or no name, is left out.
+
+        Args:
+            org_ids: The organization ids.
+
+        Returns:
+            ``{org id: name}`` for the orgs that have one.
+        """
+        names: Dict[str, str] = {}
+        for org_id in dict.fromkeys(str(org) for org in org_ids if org):
+            org = await self.get_organization(org_id)
+            name = (org or {}).get('name')
+            if isinstance(name, str) and name.strip():
+                names[org_id] = name
+        return names
 
     async def scopes_gone(self, scopes: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
         """
@@ -582,6 +603,23 @@ class AccountBase(ABC):
 
     async def check_spend(self, org_id: str) -> 'str | None':
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
+        return None
+
+    async def concurrency_limit(self, org_id: str) -> Optional[int]:
+        """
+        How many task controls the org may have active at once.
+
+        The server asks when a new control would be registered for the org
+        (``TaskServer.start_task``) and refuses the start when the org's
+        registered controls already reach the limit. OSS has no plans, so it
+        sets no limit.
+
+        Args:
+            org_id: Organisation the controls are billed to.
+
+        Returns:
+            The limit, or None for no limit.
+        """
         return None
 
     async def has_subscription(self, org_id: str, registry_name: str) -> bool:
@@ -1003,6 +1041,57 @@ class AccountBase(ABC):
             NoAccountCheck: An edition with no override; the door does not open.
         """
         raise NoAccountCheck("no account check of a person's team memberships on this server")
+
+    async def is_org_member(self, org_id: str, user_id: str) -> bool:
+        """
+        Whether a person is an active member of an org, in any role, with or without a team.
+
+        Called by the server for each run of a personal publication with no
+        person behind it (a schedule, a webhook, a run-now): such a run is
+        refused once its publisher is no longer a member of the org. Read
+        live at each start, never cached.
+
+        This default checks nothing, so it raises :class:`NoAccountCheck`
+        and the run is refused: a multi-tenant server whose account never
+        overrode this hook must not run a departed publisher's pipeline on a
+        guess. The OSS edition answers for its one person; the SaaS edition
+        reads the org's membership rows.
+
+        Args:
+            org_id: The org of the run (the control's ``orgId``).
+            user_id: The publisher (the control's owner).
+
+        Returns:
+            True for an active member, False for anyone else.
+
+        Raises:
+            NoAccountCheck: An edition with no override; the run is refused.
+        """
+        raise NoAccountCheck("no account check of a person's membership on this server")
+
+    async def member_home_team(self, org_id: str, user_id: str) -> str:
+        """
+        A member's home team in an org now: the first team of their team order, as their own session reports it.
+
+        Called by the server for each run of a personal publication with no person behind it: such a run looks its
+        nodes' connections up at its publisher's own levels, their home team's being the one they have now, never
+        the team stamped on the publication when it was published. Read live at each start, never cached.
+
+        This default checks nothing, so it raises :class:`NoAccountCheck` and the run is refused: a multi-tenant
+        server whose account never overrode this hook must not read a team's connections on a guess. The OSS
+        edition answers its one team; the SaaS edition reads the member's stored team order.
+
+        Args:
+            org_id: The org of the run (the control's ``orgId``).
+            user_id: The publisher (the control's owner).
+
+        Returns:
+            The team id; '' for a member with no team, or a person who is not an enabled, active member.
+
+        Raises:
+            NoAccountCheck: An edition with no override; the run is refused.
+        """
+        raise NoAccountCheck("no account check of a member's home team on this server")
 
     # =========================================================================
     # DEPLOYMENTS — the teams-as-environments interface.

@@ -10,9 +10,12 @@ that one node's full definition, so the agent can relay concrete next steps
 to the caller instead of a bare "not configured".
 
 A node that runs on a keyring connection (a `credentials` block) is listed
-with its credential type and a readiness read from the caller's connections
-of it: 'connected', 'available', 'unconfirmed' or 'unavailable here'. Its
-setup names connections by id, name and level only.
+with its credential type, its type's standard name and a readiness: whether
+the caller's lookup of that name finds an active connection of the type
+('connected', 'not active', 'available', 'unconfirmed' or 'unavailable
+here'). Its setup says a pipeline names the node's connection in its config
+(`"connection": "<name>"`) and names the connection found by id, name, level
+and status only.
 
 A node with no block but a setting flagged secret is listed 'set on the
 node': its secret is written in that setting and stored with the pipeline.
@@ -111,8 +114,9 @@ async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
             'status': state['status'],
         }
         if spec.connection is not None:
-            # The credential type the node runs on, so a row says what to add
-            row['connection'] = spec.connection
+            # The credential type the node runs on and its standard name: what to add, and the name to write
+            row['connectionType'] = spec.connection
+            row['connectionName'] = spec.connection_name
         integrations.append(row)
 
     return {
@@ -127,10 +131,12 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         'list_integrations',
         'List credentialed integrations and their setup status. '
-        'Entries include setup instructions you can relay to the user. An entry with a `connection` '
-        'runs on an Agent Connections connection of that type: its status says whether the user has '
-        'one (connected, available, unconfirmed, or unavailable here), and its setup says where to '
-        'add one and that it must be chosen for the node. An entry with status "set on the node" '
+        'Entries include setup instructions you can relay to the user. An entry with a `connectionType` '
+        "runs on an Agent Connections connection of that type, which the pipeline names in the node's "
+        'config: write "connection": "<name>" there. A run looks the name up as the user\'s own, then '
+        "their home team's, then the workspace's. `connectionName` is the type's standard name, and the "
+        'status says whether it finds an active connection for the user (connected, not active, '
+        'available, unconfirmed, or unavailable here). An entry with status "set on the node" '
         "takes its secret in its own setting: it is written in the node's config and stored with the "
         'pipeline, and its setup names each such setting by title and path. Pass a name for full '
         'field detail.',
@@ -141,7 +147,7 @@ def register(registry: ToolRegistry) -> None:
             },
         },
         hints=ToolHints.reads(
-            'Reports credential setup status by connection id, name and level and by secret setting '
-            'title and path; values never transit MCP; nothing is stored.'
+            'Reports credential setup status by connection id, name, level and status and by secret '
+            'setting title and path; values never transit MCP; nothing is stored.'
         ),
     )(_list_integrations)
