@@ -354,7 +354,7 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   the provider is busy or down                 no         yes     -
  *   any other provider_error                     yes        yes     -
  *   an empty answer (readAnswer)                 no         yes     -
- *   a turn the engine refused (invalid_request)  no         no      -
+ *   the engine refused it (invalid_request)      no         no      -
  *
  * The provider's text is a provider_error's message, a turn's or a plain question's alike, or an
  * older engine's **LLM error** answer text.
@@ -417,10 +417,11 @@ function refusedKey(provider: Provider, named: Named, thrown: unknown): KeyTroub
 	return { state: 'missing', provider: provider.title, service: provider.service, type: entry.type, name: entry.name ?? named.name, text: entry.text, found };
 }
 
-/** A failed turn's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
-function failureOfError(error: AnswerError, provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
-	// step: invalid_request means our own turn broke a rule, so asking again repeats it
-	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused the agent's turn: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { answer: error.message });
+/** A failed request's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
+function failureOfError(error: AnswerError, asked: ModelRequest['kind'], provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
+	// step: invalid_request means our own request broke a rule (a turn's shape, or a node setting or model the connection lacks), so asking again repeats it
+	const what = asked === 'turn' ? "the agent's turn" : "the agent's request";
+	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused ${what}: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { answer: error.message });
 	return billedWith(failure, tokens);
 }
 
@@ -443,7 +444,7 @@ function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provid
 	const answer = Answer.fromResult(result);
 	const tokens = readTokens(answer.tokens ?? result.tokens);
 	if (answer.error?.code === 'tools_unsupported') return { kind: 'unsupported' };
-	if (answer.error) throw failureOfError(answer.error, provider, named, tokens);
+	if (answer.error) throw failureOfError(answer.error, asked, provider, named, tokens);
 	if (asked === 'turn' && answer.message) return { kind: 'turn', message: answer.message, stop: answer.stopReason ?? 'end_turn', ...(tokens ? { tokens } : {}) };
 	const text = answer.getText();
 	if (text.startsWith(LLM_ERROR_PREFIX)) throw billedWith(failureOf(provider, named, { answer: text.slice(LLM_ERROR_PREFIX.length) }), tokens);
