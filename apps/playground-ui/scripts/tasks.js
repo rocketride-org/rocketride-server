@@ -24,7 +24,7 @@
  * Playground UI Build Module
  *
  * One front end for every agent: a signed-in shell app (?pipe=<address>) and
- * a dev tool (a tab per agent, the connections tree in the tool sidebar) in
+ * a dev tool (a tab per agent, the recent agents list in the tool sidebar) in
  * Rocket Builder and VS Code.
  */
 
@@ -45,8 +45,10 @@ const mod = createAppModule({
 });
 
 // playground-ui:test — node:test (via tsx) over tests/*.test.ts. The tested
-// modules (core/*) are pure logic with no shell or SDK value imports, so no
-// stub is needed. Runs under test targets, never as a build step.
+// modules (core/*) are pure logic; the refusal lines read the canvas's
+// connection rules, which load the shell barrel, so the stylesheets it
+// imports are stubbed (stub-css, as rocket-ui:test does). Runs under test
+// targets, never as a build step.
 mod.actions.push({
 	name: 'playground-ui:test',
 	action: () => ({
@@ -66,6 +68,8 @@ mod.actions.push({
 				throw new Error('No playground-ui test files found under tests/ — expected at least one *.test.ts');
 			}
 			const args = [
+				'--require',
+				'../shared/scripts/stub-css.cjs',
 				'--import',
 				'tsx',
 				'--test',

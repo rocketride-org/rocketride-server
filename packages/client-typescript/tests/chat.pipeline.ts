@@ -28,8 +28,8 @@ import type { RocketRideClient } from '../src/client';
 /**
  * The keyring connection an LLM node runs on: its credential type and the
  * env key that becomes its secret field. A node's config carries no key (the
- * converted schemas refuse one); the run reads the connection chosen for the
- * node instead.
+ * converted schemas refuse one); it names the connection instead
+ * (`"connection": "<name>"`).
  */
 interface LLMConnection {
 	type: string;
@@ -46,13 +46,13 @@ interface ChatLLM {
  * Chooses the LLM node from the provider keys in the environment.
  *
  * Priority Order:
- * 1. OpenAI (ROCKETRIDE_OPENAI_KEY) - Uses GPT-5.2
- * 2. Anthropic (ROCKETRIDE_ANTHROPIC_KEY) - Uses Claude Sonnet 4.6
- * 3. Gemini (ROCKETRIDE_GEMINI_KEY) - Uses Gemini 3.1 Pro (preview)
+ * 1. OpenAI (ROCKETRIDE_OPENAI_KEY) - Uses GPT-5.5
+ * 2. Anthropic (ROCKETRIDE_ANTHROPIC_KEY) - Uses Claude Sonnet 5.5
+ * 3. Gemini (ROCKETRIDE_GEMINI_KEY) - Uses Gemini Helium
  * 4. Ollama (ROCKETRIDE_OLLAMA_HOST) - Uses local Ollama server
  *
  * A key never goes in the node's config: it becomes a keyring connection
- * ({@link connectChatLLM}) chosen for the node.
+ * ({@link connectChatLLM}) the node names.
  *
  * @returns The node and the connection it needs
  * @throws {Error} When no valid API keys are found in environment variables
@@ -65,31 +65,31 @@ function chooseLLM(): ChatLLM {
 
 	if (openaiKey) {
 		return {
-			component: { id: "llm_openai_1", provider: "rocketride.llm_openai", config: { model: "gpt-5.2" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_openai_1", provider: "rocketride.llm_openai", config: { model: "gpt-5.5" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "openai", apikey: openaiKey },
 		};
 	}
 	else if (anthropicKey) {
 		return {
-			component: { id: "llm_anthropic_1", provider: "rocketride.llm_anthropic", config: { model: "claude-sonnet-4-6" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_anthropic_1", provider: "rocketride.llm_anthropic", config: { model: "claude-sonnet-5-5" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "anthropic", apikey: anthropicKey },
 		};
 	}
 	else if (geminiKey) {
 		return {
-			component: { id: "llm_gemini_1", provider: "rocketride.llm_gemini", config: { model: "models/gemini-3.1-pro-preview" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_gemini_1", provider: "rocketride.llm_gemini", config: { model: "models/gemini-helium" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "gemini", apikey: geminiKey },
 		};
 	}
 	else if (ollamaHost) {
 		return {
-			component: { id: "llm_ollama_1", provider: "rocketride.llm_ollama", config: { model: "llama3.3:latest", serverbase: ollamaHost }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_ollama_1", provider: "rocketride.llm_ollama", config: { model: "qwen3.8:latest", serverbase: ollamaHost }, input: [{ lane: "questions", from: "chat_1" }] },
 		};
 	}
 	else {
 		throw new Error(
 			"No LLM API key found. Please set one of the following environment variables:\n" +
-			"- ROCKETRIDE_OPENAI_KEY (for OpenAI GPT-4)\n" +
+			"- ROCKETRIDE_OPENAI_KEY (for OpenAI GPT-5.5)\n" +
 			"- ROCKETRIDE_ANTHROPIC_KEY (for Anthropic Claude)\n" +
 			"- ROCKETRIDE_GEMINI_KEY (for Google Gemini)\n" +
 			"- ROCKETRIDE_OLLAMA_HOST (for Ollama)"
@@ -102,11 +102,13 @@ function chooseLLM(): ChatLLM {
  * 
  * This function creates the pipeline lazily on demand, avoiding the need
  * for LLM API keys to be present at module load time.
- * 
+ *
+ * @param connection - The connection the LLM node names, from {@link connectChatLLM}; none for Ollama
  * @returns Complete pipeline configuration for chat-based LLM interactions
  */
-export function getChatPipeline() {
-	const llmComponent = chooseLLM().component;
+export function getChatPipeline(connection?: string) {
+	const chosen = chooseLLM().component;
+	const llmComponent = connection === undefined ? chosen : { ...chosen, config: { ...chosen.config, connection } };
 
 	return {
 		schema: 2,
@@ -133,46 +135,38 @@ export function getChatPipeline() {
 	};
 }
 
+/** The connection {@link connectChatLLM} made: the name the LLM node gives, and its removal. */
+export interface ChatLLMConnection {
+	/** The name for the LLM node's `connection`; undefined for Ollama, which needs none. */
+	connection?: string;
+	/** Removes the connection, rejecting when the removal fails; a no-op when none was made. */
+	disconnect: () => Promise<void>;
+}
+
 /**
- * Gives the chat pipeline's LLM node its connection: a keyring connection made
- * from the env key, chosen for the node at the person's own level.
- *
- * The choice is kept under the key the run reads it under: a dev run's
- * `dev:<project id>`, where the project id is the `token` override when the
- * run passes one: the server writes the token over the spec's `project_id`
- * before it derives the key (`TaskServer.start_task`), so the pipeline's own
- * `project_id` is NOT the key then. Ollama needs no connection. The connection's summary never
- * carries the key, and nothing here logs it.
+ * Makes the chat pipeline's LLM node its connection: a keyring connection of
+ * the caller's own, made from the env key under a name of its own, which the
+ * node names ({@link getChatPipeline}). Ollama needs no connection. The
+ * connection's summary never carries the key, and nothing here logs it.
  *
  * @param client - A connected client
- * @param projectId - The run's project id: its `token` override, else the pipeline's `project_id`
- * @returns Removes the connection (and with it the choice), rejecting when the removal fails; a no-op when none was made
+ * @returns The connection's name and its removal
  */
-export async function connectChatLLM(client: RocketRideClient, projectId: string): Promise<() => Promise<void>> {
-	const { component, connection } = chooseLLM();
-	if (!connection) return async () => undefined;
+export async function connectChatLLM(client: RocketRideClient): Promise<ChatLLMConnection> {
+	const { connection } = chooseLLM();
+	if (!connection) return { disconnect: async () => undefined };
+	const name = `chat-test-${randomUUID().slice(0, 12)}`;
 	const created = await client.credentials.create({
 		type: connection.type,
 		scope: 'user',
-		name: `chat-test-${randomUUID().slice(0, 12)}`,
+		name,
 		secretFields: { apikey: connection.apikey },
 	});
 	// Teardown raises a removal that fails: a connection left in the developer's keyring is never hidden
-	const remove = async () => {
-		await client.credentials.delete(created.id);
+	return {
+		connection: name,
+		disconnect: async () => {
+			await client.credentials.delete(created.id);
+		},
 	};
-	try {
-		await client.credentials.choose(`dev:${projectId}`, component.id, [{ level: { kind: 'user' }, connectionId: created.id }]);
-	} catch (err) {
-		// The connection was made but never chosen: it goes, so a failed setup
-		// leaves nothing behind. The choose failure stays the one thrown; a
-		// removal that fails too is reported by the connection's id (never the key)
-		try {
-			await remove();
-		} catch (removal) {
-			console.log(`[chat.pipeline] connection ${created.id} was made but could not be removed (${removal instanceof Error ? removal.name : 'error'}): delete it by hand`);
-		}
-		throw err;
-	}
-	return remove;
 }

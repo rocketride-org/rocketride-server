@@ -64,7 +64,7 @@ def test_the_token_is_fetched_once_reaches_the_client_and_the_client_is_closed_a
     client = iglobal.client
     iglobal.endGlobal()
 
-    assert server.fetches == [('apify', ())]
+    assert server.fetches == ['apify']
     assert client.kwargs == {'token': TOKEN}
     assert client.http_client.closed and iglobal.client is None
 

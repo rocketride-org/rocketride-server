@@ -31,11 +31,68 @@
 			"type": "string",
 			"title": "Vision Model",
 			"description": "Select the Gemini vision model for accessibility descriptions",
-			"default": "gemini-2.5-flash",
+			"default": "gemini-3.5-flash-lite",
 			"enum": {
-				"gemini-2.5-flash": { "title": "Gemini 2.5 Flash - Fast & Efficient (1M tokens)" },
-				"gemini-2.5-pro": { "title": "Gemini 2.5 Pro - High Quality (1M tokens)" },
-				"gemini-2.0-flash": { "title": "Gemini 2.0 Flash - Balanced (1M tokens)" }
+				"gemini-helium": {
+					"title": "Gemini Helium",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-neon": {
+					"title": "Gemini Neon",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-hydrogen": {
+					"title": "Gemini Hydrogen",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-carbon": {
+					"title": "Gemini Carbon",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.8-flash": {
+					"title": "Gemini 3.8 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.6-flash": {
+					"title": "Gemini 3.6 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.5-flash-lite": {
+					"title": "Gemini 3.5 Flash-Lite",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.1-flash-lite": {
+					"title": "Gemini 3.1 Flash-Lite",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-2.5-pro": { "title": "Gemini 2.5 Pro", "deprecated": true },
+				"gemini-2.5-flash": { "title": "Gemini 2.5 Flash", "deprecated": true },
+				"gemini-2.0-flash": { "title": "Gemini 2.0 Flash", "deprecated": true }
 			}
 		},
 		"modelTotalTokens": {
@@ -103,7 +160,8 @@
 		"type": "gemini",
 		"label": "Google Gemini",
 		"description": "The Gemini API, with an API key.",
-		"properties": ["accessibility_describe.apikey"]
+		"properties": ["accessibility_describe.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	//	Test configuration for automated node testing. "profiles" lists model
@@ -113,9 +171,9 @@
 	//	takes them (${NAME} reads the environment).
 	//
 	"test": {
-		"profiles": ["gemini-2.5-flash"],
+		"profiles": ["gemini-3.5-flash-lite"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "secretFields": { "apikey": "AIza-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "secretFields": { "apikey": "AIza-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [

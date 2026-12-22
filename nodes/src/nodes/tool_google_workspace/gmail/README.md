@@ -8,11 +8,10 @@ enabled—permanently delete.
 
 | Field | Notes |
 |-------|-------|
-| `google.authType` | `service` (service account) or `user` (OAuth). |
-| `google.serviceKey` / `google.adminEmail` | Service account JSON key; adminEmail enables domain-wide delegation (impersonate that user). |
-| `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
-| `gmail.access` | `readonly` → `modify` → `send` → `full`. Resolved by the shared `GMAIL` spec in `core/google_access.py`; scopes are never hand-entered. |
-| `gmail.allowHardDelete` | Off by default. Gate for permanent delete; only effective with `access: full`. |
+| `connection` | The node's connection, by name: a Google connection, or a Google Cloud connection for Gmail (app) (see Setup). The node holds no credential of its own. |
+| `actAsUser` | Gmail (app) only: the Google Workspace user the node acts for, through the service account's domain-wide delegation. Gmail (app) always names one: a service account has no mailbox. |
+| `gmailAccess` | `readonly`, `modify` (default), `send`, `settings`, `settings_sharing`, or `full`. Resolved by the shared `GMAIL` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level. |
+| `allowHardDelete` | Off by default. Gate for permanent delete; only effective with `gmailAccess` `full`. A pipeline parameter a caller may set and an agent may not. |
 
 ## Access tiers → scopes
 
@@ -21,7 +20,38 @@ enabled—permanently delete.
 | `readonly` | `gmail.readonly` | read/search only |
 | `modify` | `gmail.modify` | read + label/organize (default) |
 | `send` | `gmail.modify`, `gmail.send` | + send mail |
+| `settings` | `gmail.modify`, `gmail.settings.basic` | modify + filters, IMAP, POP, vacation, forwarding |
+| `settings_sharing` | `gmail.modify`, `gmail.settings.basic`, `gmail.settings.sharing` | settings + sendAs, delegation, S/MIME |
 | `full` | `https://mail.google.com/` | + permanent delete (with `allowHardDelete`) |
+
+## Setup
+
+The node takes a **Google** connection, named in its config:
+
+```jsonc
+"config": { "connection": "Google", "gmailAccess": "send" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Google. The connection says which levels of
+`gmailAccess` it allows, and signing in asks Google for exactly those. The
+server keeps the sign-in fresh and hands the node a short-lived access token
+only. When the pipeline starts, a node whose `gmailAccess` the connection does
+not allow is refused (reason `not_allowed`); a connection whose sign-in Google
+does not accept is refused with `sign_in_needed` (sign in again on the
+connection screen). The node acts as the Google account that signed in.
+
+**Gmail (app)** (`tool_gmail_app`) is for runs with no one signing in (a
+schedule, a webhook). It takes a **Google Cloud** connection instead: a Google
+Cloud service account's JSON key, which also serves the Firestore, Cloud Storage
+and Vertex AI Vector Search nodes. It acts for the Google Workspace user
+`actAsUser` names, through the account's domain-wide delegation, authorized for
+this node's scopes in the Google Workspace Admin console. Gmail (app) always
+names one: a service account has no mailbox.
+
+```jsonc
+"config": { "connection": "Google Cloud", "actAsUser": "ana@example.com", "gmailAccess": "send" }
+```
 
 ## Tools
 
@@ -38,9 +68,9 @@ enabled—permanently delete.
 - **Permanent delete (gated):** `message_delete`, `messages_batchDelete` —
   require `allowHardDelete` **and** the `full` tier; batch ops take an explicit
   id list (never a query), capped at 1000 per call.
-- **Diagnostics:** `check_connection` probes the Gmail API with a live call;
-  for user OAuth it also verifies that granted scopes cover the configured
-  access tier (service-account auth has no per-user scope grant to check).
+- **Diagnostics:** `check_connection` probes the Gmail API with a live call
+  and checks that the scopes the Google sign-in granted cover the configured
+  access level.
 
 Operational targets (`messageId`, `threadId`, `labelId`, `query`) are always
 tool-call parameters, never node config. Outputs are cleaned shapes (ids,
