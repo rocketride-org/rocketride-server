@@ -166,6 +166,7 @@ def test_the_settings_are_the_graph_and_the_query_settings_at_the_root():
         'graph_falkordb.max_rows',
         'graph_falkordb.max_execute_rows',
         'graph_falkordb.query_timeout_ms',
+        'graph_falkordb.extra_read_procedures',
     ]
 
 
