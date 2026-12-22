@@ -331,26 +331,12 @@ function matchesSearch(entry: RegistryEntry, query: string): boolean {
 	return haystack.includes(query);
 }
 
-/**
- * A nav entry's label in the narrow dropdown: the label, then its count, then
- * "needs attention" when the side nav would draw it in the error colour (an
- * option cannot take a colour reliably, so it says so in words).
- *
- * @param entry - The nav entry.
- */
-function navLabel(entry: ViewMenuEntry): string {
-	const notes: string[] = [];
-	if (entry.count !== undefined) notes.push(String(entry.count));
-	if (entry.severity === 'error') notes.push('needs attention');
-	if (notes.length === 0) return entry.label;
-	return `${entry.label} (${notes.join(', ')})`;
-}
-
-/** One nav entry as an option of the narrow dropdown. */
+/** One nav entry as a dropdown option: an option takes no colour, so an error says so in words. */
 function navOption(entry: ViewMenuEntry): React.ReactNode {
+	const notes = [entry.count, entry.severity === 'error' ? 'needs attention' : undefined].filter((n) => n !== undefined);
 	return (
 		<option key={entry.id} value={entry.id} disabled={entry.disabled}>
-			{navLabel(entry)}
+			{notes.length ? `${entry.label} (${notes.join(', ')})` : entry.label}
 		</option>
 	);
 }
@@ -566,8 +552,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	// ── Narrow layout: keyed off the page's own width ──
 	// Under 600px the Desktop's look shows the section list first, then one
 	// section with a back arrow; the settings editor's look puts its nav in
-	// one dropdown above the section. Measured on mount and on every window
-	// resize (no ResizeObserver on older browsers).
+	// one dropdown above the section. Measured on mount, when the look changes,
+	// and on every window resize (no ResizeObserver on older browsers).
 	const rootRef = useRef<HTMLDivElement>(null);
 	const [narrow, setMeasuredNarrow] = useState(false);
 	// In the Desktop's narrow layout: whether the list shows (a deep link opens its section)
@@ -585,7 +571,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
-	}, []);
+	}, [desk]);
 	useLayoutEffect(() => {
 		if (!navHadFocus.current) return;
 		navHadFocus.current = false;
