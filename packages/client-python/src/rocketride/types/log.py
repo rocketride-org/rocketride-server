@@ -217,18 +217,13 @@ class FlowCall(TypedDict):
     end: Optional[float]
     # ``end - start``; None while the call is open.
     seconds: Optional[float]
-    # ``continue``, ``skip`` or ``error``; None while the call is open, or when its leave was cut
-    # for size (``truncated``).
+    # ``continue``, ``skip`` or ``error``; None while open or when its leave was cut (``truncated``).
     result: Optional[str]
     # The error text of a call whose result is ``error``.
     error: Optional[str]
-    # The token use an invoke's answer reports (an agent's model calls: ``input``, ``output``,
-    # ``cache_read``, ``cache_creation``, ``model``; with ``calls`` and ``breakdown`` when it made
-    # several model calls). ``full`` trace level only. Always None for a pipeline's own LLM node
-    # on a lane: its tokens ride on the answers lane, in the next component's enter.
+    # The token use an invoke's answer reports (``full`` trace level, invoke calls only).
     tokens: Optional[Dict[str, Any]]
-    # True when the server cut the call's trace data for size (the run log cuts an event over
-    # 64 KB, the live stream a payload over 1 MB), so ``type`` and ``tokens`` may be missing.
+    # True when the server cut the call's trace data for size, so ``type`` and ``tokens`` may be missing.
     truncated: bool
 
 

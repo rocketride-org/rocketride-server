@@ -881,15 +881,8 @@ const traces = await stream.getTraces(20);    // all in-flight + last 20 closed 
 // (LogTraceSummary.beginSeq) — flow body ids are reused slots, not identities.
 const detail = await stream.getTrace(traces.closed[0].beginSeq!);
 
-// One row per component call, paired from the flow events: pipe, component, lane, type, start, end,
-// seconds, result, error, tokens, truncated. An agent's model and tool calls are rows with lane 'invoke';
-// type and tokens need pipelineTraceLevel 'full', and tokens are filled for invoke calls only.
-// The run log cuts an event over 64 KB, so here an agent's model calls often have truncated: true and
-// no tokens. For tokens, pass a monitor's live 'flow' events instead (only a payload over 1 MB is cut).
-// A call with no leave yet has end, seconds and result null; a leave cut for size has result null too.
-// A leave closes the newest open call of its component in the same request, so calls to one component
-// that overlap (parallel tool calls, parallel sub-agent model calls) can get each other's end, seconds and
-// tokens; per-component totals stay right.
+// One FlowCall row per component call; type and tokens need pipelineTraceLevel 'full'.
+// The run log cuts events over 64 KB (truncated: true); live 'flow' events keep tokens. See the Run Logs docs.
 const calls = flowCalls(detail.events); // import { flowCalls } from 'rocketride'
 
 // Replay from 10 minutes ago at 10x, then keep following live:

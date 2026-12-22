@@ -2066,15 +2066,3 @@ def test_flow_calls_pairs_an_agent_runs_calls_with_their_time_and_tokens():
         row('tool_1', 'invoke', 10.75, 11.0, 'continue'),
         row('llm_1', 'invoke', 13.0, type='IInvokeLLM.Ask'),
     ]
-
-
-def test_flow_calls_skips_a_time_too_big_for_a_float():
-    # json parses a long integer exactly; it closes its call without a time, as flowCalls does with Infinity
-    from rocketride import flow_calls
-
-    big = json.loads('1' + '0' * 400)
-    events = [
-        {'event': 'apaevt_flow', 'body': {'op': op, 'component': 'x', 'eventTime': t}}
-        for op, t in (('enter', 1.5), ('leave', big))
-    ]
-    assert [(c['end'], c['seconds']) for c in flow_calls(events)] == [(None, None)]

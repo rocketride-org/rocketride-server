@@ -2046,29 +2046,16 @@ def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]:
     """
     Pair a run's ``apaevt_flow`` enter and leave events into one row per component call, with its time and tokens.
 
-    Takes the events as they arrive: a monitor's ``on_event`` messages (subscribe to ``flow``) or
-    ``LogEventStream.get_trace()``'s ``events``. Anything that is not an ``apaevt_flow`` event is
-    skipped. An agent's model and tool calls are rows of their own, with lane ``invoke``.
-
-    A leave closes the most recent open call of the same component, as the Trace pane does, but
-    per request (``id`` + ``traceId``), because a pipe slot serves many requests. Calls to one
-    component that overlap in one request (an agent's parallel tool calls, or parallel sub-agent
-    model calls) are paired newest-first too, so their ``end``, ``seconds`` and ``tokens`` can be
-    swapped between rows; the totals per component stay right. ``begin`` and ``end`` are not
-    used, so a call still open at ``end`` stays open. Times are the ``eventTime`` stamps,
-    so ``seconds`` is the server's view of each call. ``type`` and ``tokens`` need trace level
-    ``full``; at ``metadata`` and ``summary`` the rows carry times and results only. ``tokens`` is
-    read from an invoke's answer (an agent's model calls); a pipeline's own LLM node reports its
-    tokens on the answers lane, not on its own row. ``truncated`` marks a call whose trace data
-    the server cut for size, so a None ``type`` or ``tokens`` there means "cut", not "none".
+    Pass a monitor's ``flow`` events or ``get_trace()``'s ``events``; other events are skipped. A leave
+    closes the newest open call of its component in the same request (``id`` + ``traceId``).
+    ``truncated`` marks a call whose trace data the server cut for size. See the Run Logs docs.
 
     Args:
         events: Event messages, each ``{'event': ..., 'body': {...}}``.
 
     Returns:
         One row per entered call, in the order the calls were entered; a call with no leave yet
-        has ``end``, ``seconds`` and ``result`` None. A leave without a finite
-        ``eventTime`` closes its call with ``end`` and ``seconds`` None.
+        has ``end``, ``seconds`` and ``result`` None.
     """
     calls: List[FlowCall] = []
     open_calls: Dict[Any, List[FlowCall]] = {}
@@ -2126,13 +2113,8 @@ def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]:
 
 
 def _is_number(value: Any) -> bool:
-    """True for a finite int or float that is not a bool; an int too big for a float is not one."""
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
+    """True for an int or float that is not a bool, as a JSON number arrives."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _current_task() -> Optional['asyncio.Task']:

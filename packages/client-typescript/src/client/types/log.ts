@@ -272,21 +272,13 @@ export interface FlowCall {
 	end: number | null;
 	/** `end - start`; null while the call is open. */
 	seconds: number | null;
-	/** `continue`, `skip` or `error`; null while the call is open, or when its leave was cut for size (`truncated`). */
+	/** `continue`, `skip` or `error`; null while open or when its leave was cut (`truncated`). */
 	result: string | null;
 	/** The error text of a call whose result is `error`. */
 	error: string | null;
-	/**
-	 * The token use an invoke's answer reports (an agent's model calls: `input`, `output`,
-	 * `cache_read`, `cache_creation`, `model`; with `calls` and `breakdown` when it made several
-	 * model calls). `full` trace level only. Always null for a pipeline's own LLM node on a lane:
-	 * its tokens ride on the answers lane, in the next component's enter.
-	 */
+	/** The token use an invoke's answer reports (`full` trace level, invoke calls only). */
 	tokens: Record<string, unknown> | null;
-	/**
-	 * True when the server cut the call's trace data for size (the run log cuts an event over
-	 * 64 KB, the live stream a payload over 1 MB), so `type` and `tokens` may be missing.
-	 */
+	/** True when the server cut the call's trace data for size, so `type` and `tokens` may be missing. */
 	truncated: boolean;
 }
 

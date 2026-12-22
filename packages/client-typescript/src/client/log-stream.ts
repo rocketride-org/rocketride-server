@@ -1808,11 +1808,6 @@ export class LogEventStream {
 // HELPERS
 // =============================================================================
 
-/** A finite number (not NaN or Infinity, as JSON.parse gives for a number too big). */
-function finite(value: unknown): value is number {
-	return typeof value === 'number' && Number.isFinite(value);
-}
-
 /** A plain object, or null. */
 function record(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -1821,26 +1816,13 @@ function record(value: unknown): Record<string, unknown> | null {
 /**
  * Pair a run's `apaevt_flow` enter and leave events into one row per component call, with its time and tokens.
  *
- * Takes the events as they arrive: a monitor's `onEvent` messages (subscribe to `flow`) or
- * `LogEventStream.getTrace()`'s `events`. Anything that is not an `apaevt_flow` event is
- * skipped. An agent's model and tool calls are rows of their own, with lane `invoke`.
- *
- * A leave closes the most recent open call of the same component, as the Trace pane does, but
- * per request (`id` + `traceId`), because a pipe slot serves many requests. Calls to one
- * component that overlap in one request (an agent's parallel tool calls, or parallel sub-agent
- * model calls) are paired newest-first too, so their `end`, `seconds` and `tokens` can be
- * swapped between rows; the totals per component stay right. `begin` and `end` are not used,
- * so a call still open at `end` stays open. Times are the `eventTime` stamps, so
- * `seconds` is the server's view of each call. `type` and `tokens` need trace level `full`;
- * at `metadata` and `summary` the rows carry times and results only. `tokens` is read from an
- * invoke's answer (an agent's model calls); a pipeline's own LLM node reports its tokens on the
- * answers lane, not on its own row. `truncated` marks a call whose trace data the server cut
- * for size, so a null `type` or `tokens` there means "cut", not "none".
+ * Pass a monitor's `flow` events or `getTrace()`'s `events`; other events are skipped. A leave
+ * closes the newest open call of its component in the same request (`id` + `traceId`).
+ * `truncated` marks a call whose trace data the server cut for size. See the Run Logs docs.
  *
  * @param events - Event messages, each `{ event, body }`.
  * @returns One row per entered call, in the order the calls were entered; a call with no leave
- *   yet has `end`, `seconds` and `result` null. A leave without a finite `eventTime` closes its call
- *   with `end` and `seconds` null.
+ *   yet has `end`, `seconds` and `result` null.
  */
 export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknown }>): FlowCall[] {
 	const calls: FlowCall[] = [];
@@ -1859,10 +1841,10 @@ export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknow
 		let frames = openCalls.get(key);
 		if (!frames) openCalls.set(key, (frames = []));
 		const lane = typeof trace.lane === 'string' ? trace.lane : '';
-		if (op === 'enter' && typeof component === 'string' && finite(when)) {
+		if (op === 'enter' && typeof component === 'string' && typeof when === 'number') {
 			const param = record(data.param) ?? {};
 			const call: FlowCall = {
-				pipe: finite(body.id) ? body.id : null,
+				pipe: typeof body.id === 'number' ? body.id : null,
 				component,
 				lane,
 				type: typeof param.type === 'string' ? param.type : null,
@@ -1886,7 +1868,7 @@ export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknow
 			}
 			if (index < 0) continue;
 			const [match] = frames.splice(index, 1);
-			if (finite(when)) {
+			if (typeof when === 'number') {
 				match.end = when;
 				match.seconds = Math.max(0, when - match.start);
 			}
