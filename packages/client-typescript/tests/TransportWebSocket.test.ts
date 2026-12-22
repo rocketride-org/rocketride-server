@@ -914,14 +914,19 @@ test("a login sends its key on the handshake, an attach sends the client's key, 
 	await serve(client.login('rr_two'));
 	await serve(client.disconnect());
 	// attach() opens the socket the next login() uses, so it carries the key that login sends
-	const keyed = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_three', persist: false, env: {} });
+	const keyed = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_three', persist: true, env: {} });
 	await serve(keyed.attach());
 	await serve(keyed.login());
 	// Its userToken is the same account, which the server lets the token keep, so the socket stays
 	await serve(keyed.logout());
 	await serve(keyed.login());
-	// The key was given for the address the client was on: an attach() to another one sends none
+	// The key was given for the address the client was on: an attach() to another one sends none, nor does the
+	// reconnect after the server drops that socket (past the 250 ms delay), nor a later attach() there
 	await serve(keyed.attach('http://localhost:9'));
+	FakeNodeWebSocket.instances[FakeNodeWebSocket.instances.length - 1].emitClose(1006, 'dropped');
+	await serve(new Promise((resolve) => setTimeout(resolve, 400)));
+	await serve(keyed.detach());
+	await serve(keyed.attach());
 	await serve(keyed.disconnect());
 	// A socket opened with no key is opened again for a login whose key can ride the header
 	const bare = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
@@ -933,6 +938,6 @@ test("a login sends its key on the handshake, an attach sends the client's key, 
 	await serve(remote.login('rr_four'));
 	await serve(remote.disconnect());
 
-	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined, undefined, { Authorization: 'Bearer rr_five' }, undefined]);
+	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined, undefined, undefined, undefined, { Authorization: 'Bearer rr_five' }, undefined]);
 	FakeNodeWebSocket.instances = [];
 });

@@ -409,9 +409,11 @@ class ConnectionMixin(DAPClient):
             # The key also rides the handshake as an Authorization header: a sandbox or proxy that
             # holds the real key can rewrite a header, never a WebSocket message. A public client
             # (get_server_info) sends none: it never signs in
-            # (attach()'s or login()'s key when it opens the socket, else the client's; '' is none)
-            attach_key = getattr(self, '_attach_key', None)
-            key = attach_key if attach_key is not None else getattr(self, '_apikey', None)
+            # (attach()'s or login()'s key when it opens the socket, else the client's; '' is none). None
+            # while the key the client holds was given for another address, until a login here adopts one
+            key = getattr(self, '_attach_key', None)
+            if key is None:
+                key = '' if getattr(self, '_key_elsewhere', False) else getattr(self, '_apikey', None)
             self._handshake_auth = None if getattr(self, '_public', False) else _authorization(key, self._uri)
             self._handshake_token = None
             headers = {'Authorization': self._handshake_auth} if self._handshake_auth else None
@@ -673,12 +675,16 @@ class ConnectionMixin(DAPClient):
         # Not signed in: the socket's handshake carries the key the next login() sends (connect()'s, else
         # set_env()'s, else the client's), so that login() uses it, as in the TypeScript client. Only the
         # handshake: the key the client holds is unchanged, so a set_env() before that login still decides.
-        # A key the client holds was given for the address it was on: a socket to another address carries
-        # none, and the login that follows sends its key in the auth message
+        # A key the client holds was given for the address it was on: no socket to another address carries
+        # it (this one, a reconnect, a later attach()) until a login there adopts a key. Only a key given
+        # for this connect() or by set_env() rides; the login that follows sends its key in the auth message
         if moved:
-            self._attach_key = ''
-        elif self._authenticated:
+            self._key_elsewhere = True
+        if self._authenticated:
             self._attach_key = None
+        elif getattr(self, '_key_elsewhere', False):
+            given = getattr(self, '_connect_credential', None) or getattr(self, '_env_apikey', None) or ''
+            self._attach_key = given.strip()
         else:
             self._attach_key = self._login_key(getattr(self, '_connect_credential', None))
         try:
@@ -756,6 +762,8 @@ class ConnectionMixin(DAPClient):
                 if normalised != self._uri:
                     await self.detach()
                     self._set_uri(normalised)
+                    # Until this login adopts its key here, the one held belongs to the old address
+                    self._key_elsewhere = True
                     await self._internal_attach(timeout)
 
             # Ensure attached
@@ -793,6 +801,8 @@ class ConnectionMixin(DAPClient):
         if not (unchanged and self._authenticated):
             self._set_auth(resolved)
             self._login_credential = resolved
+            # This login's key is the one for this address now
+            self._key_elsewhere = False
 
         # A socket whose handshake carried another key, or none when this one can ride a header, would not
         # sign in with this one's header (the server can let the header win), so it is opened again with

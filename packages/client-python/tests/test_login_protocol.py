@@ -307,20 +307,26 @@ def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
     """
     A signed-in client's key (or the userToken it earned) belongs to the address it was given for.
 
-    login(key, uri=other) opens one socket, with that login's key. attach(other) opens one with no key; the login
-    that follows sends its key in the auth message (and on the header of a socket opened again for it).
+    login(key, uri=other) opens one socket, with that login's key. attach(other) opens one with no key, and so do
+    the reconnect after the server drops it and a later attach(); the login that follows sends its key in the auth
+    message (and on the header of a socket opened again for it).
     """
     from unittest.mock import patch
 
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     _ServerSocket.instances = []
-    client = RocketRideClient(uri='http://localhost:5565', env={})
+    client = RocketRideClient(uri='http://localhost:5565', env={}, persist=True)
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
             await client.login('rr_one')
             await client.login('rr_two', uri='http://127.0.0.1:5566')
             await client.attach('http://127.0.0.1:5567')
+            # The server drops the socket; past the 250 ms delay the client has reconnected
+            await _ServerSocket.instances[-1].disconnect()
+            await asyncio.sleep(0.75)
+            await client.detach()
+            await client.attach()
             await client.login('rr_three')
             await client.disconnect()
 
@@ -333,6 +339,8 @@ def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
     assert [(socket.uri.split('/')[2], socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
         ('localhost:5565', {'Authorization': 'Bearer rr_one'}, ['rr_one']),
         ('127.0.0.1:5566', {'Authorization': 'Bearer rr_two'}, ['rr_two']),
+        ('127.0.0.1:5567', None, []),
+        ('127.0.0.1:5567', None, []),
         ('127.0.0.1:5567', None, []),
         ('127.0.0.1:5567', {'Authorization': 'Bearer rr_three'}, ['rr_three']),
     ]
