@@ -387,8 +387,8 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	};
 
 	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
-	// Who the server moves to the default team when this one goes (invited people too)
-	const moving = isDefault || !defaultId ? [] : members.filter((m) => onlyOn(m, team.id));
+	// Who the server moves to the default team when this one goes: active members only; a pending invitee is not moved
+	const moving = isDefault || !defaultId ? [] : members.filter((m) => m.status !== 'pending' && onlyOn(m, team.id));
 	return (
 		<div className="rr-set-stack">
 			<SettingsCard>
