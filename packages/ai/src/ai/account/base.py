@@ -1173,7 +1173,41 @@ class AccountBase(ABC):
         Returns:
             The lock for that desktop (created on first use).
         """
-        locks = self.__dict__.setdefault('_desktop_locks', {})
+        return self._keyed_lock('_desktop_locks', org_id, user_id)
+
+    def _desktop_write_order(self, org_id: str, user_id: str) -> asyncio.Lock:
+        """
+        The per-(org, user) lock a desktop write holds from its gate to its write.
+
+        ``desktop_add`` runs a longer gate than ``desktop_remove`` before it
+        takes ``_desktop_lock``, so without this a remove sent right after an
+        add would write first and the add would then put the id back. Held
+        around the gate too, the writes land in the order they arrived. A
+        lock of its own: the gate decorates through ``_desktop_lock``, which
+        is not reentrant.
+
+        Args:
+            org_id:  The organization.
+            user_id: The user.
+
+        Returns:
+            The lock for that desktop's writes (created on first use).
+        """
+        return self._keyed_lock('_desktop_write_orders', org_id, user_id)
+
+    def _keyed_lock(self, attr: str, org_id: str, user_id: str) -> asyncio.Lock:
+        """
+        The per-(org, user) lock of the lock table held in ``attr``, created on first use.
+
+        Args:
+            attr:    The instance attribute holding the table (one per kind of lock).
+            org_id:  The organization.
+            user_id: The user.
+
+        Returns:
+            The lock.
+        """
+        locks = self.__dict__.setdefault(attr, {})
         key = f'{org_id}/{user_id}'
         lock = locks.get(key)
         if lock is None:
@@ -1847,35 +1881,38 @@ class AccountBase(ABC):
             # The read, the seed, the change and the write sit under the
             # lock, so two requests for one user cannot lose an update; the
             # identity push follows the write.
-            org = getattr(info, 'organization', None)
-            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-            try:
-                reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
-            except InventoryUnavailableError:
-                # No gate without the registry — and no first desktop written
-                # from an outage either.
-                return conn.build_error(request, 'The app catalog is unavailable; try again.')
-            if sub == 'desktop_add':
-                # The gate by kind, the name row's answer (G2): a pipe must
-                # serve the caller a listed version through the one resolver;
-                # an app must be in the reachable catalog. Removal needs no
-                # gate: any name leaves the list.
+            # The whole gate and write sit under the write order, so a remove
+            # sent right after an add never lands first (``_desktop_write_order``).
+            async with self._desktop_write_order(org_id, user_id):
+                org = getattr(info, 'organization', None)
+                orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
                 try:
-                    kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
-                except Exception as exc:
-                    debug(f'[account] desktop_add: the name rows did not answer: {exc}')
+                    reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                except InventoryUnavailableError:
+                    # No gate without the registry — and no first desktop written
+                    # from an outage either.
                     return conn.build_error(request, 'The app catalog is unavailable; try again.')
-                if kind == 'pipe':
-                    if await reachable_pipe_entry(self, info, app_id) is None:
-                        return conn.build_error(request, 'Agent not found')
-                elif app_id not in reachable:
-                    return conn.build_error(request, 'App not found')
-            async with self._desktop_lock(org_id, user_id):
-                desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable)
-                changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
-                changed = list(dict.fromkeys(changed))
-                if changed != desktop:
-                    await self._desktop_backend().write(org_id, user_id, changed)
+                if sub == 'desktop_add':
+                    # The gate by kind, the name row's answer (G2): a pipe must
+                    # serve the caller a listed version through the one resolver;
+                    # an app must be in the reachable catalog. Removal needs no
+                    # gate: any name leaves the list.
+                    try:
+                        kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
+                    except Exception as exc:
+                        debug(f'[account] desktop_add: the name rows did not answer: {exc}')
+                        return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                    if kind == 'pipe':
+                        if await reachable_pipe_entry(self, info, app_id) is None:
+                            return conn.build_error(request, 'Agent not found')
+                    elif app_id not in reachable:
+                        return conn.build_error(request, 'App not found')
+                async with self._desktop_lock(org_id, user_id):
+                    desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable)
+                    changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
+                    changed = list(dict.fromkeys(changed))
+                    if changed != desktop:
+                        await self._desktop_backend().write(org_id, user_id, changed)
             # A removal names what it took off: the push carries a removed
             # pipe, flagged off the desktop, to every session of the user
             await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())

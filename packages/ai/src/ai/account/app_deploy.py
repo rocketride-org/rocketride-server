@@ -805,7 +805,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     from ai.modules.task import node_store
 
     with node_store.using(await pipes_nodes(conn._account_info, archive, pipes)):
-        unmarked = unmarked_pipe(archive, pipes)
+        unmarked = unmarked_pipe(archive)
         uses = uses_of_zip(archive, pipes)
     if unmarked:
         return conn.build_error(request, unmarked)
@@ -1159,7 +1159,8 @@ def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
     (inside the ``{"pipeline": {...}}`` wrapper when it has one, as clients
     unwrap it) and ``sha256`` the hex digest of its bytes: a by-reference run
     reads ``source/<path>`` and runs it only when the digest still matches.
-    A file that is not a JSON pipe with a ``project_id`` is left out.
+    A file that is not a JSON pipe with a ``project_id`` is left out, for the
+    reason ``_pipe_rule`` gives, the one a deploy refuses it with.
 
     Args:
         path: The pipe's path under the version's ``source/`` tree.
@@ -1168,22 +1169,46 @@ def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
     Returns:
         ``{path, projectId, sha256}``, or None for a file that is not a runnable pipe.
     """
-    import json as _json
-
     # Step 1: a JSON pipe naming its project id, wrapped or flat
-    try:
-        parsed = _json.loads(raw)
-    except Exception:
-        debug(f"[app_deploy] {path!r} is not JSON: not listed as one of the version's pipes")
-        return None
-    pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
-    project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
-    if not isinstance(project_id, str) or not project_id:
-        debug(f"[app_deploy] {path!r} names no project_id: not listed as one of the version's pipes")
+    pipeline, reason = _pipe_rule(raw)
+    if pipeline is None:
+        debug(f"[app_deploy] {path!r}: {reason}: not listed as one of the version's pipes")
         return None
 
     # Step 2: the record a run checks the unpacked file against
-    return {'path': path, 'projectId': project_id, 'sha256': hashlib.sha256(raw).hexdigest()}
+    return {'path': path, 'projectId': pipeline['project_id'], 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def _pipe_rule(raw: bytes) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    The rule ``pipe_record`` lists by: a ``.pipe`` file's flat pipeline when it names its ``project_id``, else why not.
+
+    A file without a ``project_id`` that also carries no format marker is refused for the marker first, as
+    the clients' ``verifyApp`` checks refuse it.
+
+    Args:
+        raw: The file's bytes.
+
+    Returns:
+        ``(pipeline, None)``, unwrapped from ``{"pipeline": {...}}`` when wrapped; or ``(None, the refusal sentence)``.
+    """
+    import json as _json
+
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, is_format_marker
+
+    try:
+        parsed = _json.loads(raw)
+    except Exception:
+        return None, 'This file is not valid JSON, so it can never run as a pipeline'
+    pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+    if not isinstance(pipeline, dict):
+        return None, 'This file holds no pipeline object, so it can never run as a pipeline'
+    project_id = pipeline.get('project_id')
+    if not isinstance(project_id, str) or not project_id:
+        if not is_format_marker(pipeline.get('schema')):
+            return None, FORMAT_MARKER_MISSING
+        return None, 'This pipeline names no "project_id", so it can never run'
+    return pipeline, None
 
 
 def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
@@ -1216,21 +1241,22 @@ def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
     return pipes
 
 
-def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+def unmarked_pipe(archive: Any) -> Optional[str]:
     """
-    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+    Why the first ``.pipe`` file of an app's source zip cannot run, or None when each can.
 
     A run of an app's own pipe is refused without the root ``schema: 2``, for a node or a source's type not
     named in full, or for a node that takes a connection and names none; a deploy refuses the version instead,
-    after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry once through
-    its own ``ZipInfo``, never again by name (``_listed_pipelines``): a zip holding one name many times would
-    otherwise have its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
-    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
-    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
+    after the file's path. A ``.pipe`` file ``pipe_record`` leaves out (``_pipe_rule``: not JSON, no pipeline
+    object, no ``project_id``) could never run either, and a run of it would be told it is not one of the
+    version's pipes: it is refused here too, in ``_pipe_rule``'s words. The files are walked in zip order, as
+    the clients' ``verifyApp`` checks walk them. Each entry is read once through its own ``ZipInfo``, never
+    again by name: a zip holding one name many times would otherwise have its last (largest) entry
+    decompressed once per record. So the bytes read here are bounded by what ``_zip_guard`` already let
+    through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``).
 
     Args:
         archive: The app's source zip (a ``zipfile.ZipFile``).
-        pipes: ``pipes_of_zip(archive)``.
 
     Returns:
         ``"<path>: <the refusal>"``, or None.
@@ -1240,14 +1266,19 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     from ai.modules.task.connection_uses import unnamed_problem
     from ai.modules.task.pipeline import format_marker_problem
 
-    for path, pipeline in _listed_pipelines(archive, pipes):
+    for item in archive.infolist():
+        if item.is_dir() or not item.filename.lower().endswith(PIPE_SUFFIX):
+            continue
+        # A file the version cannot list could never run: name it and why
+        pipeline, problem = _pipe_rule(archive.read(item))
         # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name.
         # A source node the engine does not hold (one served from the rail) is not known as a source here, so
         # its type is checked only when it is the default or marked; a start from it refuses in the same words.
         # A node that takes a connection and names none is refused by every start
-        problem = format_marker_problem(pipeline) or source_type_problem(pipeline) or unnamed_problem(pipeline)
+        if pipeline is not None:
+            problem = format_marker_problem(pipeline) or source_type_problem(pipeline) or unnamed_problem(pipeline)
         if problem is not None:
-            return f'{path}: {problem}'
+            return f'{item.filename}: {problem}'
     return None
 
 
@@ -1256,7 +1287,7 @@ def _listed_pipelines(archive: Any, pipes: List[Dict[str, Any]]) -> Iterator[Tup
     Each listed pipe of an app's source zip as its flat pipeline: ``(path, pipeline)``, in zip order.
 
     Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry once through its own ``ZipInfo``,
-    never by name. An entry that does not parse to a pipeline object is passed over.
+    never by name. An entry ``_pipe_rule`` does not take is passed over.
 
     Args:
         archive: The app's source zip (a ``zipfile.ZipFile``).
@@ -1265,18 +1296,12 @@ def _listed_pipelines(archive: Any, pipes: List[Dict[str, Any]]) -> Iterator[Tup
     Yields:
         The entry's path and its pipeline, unwrapped from ``{"pipeline": {...}}`` when wrapped.
     """
-    import json as _json
-
     listed = {record['path'] for record in pipes}
     for item in archive.infolist():
         if item.is_dir() or item.filename not in listed:
             continue
-        try:
-            parsed = _json.loads(archive.read(item))
-        except ValueError:
-            continue
-        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
-        if isinstance(pipeline, dict):
+        pipeline, _reason = _pipe_rule(archive.read(item))
+        if pipeline is not None:
             yield item.filename, pipeline
 
 

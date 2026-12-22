@@ -120,14 +120,19 @@ describe('verifyAppSource holds an app to the deploy door', () => {
 		expect(failed(report).pipes ?? '').toContain('"schema": 2');
 	});
 
-	it('passes a marked pipe and a .pipe that is no runnable pipe', () => {
+	it.each([
+		['not json', 'is not valid JSON'],
+		[JSON.stringify([{ project_id: 'p1', schema: 2 }]), 'holds no pipeline object'],
+		[JSON.stringify({ schema: 2, components: [] }), 'names no "project_id"'],
+	])('refuses a .pipe that is no runnable pipe, naming it: %s', (raw, words) => {
 		writeApp(GOOD, {
 			'pipes/ingest.pipe': JSON.stringify({ project_id: 'p1', schema: 2, components: [] }),
-			'pipes/notes.pipe': 'not json',
-			'pipes/draft.pipe': JSON.stringify({ components: [] }),
+			'pipes/notes.pipe': raw,
 		});
 
-		expect(failed(verify())).toEqual({});
+		const note = failed(verify()).pipes ?? '';
+		expect(note).toContain('apps/clock/pipes/notes.pipe');
+		expect(note).toContain(words);
 	});
 
 	it('reads schema: true as no marker', () => {
@@ -159,12 +164,9 @@ describe('verifyAppSource holds an app to the deploy door', () => {
 		expect(failed(verify()).pipes ?? '').toContain('apps/clock/a.pipe');
 	});
 
-	it('passes a marked pipe holding floats elsewhere, and a note that is no JSON', () => {
+	it('passes a marked pipe holding floats elsewhere', () => {
 		writeApp(GOOD, {
 			'a.pipe': '{"pipeline":{"project_id":"p","schema":2,"rate":0.5,"cap":1e3,"gap":NaN,"top":-Infinity,"note":"NaN 2.0 \\" 2e0"}}',
-			'notes.pipe': 'NaN is no number, and 2.5 is no marker',
-			'half.pipe': '{"project_id":"p","schema":2.}',
-			'named.pipe': '{"project_id":NaN,"pipeline":2.5}',
 		});
 
 		expect(failed(verify())).toEqual({});

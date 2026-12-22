@@ -467,6 +467,25 @@ async def test_two_concurrent_adds_of_different_apps_both_land(pushes):
 
 
 @pytest.mark.asyncio
+async def test_a_remove_sent_right_after_an_add_lands_last(pushes):
+    """The add's longer gate must not let the later remove write first: the last request decides."""
+
+    class _SlowGate(_Account):
+        async def deployments_kinds(self, org_id, project_ids):
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return {}
+
+    acct = _SlowGate()
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+    await asyncio.gather(
+        acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql')),
+        acct.handle_app(_conn(), _req('desktop_remove', appId='rocketride.sql')),
+    )
+    assert await acct._desktop_backend().read('local', 'local') == ['rocketride.playground']
+
+
+@pytest.mark.asyncio
 async def test_concurrent_first_reads_seed_once():
     acct = _Account()
     acct._desktop_backend_instance = FileDesktopBackend(_YieldingStore())

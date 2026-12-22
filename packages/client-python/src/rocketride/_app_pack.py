@@ -1165,7 +1165,7 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
     ``project_id`` (wrapped in ``{"pipeline": ...}`` or flat) and refuses the
     version when one lacks the root ``schema`` marker, a number with an integer
     value of at least ``PIPELINE_FORMAT_SCHEMA`` (``unmarked_pipe`` in ai/account/app_deploy.py).
-    A ``.pipe`` that is not such a pipeline is passed over, as there.
+    A ``.pipe`` that is not such a pipeline could never run, and is refused too, as there.
 
     Args:
         files: The packed ``(zip_path, abs_path)`` pairs.
@@ -1177,20 +1177,26 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
         # step: the pipeline files, by name
         if not zip_path.lower().endswith('.pipe'):
             continue
-        # step: a runnable pipe is a JSON pipeline naming its project id. A file nested too
-        # deeply to decode (RecursionError, no ValueError) is no pipe to the door either
+        # step: a runnable pipe is a JSON pipeline naming its project id; anything else is refused
+        # in the door's words. A file nested too deeply to decode raises RecursionError, no ValueError
         try:
             with open(abs_path, 'rb') as f:
-                parsed = json.loads(f.read())
-        except (OSError, ValueError, RecursionError):
+                raw = f.read()
+        except OSError:
             continue
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            return f'{zip_path}: This file is not valid JSON, so it can never run as a pipeline'
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
-        project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
-        if not isinstance(project_id, str) or not project_id:
-            continue
-        # step: the marker is judged as the server judges it
+        if not isinstance(pipeline, dict):
+            return f'{zip_path}: This file holds no pipeline object, so it can never run as a pipeline'
+        # step: the marker is judged as the server judges it, before the project id
         if not _is_format_marker(pipeline.get('schema')):
             return f'{zip_path}: {_FORMAT_MARKER_MISSING}'
+        project_id = pipeline.get('project_id')
+        if not isinstance(project_id, str) or not project_id:
+            return f'{zip_path}: This pipeline names no "project_id", so it can never run'
     return None
 
 

@@ -338,8 +338,9 @@ def seed_refusal(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, An
     Why an app deploy would refuse a bundle holding the same files, or None.
 
     The source folder is zipped as a packer zips one and checked by the deploy's own function
-    (``app_deploy.unmarked_pipe``): a listed pipe without its format marker, with a source whose type is not its
-    node's full name, or with a node that takes a connection and names none.
+    (``app_deploy.unmarked_pipe``): a ``.pipe`` file that is no JSON pipe with a ``project_id``, or a listed pipe
+    without its format marker, with a source whose type is not its node's full name, or with a node that takes a
+    connection and names none.
 
     Args:
         source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
@@ -348,12 +349,14 @@ def seed_refusal(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, An
     Returns:
         The deploy's refusal, ``"<path>: <the refusal>"``; None when it would take the bundle.
     """
-    if not pipes:
+    from ai.account.app_deploy import PIPE_SUFFIX, unmarked_pipe
+
+    # An app with no .pipe file at all has nothing to refuse; one whose every .pipe was left out still does
+    if not pipes and not any(rel.lower().endswith(PIPE_SUFFIX) for rel, _ in source_files):
         return None
-    from ai.account.app_deploy import unmarked_pipe
 
     with _source_zip(source_files) as archive:
-        return unmarked_pipe(archive, pipes)
+        return unmarked_pipe(archive)
 
 
 def _source_zip(source_files: List[Tuple[str, bytes]]) -> zipfile.ZipFile:

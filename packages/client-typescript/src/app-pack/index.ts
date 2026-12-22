@@ -893,7 +893,7 @@ function isFormatMarker(marker: unknown): boolean {
  * refuses the version when one lacks the root `schema` marker, a number with
  * an integer value of at least {@link PIPELINE_FORMAT_SCHEMA}
  * (`unmarked_pipe` in ai/account/app_deploy.py).
- * A `.pipe` that is not such a pipeline is passed over, as there.
+ * A `.pipe` that is not such a pipeline could never run, and is refused too, as there.
  *
  * @param files - The packed files.
  * @returns `"<zip path>: <the refusal>"`, or undefined.
@@ -902,22 +902,29 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 	for (const file of files) {
 		// step: the pipeline files, by name
 		if (!file.zipPath.toLowerCase().endsWith('.pipe')) continue;
-		// step: a runnable pipe is a JSON pipeline naming its project id
-		let parsed: unknown;
+		// step: a runnable pipe is a JSON pipeline naming its project id; anything else is refused in the door's words
+		let text: string;
 		try {
-			const text = fs.readFileSync(file.absPath, 'utf8');
-			// A byte-order mark is no JSON; the server's reader skips one
-			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+			text = fs.readFileSync(file.absPath, 'utf8');
 		} catch {
 			continue;
 		}
+		let parsed: unknown;
+		try {
+			// A byte-order mark is no JSON; the server's reader skips one
+			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+		} catch {
+			return `${file.zipPath}: This file is not valid JSON, so it can never run as a pipeline`;
+		}
 		const root = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
 		const pipeline = root && 'pipeline' in root ? root.pipeline : root;
-		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) continue;
-		const projectId = (pipeline as Record<string, unknown>).project_id;
-		if (typeof projectId !== 'string' || !projectId) continue;
-		// step: the marker is judged as the server judges it
+		if (typeof pipeline !== 'object' || pipeline === null || Array.isArray(pipeline)) {
+			return `${file.zipPath}: This file holds no pipeline object, so it can never run as a pipeline`;
+		}
+		// step: the marker is judged as the server judges it, before the project id
 		if (!isFormatMarker((pipeline as Record<string, unknown>).schema)) return `${file.zipPath}: ${FORMAT_MARKER_MISSING}`;
+		const projectId = (pipeline as Record<string, unknown>).project_id;
+		if (typeof projectId !== 'string' || !projectId) return `${file.zipPath}: This pipeline names no "project_id", so it can never run`;
 	}
 	return undefined;
 }
