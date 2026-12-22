@@ -48,6 +48,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.middleware.gzip import GZipMiddleware
 
 import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
@@ -297,6 +298,55 @@ def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(mo
 
     assert resp.status_code == 200
     assert resp.content == payload
+
+
+# =============================================================================
+# BYTE RANGES: what a video player asks for
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'headers, status, body, content_range',
+    [
+        ({'Range': 'bytes=0-1'}, 206, slice(0, 2), 'bytes 0-1/5000'),
+        ({'Range': 'bytes=100-'}, 206, slice(100, None), 'bytes 100-4999/5000'),
+        ({'Range': 'bytes=-10'}, 206, slice(-10, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=4990-9999'}, 206, slice(4990, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=5000-'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=-0'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=0-1,5-6'}, 200, slice(None), None),
+        ({'Range': 'bytes=9-1'}, 200, slice(None), None),
+        ({'Range': 'bytes=0-1', 'If-Range': '"x"'}, 200, slice(None), None),
+        ({}, 200, slice(None), None),
+    ],
+)
+def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, body, content_range):
+    """One range is a 206 of exactly those bytes, never gzipped; what cannot be honoured is a 416 or the whole file."""
+    # .js, so the gzip layer would compress it if a 206 reached the compressor
+    data = bytes(i % 251 for i in range(5000))
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.js': data})
+    client.app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    resp = client.get('/apps/rocketride.home/v7/a.js', headers=headers)
+
+    assert resp.status_code == status
+    assert resp.content == (data[body] if body else b'')
+    assert resp.headers.get('content-range') == content_range
+    if status == 206:
+        assert 'content-encoding' not in resp.headers
+        assert resp.headers['content-length'] == str(len(resp.content))
+    if status != 416:
+        assert resp.headers['accept-ranges'] == 'bytes'
+
+
+def test_a_range_on_a_version_the_caller_may_not_load_is_the_same_404(monkeypatch):
+    """The access check runs first: neither the bytes nor the file's size leak through a range."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v9/dir/a.js': b'secret'})
+
+    for value in ('bytes=0-1', 'bytes=99-'):
+        resp = client.get('/apps/rocketride.home/v9/a.js', headers={'Range': value})
+        assert resp.status_code == 404
+        assert 'content-range' not in resp.headers
 
 
 # =============================================================================

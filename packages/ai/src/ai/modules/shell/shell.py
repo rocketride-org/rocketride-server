@@ -64,7 +64,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
@@ -732,6 +732,67 @@ async def read_store_object(path: str) -> bytes:
         await store.close_read(path, context)
 
 
+# One byte range (``bytes=0-99``, ``bytes=100-``, ``bytes=-100``); anything else is served whole
+_BYTE_RANGE = re.compile(r'bytes=([0-9]{0,18})-([0-9]{0,18})', re.IGNORECASE)
+
+
+def _byte_range(request: Request) -> Optional[Tuple[Optional[int], Optional[int]]]:
+    """The one range a GET asks for as ``(first, last)``, either None when left out.
+
+    None means the whole file: no range, several, a malformed one, or an
+    ``If-Range`` (these responses carry no validator it could match).
+    """
+    if request.method != 'GET' or 'if-range' in request.headers:
+        return None
+    match = _BYTE_RANGE.fullmatch(request.headers.get('range', '').strip())
+    if match is None:
+        return None
+    first, last = (int(group) if group else None for group in match.groups())
+    if first is None and last is None:
+        return None
+    if first is not None and last is not None and last < first:
+        return None
+    return first, last
+
+
+async def _read_store_range(path: str, first: Optional[int], last: Optional[int]) -> Tuple[bytes, int, int]:
+    """Read one byte range of a store object, without reading the rest of it.
+
+    Args:
+        path: The store path.
+        first: The first byte, or None for a suffix (the final ``last`` bytes).
+        last: The last byte, inclusive, or None for the end of the object.
+
+    Returns:
+        ``(bytes, first byte, object size)``. No bytes: the range lies outside the object.
+
+    Raises:
+        Exception: the object is missing or gave fewer bytes than its size promises.
+    """
+    from ai.account.store import Store
+
+    store = Store.instance()._store
+    opened = await store.open_read(path)
+    context = opened.get('context')
+    size = opened['size']
+    if first is None:
+        start, stop = max(size - last, 0), size
+    else:
+        start, stop = first, size if last is None else min(last + 1, size)
+    try:
+        chunks: List[bytes] = []
+        offset = start
+        while offset < stop:
+            chunk = await store.read_chunk(path, context, offset, min(stop - offset, 4_194_304))
+            if not chunk:
+                raise EOFError(path)
+            chunks.append(chunk)
+            offset += len(chunk)
+        return b''.join(chunks), start, size
+    finally:
+        await store.close_read(path, context)
+
+
 async def _serve_versioned(request: Request, kind: str, artifact_id: str, version: int, rest: List[str]) -> Response:
     """Stream one immutable file of a version's serving tree, for either kind.
 
@@ -740,6 +801,9 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     dir (``app_deploy.serving_dir_of``) is the only store surface reachable
     here: an app's ``source/`` and ``bundle/`` live outside every dir the
     resolvers return.
+
+    A single byte range is answered 206 (416 when it lies outside the file),
+    after the same access check; video players need it to start and to seek.
     """
     _safe_segments(rest)
     dirs = await _version_dirs_for(
@@ -756,17 +820,29 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
     where = f'{serving_dir}/{"/".join(rest)}'
+    wanted = _byte_range(request)
+    status, content_range = 200, ''
     try:
-        data = await (read_store_object(where) if kind == 'pipe' else Store.instance()._store.read_bytes(where))
+        if wanted is not None:
+            data, start, size = await _read_store_range(where, *wanted)
+            status, content_range = 206, f'bytes {start}-{start + len(data) - 1}/{size}'
+        elif kind == 'pipe':
+            data = await read_store_object(where)
+        else:
+            data = await Store.instance()._store.read_bytes(where)
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
+    if status == 206 and not data:
+        return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
     media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
-    headers = {'Cache-Control': _BUNDLE_CACHE}
+    headers = {'Cache-Control': _BUNDLE_CACHE, 'Accept-Ranges': 'bytes'}
+    if content_range:
+        headers['Content-Range'] = content_range
     if media_type == 'text/html':
         # Pages reach search through the shell; an HTML file of the build (a snapshot's raw template, wherever
         # the manifest put it, .htm or any case included) is never one to index.
         headers['X-Robots-Tag'] = 'noindex'
-    return Response(content=data, media_type=media_type, headers=headers)
+    return Response(content=data, status_code=status, media_type=media_type, headers=headers)
 
 
 async def artifacts_session(request: Request):
