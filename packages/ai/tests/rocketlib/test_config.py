@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 
 import pytest
@@ -167,6 +168,62 @@ class TestDefaults:
         for stored in ({}, {CREDENTIAL_KEY: credential}):
             view = resolveConfig(schema, {'api': branch, branch: {'endpoint': 'https://q.example.com'}, **stored})
             assert view.endpoint == 'https://q.example.com' and CREDENTIAL_KEY not in view
+
+    def test_the_connection_name_at_the_root_is_no_setting_and_the_view_never_serves_it(self):
+        # A node that takes a connection names it at its config's root; the server reads it, the node never does
+        try:
+            view = resolveConfig(QDRANT, {'score': 0.25, 'connection': 'Sales DB'})
+        except ConfigError as refused:
+            view = refused
+        assert isinstance(view, ConfigView), f'the connection name is refused: {view}'
+        assert 'connection' not in view and view.score == 0.25
+        with pytest.raises(ConfigError, match='unknown config key "cloud.connection"'):
+            resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'connection': 'Sales DB'}})
+
+    @pytest.mark.parametrize(
+        'declared',
+        [
+            {'name': 'connection', 'path': 'connection', 'type': 'string'},
+            {'name': 'connection', 'properties': [{'name': 'host', 'path': 'connection.host', 'type': 'string'}]},
+            {
+                'name': 'auth',
+                'path': 'auth',
+                'type': 'string',
+                'default': 'none',
+                'enum': {
+                    'none': {'properties': []},
+                    'connection': {'properties': [{'name': 'tenant', 'path': 'connection.tenant', 'type': 'string'}]},
+                },
+            },
+        ],
+        ids=['a root setting', 'a root group', 'a root branch with properties'],
+    )
+    def test_a_services_json_declaring_the_connection_key_at_the_root_is_refused(self, declared):
+        # The connection's name lives under that root key, so a setting there would read it; refused at load
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(declared)
+        for stored in ({}, {'score': 0.25}):
+            try:
+                resolveConfig(schema, stored)
+                refused = None
+            except ConfigError as error:
+                refused = str(error)
+            assert refused is not None and re.search(r'Qdrant declares "connection" at the root', refused), refused
+
+    def test_a_root_choice_named_connection_with_no_properties_stores_nothing_and_loads(self):
+        # An auth mode whose choice is "connection" (the node then names one) keeps no block under that key
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'login',
+                'path': 'login',
+                'type': 'string',
+                'default': 'none',
+                'enum': {'none': {'properties': []}, 'connection': {'title': 'A saved connection'}},
+            }
+        )
+        view = resolveConfig(schema, {'login': 'connection', 'connection': 'Sales DB'})
+        assert view.login == 'connection' and 'connection' not in view
 
     def test_the_credential_name_below_the_root_is_the_nodes_own(self):
         schema = copy.deepcopy(QDRANT)
@@ -847,6 +904,9 @@ class TestSelectorParams:
         for message, row in refused.items():
             with pytest.raises(ConfigError, match=message):
                 view.overlay({'rules': [row]})
+        # A null in the place of a branch the row does not select counts as no block: the row is left as it is
+        unset = [{'field': 'cpu', 'window': {'mode': 'open', 'bounded': None}}, {'field': 'io', 'host': None}]
+        assert view.overlay({'rules': unset}).rules == unset
 
     def test_leaf_path_resolves_any_branch(self, view):
         assert view.leaf_path('iqr.sensitivity') == 'iqr.sensitivity'
@@ -963,6 +1023,188 @@ def test_every_shipped_nodes_dotted_names_refuse_the_split_form():
     assert checked > 0
 
 
+# ==== Empty text, and a null in a list =========================================
+
+
+def _one(**leaf):
+    """A schema of one setting, named ``name``."""
+    leaf = {'name': 'name', 'path': 'name', 'type': 'string', 'title': 'Name', **leaf}
+    return {'protocol': 'x://', 'title': 'X', 'properties': [leaf], 'params': [{'field': 'name', 'tool': True}]}
+
+
+class TestEmptyText:
+    """A text setting with a default refuses empty text its own rule refuses: the default does not stand in for it."""
+
+    @pytest.mark.parametrize(
+        'rule, problem',
+        [
+            ({'minLength': 1}, '"name" must be at least 1 characters'),
+            ({'minLength': 1, 'maxLength': 32}, '"name" must be at least 1 characters'),
+            ({'pattern': '^[a-z]+$'}, '"name" must have the form ^[a-z]+$'),
+            ({'pattern': '^[a-z]+$', 'patternDescription': 'must be a word'}, '"name" must be a word'),
+        ],
+        ids=['minLength', 'both-lengths', 'pattern', 'pattern-in-words'],
+    )
+    def test_refused_where_the_rule_and_a_default_say_so(self, rule, problem):
+        """R01-C02-05-b2. Before: it passed validate and publish, and every call failed in the node."""
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(_one(default='text', **rule), {'name': ''})
+        assert problem in str(refused.value)
+        # Left out, or null: the default
+        assert resolveConfig(_one(default='text', **rule), {})['name'] == 'text'
+        assert resolveConfig(_one(default='text', **rule), {'name': None})['name'] == 'text'
+
+    @pytest.mark.parametrize(
+        'leaf',
+        [
+            {'default': 'text'},
+            {'default': 'text', 'minLength': 0},
+            {'default': 'text', 'pattern': '^[a-z]*$'},
+            {'minLength': 1},
+            {'default': '', 'minLength': 3},
+            {'default': None, 'pattern': '^[a-z]+$'},
+            {'default': 'a', 'enum': [['a', 'A'], ['b', 'B']]},
+            {'default': 'a', 'minLength': 1, 'enum': [['a', 'A'], ['b', 'B']]},
+            {'default': 9200, 'type': 'integer', 'minimum': 1},
+            {'default': True, 'type': 'boolean'},
+            {'default': 'text', 'pattern': '^[a-z'},
+        ],
+        ids=lambda leaf: ' '.join(f'{k}={v}' for k, v in leaf.items()),
+    )
+    def test_reaches_the_node_as_written(self, leaf):
+        """No rule, no default, an empty default, a choice, a number, a switch: the node reads it its own way."""
+        assert resolveConfig(_one(**leaf), {'name': ''})['name'] == ''
+
+    def test_a_required_one_keeps_its_sentence(self):
+        """One problem, the one it always had."""
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(_one(required=True, default='text', minLength=1), {'name': ''})
+        assert '"name" is required' in str(refused.value)
+        assert 'characters' not in str(refused.value)
+
+    def test_a_call_may_not_pass_one_either(self):
+        """A parameter is held to the rule a saved setting is."""
+        view = resolveConfig(_one(default='text', minLength=1), {}).restricted(refuse_params=True)
+        with pytest.raises(ConfigError) as refused:
+            view.overlay({'name': ''})
+        assert refused.value.problems == {'name': '"name" must be at least 1 characters'}
+
+    def test_one_inside_a_list_is_left_to_the_node(self):
+        """Some nodes skip a half-filled row on purpose."""
+        rows = {
+            'name': 'rows',
+            'path': 'rows',
+            'type': 'array',
+            'item': {
+                'type': 'object',
+                'properties': [{'name': 'column', 'type': 'string', 'default': 'a', 'minLength': 2}],
+            },
+        }
+        words = {
+            'name': 'words',
+            'path': 'words',
+            'type': 'array',
+            'item': {'type': 'string', 'default': 'a', 'minLength': 1},
+        }
+        schema = {'protocol': 'x://', 'title': 'X', 'properties': [rows, words]}
+        stored = {'rows': [{'column': ''}], 'words': ['']}
+        assert resolveConfig(schema, stored)['rows'] == [{'column': ''}]
+        assert resolveConfig(schema, stored)['words'] == ['']
+
+    @pytest.mark.parametrize('in_a_list', [False, True], ids=['setting', 'list'])
+    def test_the_rule_the_docs_give_holds_for_every_kind_of_field(self, in_a_list):
+        """Empty text is refused exactly where "Empty text" in services-schema.md says, else it arrives as written."""
+        kinds = ('string', 'integer', 'number', 'boolean', 'array', 'object', 'secret', 'constant')
+        refusing = ({'minLength': 1}, {'pattern': '^[a-z]+$'})
+        rules = ({}, {'minLength': 0}, {'pattern': '^[a-z]*$'}, *refusing)
+        choices = (None, [['a', 'A'], ['b', 'B']], {'a': {'properties': []}, 'b': {}})
+        for kind, default, rule, enum, required in itertools.product(
+            kinds, (None, '', 'a'), rules, choices, (False, True)
+        ):
+            selector = isinstance(enum, dict)
+            if selector and kind != 'string':
+                continue
+            leaf = {'name': 'name', 'type': kind, 'default': default, 'enum': enum, 'required': required, **rule}
+            schema = _one(type='array', item={'type': 'object', 'properties': [leaf]}) if in_a_list else _one(**leaf)
+            expected = (
+                (required and kind not in ('secret', 'constant'))
+                or (selector and not in_a_list)
+                or (kind == 'string' and not in_a_list and enum is None and default == 'a' and rule in refusing)
+            )
+            stored = [{'name': ''}] if in_a_list else ''
+            arrives = default if kind == 'constant' and not in_a_list else stored
+            try:
+                assert resolveConfig(schema, {'name': stored})['name'] == arrives, leaf
+                refused = False
+            except ConfigError:
+                refused = True
+            assert refused == expected, leaf
+
+    def test_text_in_place_of_a_group_of_fields_is_a_type_error(self):
+        """A group, and a list's row of declared fields, hold fields and no text of their own."""
+        fields = [{'name': 'topic', 'path': 'name.topic', 'type': 'string'}]
+        with pytest.raises(ConfigError, match='"name" must be a group of settings'):
+            resolveConfig(
+                {'protocol': 'x://', 'title': 'X', 'properties': [{'name': 'name', 'properties': fields}]}, {'name': ''}
+            )
+        with pytest.raises(ConfigError, match=r'"name\[0\]" expects object, got str'):
+            resolveConfig(_one(type='array', item={'type': 'object', 'properties': fields}), {'name': ['']})
+
+
+class TestNullInAList:
+    """A null is no element of a list whose items are declared (R03-C01-06-b1)."""
+
+    @pytest.mark.parametrize(
+        'item',
+        [
+            {'type': 'string'},
+            {'type': 'integer'},
+            {'type': 'boolean'},
+            {'type': 'object'},
+            {'type': 'array', 'item': {'type': 'string'}},
+            {'type': 'object', 'properties': [{'name': 'topic', 'type': 'string'}]},
+            {'type': 'string', 'required': True},
+        ],
+        ids=['string', 'integer', 'boolean', 'object', 'array', 'fields', 'required'],
+    )
+    def test_refused_naming_its_place(self, item):
+        """Before: it reached the node, which dropped the request or failed with Python's own text."""
+        schema = _one(type='array', item=item)
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(schema, {'name': [None, None]})
+        assert '"name[0]" needs a value' in str(refused.value)
+        assert '"name[1]" needs a value' in str(refused.value)
+
+        view = resolveConfig(schema, {}).restricted(refuse_params=True)
+        with pytest.raises(ConfigError) as refused:
+            view.overlay({'name': [None]})
+        assert refused.value.problems == {'name': '"name[0]" needs a value'}
+
+    def test_a_list_inside_a_list(self):
+        """Each level names its own place."""
+        schema = _one(type='array', item={'type': 'array', 'item': {'type': 'string'}})
+        with pytest.raises(ConfigError, match=r'"name\[1\]\[0\]" needs a value'):
+            resolveConfig(schema, {'name': [['a'], [None]]})
+
+    @pytest.mark.parametrize('item', [None, {}, {'type': 'auto'}, {'type': 'null'}])
+    def test_items_of_no_declared_kind_are_not_judged(self, item):
+        """Nothing says what they hold."""
+        leaf = {'type': 'array'} if item is None else {'type': 'array', 'item': item}
+        assert resolveConfig(_one(**leaf), {'name': [None]})['name'] == [None]
+
+    def test_a_null_for_the_whole_list_is_not_set(self):
+        """As for every setting."""
+        schema = _one(type='array', item={'type': 'string'}, default=['a'])
+        assert list(resolveConfig(schema, {'name': None})['name']) == ['a']
+        view = resolveConfig(schema, {}).restricted(refuse_params=True)
+        assert list(view.overlay({'name': None})['name']) == ['a']
+
+    def test_a_null_member_of_a_row_is_not_set(self):
+        """A row may leave an optional member out."""
+        item = {'type': 'object', 'properties': [{'name': 'topic', 'type': 'string'}]}
+        assert resolveConfig(_one(type='array', item=item), {'name': [{'topic': None}]})['name'] == [{'topic': None}]
+
+
 # ==== A schema that names the form of a value =================================
 
 
@@ -984,7 +1226,8 @@ class TestPattern:
         assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
 
     def test_an_empty_value_is_not_a_form_problem(self):
-        # Empty means absent, and absence is what `required` is about, not the form
+        # Empty text is held to the form only where the setting has a default (TestEmptyText); whether a
+        # value is needed is what `required` is about
         assert resolveConfig(PATTERNED, {'note': ''})['note'] == ''
 
     def test_a_placeholder_is_held_to_the_form_as_written(self):

@@ -3,15 +3,15 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Bedrock signs with the node's two keys and nothing the environment holds.
+"""Bedrock signs with its connection's two keys and nothing the environment holds.
 
-A blank key used to leave the credentials to boto3's default chain (the
-environment, ~/.aws, the instance role), so the node is refused before any
+A blank key would leave the credentials to boto3's default chain (the
+environment, ~/.aws, the instance role), so the chat is refused before any
 client is built. With both keys set, langchain-aws would still read
 AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and botocore prefers that bearer
 token to the keys; an AWS_ENDPOINT_URL_* variable would move the endpoint. These
 tests set every one of those variables and check that the request is signed with
-the node's keys for AWS's own endpoint. They build the real driver and the real
+the connection's keys for AWS's own endpoint. They build the real driver and the real
 langchain-aws and botocore objects; the request is stopped before it is sent.
 """
 
@@ -32,7 +32,7 @@ _MOD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock', 'bedrock.py'
 )
 
-#: What the environment offers in place of the node's credentials and endpoint.
+#: What the environment offers in place of the connection's keys and the node's endpoint.
 _ENVIRONMENT = {
     'AWS_ACCESS_KEY_ID': 'AKIDFROMENVIRONMENT',
     'AWS_SECRET_ACCESS_KEY': 'secret-from-environment',
@@ -62,8 +62,8 @@ def _module():
     return module
 
 
-def _view(access_key='AKIDEXAMPLE', secret_key='secret-example'):
-    """A custom-model config with the given keys, resolved through the engine's schema as the node reads it."""
+def _view():
+    """A custom-model config, resolved through the engine's schema as the node reads it."""
     config = {
         'model': 'custom',
         'custom': {
@@ -71,13 +71,16 @@ def _view(access_key='AKIDEXAMPLE', secret_key='secret-example'):
             'modelTotalTokens': 200000,
             'modelOutputTokens': 8192,
         },
-        'accessKey': access_key,
-        'secretKey': secret_key,
         'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     return resolveConfig(schema, config)
+
+
+def _chat():
+    """The node's driver on the config above and its connection's example keys."""
+    return _module().Chat('llm_bedrock', _view(), {}, 'AKIDEXAMPLE', 'secret-example')
 
 
 def _signed_request(llm):
@@ -101,34 +104,23 @@ def _signed_request(llm):
 def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, access_key, secret_key):
     """A key blank after strip stops the driver in our words; the environment's keys are never tried.
 
-    A blank key never reaches the driver through the resolver, which refuses a
-    required field that is empty or only whitespace (the next test). The driver's
-    own check is held to the same rule on a config standing in for one past it.
+    The connection's form refuses a required key that is empty or only whitespace; the driver's own
+    check holds a key handed to it to the same rule.
     """
     module = _module()
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
-    # The resolved values of a config with good keys, then the blank keys the resolver would refuse
-    view = {**_view().to_dict(), 'accessKey': access_key, 'secretKey': secret_key}
     with pytest.raises(ValueError) as refused:
-        module.Chat('llm_bedrock', view, {})
-    assert str(refused.value) == "Amazon Bedrock: no AWS key: set the node's Access key and Secret key."
+        module.Chat('llm_bedrock', _view(), {}, access_key, secret_key)
+    assert str(refused.value) == (
+        "Amazon Bedrock: no AWS key: set the AWS connection's Access key ID and Secret access key."
+    )
     assert 'AWS_' not in str(refused.value)
     module._ChatBedrock.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ('access_key', 'secret_key'),
-    [('', 'secret-example'), ('AKIDEXAMPLE', ''), ('  ', 'secret-example'), ('AKIDEXAMPLE', '\t'), ('  ', '  ')],
-)
-def test_a_blank_key_is_refused_by_the_resolver(environment, access_key, secret_key):
-    """Both keys are required fields, so one that is empty or only whitespace never reaches the driver."""
-    with pytest.raises(ValueError, match='is required'):
-        _view(access_key, secret_key)
-
-
 def test_the_model_object_takes_no_token_from_the_environment(environment):
     """The session token and the Bedrock API key are the node's (none), not the environment's."""
-    chat = _module().Chat('llm_bedrock', _view(), {})
+    chat = _chat()
     llm = chat._build('us.anthropic.claude-3-haiku-20240307-v1:0', 1024)
 
     assert llm.aws_session_token is None
@@ -136,9 +128,9 @@ def test_the_model_object_takes_no_token_from_the_environment(environment):
     assert llm.aws_access_key_id.get_secret_value() == 'AKIDEXAMPLE'
 
 
-def test_the_request_is_signed_with_the_nodes_keys_for_aws_own_endpoint(environment):
-    """SigV4 with the node's key, no session token, no bearer token, and the region's AWS endpoint."""
-    chat = _module().Chat('llm_bedrock', _view(), {})
+def test_the_request_is_signed_with_the_connections_keys_for_aws_own_endpoint(environment):
+    """SigV4 with the connection's key, no session token, no bearer token, and the region's AWS endpoint."""
+    chat = _chat()
     request = _signed_request(chat._build('us.anthropic.claude-3-haiku-20240307-v1:0', 1024))
 
     authorization = request.headers['Authorization']
@@ -161,7 +153,7 @@ def test_a_nova_call_goes_on_the_nodes_clients_and_builds_none_from_the_environm
     environment, monkeypatch, tmp_path, gateway
 ):
     """
-    A Nova call is signed with the node's keys on the node's client, and langchain-aws builds no client.
+    A Nova call is signed with the connection's keys on the node's client, and langchain-aws builds no client.
 
     The AWS variables (``environment``), the proxy, CA-bundle and .netrc ones are all set. The one AWS
     call made is the Converse on the chat's runtime client. botocore still reads the proxy and CA-bundle
@@ -183,7 +175,7 @@ def test_a_nova_call_goes_on_the_nodes_clients_and_builds_none_from_the_environm
     for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
         monkeypatch.setenv(name, os.path.join(str(tmp_path), 'no-such-bundle.pem'))
     monkeypatch.setattr(requests.sessions, 'get_netrc_auth', lambda url, raise_errors=False: ('netrc-user', 'netrc-pw'))
-    chat = _module().Chat('llm_bedrock', _view(), {})
+    chat = _chat()
 
     # Every AWS call made, and on which client: only the chat's two may make one
     calls = []

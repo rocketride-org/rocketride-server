@@ -17,7 +17,9 @@ it directly through the question and answer lanes.
 
 Built on **langchain-openai's `ChatOpenAI`** client pointed at GMI Cloud's `/v1` API
 with the key of the node's GMI Cloud connection; the connection names the
-endpoint host (see Authentication). `temperature` is fixed at `0`. Rate-limit and
+endpoint host (see Authentication). `temperature` is fixed at `0`, except for the models whose vendor
+refuses one (GPT-5.4, GPT-5.5 and Claude Opus 4.7, whose entries pin `fixedTemperature`): they are sent
+none. Rate-limit and
 connection errors are treated as retryable (see Error handling).
 
 When the node configuration is validated, the node checks it against its schema (and
@@ -35,7 +37,7 @@ a connection's key is tested in Agent Connections.
 Choose a model from the **Model** selector, then choose a connection (see
 Authentication); the connection holds the key and names the endpoint host, for every
 model. Each listed model pins its model id and context limit. The default is
-**DeepSeek V3** (`deepseek-ai/DeepSeek-V3-0324`).
+**DeepSeek-V4-Pro** (`deepseek-ai/DeepSeek-V4-Pro`), on the serverless API.
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call. Every call goes to the connection's one endpoint host, so a call may choose only among the models that host serves.
 
@@ -43,47 +45,61 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens | Served on |
 | ----- | -------- | -------------- | ------------- | --------- |
-| DeepSeek V3 **(default)** | `deepseek-ai/DeepSeek-V3-0324` | 163,840 | — | serverless API |
-| Llama 4 Scout | `meta-llama/Llama-4-Scout-17B-16E-Instruct` | 1,048,576 | — | dedicated deployment |
-| Llama 4 Maverick | `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8` | 1,048,576 | — | dedicated deployment |
-| Qwen3 235B | `Qwen/Qwen3-235B-A22B-FP8` | 131,072 | — | dedicated deployment |
-| Qwen3 32B | `Qwen/Qwen3-32B-FP8` | 131,072 | — | dedicated deployment |
-| Qwen3 30B | `Qwen/Qwen3-30B-A3B` | 131,072 | — | dedicated deployment |
-| Qwen3 Coder 480B | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 131,072 | — | dedicated deployment |
-| DeepSeek V3.2 | `deepseek-ai/DeepSeek-V3.2` | 163,840 | — | serverless API |
-| DeepSeek R1 | `deepseek-ai/DeepSeek-R1` | 131,072 | — | serverless API |
-| DeepSeek R1 Distill 32B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` | 131,072 | — | dedicated deployment |
-| DeepSeek R1 Distill 1.5B | `deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` | 131,072 | — | dedicated deployment |
-| DeepSeek Prover V2 | `deepseek-ai/DeepSeek-Prover-V2-671B` | 131,072 | — | serverless API |
-| GPT-5.2 | `openai/gpt-5.2` | 128,000 | — | serverless API |
-| GPT-5.1 | `openai/gpt-5.1` | 128,000 | — | serverless API |
-| GPT-5 | `openai/gpt-5` | 128,000 | — | serverless API |
-| GPT-4o | `openai/gpt-4o` | 128,000 | — | serverless API |
+| DeepSeek-V4-Pro **(default)** | `deepseek-ai/DeepSeek-V4-Pro` | 1,000,000 | 384,000 | serverless API |
+| GPT-5.5 | `openai/gpt-5.5` | 1,050,000 | 128,000 | serverless API |
+| Gemma 4 31B | `google/gemma-4-31b-it` | 256,000 | — | serverless API |
+| Gemma 4 26B A4B | `google/gemma-4-26b-a4b-it` | 256,000 | — | serverless API |
+| GPT-5.4 mini | `openai/gpt-5.4-mini` | 400,000 | 128,000 | serverless API |
+| Claude Opus 4.7 | `anthropic/claude-opus-4.7` | 1,000,000 | — | serverless API |
+| GPT-5.4 | `openai/gpt-5.4` | 1,050,000 | 128,000 | serverless API |
+| Claude Sonnet 4.6 | `anthropic/claude-sonnet-4.6` | 1,000,000 | — | serverless API |
+| Gemini 3.1 Pro | `google/gemini-3.1-pro-preview` | 1,048,576 | 65,536 | serverless API |
+| Gemini 3.1 Flash-Lite Preview | `google/gemini-3.1-flash-lite-preview` | 128,000 | — | serverless API |
+| Claude Opus 4.6 | `anthropic/claude-opus-4.6` | 1,000,000 | — | serverless API |
+| GPT-5.2 | `openai/gpt-5.2` | 400,000 | — | serverless API |
+| Gemini 3 Flash | `google/gemini-3-flash-preview` | 1,048,576 | 65,536 | serverless API |
+| DeepSeek-V3.2 | `deepseek-ai/DeepSeek-V3.2` | 163,840 | — | serverless API |
 | Claude Opus 4.5 | `anthropic/claude-opus-4.5` | 200,000 | — | serverless API |
+| GPT-5.1 | `openai/gpt-5.1` | 400,000 | — | serverless API |
 | Claude Sonnet 4.5 | `anthropic/claude-sonnet-4.5` | 200,000 | — | serverless API |
-| Gemini 3.1 Pro | `google/gemini-3.1-pro-preview` | 128,000 | — | serverless API |
-| Gemini 3 Flash | `google/gemini-3-flash-preview` | 128,000 | — | serverless API |
-| Gemini 3.1 Flash Lite | `google/gemini-3.1-flash-lite-preview` | 128,000 | — | serverless API |
+| GPT-5 | `openai/gpt-5` | 400,000 | — | serverless API |
+| Qwen3-Coder-480B-A35B-Instruct-FP8 | `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8` | 131,072 | — | dedicated deployment |
+| DeepSeek-Prover-V2-671B | `deepseek-ai/DeepSeek-Prover-V2-671B` | 131,072 | — | serverless API |
+| Qwen3-235B-A22B-FP8 | `Qwen/Qwen3-235B-A22B-FP8` | 131,072 | — | dedicated deployment |
+| Qwen3-32B-FP8 | `Qwen/Qwen3-32B-FP8` | 131,072 | — | dedicated deployment |
+| Llama 4 Maverick 17B 128E Instruct FP8 | `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8` | 1,048,576 | — | dedicated deployment |
+| DeepSeek-V3-0324 | `deepseek-ai/DeepSeek-V3-0324` | 163,840 | — | serverless API |
+| GPT-4o | `openai/gpt-4o` | 128,000 | — | serverless API |
 | Custom model | _(user-specified)_ | editable | editable | the connection's host |
 
-The listed models pin no output limit, so replies are capped at the node's default of
-4,096 tokens.
+DeepSeek-V4-Pro, GPT-5.5, GPT-5.4 mini, GPT-5.4, Gemini 3.1 Pro and Gemini 3 Flash reason before they answer and
+count that against the output limit, so they pin their whole output window. The other listed models pin no output
+limit, so their replies are capped at the node's default of 4,096 tokens.
+
+Deprecated models: `anthropic/claude-opus-4.7`, `openai/gpt-5.4`, `anthropic/claude-sonnet-4.6`, `google/gemini-3.1-pro-preview`,
+`google/gemini-3.1-flash-lite-preview`, `anthropic/claude-opus-4.6`, `openai/gpt-5.2`, `google/gemini-3-flash-preview`,
+`deepseek-ai/DeepSeek-V3.2`, `anthropic/claude-opus-4.5`, `openai/gpt-5.1`, `anthropic/claude-sonnet-4.5`,
+`openai/gpt-5`, `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8`, `deepseek-ai/DeepSeek-Prover-V2-671B`,
+`Qwen/Qwen3-235B-A22B-FP8`, `Qwen/Qwen3-32B-FP8`, `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8`,
+`deepseek-ai/DeepSeek-V3-0324` and `openai/gpt-4o`. The settings form does not offer them for a new choice. A pipeline
+that already uses one keeps it, and the form shows it marked deprecated. Move such pipelines to a current model, for
+example `deepseek-ai/DeepSeek-V4-Pro` in place of an older DeepSeek model, `google/gemma-4-31b-it` in place of a Llama
+or Qwen model, or `openai/gpt-5.5` in place of `openai/gpt-5.4`, `openai/gpt-5.2` or a Claude model.
 
 ### Custom model
 
 Select **Custom model** to provide a GMI Cloud model id, its context limit (16,384 by
 default) and its output limit (4,096 when left empty). It is served on the connection's
 endpoint host, like every model. Open-weight identifiers use `org/model-name`, such as
-`deepseek-ai/DeepSeek-R1`; proxied identifiers use `provider/model-name`, such as
-`openai/gpt-4o`.
+`deepseek-ai/DeepSeek-V4-Pro`; proxied identifiers use `provider/model-name`, such as
+`openai/gpt-5.4-mini`.
 
 ## Authentication
 
 The node has no `apikey` or endpoint URL field and holds no key. Its service declares a
 `gmi` credential, so the key is the one held by an **Agent Connections** connection of
 the GMI Cloud type: add one in Settings → Agent Connections with your GMI Cloud API key
-and the endpoint host, then choose it for the node (for yourself, your team or the
-workspace).
+and the endpoint host, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's endpoint host picks where requests go.** It is the part of the
 endpoint URL before `.gmi-serving.com` (up to three labels); the type appends
@@ -94,16 +110,14 @@ endpoint URL before `.gmi-serving.com` (up to three labels); the type appends
 | Serverless API models (the default) | `api` (or empty) | `https://api.gmi-serving.com/v1` |
 | A dedicated deployment's models | the deployment's own, `x` for `https://x.gmi-serving.com/v1` | `https://x.gmi-serving.com/v1` |
 
-The deploy-on-demand models (Llama, Qwen and the DeepSeek R1 Distill models) need a
+The deploy-on-demand models (Llama and Qwen) need a
 dedicated deployment: deploy the model in the [GMI Cloud console](https://console.gmicloud.ai)
 and make a connection whose endpoint host is that deployment's. A pipeline that uses
 serverless models and a dedicated deployment uses one node (and one connection) for each:
 the two connections hold the same GMI Cloud key, each with its own endpoint host. (Before
 connections, one node picked the host per call from the call's model; a connection pins one.)
 
-The node fetches its key when the pipeline starts. A pipeline started with no
-connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
 GMI's documentation does not show a dedicated endpoint's URL (the console does); if yours
 has a path other than /v1, a port, or more than three labels before gmi-serving.com, the
 connection cannot reach it yet. The node reaches only GMI Cloud's API (a host under
@@ -159,11 +173,10 @@ nothing changes — see [Why some providers need their own key](https://github.c
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `gmi_cloud.profile` | `string` | **Model**<br/>GMI Cloud LLM model | `"deepseek-v3"` |
-| `gmi_cloud.serverbase` | `string` | **Endpoint URL**<br/>Your GMI Cloud deployment endpoint URL. Deploy the model at console.gmicloud.ai, then paste the provided endpoint URL here. |  |
-| `model` | `string` | **Model**<br/>GMI Cloud model identifier. Use org/model-name for open-weight models (e.g. deepseek-ai/DeepSeek-R1, Qwen/Qwen3-32B-FP8) or provider/model-name for proxied models (e.g. openai/gpt-4o, anthropic/claude-sonnet-4.5, google/gemini-3-flash-preview). Full list: https://www.gmicloud.ai/models |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
+| `model` | `string (selector)` | **Model**<br/>GMI Cloud LLM model. The Llama and Qwen models run on a dedicated deployment: choose a GMI Cloud connection whose endpoint host is that deployment's. The others run on the serverless API (endpoint host api).<br/>One of: `deepseek-ai/DeepSeek-V4-Pro`, `openai/gpt-5.5`, `google/gemma-4-31b-it`, `google/gemma-4-26b-a4b-it`, `openai/gpt-5.4-mini`, `anthropic/claude-opus-4.7`, `openai/gpt-5.4`, `anthropic/claude-sonnet-4.6`, `google/gemini-3.1-pro-preview`, `google/gemini-3.1-flash-lite-preview`, `anthropic/claude-opus-4.6`, `openai/gpt-5.2`, `google/gemini-3-flash-preview`, `deepseek-ai/DeepSeek-V3.2`, `anthropic/claude-opus-4.5`, `openai/gpt-5.1`, `anthropic/claude-sonnet-4.5`, `openai/gpt-5`, `Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8`, `deepseek-ai/DeepSeek-Prover-V2-671B`, `Qwen/Qwen3-235B-A22B-FP8`, `Qwen/Qwen3-32B-FP8`, `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8`, `deepseek-ai/DeepSeek-V3-0324`, `openai/gpt-4o`, `custom` | `"deepseek-ai/DeepSeek-V4-Pro"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16384` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
 
 ## Dependencies
 

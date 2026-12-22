@@ -10,7 +10,7 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"config": {
-				"authMode": "connection",
+				"connection": "n8n",
 				"workflow": "rr-callback",
 				"mode": "sync"
 			},

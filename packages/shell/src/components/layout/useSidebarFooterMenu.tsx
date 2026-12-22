@@ -44,6 +44,9 @@ import { useTourMenu } from '../workspace/firstUse';
 import type { ShellAccountConfig } from '../workspace/types';
 import type { SidebarFooterMenuItem } from '../sidebar-footer/SidebarFooter';
 import { useSubscriptions } from '../../hooks/useSubscriptions';
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
+import { useWaitingConsentCountWhen } from '../../modules/connection-consent/store';
+import { waitingConsentLine } from '../../modules/connection-consent/words';
 
 // =============================================================================
 // APP ICON
@@ -138,6 +141,8 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 	const authUser = useAuthUser();
 	// The app on screen has a guided tour: the menu offers it again.
 	const tour = useTourMenu();
+	// Consent requests waiting for the signed-in admin's answer; only a hosted server keeps consents
+	const waiting = useWaitingConsentCountWhen(!!isSaas && !!authUser);
 
 	/** Apply a theme — delegates to the context's setTheme which handles both prefs and CSS. */
 	const handleThemeSelect = useCallback((themeId: string) => {
@@ -162,7 +167,11 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 			// Account is a Settings SECTION (no footer entry of its own since
 			// 2026-10-26; the legacy 'account' overlay id deep-links into the
 			// Settings overlay).
-			{ id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
+			// Consent requests waiting for this admin are counted here and on the account row;
+			// with any waiting, Settings opens on Agent Connections, where they are listed.
+			waiting > 0
+				? { id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, count: waiting, statusText: waitingConsentLine(waiting), onClick: () => ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: CONNECTIONS_LANDING_SECTION }) }
+				: { id: 'settings', label: 'Settings', icon: BxCog, dividerBefore: !hideAppSwitcher, onClick: () => onOverlay('settings') },
 			// Every app that has a guided tour gets this entry, with no code of its own (useAppTour).
 			...(tour.available ? [{ id: 'tour', label: 'Tour', icon: BxPointer, onClick: tour.replay } as SidebarFooterMenuItem] : []),
 			{
@@ -217,7 +226,7 @@ export function useSidebarFooterMenu({ account, hideAppSwitcher, onOverlay, isSa
 		}
 
 		return items;
-	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId, tour.available, tour.replay]);
+	}, [themeOptions, prefs.theme, showAppSwitcher, hideAppSwitcher, appManifest, activeAppId, isOnDesktop, account, authUser, handleThemeSelect, onOverlay, isSaas, homeAppId, tour.available, tour.replay, waiting]);
 
 	return { footerMenuItems, homeAppId };
 }

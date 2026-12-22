@@ -33,6 +33,12 @@ if str(_NODES_SRC) not in sys.path:
 _SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.calendar.json'
 
 
+def _services_json() -> dict:
+    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
+    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
+    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
+
+
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -209,13 +215,15 @@ class FakeCalendar:
 def _make(tier='write', results=None, flags=None):
     """Build an IInstance wired to a FakeCalendar and a real resolved GoogleAccess."""
     inst = cal_iinstance.IInstance()
-    cfg = {'access': tier}
+    cfg = {'calendarAccess': tier}
     if flags:
         cfg.update(flags)
     access = ga.resolve_google_access(cfg, ga.CALENDAR)
     service = FakeCalendar(results or {})
     # The control serves the service of a tier; the binding resolved its access once
-    inst.IGlobal = types.SimpleNamespace(service=service, service_for=lambda tier: service)
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
     inst.__dict__['_google_access'] = access
     return inst
 
@@ -635,7 +643,7 @@ def test_calendar_delete_goes_through_when_allowed():
 def test_allow_delete_string_true_is_a_misconfig_error():
     # Strict resolver: a present non-bool ('true') must fail loud, not coerce.
     with pytest.raises(ga.GoogleAccessError):
-        ga.resolve_google_access({'access': 'write', 'allowDelete': 'true'}, ga.CALENDAR)
+        ga.resolve_google_access({'calendarAccess': 'write', 'allowDelete': 'true'}, ga.CALENDAR)
 
 
 # ---------------------------------------------------------------------------
@@ -659,30 +667,18 @@ def test_check_connection_reports_probe_failure():
     assert 'probe failed' in out['error']
 
 
-def test_validate_config_warns_for_malformed_user_token(monkeypatch):
-    warnings = []
-    for name, module in _imported_modules.items():
-        monkeypatch.setitem(sys.modules, name, module)
-    config = {'authType': 'user', 'userAuth': '{bad json'}
-    monkeypatch.setattr(google_workspace_validator, 'warning', warnings.append)
-    monkeypatch.setattr(cal_ivalidator.IValidator, 'config', property(lambda self: config))
-    monkeypatch.setattr(cal_ivalidator.IValidator, '_resolved', lambda self: config, raising=False)
-    cal_ivalidator.IValidator().validateConfig()
-    assert any('invalid' in message.lower() for message in warnings)
-
-
 # ---------------------------------------------------------------------------
 # services.json contract
 # ---------------------------------------------------------------------------
 
 
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}  # tool node: no data lanes
     assert data['path'] == 'nodes.tool_google_workspace.calendar'
-    assert 'test' not in data  # OAuth node: no dynamic test block
+    assert 'test' not in data  # Sign-in node: no dynamic test block
 
 
 def test_calendar_service_uses_shared_workspace_bases():
@@ -695,17 +691,17 @@ def test_calendar_service_uses_shared_workspace_bases():
 
 def test_services_json_has_access_and_allow_delete_fields():
     # Issue AC: both access and allowDelete must be present.
-    definitions = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['propertyDefinitions']
-    assert 'access' in definitions
+    definitions = _services_json()['propertyDefinitions']
+    assert 'calendarAccess' in definitions
     assert 'allowDelete' in definitions
-    assert definitions['access']['default'] == 'write'
-    assert [row[0] for row in definitions['access']['enum']] == ['readonly', 'write']
+    assert definitions['calendarAccess']['default'] == 'write'
+    assert [row[0] for row in definitions['calendarAccess']['enum']] == ['readonly', 'write']
     assert definitions['allowDelete']['type'] == 'boolean'
     assert definitions['allowDelete']['default'] is False
 
 
 def test_services_json_has_allow_public_sharing_field():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     assert data['propertyDefinitions']['allowPublicSharing']['type'] == 'boolean'
     assert data['propertyDefinitions']['allowPublicSharing']['default'] is False
     # The gate flags are shown in the panel; their False default is the only stored-free value.
@@ -714,7 +710,7 @@ def test_services_json_has_allow_public_sharing_field():
 
 def test_services_json_no_secret_defaults():
     """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     # Credentials come from the shared google.* definitions; the node declares none of its own.
     assert 'preconfig' not in data
     for name, prop in data['propertyDefinitions'].items():

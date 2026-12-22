@@ -41,15 +41,19 @@ from .core.exceptions import CommandException
 from .types.account import (
     AccountProfile,
     ApiKeyRecord,
+    AppRequestRecord,
     CreateKeyResult,
     DeleteOrgPrecheck,
+    InboxReply,
     InvitedMember,
     MemberRecord,
     OrgDetail,
+    SetDesktopResult,
     TeamAssignment,
     TeamDetail,
     TeamRecord,
 )
+from .types.client import DesktopLayoutUpdate
 
 if TYPE_CHECKING:
     from .client import RocketRideClient
@@ -107,8 +111,8 @@ class AccountApi:
         Set the user's TEAM ORDER in the active organization: the teams ``@team`` resolution walks.
 
         The first team in the order that publishes a name answers for it; the
-        FIRST team overall is the HOME team — dev-mode runs bill to it. Teams
-        left out of ``order`` follow in membership order.
+        FIRST team overall is the HOME team — runs of pipelines you send bill
+        to it. Teams left out of ``order`` follow in membership order.
 
         Args:
             order: Team IDs, the home team first. The home team must carry
@@ -116,12 +120,31 @@ class AccountApi:
         """
         await self._client.call('rrext_account_me', subcommand='set_team_order', teamOrder=list(order))
 
+    async def set_desktop(self, layout: DesktopLayoutUpdate, rev: int) -> SetDesktopResult:
+        """
+        Save the person's Desktop groups for the connection's organization.
+
+        Args:
+            layout: The groups to store (``version`` and ``groups``; a ``rev``
+                or ``push`` inside it is ignored).
+            rev: The ``rev`` this layout was built from.
+
+        Returns:
+            Dict containing the new ``rev``.
+
+        Raises:
+            CommandException: The server refused the save; a stale ``rev`` is
+                refused with a message starting ``desktop_stale``.
+        """
+        body = await self._client.call('rrext_account_me', subcommand='set_desktop', layout=layout, rev=rev)
+        return {'rev': body['rev']}
+
     async def set_dev_team(self, team_id: str) -> None:
         """
         Make a team the user's HOME team: move it to the front of their team order.
 
         Args:
-            team_id: The team ID to put first — dev-run billing resolves against it.
+            team_id: The team ID to put first — the billing of pipelines you send resolves against it.
         """
         await self._client.call('rrext_account_me', subcommand='set_dev_team', teamId=team_id)
 
@@ -158,15 +181,16 @@ class AccountApi:
         """
         return await self._client.call('rrext_account_org', subcommand='get', orgId=org_id)
 
-    async def update_org_name(self, org_id: str, name: str) -> None:
+    async def update_org_name(self, org_id: str, name: str, *, timeout: float = None) -> None:
         """
         Update the organization name.
 
         Args:
             org_id: Organisation UUID.
             name: The new organization name.
+            timeout: Optional per-request timeout in ms.
         """
-        await self._client.call('rrext_account_org', subcommand='update', orgId=org_id, name=name)
+        await self._client.call('rrext_account_org', subcommand='update', orgId=org_id, name=name, timeout=timeout)
 
     async def create_org(self, name: str) -> None:
         """
@@ -431,6 +455,86 @@ class AccountApi:
         await self._client.call('rrext_account_members', subcommand='resend_invite', orgId=org_id, userId=user_id)
 
     # =========================================================================
+    # APP REQUESTS
+    # =========================================================================
+
+    async def ask_for_app(self, org_id: str, app_id: str) -> AppRequestRecord:
+        """
+        Ask the workspace for a paid app that does not reach the caller yet.
+
+        Asking again while a request is open returns that request.
+
+        Args:
+            org_id: Organisation UUID.
+            app_id: The app's id.
+
+        Returns:
+            The open request.
+        """
+        body = await self._client.call('rrext_account_members', subcommand='request_ask', orgId=org_id, appId=app_id)
+        return body['request']
+
+    async def cancel_app_request(self, org_id: str, request_id: str) -> None:
+        """
+        Cancel one of the caller's own open app requests.
+
+        Args:
+            org_id: Organisation UUID.
+            request_id: The request's id.
+        """
+        await self._client.call(
+            'rrext_account_members',
+            subcommand='request_cancel',
+            orgId=org_id,
+            requestId=request_id,
+        )
+
+    async def list_my_app_requests(self, org_id: str) -> list[AppRequestRecord]:
+        """
+        Fetch the caller's own open app requests in an organization.
+
+        Args:
+            org_id: Organisation UUID.
+
+        Returns:
+            The caller's open requests (empty when requests are off).
+        """
+        body = await self._client.call('rrext_account_members', subcommand='request_list_mine', orgId=org_id)
+        return body.get('requests', [])
+
+    async def list_app_requests(self, org_id: str) -> list[AppRequestRecord]:
+        """
+        Fetch every open app request in an organization. Only org admins can list them.
+
+        Args:
+            org_id: Organisation UUID.
+
+        Returns:
+            The open requests, newest first (empty when requests are off).
+        """
+        body = await self._client.call('rrext_account_members', subcommand='request_list', orgId=org_id)
+        return body.get('requests', [])
+
+    async def decline_app_request(self, org_id: str, request_id: str) -> AppRequestRecord:
+        """
+        Decline an open app request. Only org admins can decline.
+
+        Args:
+            org_id: Organisation UUID.
+            request_id: The request's id.
+
+        Returns:
+            The closed request.
+        """
+        body = await self._client.call(
+            'rrext_account_members',
+            subcommand='request_decline',
+            orgId=org_id,
+            requestId=request_id,
+        )
+        return body['request']
+
+    # =========================================================================
     # TEAMS
     # =========================================================================
 
@@ -634,3 +738,21 @@ class AccountApi:
             CommandException: Always, carrying ``STORED_ENV_REMOVED``.
         """
         raise CommandException({'message': STORED_ENV_REMOVED})
+
+    # =========================================================================
+    # INBOX
+    # =========================================================================
+
+    async def get_inbox(self, org_id: str) -> InboxReply:
+        """
+        Read the signed-in person's inbox for one workspace: the lines the bell shows.
+
+        The server builds them when read; nothing is stored.
+
+        Args:
+            org_id: The workspace to read lines for.
+
+        Returns:
+            The lines, standing ones first, then newest first.
+        """
+        return await self._client.call('rrext_account_me', subcommand='inbox', orgId=org_id)
