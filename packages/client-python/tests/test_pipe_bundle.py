@@ -377,6 +377,17 @@ def test_pack_keeps_a_pipe_that_has_a_store_block_as_its_bytes_on_disk(tmp_path)
     assert packed.store == {'tagline': 'As written'}
 
 
+def test_pack_unwraps_a_pipe_wrapped_as_validate_and_start_read_it(tmp_path):
+    """A `{"pipeline": {...}}` file packs the pipeline inside, in the zip and in the dict, with its own block."""
+    inner = {'schema': 2, 'components': [], 'project_id': 'wrapped', 'name': 'Wrapped', 'store': {'tagline': 'Inside'}}
+    folder = _folder(tmp_path, 'wrapped', {'wrapped.pipe': json.dumps({'pipeline': inner})})
+    packed = pack_pipe(os.path.join(folder, 'wrapped.pipe'))
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
+        assert json.loads(zf.read('wrapped.pipe')) == inner
+    assert packed.pipeline == inner
+    assert packed.store == {'tagline': 'Inside'}
+
+
 def test_pack_refuses_missing_declared_missing_referenced_and_upward_escape_by_name(tmp_path):
     declared = _folder(tmp_path, 'd1', {'d1.pipe': _pipe_json({'icon': 'logo.png'})})
     with pytest.raises(ValueError, match='logo.png does not exist beside the pipe'):
@@ -590,6 +601,11 @@ def test_scaffold_refuses_an_invalid_id_and_an_existing_pipe_and_honours_dir(tmp
     with pytest.raises(ValueError, match='already exists'):
         scaffold_pipe(str(tmp_path), 'ingest')
     assert scaffold_pipe(str(tmp_path), 'ingest', dir='flows')['pipePath'] == 'flows/ingest/ingest.pipe'
+    # `.` is the workspace itself; an absolute dir is refused, not re-rooted inside the workspace
+    assert scaffold_pipe(str(tmp_path), 'ingest', dir='.')['pipePath'] == 'ingest/ingest.pipe'
+    for absolute in (str(tmp_path / 'abs'), '/tmp/abs', 'C:\\pipes'):
+        with pytest.raises(ValueError, match='relative to the workspace'):
+            scaffold_pipe(str(tmp_path), 'ingest', dir=absolute)
 
 
 def test_scaffold_never_replaces_an_existing_asset_and_stays_inside_the_workspace(tmp_path):

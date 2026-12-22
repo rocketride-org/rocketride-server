@@ -626,6 +626,11 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
         raise ValueError(f'{base} is not valid JSON: {exc}') from exc
     if not isinstance(pipe, dict):
         raise ValueError(f'{base} must hold a JSON object')
+    # A .pipe may wrap its pipeline as { "pipeline": { ... } }, the shape `validate` and
+    # `start` unwrap: the pipeline inside is what is packed, so the file is re-serialized
+    wrapped = isinstance(pipe.get('pipeline'), dict)
+    if wrapped:
+        pipe = pipe['pipeline']
     stem = base[: -len('.pipe')]
 
     # Step 2: the store block — every packed pipe carries one. An authored
@@ -636,7 +641,9 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     authored = 'store' in pipe
     packed_pipe = pipe if authored else {**pipe, 'store': _added_store_block(pipe_dir)}
     packed_bytes = (
-        pipe_bytes if authored else (json.dumps(packed_pipe, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+        pipe_bytes
+        if authored and not wrapped
+        else (json.dumps(packed_pipe, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
     )
     store = validate_store_block(packed_pipe['store'])
     pipeline = {**packed_pipe, 'name': str(pipe.get('name') or stem)}
@@ -717,7 +724,12 @@ def scaffold_pipe(workspace_root: str, pipe_id: str, *, name: Optional[str] = No
     # step: identity — validate before touching disk
     if not _PIPE_ID_RE.match(pipe_id):
         raise ValueError(f'Pipeline id "{pipe_id}" is invalid — one dot-free segment of letters, digits, _ or -.')
-    folder_rel = f'{normalize_posix_path(dir) or "pipelines"}/{pipe_id}'
+    # `dir` is workspace-relative: an absolute spelling is refused by name rather than
+    # re-rooted inside the workspace, and `.` (or anything that folds to it) is the workspace itself
+    if re.match(r'^(/|[A-Za-z]:)', dir.replace('\\', '/')):
+        raise ValueError(f'dir must be a path relative to the workspace, not "{dir}"')
+    dir_rel = normalize_posix_path(dir) if dir else 'pipelines'
+    folder_rel = f'{dir_rel}/{pipe_id}' if dir_rel else pipe_id
     folder_abs = os.path.join(os.path.abspath(workspace_root), *folder_rel.split('/'))
     # step: containment — `dir` is workspace-relative by contract; a `..`
     # or a symlink that leaves the workspace is refused before any write
