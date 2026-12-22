@@ -31,16 +31,12 @@ outlook calendar) declares a :class:`GraphService` profile and calls through
 these functions. This file owns everything that guards credentials and
 requests:
 
-- credential construction (app-only client-credentials and broker-issued
-  user OAuth) with a validated ``token_uri`` (login.microsoftonline.com
-  only) and a validated broker refresh URL (https + trusted broker hosts,
-  plus the server's ``RR_OAUTH_BROKER_URL`` host for self-hosted, handed to
-  the task as ``--oauth-broker``);
-- the broker-backed refresh that fails loud on HTTP rejection, connection
-  errors, malformed bodies, and 200s without an access token, and clears a
-  stale expiry so a fresh token is never re-refreshed per call;
-- scope diagnostics (:func:`token_scope_report`) shared by ``validateConfig``,
-  ``check_connection``, and ``build_auth`` so the three checks cannot drift;
+- credential construction: app-only client credentials from a Microsoft 365
+  users connection (:func:`app_auth`), or a Microsoft 365 sign-in
+  connection's access token (:class:`SignedInAuth`, kept fresh by the server
+  and renewed by the calling instance);
+- scope diagnostics (:func:`scope_report`) shared by ``check_connection`` and
+  the calls' own check (:func:`require_granted`), so the two cannot drift;
 - request execution with exponential backoff on 429/5xx, while permission
   401/403s and other errors fail fast with an agent-readable message.
 
@@ -50,8 +46,6 @@ and bind these functions via ``functools.partial`` (see e.g. ``excel/client.py``
 
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import time as _time
 import urllib.error
@@ -60,24 +54,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-from hosting import oauth_broker_url
 from nodes.core.microsoft_access import missing_scopes
 
 GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
-
-# Hosts the token-refresh POST may target. The token payload is untrusted (it
-# rides in saved pipes and broker responses); a token-supplied refresh URL is
-# honored only if it is https and its host is one of these, so a tampered token
-# can never redirect the refresh_token to an attacker host. A self-hosted
-# deployment adds its own broker host with the server's RR_OAUTH_BROKER_URL,
-# which the task receives on its command line (hosting.oauth_broker_url).
-_BROKER_HOSTS = frozenset({'oauth2.rocketride.ai', 'oauth.rocketride.ai'})
-
-# Microsoft's Entra ID (Azure AD) OAuth2 token endpoints. token_uri rides in
-# the saved token (untrusted); the broker's refresh POSTs the refresh_token
-# there, so only Microsoft's own host is accepted — a tampered token can't
-# redirect credentials elsewhere.
-_MS_TOKEN_HOSTS = frozenset({'login.microsoftonline.com'})
 
 # HTTP status codes worth retrying (rate-limit + transient server errors).
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -151,79 +130,11 @@ class GraphError(RuntimeError):
     """Agent-readable Graph request failure."""
 
 
-def resolve_refresh_url(svc: GraphService, token_url: object) -> str | None:
-    """Validate a token-supplied refresh URL against the trusted broker hosts.
-
-    Returns the URL when it is https and its host is a known broker host
-    (built-in or the server's RR_OAUTH_BROKER_URL host). Returns None when the token
-    carries no URL. Raises ValueError for any other value so a tampered token
-    fails loud instead of silently posting credentials elsewhere.
-    """
-    if not token_url:
-        return None
-    if not isinstance(token_url, str):
-        raise ValueError(f'{svc.product} token oauth_server_url must be a string')
-
-    allowed = set(_BROKER_HOSTS)
-    broker = oauth_broker_url()
-    if broker:
-        broker_host = urllib.parse.urlparse(broker).hostname
-        if not broker_host:
-            # A schemeless value ("broker.example.com") parses with no hostname;
-            # treat it as a bare host instead of silently dropping the allowlist entry.
-            broker_host = urllib.parse.urlparse('//' + broker).hostname
-        if broker_host:
-            allowed.add(broker_host.lower())
-
-    parsed = urllib.parse.urlparse(token_url)
-    if parsed.scheme != 'https' or not parsed.hostname or parsed.hostname.lower() not in allowed:
-        raise ValueError(
-            f'{svc.product} token refresh URL {token_url!r} is not a trusted OAuth broker '
-            '(expected https and one of: ' + ', '.join(sorted(allowed)) + '). '
-            'Reconnect your Microsoft account; for a self-hosted broker, the operator sets RR_OAUTH_BROKER_URL '
-            'on the RocketRide server.'
-        )
-    return token_url
-
-
-def resolve_token_uri(svc: GraphService, token_uri: object) -> str:
-    """Return a trusted Microsoft token endpoint, or raise for a tampered value.
-
-    Defaults to Microsoft's standard common-tenant endpoint when absent. Any
-    present value must be https with a login.microsoftonline.com host, else
-    ValueError (fail loud, never silently POST the refresh_token to an
-    attacker host).
-    """
-    default = 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-    if not token_uri:
-        return default
-    if not isinstance(token_uri, str):
-        raise ValueError(f'{svc.product} token_uri must be a string')
-    parsed = urllib.parse.urlparse(token_uri)
-    if parsed.scheme != 'https' or not parsed.hostname or parsed.hostname.lower() not in _MS_TOKEN_HOSTS:
-        raise ValueError(
-            f'{svc.product} token_uri {token_uri!r} is not a trusted Microsoft OAuth endpoint '
-            '(expected https and one of: ' + ', '.join(sorted(_MS_TOKEN_HOSTS)) + '). '
-            'Reconnect your Microsoft account.'
-        )
-    return token_uri
-
-
-def _decode_blob(value: str) -> str:
-    """Return text from a raw string or a base64 ``data:`` URL (serviceKey/userAuth fields)."""
-    if not value:
-        raise ValueError('missing credential value')
-    if value.startswith('data:'):
-        _, _, payload = value.partition(',')
-        try:
-            return base64.b64decode(payload).decode('utf-8')
-        except (binascii.Error, ValueError) as exc:
-            raise ValueError(f'could not decode data-url credential: {exc}') from exc
-    return value
-
-
 class GraphAuth:
+    """What a Graph request takes its bearer token from."""
+
     def token(self) -> str:
+        """The bearer token for the next request."""
         raise NotImplementedError
 
 
@@ -256,7 +167,7 @@ class AppOnlyAuth(GraphAuth):
                 raw = resp.read().decode()
             data = json.loads(raw)
         except urllib.error.HTTPError as exc:
-            # HTTPError subclasses URLError: catch it first so a broker
+            # HTTPError subclasses URLError: catch it first so a Microsoft
             # rejection (401/500/...) is not misreported as unreachable.
             status = exc.code
             exc.close()
@@ -291,192 +202,65 @@ class AppOnlyAuth(GraphAuth):
         return token
 
 
-class BrokerUserAuth(GraphAuth):
-    """Broker-issued user token; refresh POSTs the refresh_token to the broker.
+class SignedInAuth(GraphAuth):
+    """A Microsoft 365 sign-in connection's token, as the node holds it (``nodes.core.signin.SignIn``).
 
-    Refresh contract (design.md): POST {oauth_server_url} {'refresh_token': ...}
-    -> 200 {'access_token': ..., 'expiry_date': <ms>}. Non-200 = rejection;
-    200 without access_token = contract violation. Validate expiry_date BEFORE
-    committing the new token; a missing expiry clears the old one (None = not expiring).
+    The node never holds a refresh token: the server refreshes the grant, and the
+    calling instance asks it again (``SignIn.token`` with its server) before each
+    call, so this reads the token that left.
     """
 
-    def __init__(self, svc, access_token, refresh_token, broker_url, expiry_ms):
-        self._svc = svc
-        self._token = access_token
-        self._refresh_token = refresh_token
-        self._broker_url = broker_url
-        self._expiry_ms = expiry_ms
-
-    def _is_expired(self) -> bool:
-        if self._expiry_ms is None:
-            return False
-        # Same 60s leeway as AppOnlyAuth: refresh before the token can expire
-        # mid-request, because request() fails fast on 401 instead of retrying.
-        return (self._expiry_ms / 1000.0) < (_time.time() + 60)
+    def __init__(self, signin: Any) -> None:
+        self._signin = signin
 
     def token(self) -> str:
-        if self._token and not self._is_expired():
-            return self._token
-        if not self._broker_url or not self._refresh_token:
-            raise ValueError(
-                f'{self._svc.product} access token has expired. '
-                'Please reconnect your Microsoft account in the node settings.'
-            )
-        body = json.dumps({'refresh_token': self._refresh_token}).encode()
-        req = urllib.request.Request(
-            self._broker_url,
-            data=body,
-            headers={'Content-Type': 'application/json'},
-            method='POST',
-        )
-        try:
-            with _urlopen(req, timeout=10) as resp:
-                raw = resp.read().decode()
-            data = json.loads(raw)
-        except urllib.error.HTTPError as exc:
-            # HTTPError subclasses URLError: catch it first so a broker
-            # rejection (401/500/...) is not misreported as unreachable.
-            status = exc.code
-            exc.close()
-            raise ValueError(
-                f'{self._svc.product} token refresh was rejected by the broker (HTTP {status}). '
-                'Please reconnect your Microsoft account.'
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise ValueError(
-                f'{self._svc.product} token refresh failed (broker unreachable: {exc}). '
-                'Please reconnect your Microsoft account.'
-            ) from exc
-        except OSError as exc:
-            # e.g. a socket timeout raised from resp.read(); URLError is
-            # a subclass of OSError so this branch must follow it.
-            raise ValueError(
-                f'{self._svc.product} token refresh failed (connection error during broker request: {exc}). '
-                'Please reconnect your Microsoft account.'
-            ) from exc
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise ValueError(
-                f'{self._svc.product} token refresh returned a malformed response. Please reconnect your Microsoft account.'
-            ) from exc
-        token = data.get('access_token') if isinstance(data, dict) else None
-        if not token:
-            # A 200 without an access token is a broker contract violation;
-            # keeping the stale token would just fail again downstream.
-            raise ValueError(
-                f'{self._svc.product} token refresh returned no access token. Please reconnect your Microsoft account.'
-            )
-        # Validate the expiry BEFORE committing the token: a garbage
-        # expiry_date must surface as ValueError, not leave the auth
-        # half-updated (new token, stale expiry).
-        ms = data.get('expiry_date')
-        expiry_ms = None
-        if ms:
-            try:
-                expiry_ms = float(ms)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f'{self._svc.product} token refresh returned an invalid expiry_date ({ms!r}). '
-                    'Please reconnect your Microsoft account.'
-                ) from exc
-        self._token = token
-        # A missing expiry must clear the old (past) value, or the fresh token
-        # would look expired and re-POST to the broker on every call; None
-        # means "not expiring".
-        self._expiry_ms = expiry_ms
-        return token
+        return self._signin.token()
 
 
-def token_scope_report(svc: GraphService, cfg: dict, required: list[str]) -> tuple[set[str], bool, list[str]]:
-    """Decode the config's userAuth and report (granted, covered, missing) for ``required``.
+def scope_report(svc: GraphService, granted: frozenset[str] | set[str], required: list[str]) -> tuple[bool, list[str]]:
+    """Report (covered, missing) for ``required`` against the scopes a sign-in grants.
 
-    The single source of truth for scope diagnostics: ``IGlobal.validateConfig``,
-    ``IInstance.check_connection``, and ``build_auth`` all judge scopes through
-    this function so the three checks cannot drift. App-only auth carries no
-    ``userAuth`` (its permissions are app roles, verified by a probe call in
-    check_connection), so it always reports (set(), True, []). An absent/empty
-    granted set is fail-open: older tokens may lack a scope field, and the
-    absence of evidence must not block validation.
+    The single source of truth for scope diagnostics: ``IInstance.check_connection``
+    and :func:`require_granted` both judge scopes through this function so the two
+    checks cannot drift. A grant that names no scope yields (True, []): the absence
+    of evidence does not block a call.
     """
-    token_str = str(cfg.get('userAuth') or '').strip()
-    if not token_str:
-        return set(), True, []
-    info = json.loads(_decode_blob(token_str))
-    granted = {s for s in (info.get('scope') or '').split() if s}
-    if not granted:
-        return granted, True, []
-    if granted & svc.superset_scopes:
-        return granted, True, []
+    granted = set(granted)
+    if not granted or granted & svc.superset_scopes:
+        return True, []
     missing = missing_scopes(granted, required)
-    return granted, not missing, missing
+    return not missing, missing
 
 
-def require_token_scopes(svc: GraphService, cfg: dict, scopes: list[str]) -> None:
+def require_granted(svc: GraphService, granted: frozenset[str] | set[str], scopes: list[str]) -> None:
     """
-    Refuse a user grant that does not carry an access tier's scopes.
+    Refuse a sign-in that does not grant an access tier's scopes.
 
-    Graph never binds the tier into the token (app-only asks for ``.default``,
-    the broker refresh sends the refresh token alone), so the tier a call asks
-    for is checked against the user's grant when the call uses it.
+    Graph never binds the tier into the token, so the tier a call asks for is
+    checked against what the sign-in granted when the call uses it.
 
     Args:
         svc: The Graph service profile.
-        cfg: The call's settings (the user branch's ``userAuth``).
+        granted: The scopes the sign-in grants.
         scopes: The scopes of the call's access tier.
 
     Raises:
-        ValueError: The grant is missing a scope of the tier.
+        ValueError: The sign-in is missing a scope of the tier.
     """
-    _granted, scopes_covered, missing = token_scope_report(svc, cfg, scopes)
-    if not scopes_covered:
+    covered, missing = scope_report(svc, granted, scopes)
+    if not covered:
         raise ValueError(
-            f'{svc.product}: your Microsoft account authorization is missing required scopes '
-            'for the selected access tier. Please disconnect and reconnect your '
-            f'Microsoft account. Missing: {", ".join(missing)}'
+            f"{svc.product}: the Microsoft 365 connection's sign-in does not grant the access this node asks for. "
+            f'Sign in again on the connection with that access allowed. Missing: {", ".join(missing)}'
         )
 
 
-def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
-    """Build a :class:`GraphAuth` for ``svc`` from the control's config.
-
-    ``auth_type`` selects app-only (tenantId/clientId/clientSecret, client
-    credentials) or delegated user OAuth (userAuth JSON, broker-refreshed).
-    The access tier is not part of the credential: the control's tier is
-    checked against a user grant with :func:`require_token_scopes`.
-    """
-    if auth_type == 'user':
-        info = json.loads(_decode_blob(str(cfg.get('userAuth') or '')))
-        access_token = info.get('access_token') or info.get('token') or ''
-        resolve_token_uri(svc, info.get('token_uri') or 'https://login.microsoftonline.com/common/oauth2/v2.0/token')
-        # Untrusted input: reject any refresh URL not pointing at a known broker.
-        broker_url = resolve_refresh_url(svc, info.get('oauth_server_url'))
-        refresh_token = info.get('refresh_token')
-        expiry_ms = info.get('expiry_date')
-
-        # Fail fast: if the token is already expired and there is no refresh path
-        # (no broker URL and no refresh_token), the first Graph call would fail
-        # with a cryptic error. Surface a clear message now.
-        # Normalize once: the broker payload may carry expiry_date as int, float,
-        # or a numeric string (JSON-in-a-string config); BrokerUserAuth divides it.
-        try:
-            if expiry_ms is not None:
-                expiry_ms = float(expiry_ms)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f'{svc.product}: your Microsoft account authorization has an invalid expiry_date '
-                f'({expiry_ms!r}). Please disconnect and reconnect your Microsoft account.'
-            ) from exc
-        is_expired = expiry_ms is not None and (expiry_ms / 1000.0) < _time.time()
-        if is_expired and not (broker_url and refresh_token):
-            raise ValueError(
-                f'{svc.product} access token has expired. Please reconnect your Microsoft account in the node settings.'
-            )
-
-        return BrokerUserAuth(svc, access_token, refresh_token, broker_url, expiry_ms)
-
+def app_auth(svc: GraphService, fields: Any) -> GraphAuth:
+    """App-only Graph auth (client credentials) from a Microsoft 365 users connection's fields."""
     for key, title in (('tenantId', 'Tenant ID'), ('clientId', 'Client ID'), ('clientSecret', 'Client Secret')):
-        if not str(cfg.get(key) or '').strip():
-            raise ValueError(f'{svc.product}: {title} ({key}) is required for App authentication.')
-    return AppOnlyAuth(svc, cfg['tenantId'].strip(), cfg['clientId'].strip(), cfg['clientSecret'].strip())
+        if not str(fields.get(key) or '').strip():
+            raise ValueError(f'{svc.product}: the Microsoft 365 users connection has no {title} ({key}).')
+    return AppOnlyAuth(svc, fields['tenantId'].strip(), fields['clientId'].strip(), fields['clientSecret'].strip())
 
 
 #: What an acting user's name may never hold: a character that would leave the path segment or end
@@ -522,9 +306,9 @@ def acting_user(cfg: dict) -> str:
     return upn
 
 
-def user_base(cfg: dict) -> str:
-    """Return the Graph base path for the acting identity: '/me' (user) or '/users/{upn}' (app-only)."""
-    if (str(cfg.get('authType') or 'service')).strip() == 'user':
+def user_base(cfg: dict, signed_in: bool) -> str:
+    """Return the Graph base path for the acting identity: '/me' (a sign-in) or '/users/{upn}' (app-only)."""
+    if signed_in:
         return '/me'
     upn = acting_user(cfg)
     if not upn:

@@ -37,7 +37,7 @@ Mistral AI: a connection's key is tested in Agent Connections.
 
 Choose a model from the **Model** selector to pin the Mistral model id and its declared
 context and output limits. Most users only need to select a model and choose a
-connection (see Authentication). The default is **Mistral Large 3** (`mistral-large-2512`).
+connection (see Authentication). The default is **Mistral Large 4** (`mistral-large-4-0`).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and sends each request on the call's model. The call's output limit is not sent: requests carry no `max_tokens` cap, as under [Custom model](#custom-model). A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -45,49 +45,53 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Mistral Large 3 **(default)** | `mistral-large-2512` | 262,144 | 209,715 |
-| Mistral Medium 3.1 | `mistral-medium-2508` | 131,072 | 4,096 |
-| Mistral Small 3.2 | `mistral-small-2506` | 131,072 | 4,096 |
-| Codestral | `codestral-2508` | 256,000 | 204,800 |
-| Magistral Medium 1.2 | `magistral-medium-2509` | 40,000 | 40,000 |
-| Magistral Small 1.2 | `magistral-small-2509` | 40,960 | 4,096 |
+| Mistral 5 Flash | `mistral-5-flash` | 1,000,000 | 256,000 |
+| Mistral 5 Nano | `mistral-5-nano` | 1,000,000 | 256,000 |
+| Mistral Large 4 **(default)** | `mistral-large-4-0` | 1,000,000 | 1,000,000 |
+| Mistral Small 4 | `mistral-small-2603` | 256,000 | 209,715 |
+| Mistral Small Latest | `mistral-small-latest` | 256,000 | 209,715 |
+| Ministral 3 (14B) | `ministral-14b-2512` | 256,000 | 209,715 |
+| Ministral 3 (8B) | `ministral-8b-2512` | 256,000 | 209,715 |
+| Ministral 3 (3B) | `ministral-3b-2512` | 256,000 | 104,857 |
+| Ministral 14B Latest | `ministral-14b-latest` | 256,000 | 209,715 |
+| Ministral 8B Latest | `ministral-8b-latest` | 256,000 | 209,715 |
+| Ministral 3B Latest | `ministral-3b-latest` | 256,000 | 104,857 |
+| Mistral Medium 3.5 | `mistral-medium-3-5` | 256,000 | 209,715 |
+| Mistral Medium Latest | `mistral-medium-latest` | 256,000 | 131,072 |
+| Devstral 2 | `devstral-2512` | 256,000 | 209,715 |
+| Devstral Latest | `devstral-latest` | 256,000 | 256,000 |
+| Devstral Medium Latest | `devstral-medium-latest` | 256,000 | 256,000 |
+| Mistral Large 3 | `mistral-large-2512` | 256,000 | 209,715 |
+| Magistral Medium 1.2 | `magistral-medium-2509` | 128,000 | 40,000 |
+| Magistral Medium Latest | `magistral-medium-latest` | 128,000 | 40,000 |
+| Magistral Small 1.2 | `magistral-small-2509` | 128,000 | 4,096 |
+| Magistral Small Latest | `magistral-small-latest` | 128,000 | 40,000 |
+| Codestral | `codestral-2508` | 128,000 | 204,800 |
+| Codestral Latest | `codestral-latest` | 128,000 | 8,191 |
+| Mistral Medium 3.1 | `mistral-medium-2508` | 128,000 | 4,096 |
 | Devstral Medium 1.0 | `devstral-medium-2507` | 128,000 | 128,000 |
 | Devstral Small 1.1 | `devstral-small-2507` | 128,000 | 128,000 |
-| Ministral 3 14B | `ministral-14b-2512` | 262,144 | 209,715 |
-| Ministral 3 8B | `ministral-8b-2512` | 262,144 | 209,715 |
-| Ministral 3 3B | `ministral-3b-2512` | 131,072 | 104,857 |
-| Codestral-latest | `codestral-latest` | 8,191 | 8,191 |
-| Mistral: Devstral 2 2512 | `devstral-2512` | 262,144 | 209,715 |
-| Devstral-latest | `devstral-latest` | 256,000 | 256,000 |
-| Devstral-medium-latest | `devstral-medium-latest` | 256,000 | 256,000 |
-| Magistral-medium-latest | `magistral-medium-latest` | 40,000 | 40,000 |
-| Magistral-small-latest | `magistral-small-latest` | 40,000 | 40,000 |
-| Ministral-14b-latest | `ministral-14b-latest` | 16,384 | 4,096 |
-| Ministral-3b-latest | `ministral-3b-latest` | 16,384 | 4,096 |
-| Ministral-8b-latest | `ministral-8b-latest` | 16,384 | 4,096 |
-| Mistral Large 2411 | `mistral-large-2411` | 131,072 | 128,000 |
-| Mistral Large Latest | `mistral-large-latest` | 32,000 | 4,096 |
-| Mistral Medium 2505 | `mistral-medium-2505` | 8,191 | 8,191 |
-| Mistral Medium 2604 | `mistral-medium-2604` | 16,384 | 4,096 |
-| Mistral: Mistral Medium 3 | `mistral-medium-3` | 131,072 | 104,857 |
-| Mistral Medium 3.5 | `mistral-medium-3-5` | 262,144 | 209,715 |
-| Mistral Medium C21211 R0 75 | `mistral-medium-c21211-r0-75` | 16,384 | 4,096 |
-| Mistral Medium Latest | `mistral-medium-latest` | 131,072 | 131,072 |
-| Mistral: Mistral Small 4 | `mistral-small-2603` | 262,144 | 209,715 |
-| Mistral Small Latest | `mistral-small-latest` | 131,072 | 131,072 |
-| Mistral Tiny 2407 | `mistral-tiny-2407` | 16,384 | 4,096 |
-| Mistral Tiny Latest | `mistral-tiny-latest` | 16,384 | 4,096 |
-| Mistral Vibe Cli Fast | `mistral-vibe-cli-fast` | 16,384 | 4,096 |
-| Mistral Vibe Cli Latest | `mistral-vibe-cli-latest` | 16,384 | 4,096 |
-| Mistral Vibe Cli With Tools | `mistral-vibe-cli-with-tools` | 16,384 | 4,096 |
-| Mistral Large 2407 | `mistral-large-2407` | 131,072 | 104,857 |
-| Mistral: Mistral Medium 3.1 | `mistral-medium-3.1` | 131,072 | 104,857 |
-| Mistral: Mistral Nemo | `mistral-nemo` | 131,072 | 16,384 |
-| Mistral: Saba | `mistral-saba` | 32,768 | 26,214 |
-| Mistral: Mistral Small 3 | `mistral-small-24b-instruct-2501` | 32,768 | 16,384 |
-| Mistral: Mistral Small 3.1 24B | `mistral-small-3.1-24b-instruct` | 128,000 | 102,400 |
-| Mistral: Mistral Small 3.2 24B | `mistral-small-3.2-24b-instruct` | 131,072 | 16,384 |
+| Mistral Small 3.2 | `mistral-small-2506` | 128,000 | 4,096 |
+| Mistral Medium 3 | `mistral-medium-2505` | 128,000 | 8,191 |
+| Mistral Large 2.1 | `mistral-large-2411` | 131,072 | 128,000 |
+| Mistral Large 2.0 | `mistral-large-2407` | 131,072 | 104,857 |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Mistral publishes no output limit for Mistral Large 4, so its output limit is its
+1,000,000-token context window. The node never sends the output limit to Mistral.
+
+Mistral 5 Flash and Mistral 5 Nano are in Public Preview at Mistral.
+
+Deprecated models: `mistral-medium-3-5`, `mistral-medium-latest`, `devstral-2512`,
+`devstral-latest`, `devstral-medium-latest`, `mistral-large-2512`, `magistral-medium-2509`,
+`magistral-medium-latest`, `magistral-small-2509`, `magistral-small-latest`,
+`codestral-2508`, `codestral-latest`, `mistral-medium-2508`, `devstral-medium-2507`,
+`devstral-small-2507`, `mistral-small-2506`, `mistral-medium-2505`, `mistral-large-2411`
+and `mistral-large-2407`. The settings form does not offer them for a new choice. A
+pipeline that already uses one keeps it, and the form shows it marked deprecated. Move such
+pipelines to a current model, for example `mistral-large-4-0` in place of `mistral-large-2512`
+or the Medium models, or `mistral-small-2603` in place of `mistral-small-2506` and the
+Magistral Small models.
 
 ### Custom model
 
@@ -103,10 +107,8 @@ and reports it to nodes that ask for the model's output length.
 The node has no `apikey` field and holds no key. Its service declares a `mistral`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key
-(created in the [Mistral AI console](https://console.mistral.ai/)), then choose it for
-the node (for yourself, your team or the workspace). The node fetches its key when the
-pipeline starts. A pipeline started with no connection chosen for the
-node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+(created in the [Mistral AI console](https://console.mistral.ai/)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the
+pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -140,13 +142,14 @@ and network problems each get a specific explanation instead of a stack trace.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `mistral.profile` | `string` | **Model**<br/>Mistral AI model selection | `"mistral-large"` |
-| `model` | `string` | **Model**<br/>Mistral AI model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
+| `model` | `string (selector)` | **Model**<br/>Mistral AI model selection<br/>One of: `mistral-5-flash`, `mistral-5-nano`, `mistral-large-4-0`, `mistral-small-2603`, `mistral-small-latest`, `ministral-14b-2512`, `ministral-8b-2512`, `ministral-3b-2512`, `ministral-14b-latest`, `ministral-8b-latest`, `ministral-3b-latest`, `mistral-medium-3-5`, `mistral-medium-latest`, `devstral-2512`, `devstral-latest`, `devstral-medium-latest`, `mistral-large-2512`, `magistral-medium-2509`, `magistral-medium-latest`, `magistral-small-2509`, `magistral-small-latest`, `codestral-2508`, `codestral-latest`, `mistral-medium-2508`, `devstral-medium-2507`, `devstral-small-2507`, `mistral-small-2506`, `mistral-medium-2505`, `mistral-large-2411`, `mistral-large-2407`, `custom` | `"mistral-large-4-0"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens | `32768` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `209715` |
 
 ## Dependencies
 
-- `mistralai`
+- `mistralai` `>=3`
 - `mistral-common[sentencepiece]`
 
 ## Source

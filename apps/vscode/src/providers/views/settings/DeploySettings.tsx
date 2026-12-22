@@ -150,9 +150,6 @@ export const DeploySettings: React.FC<DeploySettingsProps> = (props) => {
 
 	return (
 		<div style={S.pageBody}>
-			<div style={S.pageHeader}>
-				<h2 style={S.pageTitle}>Deployment</h2>
-			</div>
 			<div style={S.sectionDescription}>Where pipelines are deployed for production. Leave unchecked to deploy to the same target as development.</div>
 			<div style={S.formGrid}>
 				{/* Enable/disable toggle */}

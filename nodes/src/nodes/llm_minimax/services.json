@@ -125,48 +125,57 @@
 			"type": "string",
 			"title": "Model",
 			"description": "MiniMax LLM model",
-			"default": "MiniMax-M2",
+			"default": "MiniMax-M4",
 			"enum": {
-				"MiniMax-M2": {
-					"title": "MiniMax M2",
+				"MiniMax-M4": {
+					"title": "MiniMax-M4",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
 					]
 				},
-				"MiniMax-M2.1": {
-					"title": "MiniMax M2.1",
+				"MiniMax-M4-Highspeed": {
+					"title": "MiniMax-M4-Highspeed",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
 					]
 				},
-				"MiniMax-M2.1-highspeed": {
-					"title": "MiniMax M2.1 Highspeed",
+				"MiniMax-M3.1-Flash": {
+					"title": "MiniMax-M3.1-Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 512000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
 					]
 				},
-				"MiniMax-M2.5": {
-					"title": "MiniMax M2.5",
+				"DeepSeek-Flash": {
+					"title": "DeepSeek-V4.1-Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
 					]
 				},
-				"MiniMax-M2.5-highspeed": {
-					"title": "MiniMax M2.5 Highspeed",
+				"MiniMax-M3": {
+					"title": "MiniMax-M3",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
 					]
 				},
 				"MiniMax-M2.7": {
-					"title": "MiniMax M2.7",
+					"title": "MiniMax-M2.7",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
@@ -174,40 +183,54 @@
 					]
 				},
 				"MiniMax-M2.7-highspeed": {
-					"title": "MiniMax M2.7 Highspeed",
+					"title": "MiniMax-M2.7-highspeed",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
 					]
 				},
-				"MiniMax-M3": {
-					"title": "MiniMax M3",
+				"MiniMax-M2.5": {
+					"title": "MiniMax-M2.5",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"minimax-01": {
-					"title": "MiniMax: MiniMax-01",
+				"MiniMax-M2.5-highspeed": {
+					"title": "MiniMax-M2.5-highspeed",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000192 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 900172 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
 					]
 				},
-				"minimax-m1": {
-					"title": "MiniMax: MiniMax M1",
+				"MiniMax-M2.1": {
+					"title": "MiniMax-M2.1",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 40000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"minimax-m2-her": {
-					"title": "MiniMax: MiniMax M2-her",
+				"MiniMax-M2.1-highspeed": {
+					"title": "MiniMax-M2.1-highspeed",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 65536 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 2048 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"MiniMax-M2": {
+					"title": "MiniMax-M2",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"custom": {
@@ -229,7 +252,8 @@
 		"type": "minimax",
 		"label": "MiniMax",
 		"description": "The MiniMax API, with an API key.",
-		"properties": ["llm_minimax.apikey", "llm_minimax.region"]
+		"properties": ["llm_minimax.apikey", "llm_minimax.region"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -240,9 +264,9 @@
 	//		rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["MiniMax-M2"],
+		"profiles": ["MiniMax-M3.1-Flash"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "fields": { "region": "global" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "fields": { "region": "global" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

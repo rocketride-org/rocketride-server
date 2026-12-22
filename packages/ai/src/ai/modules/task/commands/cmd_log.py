@@ -152,8 +152,8 @@ class LogCommands(DAPConn):
         team's continuum, the caller's own ``=user/<uid>`` their personal
         deploy continuum, ``=org/<oid>`` the org's. Absent both, the scope is
         the caller's OWN tree, where ``runKind`` picks the continuum:
-        absent/'dev' is the dev stream, 'deploy' the caller's personal @me
-        deploy stream.
+        absent/'dev' is the stream of the pipelines they sent, 'deploy' the
+        caller's personal @me deploy stream.
 
         Args:
             args: The subcommand arguments.
@@ -475,7 +475,7 @@ class LogCommands(DAPConn):
         self._credential_admits_own()
         self._verify_log_endpoint_scope(args)
 
-        # Own tree first (dev run, @me deploy), then the deploy stream of each team, then the org's, each in
+        # Own tree first (sent pipelines, @me deploy), then the deploy stream of each team, then the org's, each in
         # the view a direct read would get (_tree_view: nothing listed here could be denied on a direct read).
         # A member who reads only their own lines in a tree sees its stream listed only when it holds one.
         org = self._account_info.organization or {}

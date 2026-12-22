@@ -29,11 +29,14 @@ provider's declaration, under the same address.
 
 from __future__ import annotations
 
+import importlib.util
+import json
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import pytest
 
-from ai.modules.task.interfaces import pipe_interfaces, pipe_sources, takes_data
+from ai.modules.task.interfaces import SOURCE_KINDS, pipe_interfaces, pipe_sources, schedule_refusal, takes_data
 
 # ==== Fixtures =================================================================
 
@@ -303,3 +306,170 @@ async def test_components_that_are_not_sources_are_not_described():
 def test_takes_data_is_a_request_source_entered_as_data(provider, expected):
     """A caller's upload or send reaches only a request source entered as data, by the same rules as pipe_sources."""
     assert takes_data(CATALOG.get(provider)) is expected
+
+
+# ==== What takes a schedule or a run-now =======================================
+
+NOT_A_SOURCE = '"it" is not a source: only a source takes a schedule or a run-now'
+
+
+async def _refusals(entry: Optional[Dict[str, Any]], config: Any = None, **component: Any) -> list:
+    """The refusals of one component of that entry: of a schedule, of one with a run window, and of a run-now."""
+    pipeline = {'schema': 2, 'components': [{'id': 'it', 'provider': 'rocketride.it', 'config': config, **component}]}
+
+    async def entry_of(provider: str) -> Optional[Dict[str, Any]]:
+        """The one entry, or None for an unknown node."""
+        return entry
+
+    return [
+        await schedule_refusal(pipeline, 'it', entry_of),
+        await schedule_refusal(pipeline, 'it', entry_of, window=60),
+        await schedule_refusal(pipeline, 'it', entry_of, run_now=True),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entry',
+    [
+        {},
+        {'classType': []},
+        {'classType': ['target']},
+        {'classType': ['tool'], 'invoke': {'tool': {'min': 0}}},
+        {'classType': ['data'], 'lanes': {'text': ['text']}},
+        {'classType': ['llm'], 'sourceKind': 'remote'},
+        {'classType': ['sources'], 'lanes': None},
+    ],
+)
+@pytest.mark.parametrize('config', [None, {}, {'mode': 'Target'}, {'mode': None}, 'Source'])
+async def test_a_component_nothing_calls_a_source_takes_no_schedule_and_no_run_now(entry, config):
+    assert await _refusals(entry, config) == [NOT_A_SOURCE] * 3
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_the_component():
+    refusals = await _refusals({'classType': ['target']}, name='Return text')
+    assert refusals[0] == '"Return text" is not a source: only a source takes a schedule or a run-now'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'entry, config',
+    [
+        # Each mark is enough by itself
+        ({'classType': ['source']}, None),
+        ({'classType': 'source'}, None),
+        ({'classType': [], 'sourceKind': 'scan'}, None),
+        ({'classType': [], 'lanes': {'_source': ['tags']}}, None),
+        ({'classType': [], 'lanes': {'_source': []}}, None),
+        # The pipeline's own mark, in any letter case, as the engine reads it
+        ({'classType': []}, {'mode': 'Source'}),
+        ({'classType': []}, {'mode': 'source'}),
+        ({'classType': []}, {'mode': 'SOURCE'}),
+        # A node the catalog does not know
+        (None, None),
+        (None, {'mode': 'Target'}),
+    ],
+)
+async def test_one_mark_is_enough_and_an_unknown_node_is_let_through(entry, config):
+    assert await _refusals(entry, config) == [None] * 3
+
+
+@pytest.mark.asyncio
+async def test_the_rules_of_the_kinds_stay_word_for_word():
+    request = '"it" is a request source: its callers start it, so it takes no schedule or run-now'
+    listener = '"it" is a listener source: it runs until its run window closes, so its schedule needs a run window'
+    for marks in ({'classType': ['source']}, {'classType': ['tool']}, {'classType': []}):
+        assert await _refusals({**marks, 'sourceKind': 'request'}) == [request] * 3
+        assert await _refusals({**marks, 'sourceKind': 'listener'}) == [listener, None, None]
+        assert await _refusals({**marks, 'sourceKind': 'scan'}) == [None] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_component_the_version_does_not_contain_is_left_to_the_callers_check():
+    assert await schedule_refusal({'components': []}, 'gone', lookup) is None
+
+
+#: The nodes that called themselves a source when the rule was written: none may ever be refused as "not a source".
+#: Azure, SharePoint and the Pipeline Tool are not in the class ``source``. No run starts from the Pipeline Tool (an
+#: agent's calls enter it), but it declares a kind, so it gets the request source's sentence.
+SHIPPED_SOURCES = {
+    'rocketride.aws',
+    'rocketride.azure',
+    'rocketride.chat',
+    'rocketride.discord',
+    'rocketride.dropper',
+    'rocketride.filestore_source',
+    'rocketride.filesys',
+    'rocketride.ms_sharepointcpp',
+    'rocketride.objstore',
+    'rocketride.scraper_beautifulsoup_source',
+    'rocketride.telegram',
+    'rocketride.test_doors_listen',
+    'rocketride.test_doors_scan',
+    'rocketride.tool_pipe',
+    'rocketride.tools',
+    'rocketride.webhook',
+}
+
+
+def _definitions() -> Dict[str, Dict[str, Any]]:
+    """Every node this tree defines, by full name, as authored (the node lint's own reader of commented JSON)."""
+    root = Path(__file__).resolve().parents[6]
+    spec = importlib.util.spec_from_file_location('_lint_for_schedules', root / 'scripts' / 'lint-node-code.py')
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    definitions = {}
+    for path in sorted((root / 'nodes' / 'src' / 'nodes').glob('*/services*.json')):
+        definition = json.loads(lint.strip_jsonc(path.read_text(encoding='utf-8')))
+        name = str(definition.get('protocol') or '').split(':')[0]
+        if name:
+            definitions[name] = definition
+    return definitions
+
+
+def _made_as_a_source(definition: Dict[str, Any]) -> bool:
+    """
+    Whether anything in a node's definition calls it a source, read without the rule under test.
+
+    Wider than the rule: the source form (``source.mode``) and an endpoint
+    that is no target count too. A later source that says so ONLY there
+    would be refused its schedules, and fails the test below until it
+    declares its ``sourceKind``.
+    """
+    class_types = definition.get('classType') or []
+    return (
+        'source' in class_types
+        or definition.get('sourceKind') in SOURCE_KINDS
+        or '_source' in (definition.get('lanes') or {})
+        or '"source.mode"' in json.dumps(definition)
+        or (definition.get('register') == 'endpoint' and 'target' not in class_types)
+    )
+
+
+@pytest.mark.asyncio
+async def test_every_source_this_tree_ships_stays_accepted_and_nothing_else_is():
+    """Over every node definition: a source is never told it is not one, and every other node is."""
+    definitions = _definitions()
+    refused = {name for name, entry in definitions.items() if (await _refusals(entry))[0] == NOT_A_SOURCE}
+    sources = {name for name, definition in definitions.items() if _made_as_a_source(definition)}
+
+    assert SHIPPED_SOURCES <= set(definitions)
+    assert not refused & (sources | SHIPPED_SOURCES)
+    assert refused == set(definitions) - sources and len(refused) > 150
+
+
+@pytest.mark.asyncio
+async def test_the_servers_own_catalog_keeps_the_marks_the_rule_reads():
+    """The entries the server answers with, not the files: each shipped source it knows is judged a source."""
+    from ai.modules.task import services_catalog
+
+    known = {name: await services_catalog.lookup_for(None)(name) for name in sorted(SHIPPED_SOURCES)}
+    known = {name: entry for name, entry in known.items() if entry is not None}
+    assert {'rocketride.azure', 'rocketride.webhook', 'rocketride.tool_pipe'} <= set(known)
+    for name, entry in known.items():
+        assert NOT_A_SOURCE not in await _refusals(entry), name
+    request = '"it" is a request source: its callers start it, so it takes no schedule or run-now'
+    assert await _refusals(known['rocketride.tool_pipe']) == [request] * 3
+    parse = await services_catalog.lookup_for(None)('rocketride.parse')
+    assert await _refusals(parse) == [NOT_A_SOURCE] * 3

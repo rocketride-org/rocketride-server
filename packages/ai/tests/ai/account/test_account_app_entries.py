@@ -56,6 +56,7 @@ def _app_entry() -> dict:
         'moduleId': 'acme_reports',
         'name': 'Reports',
         'publisher': 'acme',
+        'publisherName': 'Acme Inc',
         'description': 'Monthly reports',
         'categories': ['analytics'],
         'version': '1.4.0',
@@ -65,13 +66,29 @@ def _app_entry() -> dict:
         'authenticated': True,
         'requiredPermissions': ['sys.view'],
         'rung': 'team',
+        'teamId': 'team-1',
         'public': False,
         'appStatus': 'unsubscribed',
         'onDesktop': True,
         'icon': '/apps/acme.reports/v7/icon.svg',
         'readme': '/apps/acme.reports/v7/README.md',
         'configuration': {'title': 'Reports', 'properties': {'acme.reports.limit': {'type': 'number'}}},
+        'uses': [_USE],
     }
+
+
+#: What a version records it uses: one node of one of its pipes, naming its connection.
+_USE = {
+    'node': 'llm_1',
+    'title': 'Writer',
+    'provider': 'rocketride.llm_anthropic',
+    'type': 'anthropic',
+    'label': 'Anthropic',
+    'name': 'Anthropic',
+    'settings': {'model': 'claude-haiku-4-5'},
+    'platformNode': True,
+    'pipe': 'pipelines/report.pipe',
+}
 
 
 def _agent_tile() -> dict:
@@ -99,7 +116,8 @@ def _agent_tile() -> dict:
                 'links': {'Homepage': 'https://example.com'},
                 'mode': 'paywall',
                 'version': '2.1.0',
-            }
+            },
+            'uses': [{key: value for key, value in _USE.items() if key != 'pipe'}],
         },
     }
 
