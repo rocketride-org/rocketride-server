@@ -162,15 +162,23 @@ const CLOUD_WEB_APP_URL = 'https://rocketride.ai/';
 /**
  * The web app a signed-in user should land on for a server: the cloud API
  * (CONST_DEFAULT_WEB_CLOUD) is fronted by the cloud web app at
- * rocketride.ai; any other server serves its web app from its own origin,
- * without any `user:password@` the connection address carries (the URL is
- * printed and opened).
+ * rocketride.ai; any other server serves its web app from its own origin
+ * (the URL is printed and opened, so no `user:password@`, path, query or
+ * fragment of the address is kept).
  *
  * @param serverBase - The server's http(s) origin (toHttpBase of its URI).
  * @returns The web app URL, with a trailing slash.
  */
 export function webAppUrlFor(serverBase: string): string {
-	const origin = displayUri(serverBase).replace(/\/+$/, '');
+	let origin = '';
+	try {
+		const url = new URL(serverBase);
+		if (url.host) origin = `${url.protocol}//${url.host}`;
+	} catch {
+		// handled below
+	}
+	// No host the URL parser reads (no scheme, a bad port): shown as typed, credentials dropped
+	if (!origin) origin = displayUri(serverBase).replace(/\/+$/, '');
 	// URL.origin lowercases the host and drops a default port, so
 	// https://api.rocketride.ai:443 still reads as the cloud API
 	const canonical = (value: string): string => {

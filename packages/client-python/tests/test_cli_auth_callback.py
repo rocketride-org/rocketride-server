@@ -31,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from rocketride_common.provision import to_http_base
 
 from rocketride.cli.commands.auth import (
     CALLBACK_PALETTES,
@@ -106,10 +107,22 @@ def test_palettes_match_the_web_app_themes(mode, theme_id):
         ('https://rr.example.com/', 'https://rr.example.com/'),
         ('https://ci:s3cret@rr.example.com', 'https://rr.example.com/'),
         ('https://ci:s3cr/et@rr.example.com', 'https://rr.example.com/'),
+        # the host as a URL parser reads it; an @ past the authority names no host
+        ('HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'),
+        ('http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'),
+        ('http://[::1]:5565', 'http://[::1]:5565/'),
+        ('https://m\u00fcnchen.example:5565', 'https://xn--mnchen-3ya.example:5565/'),
+        # a port no URL parser reads: shown as typed, without the credentials
+        ('http://ci:s3cret@rr.example.com:99999', 'http://rr.example.com:99999/'),
     ],
 )
 def test_web_app_url_for(server_base, expected):
     assert web_app_url_for(server_base) == expected
+
+
+def test_login_links_the_server_it_signed_in_to():
+    # rocketride login builds its callback page's link from the address as typed
+    assert web_app_url_for(to_http_base('http://127.0.0.1:5565/#@evil.example')) == 'http://127.0.0.1:5565/'
 
 
 def test_waitlisted_page_shows_the_queue_notice_without_closing():

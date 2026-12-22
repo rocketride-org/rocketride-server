@@ -210,9 +210,9 @@ def web_app_url_for(server_base: str) -> str:
     The web app a signed-in user should land on for a server.
 
     The cloud API (CONST_DEFAULT_WEB_CLOUD) is fronted by the cloud web app at
-    rocketride.ai; any other server serves its web app from its own origin,
-    without any ``user:password@`` the connection address carries (the URL
-    is printed and opened). Mirrors the TypeScript CLI's webAppUrlFor.
+    rocketride.ai; any other server serves its web app from its own origin
+    (the URL is printed and opened, so no ``user:password@``, path, query or
+    fragment of the address is kept). Mirrors the TypeScript CLI's webAppUrlFor.
 
     Args:
         server_base: The server's http(s) origin (to_http_base of its URI).
@@ -222,24 +222,45 @@ def web_app_url_for(server_base: str) -> str:
     """
     from ...core.constants import CONST_DEFAULT_WEB_CLOUD
 
-    origin = display_uri(server_base).rstrip('/')
-    return (
-        _CLOUD_WEB_APP_URL if _canonical_origin(origin) == _canonical_origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
-    )
+    origin = _origin(server_base)
+    if origin is None:
+        # No host a URL parser reads (no scheme, a bad port): shown as typed, credentials dropped
+        origin = display_uri(server_base).rstrip('/')
+    return _CLOUD_WEB_APP_URL if origin.lower() == _origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
 
 
-def _canonical_origin(url: str) -> str:
-    """Lowercase scheme://host with a default port dropped (like the WHATWG URL origin)."""
-    parsed = urllib.parse.urlparse(url)
+def _origin(url: str) -> Optional[str]:
+    """
+    ``scheme://host[:port]`` of a URL, as the WHATWG URL parser reads it (TypeScript's ``new URL``).
+
+    Only the authority's host and port are kept, so an ``@`` in a path, query or fragment names no host.
+    The scheme and host are lower-cased, the host IDNA-encoded and, when IPv6, bracketed; a port that is
+    the scheme's default (http/ws 80, https/wss 443) is dropped.
+
+    Args:
+        url: An absolute URL.
+
+    Returns:
+        The origin, or None when there is no scheme or host, or the port cannot be read.
+    """
+    parsed = urllib.parse.urlsplit(url.strip())
     try:
         port = parsed.port
     except ValueError:
-        return url.lower()
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
     scheme = parsed.scheme.lower()
-    host = (parsed.hostname or '').lower()
-    if port is None or (scheme, port) in (('http', 80), ('https', 443)):
-        return f'{scheme}://{host}'
-    return f'{scheme}://{host}:{port}'
+    host = parsed.hostname
+    try:
+        host = host.encode('idna').decode('ascii')
+    except UnicodeError:
+        # Not IDNA-encodable: kept as typed (the WHATWG parser would refuse it, and so the connect)
+        pass
+    if ':' in host:
+        host = f'[{host}]'
+    default = {'http': 80, 'ws': 80, 'https': 443, 'wss': 443}.get(scheme)
+    return f'{scheme}://{host}' + (f':{port}' if port is not None and port != default else '')
 
 
 def _palette_vars(p: Dict[str, str]) -> str:

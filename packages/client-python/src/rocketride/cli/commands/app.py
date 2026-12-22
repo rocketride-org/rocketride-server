@@ -36,7 +36,6 @@ import json
 import os
 import re
 import sys
-import urllib.parse
 from typing import Optional
 
 from rocketride_common.provision import to_http_base
@@ -88,36 +87,6 @@ def _manifest_id_at(app_dir: str) -> Optional[str]:
     manifest = (pkg.get('appManifest') if isinstance(pkg, dict) else None) or {}
     app_id = manifest.get('id') if isinstance(manifest, dict) else None
     return app_id if isinstance(app_id, str) and app_id else None
-
-
-def _link_origin(uri: str) -> str:
-    """
-    The origin of the address the client connects to, as the TypeScript CLI's ``new URL(...)`` reads it.
-
-    Default scheme and port added, then only the authority's host and port kept: no ``user:password@``,
-    no path, query or fragment (an ``@`` there names no host). The host is lower-cased, IDNA-encoded and,
-    when IPv6, bracketed; a port that is the scheme's default is dropped.
-
-    Args:
-        uri: The deploy target's address as given.
-
-    Returns:
-        ``scheme://host[:port]``.
-    """
-    from rocketride import RocketRideClient
-
-    address = urllib.parse.urlsplit(RocketRideClient.normalize_uri(uri.strip()))
-    host = address.hostname or ''
-    try:
-        host = host.encode('idna').decode('ascii')
-    except UnicodeError:
-        # Not IDNA-encodable: kept as typed (the WHATWG parser would refuse it, and so the connect)
-        pass
-    if ':' in host:
-        host = f'[{host}]'
-    port = address.port
-    default = {'http': 80, 'ws': 80, 'https': 443, 'wss': 443}.get(address.scheme)
-    return f'{address.scheme}://{host}' + (f':{port}' if port is not None and port != default else '')
 
 
 async def _publish_when_built(
@@ -204,7 +173,10 @@ async def _publish_when_built(
             state += f'; {via} again with {flag} @me, @<team>, =team/<tid> or @org'
         raise fail(str(err), state) from err
     out.line(f'Published {full_id} v{registry_version} to {target}.')
-    url = f'{web_app_url_for(to_http_base(_link_origin(uri)))}?appid={full_id}'
+    from rocketride import RocketRideClient
+
+    # normalize_uri adds the default scheme and port the client connects with
+    url = f'{web_app_url_for(to_http_base(RocketRideClient.normalize_uri(uri.strip())))}?appid={full_id}'
     out.line(f'Open: {url}')
     if target == '@me':
         out.line(f'Only you can open it. To share it with a team, {via} with {flag} @<team>.')

@@ -299,11 +299,9 @@ describe('executeAppDeploy', () => {
 	});
 
 	it.each([
-		// the host as the Python CLI reads it; an @ past the authority names no host
-		['HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'],
-		['http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'],
+		// the default port added to a bare IPv6 host keeps its brackets; an @ past the authority names no host
 		['http://[::1]', 'http://[::1]:5565/'],
-		['https://m\u00fcnchen.example', 'https://xn--mnchen-3ya.example:5565/'],
+		['http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'],
 	])('links the host the client connects to for %s', async (uri, link) => {
 		writeApp('clock-ui', 'clock');
 		stubClient();

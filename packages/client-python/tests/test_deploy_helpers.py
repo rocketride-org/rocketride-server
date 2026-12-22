@@ -265,11 +265,9 @@ def test_app_deploy_checks_the_folder_before_the_deploy_target(tmp_path, capsys)
     [
         # the address the client connects with: no scheme, a password, padding
         (' ci:s3cret@deploy.test:8443 ', 'http://deploy.test:8443/'),
-        # the host as the TypeScript CLI's URL reads it; an @ past the authority names no host
-        ('HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'),
-        ('http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'),
+        # the default port added to a bare IPv6 host keeps its brackets; an @ past the authority names no host
         ('http://[::1]', 'http://[::1]:5565/'),
-        ('https://m\u00fcnchen.example', 'https://xn--mnchen-3ya.example:5565/'),
+        ('http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'),
     ],
 )
 def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys):
