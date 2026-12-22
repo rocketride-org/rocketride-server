@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import io
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -28,7 +29,6 @@ ASKS_ON_TARGET = {
     'publish_app',
     'remove_app_publish',
     'disable_app_publish',
-    'credentials.choose',
     'terminate',
     'fs_write',
     'fs_write_json_versioned',
@@ -48,6 +48,20 @@ ALWAYS_ASK = {
     'tool',
     'credentials.delete',
     'reply_app',
+}
+
+
+# A model never consents for its user, asks an admin to, or sets what a connection allows.
+NEVER_OFFERED = {
+    'consent.answer',
+    'consent.request',
+    'consent.refuse',
+    'consent.revoke',
+    'account.ask_for_app',
+    'account.cancel_app_request',
+    'account.decline_app_request',
+    'credentials.create',
+    'credentials.update',
 }
 
 
@@ -198,6 +212,17 @@ def test_every_entry_loads_with_a_schema():
     assert {name for name, f in table.items() if f.local_engine_only} == set()
     assert {name for name, f in table.items() if f.targets} == ASKS_ON_TARGET
     assert all(set(f.targets) <= set(f.schema['properties']) for f in table.values())
+
+
+def test_nothing_that_grants_or_answers_consent_is_offered():
+    table = functions.load_functions()
+
+    assert not NEVER_OFFERED & set(table)
+    # Real SDK methods, so a renamed one fails here rather than going unnoticed
+    assert all(functions._sdk_method(name) for name in NEVER_OFFERED)
+    assert {name for name in table if name.startswith('consent.')} == {'consent.list'}
+    # The shell marks a run an app sends; a caller here can't claim to be one
+    assert all('sent_from' not in table[name].schema['properties'] for name in ('use', 'submit', 'restart'))
 
 
 def test_a_target_that_is_not_an_argument_is_refused(tmp_path):
@@ -513,6 +538,69 @@ async def test_run_status_errors_are_cleaned_of_credentials():
     for found in (status, answer['status']):
         assert found['errors'] == ['connect postgresql://[redacted]@db failed']
         assert found['exitMessage'] == 'Pwd=[redacted];'
+
+
+# The caller's own OpenAI connection under the type's standard name, which their lookup finds.
+_ACTIVE = {'id': 'c1', 'name': 'OpenAI', 'scope': 'user', 'type': 'openai', 'status': 'active', 'used': True}
+
+
+class ConnectionSdk:
+    """An engine with one node that runs on an OpenAI connection, and the caller's connections."""
+
+    NODE = {
+        'title': 'OpenAI',
+        'classType': ['llm'],
+        'description': 'd',
+        'credentials': {'type': 'openai', 'label': 'OpenAI', 'scopes': [{'field': 'model'}]},
+    }
+
+    def __init__(self, records):
+        async def types():
+            return [{'type': 'openai', 'label': 'OpenAI'}]
+
+        async def rows():
+            return records
+
+        self.credentials = SimpleNamespace(types=types, list=rows)
+
+    async def get_services(self):
+        return {'services': {'rocketride.llm_openai': self.NODE}}
+
+    async def get_service(self, name):
+        return self.NODE
+
+
+@pytest.mark.asyncio
+async def test_a_connection_node_is_listed_with_the_name_to_write_when_its_standard_name_finds_one():
+    sdk, table = ConnectionSdk([_ACTIVE]), functions.load_functions()
+
+    listed = (await call('list_components', sdk, {}, table))['components']
+    described = (await call('describe_component', sdk, {'name': 'rocketride.llm_openai'}, table))['credentials']
+
+    assert [(c['connectionType'], c['connectionName']) for c in listed] == [('openai', 'OpenAI')]
+    assert (described['status'], described['connectionName']) == ('connected', 'OpenAI')
+    assert described['setup']['connections'] == [{'id': 'c1', 'name': 'OpenAI', 'level': 'user', 'status': 'active'}]
+    assert '"connection": "<name>"' in described['setup']['how']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'records',
+    [[], [{**_ACTIVE, 'name': 'Mine'}], [{**_ACTIVE, 'used': False}], [{**_ACTIVE, 'status': 'disabled'}]],
+    ids=['none', 'another name', 'not the one found', 'disabled'],
+)
+async def test_a_connection_node_whose_standard_name_finds_no_active_connection_waits(records):
+    listed = await call('list_components', ConnectionSdk(records), {}, functions.load_functions())
+
+    assert listed['components'] == [] and 'describe_component' in listed['note']
+
+
+def test_team_id_text_reserves_omission_for_pipelines_sent_inline():
+    """A personal (@me) publication's run is read by the audience its deploy.list row carries."""
+    table = functions.load_functions()
+    for name in ('log_traces', 'log_trace'):
+        text = table[name].schema['properties']['team_id']['description']
+        assert 'sent inline' in text and '=user/' in text and 'deploy.list' in text, name
 
 
 @pytest.mark.asyncio

@@ -52,9 +52,9 @@ RocketRide components can I use?" to check. It should call `search`, then
 Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
 that answers support tickets with Claude, then validate it and run it." The agent
 writes the `.pipe` file, checks it with the `validate` function and runs it with
-`submit`. Running it needs an Anthropic connection in Settings > Agent Connections, chosen for the model node. The agent can call `describe_component` on the model node to check it and get the setup steps.
-For a new pipeline the first `validate` records the model node and reports
-that it has no connection. After you choose one in Settings, the agent validates
+`submit`. The model node names its connection in its config (`"connection": "Anthropic"`, the type's standard name), so running it needs an Anthropic connection by that name in Settings > Agent Connections: yours, your home team's or your workspace's. The agent can call `describe_component` on the model node to check it and get the setup steps.
+When the name finds no connection, `validate` reports it in `credentials`
+with its reason; after you add the connection in Settings, the agent validates
 again before it runs the pipeline.
 To start from a tested agent instead, see
 [Agent Templates](/examples/agent-templates).
@@ -71,7 +71,7 @@ The server has five tools. The full reference is on [Tools](/connect/mcp/http/to
 | `execute_destructive` | Runs functions and pipes that delete or can't be undone. The server asks you first, in apps that can show its question. |
 | `upload_file` | Saves a file of up to 500 MB to your store, by `curl`, the file dropper, or the app itself. |
 
-The execute tools reach 119 RocketRide functions in eight groups, such as `files`,
+The execute tools reach 120 RocketRide functions in eight groups, such as `files`,
 `deploying` and `watching`. They also run published pipes by address, with text, files from
 your store, and the parameters each pipe lets a model set.
 

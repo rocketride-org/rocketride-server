@@ -86,14 +86,16 @@ are addressed by name, so there is no per-run key to copy. See
 
 ### How do I set up credentials for an integration node?
 
-Over MCP, call the `describe_component` function with the node's name. Its
-`credentials` field says whether a node that runs on a connection has one and
-where to add it, and for a node that takes its secret in its own setting
-(`set on the node`) it names each secret setting by title and path.
-`list_components` lists a node that runs on a connection only once you have one
-of its type. These functions return no secret values (a pipeline you send to
-`validate` can still hold a secret setting), and nothing fills a `${...}`
-placeholder in a pipeline. See [Tools](/connect/mcp/http/tools#the-execute-tools).
+A node that reaches an outside service names a connection in its config
+(`"connection": "<name>"`), and you, your home team or your workspace add a
+connection of its type by that name in Settings > Agent Connections; see
+[Agent Connections](/concepts/how-agents-run#agent-connections). Over
+MCP, call the `describe_component` function with the node's name: its
+`credentials` field gives the type's standard name (`connectionName`), whether
+that name finds a connection for you, and where to add one. `list_components`
+lists such a node only once that name finds an active connection. These
+functions return no secret values, and nothing fills a `${...}` placeholder in a pipeline. See
+[Tools](/connect/mcp/http/tools#the-execute-tools).
 
 ### Why are my replayed traces empty?
 
@@ -105,8 +107,8 @@ MCP run-log functions (`log.chapters`, `log.read`, `log_traces` and `log_trace`,
 
 ### How long are run logs kept?
 
-7 days for dev runs, 30 days for deployments, on a bounded log ring,
-evicted earlier under storage pressure. See [run logs](/clients/python/logs).
+30 days for every run, on a bounded log ring, evicted earlier under storage
+pressure. See [run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 

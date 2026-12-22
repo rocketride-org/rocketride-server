@@ -301,7 +301,7 @@ class Runs:
         try:
             if text is not None:
                 data = text.encode('utf-8')
-                answer = await _send(sdk, run.token, _once(data), {'size': max(len(data), 1)}, 'text/plain', params)
+                answer = await send_once(sdk, run.token, data, None, 'text/plain', params)
                 outputs.append({'input': 'text', 'result': answer})
             for path in files:
                 outputs.append({'input': path, 'result': await _send_file(sdk, run.token, path, params)})
@@ -356,11 +356,31 @@ async def _start(engine: Any, run: Run) -> Dict[str, Any]:
         started = {'token': run.token}
     else:
         started = await _submit(engine, run)
+        await _refuse_unchecked(engine, run, started)
     run.token = started['token']
     run_signals.started(run.token)
     run.note('working', 'Running.')
     run.started.set()
     return started
+
+
+async def _refuse_unchecked(engine: Any, run: Run, started: Dict[str, Any]) -> None:
+    """Refuse a start that answered with another version than the target names, before any input goes to it.
+
+    A target with no version is the caller's live run of a pipeline they sent. If that run ended since the
+    check, the address falls to a published version nobody checked. A run this start made is stopped.
+    """
+    from ai.modules.task.address import parse_target
+
+    if started.get('version') == parse_target(run.target).version:
+        return
+    if started.get('converged') == 'started':
+        await engine.with_sdk(lambda sdk: sdk.terminate(started['token']))
+    raise ToolError(
+        'Changed',
+        f'What answers {run.target} changed after it was checked, so nothing was sent to it.',
+        'Call again: it checks what the address runs now.',
+    )
 
 
 async def _submit(engine: Any, run: Run) -> Dict[str, Any]:
@@ -383,6 +403,21 @@ async def _submit(engine: Any, run: Run) -> Dict[str, Any]:
         raise
 
 
+async def send_once(
+    sdk: Any,
+    token: str,
+    data: bytes,
+    objinfo: Optional[Dict[str, Any]],
+    mimetype: str,
+    params: Optional[Dict[str, Any]],
+    *,
+    trace_level: Optional[str] = None,
+) -> Any:
+    """One request carrying ``data`` whole; its object info's size is the payload's."""
+    info = {**(objinfo or {}), 'size': max(len(data), 1)}
+    return await _send(sdk, token, _once(data), info, mimetype, params, trace_level=trace_level)
+
+
 async def _once(data: bytes) -> AsyncIterator[bytes]:
     yield data
 
@@ -402,10 +437,18 @@ def _pipeline_failed(output: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _send(
-    sdk: Any, token: str, chunks: AsyncIterator[bytes], objinfo: Dict[str, Any], mimetype: str, params: Dict[str, Any]
+    sdk: Any,
+    token: str,
+    chunks: AsyncIterator[bytes],
+    objinfo: Dict[str, Any],
+    mimetype: str,
+    params: Optional[Dict[str, Any]],
+    *,
+    trace_level: Optional[str] = None,
 ) -> Any:
     """One request: a pipe opened on the run with the call's ``params``, the chunks written, its answer."""
-    pipe = await sdk.pipe(token, objinfo, mimetype, params=params or None)
+    traced = {'pipeline_trace_level': trace_level} if trace_level else {}
+    pipe = await sdk.pipe(token, objinfo, mimetype, params=params or None, **traced)
     await pipe.open()
     try:
         async for chunk in chunks:

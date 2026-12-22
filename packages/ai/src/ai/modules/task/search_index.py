@@ -31,11 +31,10 @@ on its own address:
 - **Pipes.** Every deploy, publish, review and build change reaches
   ``deploy_events.broadcast_deploy_changed``, which calls
   :func:`schedule_pipe_update`. The update runs as its own task and
-  recomputes the pipe's rows from the publications that serve it now, as
-  ``served_requirements`` does for requirements: one row per serving
-  audience, holding the README of the version live there. An audience that
-  stopped serving it, or whose version has no real README, leaves the index.
-  Nodes and apps share the trigger and are skipped. A failed update is tried
+  recomputes the pipe's rows from the publications that serve it now: one
+  row per serving audience, holding the README of the version live there. An
+  audience that stopped serving it, or whose version has no real README,
+  leaves the index. Nodes and apps share the trigger and are skipped. A failed update is tried
   again after a growing wait; one that keeps failing is logged, and never
   fails the change that triggered it.
 - **Functions.** At start, and whenever the index pipeline itself changes,

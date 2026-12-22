@@ -97,7 +97,10 @@ Every result is a JSON object with `ok`, sent as the first text block and as `st
 The MCP `isError` flag is set when `ok` is false. A tool call that succeeded with `ok: false` is
 still a failure, so check `ok`.
 
-A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
+A failure is `{ok: false, error_type, message, hint}`. Follow the hint. An engine refusal can add
+its `code`. `TASK_AUTH_REQUIRED` also carries `missing`, one entry per node: `{node, type, label,
+name, reason, level, credentialId, scopes, text}`. For `consent_needed` or `admin_consent_needed`,
+ask the user to answer it in RocketRide: no function here answers or requests consent.
 
 | `error_type` | When |
 | --- | --- |
@@ -115,7 +118,8 @@ A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 | `SearchUnavailable` | The search index didn't answer. |
 | `TooManyRuns` | You already have 16 pipe runs going. |
 | `RateLimited` | The account made more than 600 tool calls in a minute. The call didn't run. Wait `retry_after` seconds before calling again. |
-| `Changed` | `deploy.run`'s deployment moved to another version while the call checked it. The run it started was stopped. Call again. |
+| `Changed` | The deployment moved to another version, or the run the call checked was replaced, while it was checked. A run the call started was stopped. Call again. |
+| `OtherPipeline` | `use` or `submit` was answered by a run you already have of another pipeline with the same ids. Nothing was sent. `token` names that run: `terminate` it, or call without `use_existing`. |
 | `BadRequest` | `scaffold_node` refused its arguments. |
 | any other | The engine's own error, named by its exception class, such as `CommandException`. |
 
@@ -153,7 +157,6 @@ check.
 | `fs_write`, `fs_write_json_versioned`, `fs_mkdir` | `path` |
 | `fs_rename` | `old_path` or `new_path` |
 | `terminate` | `token`, when the run is served at `@org` or `@public` |
-| `credentials.choose` | `changes`, when one sets a connection at org level |
 
 ## Functions these skills use
 
@@ -161,10 +164,10 @@ All run through the execute tool named. `search` gives the full schema of each.
 
 | Function | Tool | Args | Result |
 | --- | --- | --- | --- |
-| `list_components` | read | `offset?, limit?` | `{components: [{name, category, summary, connection?}], total, offset, next_offset, note?}`, 50 a page (at most 100); pass `next_offset` as `offset` until it is null. No lanes. A node that runs on a connection is listed once you have a connection of its type. |
-| `describe_component` | read | `name` | The node's settings schema and lanes, plus `credentials` (readiness and setup steps) for a node that needs a connection. |
+| `list_components` | read | `offset?, limit?` | `{components: [{name, category, summary, connectionType?, connectionName?}], total, offset, next_offset, note?}`, 50 a page (at most 100); pass `next_offset` as `offset` until it is null. No lanes. A node that takes a connection is listed once its type's standard name (`connectionName`) finds an active connection for you. |
+| `describe_component` | read | `name` | The node's settings schema and lanes, plus `credentials: {status, connectionType, connectionName, scopes, setup}` for a node that takes a connection. `status` is `connected`, `not active`, `available`, `unconfirmed` or `unavailable here`, for the standard name. Relay `setup`, and write `"connection": "<name>"` in the node's config. Never a value. |
 | `resolve_config` | read | `provider, config?` | What a node's config becomes at load. |
-| `validate` | read | `pipeline` | `{pipeline, errors, warnings}`. Zero errors before any run. |
+| `validate` | read | `pipeline` | `{errors, warnings, credentials}`. Zero errors before any run, and every `credentials` entry `bound`: `{node, type, label, name, status: bound \| unbound \| insufficient \| unchecked, reason?, message?, level?, connection?, missing?}`. |
 | `submit` | write | `pipeline, data` | One input through an inline pipeline, and its result, such as `text`. |
 | `use` | write | `pipeline, use_existing?, ttl?, pipelineTraceLevel?` | `{token, address, projectId, source, ...}`. Starts a run without input. |
 | `send` | write | `token, data, mimetype?, params?` | The result for that input. `data` is a string. |

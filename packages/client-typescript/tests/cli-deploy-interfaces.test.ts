@@ -77,7 +77,7 @@ describe('deploy interfaces names who answered', () => {
 		// A server that sends no handle: its teamId as it came
 		[{ rung: 'team', teamId: '4f1c' }, 'acme.docBrain  v1  4f1c'],
 		[{ rung: 'me' }, 'acme.docBrain  v1  @me'],
-		[{ rung: 'spec', version: null }, 'acme.docBrain  (your run)  @spec'],
+		[{ rung: 'me', version: null }, 'acme.docBrain  (your run)  @me'],
 	])('%j', async (fields, line) => {
 		expect((await printed(answer(fields))).split('\n')[0]).toBe(line);
 	});

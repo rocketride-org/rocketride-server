@@ -2,8 +2,7 @@
 # kind: read, write or delete. The MCP server runs read through execute_read, write through
 # execute_write and delete through execute_destructive (always asks first).
 # target: the argument, or list of arguments, that says whose the change is (a target such as
-# @org, a store path, a run token, or a connection choice's levels). The MCP server asks first
-# when it reaches @org or @public.
+# @org, a store path or a run token). The MCP server asks first when it reaches @org or @public.
 # untrusted: the result carries text someone else may have written (files, logs, pipe outputs,
 # other publishers' text), which the MCP server marks as data, not instructions.
 # starts_pipe: now when it starts a deployed pipe, which then runs through the tool for the pipe's
@@ -12,6 +11,8 @@
 # phrasings: a few plain ways to ask for the action. Only the search index reads them (each
 # function's index row holds its name, description and phrasings); no model-facing text shows
 # them. Write them as people ask, never copied from the retrieval score questions.
+# Never listed: anything that grants, answers, asks for or takes back consent to use a connection,
+# or asks for, cancels or declines an app request. A model does not consent for its user.
 
 # building: components, configuration, validation and templates
 
@@ -36,7 +37,7 @@ resolve_config:
   kind: read
   phrasings: [resolved component configuration, effective node configuration, expand a component's config]
 validate:
-  description: Validate a pipeline definition with the engine's validator.
+  description: Validate a pipeline definition with the engine's validator, and check that the connection each node names can serve it.
   group: building
   kind: read
   phrasings: [check a pipeline for errors, lint a pipeline definition, will this pipeline load]
@@ -282,6 +283,11 @@ deploy.delete:
   group: deploying
   kind: delete
   phrasings: [erase a published version and its files]
+deploy.uses:
+  description: Show which connections a pipeline or app version uses, and which of them an audience lacks, before publishing it there.
+  group: deploying
+  kind: read
+  phrasings: [connections a deployed pipeline needs, will this version work for my team, missing connections before publishing]
 deploy.set_schedule:
   description: Set or clear one source's schedule on a deployment. Setting one for a destructive pipe runs through execute_destructive and asks first.
   group: deploying
@@ -489,49 +495,34 @@ database.transaction:
   untrusted: true
   phrasings: [atomic batch of SQL statements, commit several statements together or roll back]
 
-# connections: connections and environment keys (names only)
+# connections: saved connections (never their values) and who may use them
 
 credentials.list:
-  description: List the connections you can see, with whether you may change each.
+  description: List the connections you can see, what each allows, whether you may change it and whether your own runs find it by its name.
   group: connections
   kind: read
   phrasings: [my connections, configured credentials for services]
 credentials.types:
-  description: List the kinds of connection there are.
+  description: List the kinds of connection there are, each with its standard name.
   group: connections
   kind: read
   phrasings: [supported connection kinds, which services can I connect]
-credentials.agents:
-  description: List the pipelines with a node that needs a connection.
-  group: connections
-  kind: read
-  phrasings: [pipelines with unconfigured credentials]
 credentials.context:
   description: Read who you are to the Connections screens.
   group: connections
   kind: read
   phrasings: [my role on the connections page, my connection permissions]
-credentials.choose:
-  description: Set or clear which connection one node of one pipeline uses.
-  group: connections
-  kind: write
-  target: changes
-  phrasings: [switch which credential a node uses, assign a connection to a pipeline node]
 credentials.delete:
-  description: Delete a connection and every choice of it.
+  description: Delete a connection. A pipeline that names it then finds the next connection of that name, or none.
   group: connections
   kind: delete
   phrasings: [remove a connection, revoke stored credentials]
-account.get_environment_keys:
-  description: List the ROCKETRIDE_ environment key names you have, without values.
+consent.list:
+  description: List which agents may use your connections, and the requests to use them that wait for an answer. Answering happens in RocketRide.
   group: connections
   kind: read
-  phrasings: [env var names available to pipelines]
-account.get_env:
-  description: List the environment names stored for your org, a team or you, without values.
-  group: connections
-  kind: read
-  phrasings: [stored environment names for org or team, env settings without secrets]
+  untrusted: true
+  phrasings: [which agents did I allow to use my connections, pending connection approvals]
 
 # account: your account, teams, usage and billing (reads, plus your own settings)
 
@@ -565,6 +556,23 @@ account.list_members:
   group: account
   kind: read
   phrasings: [people in our organization, org user list]
+account.get_inbox:
+  description: Read your inbox for an organization, such as team changes, app updates and low credits.
+  group: account
+  kind: read
+  untrusted: true
+  phrasings: [my notifications, what is new in my workspace]
+account.list_my_app_requests:
+  description: List your own open requests for paid apps in an organization.
+  group: account
+  kind: read
+  phrasings: [apps I asked for, status of my app request]
+account.list_app_requests:
+  description: List every open request for a paid app in an organization, for its admins.
+  group: account
+  kind: read
+  untrusted: true
+  phrasings: [which apps have members asked for, app requests waiting for an admin]
 account.list_keys:
   description: List your API keys' names and dates.
   group: account

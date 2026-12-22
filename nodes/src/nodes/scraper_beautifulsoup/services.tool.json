@@ -16,6 +16,7 @@
 	"lanes": {},
 	"propertyDefinitions": {
 		"scraper.timeout": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",
@@ -24,6 +25,7 @@
 			"default": 20
 		},
 		"scraper.maxResponseKB": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",
@@ -32,6 +34,7 @@
 			"default": 5120
 		},
 		"scraper.requestIntervalMs": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",
@@ -40,6 +43,7 @@
 			"default": 250
 		},
 		"scraper.maxBodyChars": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",
@@ -48,6 +52,7 @@
 			"default": 20000
 		},
 		"scraper.maxToolChars": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",
@@ -56,6 +61,7 @@
 			"default": 20000
 		},
 		"scraper.userAgent": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",

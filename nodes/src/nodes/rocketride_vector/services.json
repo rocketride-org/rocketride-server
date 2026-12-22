@@ -89,6 +89,7 @@
 			"default": "rocketride"
 		},
 		"rrvector.score": {
+			"advanced": true,
 			"title": "Score threshold",
 			"description": "Minimum similarity score for a document to be returned by search.",
 			"type": "number",
@@ -98,6 +99,7 @@
 			"param": true
 		},
 		"rrvector.similarity": {
+			"advanced": true,
 			"title": "Similarity Metric",
 			"description": "The similarity metric to use for vector search. Also selects the HNSW index operator class.",
 			"type": "string",
@@ -127,6 +129,7 @@
 			"description": "How Hybrid search merges its keyword and meaning lists. Standard (the default) is reciprocal rank fusion with equal weights. Catalog is tuned for short catalog entries (RocketRide's MCP search): it ranks keyword matches by length, weighs a keyword rank at 0.6 of a meaning rank, and lets the first few places count for more."
 		},
 		"rrvector.hnsw_m": {
+			"advanced": true,
 			"title": "HNSW m",
 			"description": "HNSW graph degree (max connections per layer) used when the index is first created.",
 			"type": "integer",
@@ -137,6 +140,7 @@
 			"tool": false
 		},
 		"rrvector.hnsw_ef_construction": {
+			"advanced": true,
 			"title": "HNSW ef_construction",
 			"description": "HNSW build-time candidate list size used when the index is first created. Raised to twice HNSW m when set lower, as pgvector requires.",
 			"type": "integer",
@@ -155,6 +159,7 @@
 			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		},
 		"rrvector.serverName": {
+			"advanced": true,
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names rrvector.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",

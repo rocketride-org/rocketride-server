@@ -67,7 +67,7 @@ GROUPS: Dict[str, str] = {
     'deploying': 'Deploying: pipeline and app versions, deployments, schedules, publishing and store review.',
     'files': 'Files in your store: list, read, write, rename and delete.',
     'database': 'Database: statements and transactions on database nodes, and reachability checks.',
-    'connections': 'Connections and keys: connections, which node uses which, and environment key names.',
+    'connections': 'Your saved connections (keys and sign-ins), and which agents and apps may use them.',
     'account': 'Account and billing: profile, org, teams, keys, usage, credits and promo codes.',
 }
 
@@ -78,6 +78,9 @@ _LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on
 # An app's own pipe by reference (use, submit, validate). Not offered: running published apps isn't part
 # of this server, and such a run would skip the pipe's permission check. The execute tools refuse it.
 APP_PIPE_PARAM = 'app'
+
+# The app whose code sent a run (use, submit, restart), which the shell alone marks: no app sends a run from here.
+_SHELL_PARAMS = frozenset({'sent_from'})
 
 # What a helper may take from the server rather than from the model: the run tracker.
 _SERVER_PARAMS = frozenset({'tasks'})
@@ -237,8 +240,8 @@ def _bound(sdk: Any, name: str) -> Callable:
 def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[BaseModel], bool]:
     """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
 
-    Parameters with no JSON form (a callback, raw bytes), local-machine ones and ``app`` are left
-    out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section, or
+    Parameters with no JSON form (a callback, raw bytes), local-machine ones, ``sent_from`` and
+    ``app`` are left out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section, or
     ``_MCP_ARG_DOCS`` where the execute tools take less than the SDK does. The model
     allows extra keys because that setting reaches the SDK's nested TypedDicts, which do not list
     every key a real value carries (``PipelineConfig`` has no ``name``); unknown top-level
@@ -256,6 +259,7 @@ def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[Bas
         if (
             param.kind is param.VAR_POSITIONAL
             or param.name in _LOCAL_PARAMS
+            or param.name in _SHELL_PARAMS
             or param.name == APP_PIPE_PARAM
             or param.name in skip
             or not _has_json_form(annotation)
@@ -1210,16 +1214,19 @@ async def list_components(
     """List the components ready to use now, with your connections, a page at a time.
 
     Ready means a component needs no connection, takes its secret in its own settings, or runs on
-    a connection type you have a connection for.
+    a connection whose type's standard name (``connectionName``) finds an active one for you. A
+    component that runs on a connection names it in its config: write ``"connection": "<name>"``
+    there, with ``connectionName`` or another connection of ``connectionType``.
 
     Args:
         offset: How many components to skip (default 0). Pass the last answer's ``next_offset`` to list on.
         limit: Most components to return (default 50, at most 100).
 
     Returns:
-        ``components`` (``name``, ``category``, ``summary``, and ``connection`` for one that runs
-        on a connection), ``total``, ``offset`` and ``next_offset`` (null when this is the last
-        page), and a ``note`` when some components still need a connection.
+        ``components`` (``name``, ``category``, ``summary``, and ``connectionType`` and
+        ``connectionName`` for one that runs on a connection), ``total``, ``offset`` and
+        ``next_offset`` (null when this is the last page), and a ``note`` when some components
+        still need a connection.
     """
     from . import credentials as credentials_mod
 
@@ -1238,7 +1245,8 @@ async def list_components(
             if credentials_mod.evaluate(spec, connections)['status'] != credentials_mod.CONNECTED:
                 waiting += 1
                 continue
-            entry['connection'] = spec.connection
+            entry['connectionType'] = spec.connection
+            entry['connectionName'] = spec.connection_name
         components.append(entry)
     result: Dict[str, Any] = {'components': components[offset : offset + limit], **_page(components, offset, limit)}
     if waiting:
@@ -1257,7 +1265,8 @@ async def describe_component(client: Any, name: str) -> Dict[str, Any]:
 
     Returns:
         The component's definition, plus ``credentials``, its connection readiness and setup
-        steps, for one that runs on a connection.
+        steps, for one that runs on a connection. Its config names the connection: write
+        ``"connection": "<name>"`` there (``credentials.connectionName`` is the standard name).
     """
     from . import credentials as credentials_mod
     from .errors import ToolError
@@ -1274,10 +1283,7 @@ async def describe_component(client: Any, name: str) -> Dict[str, Any]:
     return result
 
 
-_TRACES_GONE = (
-    'Runs are kept 7 days (dev) or 30 days (deployed), or less under the log caps. '
-    'Run the pipeline again for a fresh trace.'
-)
+_TRACES_GONE = 'Runs are kept 30 days, or less under the log caps. Run the pipeline again for a fresh trace.'
 
 
 async def log_traces(
@@ -1293,7 +1299,8 @@ async def log_traces(
     Args:
         project_id: The pipeline's project id.
         source: The source component id.
-        team_id: The team whose deployed runs to read; empty for your own runs.
+        team_id: A published run's scope: the ``teamId`` of its ``deploy.list`` row, unchanged
+            (``=user/<your id>`` for your ``@me`` publication). Empty only for a pipeline you sent inline.
         n: Most traces to return (default 20, at most 50).
         chapter_begin_seq: A past run's ``beginSeq`` from ``log.chapters``; empty for the latest run.
 
@@ -1329,7 +1336,8 @@ async def log_trace(client: Any, project_id: str, source: str, begin_seq: int, t
         project_id: The pipeline's project id.
         source: The source component id.
         begin_seq: The trace's ``beginSeq``, from ``log_traces``.
-        team_id: The team whose deployed runs to read; empty for your own runs.
+        team_id: A published run's scope: the ``teamId`` of its ``deploy.list`` row, unchanged
+            (``=user/<your id>`` for your ``@me`` publication). Empty only for a pipeline you sent inline.
 
     Returns:
         ``summary`` and ``events``.

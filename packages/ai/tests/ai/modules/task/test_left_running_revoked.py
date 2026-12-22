@@ -36,6 +36,7 @@ from types import SimpleNamespace
 import pytest
 
 from ai.modules.task import task_engine
+from ai.modules.task.task_credentials import CredentialDecl
 from ai.modules.task.types import EngineState
 
 from . import test_task_engine_sharing as sharing
@@ -169,11 +170,17 @@ async def test_a_row_a_real_fetch_handed_the_engine_reaches_it_once_its_stop_gav
         'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
     }
     monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (first, None))
-    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials, '_declaration', lambda control, node_id, type_name: (CredentialDecl(type_name), {})
+    )
     monkeypatch.setattr(
         node_credentials,
         '_read_row',
-        lambda row_id, type_name, hosted=False: ({'password': 'placeholder-password-9'}, frozenset({'password'})),
+        lambda row_id, type_name, hosted=False: (
+            {'password': 'placeholder-password-9'},
+            frozenset({'password'}),
+            {'scopes': {}, 'name': 'Prod', 'level': 'user'},
+        ),
     )
     try:
         await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})

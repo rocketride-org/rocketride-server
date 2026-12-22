@@ -50,6 +50,7 @@
 			"minLength": 1
 		},
 		"cognee.allow_dataset_override": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Allow dataset override",
 			"description": "Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope.",
@@ -81,6 +82,7 @@
 			"maximum": 100
 		},
 		"cognee.request_timeout": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Request timeout (s)",

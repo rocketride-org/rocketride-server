@@ -17,7 +17,7 @@ The server lists five tools:
 | [`upload_file`](#upload_file) | Saves a file of up to 500 MB to your store. |
 
 Everything else is a function or a published pipe. The assistant calls `search` first, then the
-execute tool the result names. RocketRide has 119 functions in eight groups, listed under
+execute tool the result names. RocketRide has 120 functions in eight groups, listed under
 [Functions](#functions).
 
 ## How every call behaves
@@ -25,7 +25,9 @@ execute tool the result names. RocketRide has 119 functions in eight groups, lis
 - **Results.** Every call returns a JSON object with `ok`, as the text content and as
   `structuredContent`. A success from an execute tool is `{"ok": true, "result": ...}`.
 - **Errors.** A failure is `{"ok": false, "error_type", "message", "hint"}` with the MCP `isError`
-  flag set. The hint says what to do next. Bad arguments also return the function's `schema`. A
+  flag set. The hint says what to do next. Bad arguments also return the function's `schema`. An engine
+  refusal can add its `code`; a start refused for want of connections (`TASK_AUTH_REQUIRED`) also
+  lists them in `missing`, one entry per node, with the `reason`. A
   lost engine connection or a failed sign-in comes back as an MCP protocol error instead. Error
   text never carries a credential: a password, key, token, connection-string secret or the
   `user:password@` part of a URL that the engine or a provider echoed is replaced with
@@ -67,7 +69,8 @@ execute tool the result names. RocketRide has 119 functions in eight groups, lis
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |
 | `TooManyRuns` | You already have 16 pipe runs going. |
-| `Changed` | `deploy.run`'s deployment moved to another version while the call checked it, so the run was stopped. Call again. |
+| `Changed` | The deployment moved to another version, or the run the call checked was replaced, while it was checked. A run the call started was stopped. Call again. |
+| `OtherPipeline` | `use` or `submit` was answered by a run you already have of another pipeline with the same ids. Nothing was sent, and `token` names that run. |
 | `BadRequest` | `scaffold_node` refused its arguments. |
 
 Any other `error_type` is the engine's own error, named by its exception class, such as
@@ -184,13 +187,14 @@ same functions with their descriptions.
 | `building` | 10 | `list_components`, `get_services`, `describe_component`, `resolve_config`, `validate`, `get_template`, `get_all_templates`, `scaffold_node` | `save_template` | `delete_template` |
 | `running` | 11 | `interfaces`, `get_task_pipeline`, `get_task_token` | `submit`, `use`, `send`, `terminate`, `chat`, `restart`, `send_files` | `tool` |
 | `watching` | 14 | `get_task_status`, `monitor`, `get_tasks`, `list_tasks`, `log.streams`, `log.chapters`, `log.read`, `log_traces`, `log_trace`, `get_log`, `list_logs` | `save_log` | `log.delete`, `delete_log` |
-| `deploying` | 33 | `deploy.list`, `deploy.get`, `deploy.versions`, `deploy.artifact`, `deploy.history`, `deploy.preview`, `deploy.verify_app`, `list_deployments`, `build_log`, `where_app`, `developer_status`, `wait_for_app_build` | `deploy.add`, `deploy.deploy`, `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule`, `deploy.set_source_config`, `deploy.add_pipe`, `deploy.add_app`, `deploy.create_pipe`, `deploy.create_app`, `publish_app`, `remove_app_publish`, `disable_app_publish`, `submit_app`, `withdraw_app` | `deploy.delete`, `reply_app` |
+| `deploying` | 34 | `deploy.list`, `deploy.get`, `deploy.versions`, `deploy.artifact`, `deploy.history`, `deploy.uses`, `deploy.preview`, `deploy.verify_app`, `list_deployments`, `build_log`, `where_app`, `developer_status`, `wait_for_app_build` | `deploy.add`, `deploy.deploy`, `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule`, `deploy.set_source_config`, `deploy.add_pipe`, `deploy.add_app`, `deploy.create_pipe`, `deploy.create_app`, `publish_app`, `remove_app_publish`, `disable_app_publish`, `submit_app`, `withdraw_app` | `deploy.delete`, `reply_app` |
 | `files` | 12 | `fs_list_dir`, `fs_stat`, `fs_get_url`, `fs_read`, `fs_read_many`, `fs_read_json_versioned` | `fs_write`, `fs_write_json_versioned`, `fs_mkdir`, `fs_rename` | `fs_delete`, `fs_rmdir` |
 | `database` | 3 | `database.dialect` | None | `database.query`, `database.transaction` |
-| `connections` | 8 | `credentials.list`, `credentials.types`, `credentials.agents`, `credentials.context`, `account.get_environment_keys`, `account.get_env` | `credentials.choose` | `credentials.delete` |
-| `account` | 28 | `get_account_info`, `account.get_profile`, `account.get_org`, `account.list_teams`, `account.get_team_detail`, `account.list_members`, `account.list_keys`, `billing.get_credit_balance`, `billing.get_lots`, `billing.get_details`, `billing.get_product_prices`, `billing.list_credit_packs`, `billing.get_transactions`, `billing.get_history`, `billing.get_usage_by_user`, `billing.get_usage_by_team`, `billing.get_usage_by_publication`, `billing.get_usage_day`, `billing.get_usage_days`, `billing.get_usage_month`, `billing.get_earnings`, `billing.get_payouts`, `billing.get_shares`, `billing.validate_promo_code` | `account.update_profile`, `account.set_team_order`, `account.set_dev_team`, `billing.redeem_promo_code` | None |
+| `connections` | 5 | `credentials.list`, `credentials.types`, `credentials.context`, `consent.list` | None | `credentials.delete` |
+| `account` | 31 | `get_account_info`, `account.get_profile`, `account.get_org`, `account.list_teams`, `account.get_team_detail`, `account.list_members`, `account.list_keys`, `account.get_inbox`, `account.list_my_app_requests`, `account.list_app_requests`, `billing.get_credit_balance`, `billing.get_lots`, `billing.get_details`, `billing.get_product_prices`, `billing.list_credit_packs`, `billing.get_transactions`, `billing.get_history`, `billing.get_usage_by_user`, `billing.get_usage_by_team`, `billing.get_usage_by_publication`, `billing.get_usage_day`, `billing.get_usage_days`, `billing.get_usage_month`, `billing.get_earnings`, `billing.get_payouts`, `billing.get_shares`, `billing.validate_promo_code` | `account.update_profile`, `account.set_team_order`, `account.set_dev_team`, `billing.redeem_promo_code` | None |
 
-Admin and billing changes aren't available, apart from redeeming a promo code.
+Admin and billing changes aren't available, apart from redeeming a promo code. Allowing an agent or
+app to use a connection (consent) and answering app requests aren't either: you do those in RocketRide.
 
 A few functions differ from the SDK method of the same name, because one MCP call can't hold a file
 handle or read your disk:

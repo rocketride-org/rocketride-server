@@ -82,7 +82,7 @@ def _answer(**fields: Any) -> Dict[str, Any]:
         # A server that sends no handle: its teamId as it came
         ({'rung': 'team', 'teamId': '4f1c'}, 'acme.docBrain  v1  4f1c'),
         ({'rung': 'me'}, 'acme.docBrain  v1  @me'),
-        ({'rung': 'spec', 'version': None}, 'acme.docBrain  (your run)  @spec'),
+        ({'rung': 'me', 'version': None}, 'acme.docBrain  (your run)  @me'),
     ],
 )
 async def test_the_line_names_who_answered(monkeypatch, capsys, fields, line):

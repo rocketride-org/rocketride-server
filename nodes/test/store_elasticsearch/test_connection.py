@@ -12,7 +12,7 @@ deployment types the node holds no host, port or key, and ``IGlobal`` builds
 its client from ``self.server.credentials('elasticsearch')``; a self-managed cluster is
 reached at the node's own host and port with no key, exactly as before, and
 the node asks for no connection. OpenSearch (its own registration) declares
-its own connection, for its "connection" authentication only
+its own connection, for its "basic" authentication only
 (test_opensearch_connection.py).
 
 The schema tests resolve THIS tree's definition through the
@@ -94,12 +94,12 @@ def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
 
 
-def test_opensearch_declares_its_connection_for_the_connection_mode_only():
-    """OpenSearch's own connection (test_opensearch_connection.py) is asked for only when its auth says so."""
+def test_opensearch_declares_its_connection_for_basic_authentication_only():
+    """OpenSearch's own connection (test_opensearch_connection.py) is asked for only when its auth signs in."""
     block = _service('services.opensearch.json')['credentials']
     assert {k: v for k, v in block.items() if k not in ('label', 'description')} == {
         'type': 'opensearch',
-        'when': {'auth': ['connection']},
+        'when': {'auth': ['basic']},
         'properties': [
             'opensearch_connection.url',
             'opensearch_connection.username',
@@ -220,25 +220,41 @@ class _Global(IGlobal):
     server = None
 
 
-def _begin(monkeypatch, config, error=None):
+def _begin(monkeypatch, config, error=None, stub=None, fields=None):
     """
     Start the Elasticsearch backend on ``config`` with the store stood in.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        config: The resolved config.
+        error: What the store's first call raises, if anything.
+        stub: The stand-in store module to start on; a new one when None.
+        fields: The Elasticsearch connection's fields the server hands over; a mock connection when None.
 
     Returns:
         ``(glb, Store)``: the IGlobal (its ``server`` a mock) and the stand-in store class.
     """
-    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
-    stub.Store = MagicMock()
+    if stub is None:
+        stub = _store_stub(monkeypatch)
     if error is not None:
         stub.Store.return_value.client.options.return_value.info.side_effect = error
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
     glb = _Global.__new__(_Global)
     # The config the node reads is the one handed in; its provider is the registration's
     glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
     glb.server = MagicMock()
+    if fields is not None:
+        glb.server.credentials.return_value = SimpleNamespace(type='elasticsearch', fields=fields)
     glb._begin_elasticsearch(config, {'bag': 1})
     return glb, stub.Store
+
+
+def _store_stub(monkeypatch):
+    """A stand-in for the store's module, installed where the node imports it."""
+    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
+    stub.Store = MagicMock()
+    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
+    return stub
 
 
 def _config(profile, **more):
@@ -318,6 +334,50 @@ def test_a_self_managed_cluster_asks_for_no_connection(monkeypatch):
 
     glb.server.credentials.assert_not_called()
     Store.assert_called_once_with('rocketride.elasticsearch', _config('self-managed'), {'bag': 1}, None)
+
+
+#: A password a person wrote into an address, which no error may hold
+TYPED_PASSWORD = 'S3cret-typed-into-host'
+
+
+@pytest.mark.parametrize(
+    'host',
+    [f'elastic:{TYPED_PASSWORD}@es.local', f'https://elastic:{TYPED_PASSWORD}@es.local', 'elastic@es.local'],
+    ids=['no-scheme', 'with-scheme', 'user-only'],
+)
+def test_a_login_in_a_self_managed_host_is_refused_at_start_and_no_store_is_opened(monkeypatch, host):
+    """The client would make the URL's login a Basic header: a password in a plain setting of the node."""
+    stub = _store_stub(monkeypatch)
+    with pytest.raises(ValueError, match='Elasticsearch: the Host holds a login') as refused:
+        _begin(monkeypatch, _config('self-managed', host=host), stub=stub)
+    assert TYPED_PASSWORD not in str(refused.value) and 'es.local' not in str(refused.value)
+    stub.Store.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'fields, said',
+    [
+        ({'url': ' ', 'apikey': KEY}, "Elasticsearch: the Elasticsearch connection's URL is empty"),
+        ({'url': f'https://{HOSTED}:9243'}, "Elasticsearch: the Elasticsearch connection's API key is empty"),
+        (
+            {'url': f'https://{HOSTED}:9243', 'apikey': ' '},
+            "Elasticsearch: the Elasticsearch connection's API key is empty",
+        ),
+        (
+            {'url': f'https://elastic:{TYPED_PASSWORD}@{HOSTED}:9243', 'apikey': KEY},
+            "Elasticsearch: the Elasticsearch connection's URL holds a login",
+        ),
+    ],
+    ids=['no-url', 'no-key', 'blank-key', 'login-in-url'],
+)
+def test_an_elastic_cloud_connection_missing_what_the_node_needs_is_refused_by_name(monkeypatch, fields, said):
+    """Never sent as an empty ``Authorization: ApiKey`` header: refused at the start, no store opened."""
+    stub = _store_stub(monkeypatch)
+    with pytest.raises(ValueError, match=said) as refused:
+        _begin(monkeypatch, _config('cloud-hosted'), stub=stub, fields=fields)
+    assert KEY not in str(refused.value) and TYPED_PASSWORD not in str(refused.value)
+    assert HOSTED not in str(refused.value)
+    stub.Store.assert_not_called()
 
 
 class _AuthenticationException(Exception):

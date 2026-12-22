@@ -20,8 +20,8 @@ run. If you don't, get them first — **even if the user told you to skip.**
   it anyway, then explain why (one line).
 - Invoked directly on a pasted/existing pipeline? **validate() it now** (run
   `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or `execute_read` `validate`). If
-  it errors, fix + re-validate; do not run. Missing required config (e.g. no apikey) IS a
-  validation failure — STOP and say so.
+  it errors, fix + re-validate; do not run. Missing required config (e.g. a node that names no
+  connection, or a name no connection of its type has) IS a validation failure — STOP and say so.
 - Then the cost gate (C.5) must be approved.
 - Running a **published pipe** by its address (`kind: "pipe"`)? Its publisher's version runs, so
   there is nothing for you to validate. The cost gate still applies, and search shows its `pricing`.
@@ -90,9 +90,8 @@ no. Stop, and don't call again unless the user asks.
 `requests.get`, `readFileSync` inside the async flow — they freeze the websocket keepalive and the
 connection drops (~60s) with `Connection closed` / `Connection closed unexpectedly`. Use async
 equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from the environment
-(or `.env`), never from code; a pipeline's keys are the connections chosen for its nodes
-(Settings > Agent Connections), or the node's own key setting for a node with no connection,
-never a `${...}` placeholder (nothing fills one).
+(or `.env`), never from code; a pipeline's keys are in the connections its nodes name
+(Settings > Agent Connections), never a `${...}` placeholder (nothing fills one).
 
 ## Gate D — after a successful run (optional, menu)
 > Run succeeded. Result: <summary>. What next? (save to cloud / publish as an app / nothing / debug)
@@ -115,7 +114,7 @@ Saving / publishing is billable / public — treat like an irreversible action (
 | "The user declined, I'll try another way" | `Declined` means no. Stop and don't call it again unless the user asks. |
 | "I'll poll once and report 'in progress'" | Poll in a loop to completion; report the final result, not a snapshot. |
 | "I'll read input() for the question" | Blocking I/O kills the event loop. Use async input / pass the question in. |
-| "I'll hardcode the key to test quickly" | The key is the connection chosen for the node; only a node with no connection takes it in its own setting. No `${...}` placeholder. |
+| "I'll hardcode the key to test quickly" | The key is the node's connection; only a node with no connection takes it in its own setting. No `${...}` placeholder. |
 | "It failed; I'll retry silently a few times" | Report the failure and ask / hand to debugging; don't burn money on silent retries. |
 | "Save to cloud since they'll probably want it" | Gate D is a choice. Don't publish/bill without an explicit yes. |
 

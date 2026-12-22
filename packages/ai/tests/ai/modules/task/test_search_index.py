@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 import rocketride
-from ai.modules.task import deploy_events, search_index, served_requirements
+from ai.modules.task import deploy_events, search_index
 
 ORG = 'org-1'
 PIPE = 'acme.ledger'
@@ -262,7 +262,7 @@ async def test_a_failed_update_is_tried_again_and_one_that_keeps_failing_is_logg
     pipeline.down = 100
     await deploy_events.broadcast_deploy_changed(_Server(), ORG, '', PIPE, 'add')
     await deploy_events.broadcast_deploy_changed(_Server(), ORG, '=team/team-1', PIPE, 'deploy')
-    await asyncio.gather(*search_index._tasks, *served_requirements._tasks)
+    await asyncio.gather(*search_index._tasks)
     assert len(_Server.sent) == 2 and pipeline.rows == {}
     assert len(logged['error']) == 1 and f'pipe {PIPE} failed {search_index.ATTEMPTS} times' in logged['error'][0]
 

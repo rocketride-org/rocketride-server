@@ -52,7 +52,7 @@ from rocketride.core.exceptions import CommandException
 from .. import identity
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
 from ..functions import APP_PIPE_PARAM, Function, encode, read_pipe
-from ..runs import owner_of, wants_task
+from ..runs import owner_of, send_once, wants_task
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
 
 TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'execute_destructive'}
@@ -237,6 +237,8 @@ def _executor(tool: str, table: Dict[str, Function]):
             if fn.name == _STORE_FILES:
                 await _refuse_missing(call.engine, kwargs['files'])
                 owner = await owner_of(call.engine)
+            elif inline and fn.name != 'restart':
+                result = await _started_inline(fn, call, kwargs)
             else:
                 result = await fn.run(call.engine, call.tasks, kwargs)
             if fn.starts_pipe == 'now':
@@ -273,9 +275,9 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
     """Refuse a call that names a published pipe's address, or the token of a published pipe's run.
 
     The engine says whose run a token is: ``interfaces()`` of a token answers, under the same check
-    a send to it passes, with the rung serving it, and with ``app`` on a run of an app's own pipe,
-    which is a ``spec`` run too. Only ``spec`` without ``app``, an inline pipeline the caller
-    started, takes input here.
+    a send to it passes, with the rung and the registry version serving it, and with ``app`` on a run
+    of an app's own pipe. A pipeline the caller sent runs on their own rung, ``me``, with no version;
+    a published pipe's run there has one. Only the first, without ``app``, takes input here.
     """
     from ai.modules.task.task_control import is_control_id
 
@@ -289,7 +291,7 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
         app = run.get('app')
         if app:
             raise _no_app_pipes(name, f"{value}, a run of the app {app.get('appId')}'s own pipe")
-        if run.get('rung') != 'spec':
+        if run.get('rung') != 'me' or run.get('version', 0) is not None:
             address = _pinned(run.get('address', ''), run)
             raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
 
@@ -302,7 +304,7 @@ def _use_pipe(name: str, given: str, address: str) -> ToolError:
         f'{name} takes {takes} here, not {given}: a published pipe runs through the execute tool for its '
         'permission, which checks it first.',
         f'{first} the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
-        'params}}}, which joins its run if one is going. The wrong tool answers with the right one.',
+        'params}}}, which joins the run of it you started that way, if one is going. The wrong tool answers with the right one.',
     )
 
 
@@ -553,6 +555,51 @@ async def _inline_pipe(fn: Function, tool: str, kwargs: Dict[str, Any], engine: 
     )
 
 
+async def _started_inline(fn: Function, call: ToolCall, kwargs: Dict[str, Any]) -> Any:
+    """Start the inline pipeline just checked, then send ``submit``'s data only if that pipeline is what runs.
+
+    The caller's live run of the same ``project_id`` can answer in its place and keep its own pipeline: a
+    ``use_existing`` attach, or a debug run (as the builder's Play starts), which answers every call as it
+    runs. The engine then names ``pipeline`` in ``ignored``. That run was not checked and may be a published
+    pipe's, so the call is refused before anything is sent to it.
+    """
+    start = {key: value for key, value in kwargs.items() if key != 'data'}
+    started = await fn.run(call.engine, call.tasks, start) or {}
+    if 'pipeline' in (started.get('ignored') or ()):
+        token = started.get('token')
+        if kwargs.get('use_existing'):
+            fix = (
+                f'Call {fn.name} without use_existing to put your pipeline on that run. If it is a debug run, it '
+                'keeps answering as it runs until you stop it with execute_write terminate.'
+            )
+        else:
+            fix = f'Stop that run with execute_write terminate and its token, then call {fn.name} again.'
+        raise ToolError(
+            'OtherPipeline',
+            f'Your live run of {started.get("address")} ({token}) runs a different pipeline and answered in its '
+            'place, so the pipeline you passed did not run.',
+            fix,
+            token=token,
+        )
+    data = kwargs.get('data')
+    if data is None:
+        return started
+    raw = data.encode('utf-8') if isinstance(data, str) else data
+    kind = kwargs.get('mimetype') or ('text/plain' if isinstance(data, str) else 'application/octet-stream')
+    answer = await call.engine.with_sdk(
+        lambda sdk: send_once(
+            sdk,
+            started['token'],
+            raw,
+            kwargs.get('objinfo'),
+            kind,
+            kwargs.get('params'),
+            trace_level=kwargs.get('pipeline_trace_level'),
+        )
+    )
+    return {**(answer or {}), **started}
+
+
 async def _armed_as_checked(
     fn: Function, engine: Any, kwargs: Dict[str, Any], deployed: Optional[_Deployed], result: Any
 ) -> None:
@@ -631,8 +678,6 @@ async def _wide_targets(fn: Function, kwargs: Dict[str, Any], engine: Any) -> Li
             # A run's audience is where it is served from; only the engine knows it.
             rows = await engine.with_sdk(lambda sdk: sdk.get_tasks())
             audiences += [row.get('audience') for row in rows or [] if value in (row.get('token'), row.get('address'))]
-        elif name == 'changes':
-            audiences += ['@org' for change in value or [] if ((change or {}).get('level') or {}).get('kind') == 'org']
         else:
             audiences.append(value)
     return [audience for audience in audiences if _is_wide(audience)]

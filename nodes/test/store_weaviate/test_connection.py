@@ -55,10 +55,13 @@ _STUBBED = (
 )
 
 #: An own server's connection as the server serves it, by the fields' short names: no key.
-OWN = {'url': 'http://weaviate.internal:8081/', 'grpcPort': 50052, 'scopes': ['ROCKETRIDE']}
+OWN = {'url': 'http://weaviate.internal:8081/', 'grpcPort': 50052}
 
 #: A Weaviate Cloud connection: the cluster URL and its key.
-CLOUD = {'url': 'https://my-cluster.weaviate.cloud', 'apikey': 'wv-the-key', 'scopes': ['ROCKETRIDE']}
+CLOUD = {'url': 'https://my-cluster.weaviate.cloud', 'apikey': 'wv-the-key'}
+
+#: What either connection allows: the collection the tests' calls name.
+SCOPES = {'collection': ['ROCKETRIDE']}
 
 #: The sentence a cloud host type on a connection with no key is refused with.
 NO_CLOUD_KEY = (
@@ -101,7 +104,7 @@ def _global(monkeypatch, stored, fields=None, refuse=None):
 
     weaviate, init = _load(monkeypatch)
     base = importlib.import_module('nodes.store_weaviate.IGlobal').IGlobal
-    served = StandInServer({'weaviate': dict(OWN if fields is None else fields)})
+    served = StandInServer({'weaviate': dict(OWN if fields is None else fields)}, scopes={'weaviate': SCOPES})
     if refuse is not None:
         served.refuse('weaviate', *refuse)
 
@@ -129,13 +132,13 @@ def _begun(monkeypatch, stored=None, fields=None):
 # =============================================================================
 
 
-def test_the_service_declares_a_weaviate_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
+def test_the_service_declares_a_weaviate_credential_scoped_by_its_collection():
+    """The collection is scoped: each call's is checked against what the node's connection allows."""
     assert {k: v for k, v in _service().get('credentials', {}).items() if k != 'description'} == {
         'type': 'weaviate',
         'label': 'Weaviate',
-        'properties': ['weaviate.url', 'weaviate.grpcPort', 'weaviate.apikey', 'weaviate.scopes'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
+        'properties': ['weaviate.url', 'weaviate.grpcPort', 'weaviate.apikey'],
+        'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
@@ -173,7 +176,10 @@ def test_the_test_connects_to_the_local_server_with_no_key():
     test = _service()['test']
 
     assert test['profiles'] == ['local']
-    assert test.get('connection') == {'fields': {'url': 'http://localhost:8080', 'scopes': ['ROCKETRIDE']}}
+    assert test.get('connection') == {
+        'fields': {'url': 'http://localhost:8080'},
+        'scopes': {'collection': ['ROCKETRIDE']},
+    }
     assert 'ROCKETRIDE_WEAVIATE' not in json.dumps(_service())
 
 
@@ -194,7 +200,7 @@ def test_an_own_server_is_opened_at_the_connections_url_and_grpc_port_with_no_ke
     kwargs = weaviate.connect_to_local.call_args.kwargs
     assert (kwargs['host'], kwargs['port'], kwargs['grpc_port']) == ('weaviate.internal', 8081, 50052)
     assert 'auth_credentials' not in kwargs
-    assert served.fetches == [('weaviate', ())]
+    assert served.fetches == ['weaviate']
     assert weaviate.connect_to_local.call_count == 1
     assert not weaviate.connect_to_weaviate_cloud.called
     assert glb.client is weaviate.connect_to_local.return_value
@@ -220,7 +226,7 @@ def test_an_own_server_whose_connection_holds_a_key_is_sent_it(monkeypatch):
     ids=['no-port', 'spaces-and-slashes', 'no-scheme'],
 )
 def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
-    _glb, weaviate, _init, _served = _begun(monkeypatch, fields={'url': url, 'scopes': ['ROCKETRIDE']})
+    _glb, weaviate, _init, _served = _begun(monkeypatch, fields={'url': url})
 
     kwargs = weaviate.connect_to_local.call_args.kwargs
     assert (kwargs['host'], kwargs['port']) == (host, port)
@@ -238,7 +244,7 @@ def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
 )
 def test_an_own_server_whose_url_says_https_is_reached_over_tls_for_rest_and_grpc(monkeypatch, url, host, port, apikey):
     """connect_to_local only speaks plain HTTP and insecure gRPC: an https URL must never reach it, least of all with a key."""
-    fields = {'url': url, 'grpcPort': 50052, 'scopes': ['ROCKETRIDE']}
+    fields = {'url': url, 'grpcPort': 50052}
     if apikey is not None:
         fields['apikey'] = apikey
     _glb, weaviate, init, _served = _begun(monkeypatch, fields=fields)
@@ -263,7 +269,7 @@ def test_weaviate_cloud_is_opened_at_the_cluster_with_the_connections_key(monkey
     assert kwargs['auth_credentials'] is init.Auth.api_key.return_value
     init.Auth.api_key.assert_called_once_with('wv-the-key')
     assert not weaviate.connect_to_local.called
-    assert served.fetches == [('weaviate', ())]
+    assert served.fetches == ['weaviate']
     assert glb.client is weaviate.connect_to_weaviate_cloud.return_value
 
 
@@ -293,7 +299,7 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code(monkeypa
         glb.beginGlobal()
 
     assert refusal.value.code == 'connection_not_chosen'
-    assert served.fetches == [('weaviate', ())]
+    assert served.fetches == ['weaviate']
     assert not weaviate.connect_to_local.called
 
 
@@ -318,20 +324,20 @@ def test_a_config_that_still_holds_a_host_port_or_key_does_not_resolve(monkeypat
 
 
 # =============================================================================
-# The collections the connection lists
+# The collections the connection allows
 # =============================================================================
 
 
-def test_a_call_naming_a_collection_the_connection_does_not_list_is_refused(monkeypatch):
-    from ai.common.targets import TargetRefused
+def test_a_call_naming_a_collection_the_connection_does_not_allow_is_refused(monkeypatch):
+    from rocketlib.credentials import CredentialRefused
 
     glb, _weaviate, _init, _served = _begun(monkeypatch)
 
-    with pytest.raises(TargetRefused):
+    with pytest.raises(CredentialRefused):
         glb.store_for(glb._resolved().overlay({'collection': 'Invoices'}))
 
 
-def test_a_call_naming_a_listed_collection_opens_its_store_on_the_callers_client(monkeypatch):
+def test_a_call_naming_an_allowed_collection_opens_its_store_on_the_callers_client(monkeypatch):
     glb, weaviate, _init, _served = _begun(monkeypatch)
 
     store = glb.store_for(glb._resolved().overlay({'collection': 'ROCKETRIDE'}))

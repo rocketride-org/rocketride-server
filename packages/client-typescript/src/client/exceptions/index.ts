@@ -22,45 +22,70 @@
  * SOFTWARE.
  */
 
+import type { ConsentQuestion, ConsentReason, ConsentUse } from '../types/consent.js';
+import type { CredentialScope, ScopeShortfall } from '../types/credentials.js';
+import type { CredentialBindingReason } from '../types/service.js';
+
 /**
- * One node a run cannot start for want of a connection: one entry of a
+ * One node a run cannot start for want of its connection: one entry of a
  * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ *
+ * A node names its connection in its config (`"connection": "<name>"`). The
+ * name is found as the caller's own, else their home team's, else the
+ * organization's; a connection of that name that is disabled, needs signing
+ * in again, or does not allow what the node asks for refuses the run. So does
+ * one its owner has not allowed for the run (a {@link ConsentReason}), the
+ * question then carried by `DAPException.consent`.
  */
 export interface MissingCredential {
 	/** The node's component id in the pipeline. */
 	node: string;
+	/** The node's title for people: the name the pipeline gives the component, else its service's title. */
+	title?: string;
 	/** The credential type the node declares (a provider, such as `qdrant`). */
 	type: string;
-	/** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
-	reason: string;
-	/**
-	 * The scope names and targets the node needs. Beside `credentialId`: what
-	 * that connection is missing. Without it: everything the node needs, read
-	 * from the pipeline, never anything of a connection. A per-call node's can
-	 * hold `/per-call`: a marker for any target its connection lists, never a
-	 * name to allow (`allow` refuses it); for a connection the person can view
-	 * that lists no target it is the whole list, and the connection must list
-	 * a target, or another be chosen.
-	 */
-	scopes?: string[];
-	/**
-	 * For a connection that does not allow enough: that connection's id.
-	 * Absent when the connection chosen for the node is not one the person
-	 * can view (their credentials `list` does not show it, or the run is
-	 * another person's), and on every other reason.
-	 */
+	/** The type's display name (`Qdrant`). */
+	label: string;
+	/** The connection name the node's config gives; absent for `no_connection_name`. */
+	name?: string;
+	/** Why the node cannot run (see {@link CredentialBindingReason} and {@link ConsentReason}). */
+	reason: CredentialBindingReason | ConsentReason;
+	/** For an app's question: the pipeline file the node is in. */
+	pipe?: string;
+	/** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+	level?: CredentialScope;
+	/** The connection the name found, when the caller may see it. */
 	credentialId?: string;
-	/**
-	 * The node's sentence, as the refusal's message words it (the node id, its
-	 * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
-	 * older server.
-	 */
-	text?: string;
+	/** For `not_allowed`: each setting the node asks for a value of that the connection does not allow, with that value. */
+	scopes?: ScopeShortfall[];
+	/** One sentence saying why, in the server's words, naming the node's connection (`Sales DB (yours) is disabled`). */
+	text: string;
+}
+
+/** The levels a connection may belong to, as a refusal names them. */
+const LEVELS: readonly string[] = ['user', 'team', 'org'];
+
+/**
+ * The scope shortfalls of one `missing` entry: each object with a string
+ * `field`, its `value` as the server sent it.
+ *
+ * @param scopes - The entry's `scopes`, a list.
+ * @returns The shortfalls, in the server's order.
+ */
+function shortfallsIn(scopes: unknown[]): ScopeShortfall[] {
+	const shortfalls: ScopeShortfall[] = [];
+	for (const raw of scopes) {
+		if (typeof raw !== 'object' || raw === null) continue;
+		const { field, value } = raw as Record<string, unknown>;
+		if (typeof field === 'string') shortfalls.push({ field, value });
+	}
+	return shortfalls;
 }
 
 /**
  * The `missing` entries of a packet: each object with a string `node`,
- * `type` and `reason`, copied with only the fields the type declares.
+ * `type`, `label`, `reason` and `text`, copied with only the fields the type
+ * declares.
  *
  * @param value - The packet's `missing` (anything).
  * @returns The entries, in the server's order; none for anything that is not a list.
@@ -73,40 +98,51 @@ function missingIn(value: unknown): MissingCredential[] {
 	const entries: MissingCredential[] = [];
 	for (const raw of value) {
 		if (typeof raw !== 'object' || raw === null) continue;
-		const { node, type, reason, scopes, credentialId, text } = raw as Record<string, unknown>;
-		if (typeof node !== 'string' || typeof type !== 'string' || typeof reason !== 'string') continue;
-		const entry: MissingCredential = { node, type, reason };
-		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
+		const { node, title, type, label, name, reason, pipe, level, credentialId, scopes, text } = raw as Record<string, unknown>;
+		if (typeof node !== 'string' || typeof type !== 'string' || typeof label !== 'string' || typeof reason !== 'string' || typeof text !== 'string') continue;
+		const entry: MissingCredential = { node, type, label, reason: reason as MissingCredential['reason'], text };
+		if (typeof title === 'string') entry.title = title;
+		if (typeof name === 'string') entry.name = name;
+		if (typeof pipe === 'string') entry.pipe = pipe;
+		if (typeof level === 'string' && LEVELS.includes(level)) entry.level = level as CredentialScope;
 		if (typeof credentialId === 'string') entry.credentialId = credentialId;
-		if (typeof text === 'string') entry.text = text;
+		if (Array.isArray(scopes)) entry.scopes = shortfallsIn(scopes);
 		entries.push(entry);
 	}
 	return entries;
 }
 
 /**
- * The Settings section of the Agent Connections group's landing: where a
- * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
- * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
- * `authUrl` names is the one the Settings page lists.
+ * The question of a packet: its subject and each well-formed use, kept as
+ * the server sent them.
+ *
+ * @param value - The packet's `consent` (anything).
+ * @returns The question; undefined for anything that is not one, or one with no well-formed use.
  */
-export const CONNECTIONS_LANDING_SECTION = 'agent-connections:agents';
+function consentIn(value: unknown): ConsentQuestion | undefined {
+	// Step 1: a subject with its publisher and name
+	if (typeof value !== 'object' || value === null) return undefined;
+	const { subject, uses } = value as Record<string, unknown>;
+	if (typeof subject !== 'object' || subject === null || !Array.isArray(uses)) return undefined;
+	const { kind, publisherOrgId, name } = subject as Record<string, unknown>;
+	if ((kind !== 'pipeline' && kind !== 'app') || typeof publisherOrgId !== 'string' || typeof name !== 'string') return undefined;
 
-/** An agent's section is this prefix and its key (the server's `CONNECTIONS_AGENT_SECTION`). */
-const CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:';
+	// Step 2: each use that names its node, its connection, whose it is and where its answer stands
+	const kept = uses.filter((raw): raw is ConsentUse => {
+		if (typeof raw !== 'object' || raw === null) return false;
+		const use = raw as Record<string, unknown>;
+		return ['node', 'type', 'name', 'connectionId'].every((key) => typeof use[key] === 'string') && typeof use.level === 'string' && LEVELS.includes(use.level) && typeof use.answerable === 'boolean' && typeof use.granted === 'boolean';
+	});
+	return kept.length ? { subject: subject as ConsentQuestion['subject'], uses: kept } : undefined;
+}
 
 /**
- * The Settings section of an agent's Agent Connections page: where a
- * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
- * is escaped as `encodeURIComponent` escapes it, as the server writes it into
- * `authUrl`.
- *
- * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
- * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
+ * The Settings section of the Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal's `authUrl` sends a person. The server's
+ * `CONNECTIONS_LANDING_SECTION`, the same value, so the section an `authUrl`
+ * names is the one the Settings page lists.
  */
-export function agentConnectionsSection(pipelineKey: string): string {
-	return `${CONNECTIONS_AGENT_SECTION}${encodeURIComponent(pipelineKey)}`;
-}
+export const CONNECTIONS_LANDING_SECTION = 'agent-connections:agents';
 
 /**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
@@ -123,8 +159,8 @@ export class DAPException extends Error {
 	 *
 	 * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
 	 * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
-	 * have no connection to use, listed in `missing`, with `authUrl` and
-	 * `pipelineKey`); classify on it rather than on the message text, which
+	 * cannot run on the connection they name, listed in `missing`, with
+	 * `authUrl`); classify on it rather than on the message text, which
 	 * is written for people and may be reworded.
 	 */
 	public readonly code?: string;
@@ -139,27 +175,42 @@ export class DAPException extends Error {
 
 	/**
 	 * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
-	 * pipeline that has no connection it may use, one entry each, so a caller
-	 * asks for them all at once. Every exception this SDK constructs sets the
-	 * field: an empty array for any other failure. It is declared optional only
-	 * so that an exception type of an older contract, which predates the field,
-	 * stays assignable to this one; read it as `err.missing ?? []`.
+	 * pipeline that cannot run on the connection it names, one entry each,
+	 * so a caller fixes them all at once. Every exception this SDK constructs
+	 * sets the field: an empty array for any other failure. It is declared
+	 * optional only so that an exception type of an older contract, which
+	 * predates the field, stays assignable to this one; read it as
+	 * `err.missing ?? []`.
 	 */
 	public readonly missing?: readonly MissingCredential[];
 
 	/**
-	 * Where a person chooses the connections a `TASK_AUTH_REQUIRED` refusal
-	 * names: the cloud's Settings, at the agent's Agent Connections page.
+	 * Why a refusal was made when no node is to blame, so `missing` is
+	 * empty: `publisher_left` on a `TASK_AUTH_REQUIRED` refusal of a personal
+	 * publication's run with no person (a schedule, a webhook, a run-now)
+	 * whose publisher is no longer a member of the organization. Absent when
+	 * the packet carries none.
+	 */
+	public readonly reason?: string;
+
+	/**
+	 * Where a person manages the connections a `TASK_AUTH_REQUIRED` refusal
+	 * names: the cloud's Settings, at the Agent Connections page.
 	 * Absent on a server with no public web origin (OSS, desktop): open
 	 * Settings › Agent Connections there instead.
 	 */
 	public readonly authUrl?: string;
 
 	/**
-	 * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
-	 * connections are kept: the `key` of its `AgentConnections` entry.
+	 * The question a `TASK_AUTH_REQUIRED` refusal carries when connections
+	 * their owners have not allowed would be handed to an agent from another
+	 * organization or to a node that is not a platform node: the subject and
+	 * every use that needs consent, each with whether the person may answer
+	 * for it (`answerable`) and whether it is allowed already (`granted`).
+	 * Answer it with `client.consent.answer`, or `client.consent.request` for
+	 * the uses an admin must allow. Absent on any other failure.
 	 */
-	public readonly pipelineKey?: string;
+	public readonly consent?: ConsentQuestion;
 
 	/**
 	 * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
@@ -186,8 +237,8 @@ export class DAPException extends Error {
 
 	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint`, `missing`, `authUrl`, `pipelineKey`,
-	 * `field` and `requires` are read into typed fields.
+	 * its `code`, `hint`, `missing`, `reason`, `authUrl`, `consent`, `field`,
+	 * `requires` and `fields` are read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
 	 */
@@ -207,13 +258,15 @@ export class DAPException extends Error {
 		if (typeof hint === 'string') this.hint = hint;
 
 		// Step 3: a credential refusal's nodes, always set (optional in the type
-		// for the same floors); its page and agent only when the packet has them.
-		// Own fields all, so they cross a bus that copies own fields.
+		// for the same floors); its reason and its page only when the packet has
+		// them. Own fields all, so they cross a bus that copies own fields.
 		this.missing = missingIn(this.dapResult.missing);
+		const reason = this.dapResult.reason;
+		if (typeof reason === 'string' && reason) this.reason = reason;
 		const authUrl = this.dapResult.authUrl;
 		if (typeof authUrl === 'string' && authUrl) this.authUrl = authUrl;
-		const pipelineKey = this.dapResult.pipelineKey;
-		if (typeof pipelineKey === 'string' && pipelineKey) this.pipelineKey = pipelineKey;
+		const consent = consentIn(this.dapResult.consent);
+		if (consent) this.consent = consent;
 
 		// Step 4: the argument an invalid-argument refusal names (R307), only when the packet has one
 		const field = this.dapResult.field;

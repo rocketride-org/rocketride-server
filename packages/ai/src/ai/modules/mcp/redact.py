@@ -28,6 +28,26 @@ from ai.web.access_log import REDACTED, SENSITIVE_QUERY_PARAMS, SENSITIVE_PARAM_
 
 # Names that mark a credential beyond the request log's list: connection-string and SDK forms.
 _EXTRA_NAMES = frozenset({'pwd', 'accountkey', 'credential', 'credentials', 'dsn', 'connectionstring', 'connstr'})
+# The secret fields of the connection types whose names end in none of that list's suffixes
+# (test_errors_clean_every_secret_field_a_connection_holds checks them against the nodes).
+_CONNECTION_NAMES = frozenset(
+    {
+        'apiheaders',
+        'connectionbearer',
+        'connectionenv',
+        'connectionheaders',
+        'connectionsshkey',
+        'connectionsshpassphrase',
+        'grant',
+        'passphrase',
+        'pat',
+        'serviceaccountkey',
+        'sshkey',
+        'sslkey',
+        'webhookheadervalue',
+        'webhookurl',
+    }
+)
 # Credential names in a URL's query that are ordinary words in an error's prose.
 _PROSE_NAMES = frozenset({'code', 'state', 'key', 'auth', 'tokens', 'session', 'sig', 'signature'})
 
@@ -70,7 +90,10 @@ def _sensitive(name: str, before: str) -> bool:
     if canonical in _PROSE_NAMES:
         return before in '?&' and before != ''
     return (
-        canonical in _EXTRA_NAMES or canonical in SENSITIVE_QUERY_PARAMS or canonical.endswith(SENSITIVE_PARAM_SUFFIXES)
+        canonical in _EXTRA_NAMES
+        or canonical in _CONNECTION_NAMES
+        or canonical in SENSITIVE_QUERY_PARAMS
+        or canonical.endswith(SENSITIVE_PARAM_SUFFIXES)
     )
 
 

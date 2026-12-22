@@ -367,11 +367,11 @@ class PipeSDK(FakeSDK):
 
     async def interfaces(self, address):
         parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
-        run = address in (RUN, INLINE, APP_RUN)
         return {
             'address': 'dev.echo',
-            'rung': 'spec' if address in (INLINE, APP_RUN) else 'me',
-            'version': None if run else 3,
+            # A pipeline the caller sent runs on @me too: only a publication's run has a version
+            'rung': 'me',
+            'version': None if address in (INLINE, APP_RUN) else 3,
             'permission': self.permission,
             'parameters': parameters,
             **({'app': APP} if address == APP_RUN else {}),
@@ -552,6 +552,65 @@ async def test_a_destructive_inline_pipeline_asks_first(action, ran):
         assert _payload(result)['error_type'] == 'Declined'
 
 
+class OtherRunSDK(InlineSDK):
+    """A caller whose live run of the same project answers a start as it runs, keeping its own pipeline."""
+
+    async def use(self, **kwargs):
+        return {'token': RUN, 'address': 'dev.p', 'ignored': ['pipeline']}
+
+    submit = use
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('name', 'extra', 'fix'),
+    [
+        ('use', {}, 'execute_write terminate'),
+        ('use', {'use_existing': True}, 'without use_existing'),
+        ('submit', {'data': 'secret input'}, 'execute_write terminate'),
+    ],
+)
+async def test_a_start_another_pipelines_run_answered_is_refused_and_sends_it_nothing(name, extra, fix):
+    sdk = OtherRunSDK()
+    args = {'pipeline': _inline('rocketride.reader'), **extra}
+    async with Client(_server(sdk), mode='legacy') as client:
+        payload = _payload(await client.call_tool('execute_write', _function(name, args)))
+
+    assert payload['error_type'] == 'OtherPipeline' and payload['token'] == RUN
+    assert 'dev.p' in payload['message'] and fix in payload['hint']
+    assert sdk.pipes == [] and sdk.ran == []
+
+
+@pytest.mark.asyncio
+async def test_submit_sends_its_data_to_the_run_it_started():
+    sdk = InlineSDK()
+    args = {'pipeline': _inline('rocketride.reader'), 'data': 'hi', 'params': {'k': 1}, 'objinfo': {'name': 'a'}}
+    async with Client(_server(sdk), mode='legacy') as client:
+        payload = _payload(await client.call_tool('execute_write', _function('submit', args)))
+
+    assert payload['result']['answers'] == ['HI'] and payload['result']['token'] == RUN
+    assert [(p.data, p.mimetype, p.params, p.objinfo) for p in sdk.pipes] == [
+        (b'hi', 'text/plain', {'k': 1}, {'name': 'a', 'size': 2})
+    ]
+
+
+class EndedRunSDK(PipeSDK):
+    """A caller whose own inline run answers ``dev.echo`` when it is checked, and has ended when it is started."""
+
+    async def interfaces(self, address):
+        return {**await super().interfaces(address), 'version': None}
+
+
+@pytest.mark.asyncio
+async def test_a_published_version_that_answers_in_place_of_the_checked_inline_run_gets_nothing():
+    sdk = EndedRunSDK('read')
+    async with Client(_server(sdk), mode='legacy') as client:
+        payload = _payload(await client.call_tool('execute_read', _pipe({'text': 'hi'})))
+
+    assert sdk.submitted == ['@me/dev.echo'] and payload['error_type'] == 'Changed'
+    assert sdk.pipes == [] and sdk.ran == [('terminate', RUN)]
+
+
 @pytest.mark.asyncio
 async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_model_may_set():
     sdk = PipeSDK(files={'in/a.txt': b'from the store'})
@@ -678,7 +737,7 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
 
     for name, payload in [*refused.items(), ('tool address', tool_address[RUN])]:
         assert payload['error_type'] == 'UsePipe' and 'dev.echo' in payload['message'], name
-        assert '{kind: "pipe", name: "@me/dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
+        assert '{kind: "pipe", name: "@me/dev.echo:3"' in payload['hint'] and 'joins the run' in payload['hint'], name
     assert (
         tool_address['dev.echo']['error_type'] == 'UsePipe'
         and 'the address dev.echo' in tool_address['dev.echo']['message']

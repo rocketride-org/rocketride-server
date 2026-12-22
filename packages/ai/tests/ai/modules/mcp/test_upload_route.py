@@ -42,7 +42,7 @@ async def _mcp_app(monkeypatch):
     monkeypatch.setattr(
         mcp_module,
         'make_engine_client',
-        lambda config, on_event=None: FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'), runs=runs),
+        lambda config, on_event=None: FakeEngineClient(auth=config.get('rocketride_auth'), runs=runs),
     )
     srv = FakeWebServer()
     mcp_module.initModule(srv, {'mcp_dev_no_auth': True})

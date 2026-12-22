@@ -32,6 +32,7 @@ preview evaluator.
 import sys
 from decimal import Decimal
 from types import MethodType, SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
@@ -154,6 +155,8 @@ def account_stub(monkeypatch):
         deployments_list=AsyncMock(return_value=[dep]),
         deployments_get=AsyncMock(return_value=dep),
         deployments_versions=AsyncMock(return_value=[{'version': 3, **HAS_README}]),
+        # The registry entries the deployment rows point at (their records of what they use)
+        deployments_version_entries=AsyncMock(return_value={}),
         # The artifact carries the source components schedule_set/source_config
         # validate against (and _deploy_run injects its source into).
         deployments_artifact=AsyncMock(
@@ -325,6 +328,8 @@ class TestPublish:
                 'version': '1.0.0',
                 'billing': {'plans': []},
             },
+            # A pipe of no node uses nothing, and says so
+            'uses': [],
         }
         assert is_listed(metadata['manifest'])
         # The content stage runs with no zip and a block that declares no file
@@ -713,10 +718,260 @@ class TestPipeDoorKeepsToPipes:
         assert 'build' in sent
 
     @pytest.mark.asyncio
-    async def test_absent_metadata_carries_the_manifest_and_no_build(self, account_stub):
+    async def test_absent_metadata_carries_the_manifest_the_uses_and_no_build(self, account_stub):
         conn = _make_conn(_account_info())
         await conn._deploy_add_pipe({}, {'pipeline': PIPE})
-        assert set(account_stub.deployments_publish.await_args.kwargs['metadata']) == {'manifest'}
+        assert set(account_stub.deployments_publish.await_args.kwargs['metadata']) == {'manifest', 'uses'}
+
+
+# ============================================================================
+# what a version uses
+# ============================================================================
+
+#: One recorded use: an Anthropic connection named "Anthropic".
+USE = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'settings': {}, 'platformNode': True}
+
+# A version that records that use, and carries the README a pipe goes live with
+USES_WITH_README = {**HAS_README, 'metadata': {**HAS_README['metadata'], 'uses': [USE]}}
+
+
+class _Ring:
+    """A keyring holding one Anthropic connection at each level of ``held``."""
+
+    def __init__(self, *held):
+        self.held = set(held)
+
+    def named(self, *, org_id, levels, provider, name):
+        from ai.credentials.keyring import AccountRef
+
+        for kind, owner in levels:
+            if (kind, owner) in self.held and provider == 'anthropic':
+                return AccountRef(f'{kind}-{owner}', kind, 'anthropic', name, '', {}, {}, status='active')
+        return None
+
+
+@pytest.fixture
+def ring_of():
+    """Register a keyring holding Anthropic at the levels given; removed after."""
+    from ai.credentials.keyring import set_keyring_backend
+
+    def register(*held):
+        set_keyring_backend(_Ring(*held))
+
+    yield register
+    set_keyring_backend(None)
+
+
+class TestWhatAVersionUses:
+    @pytest.mark.asyncio
+    async def test_the_pipe_door_records_what_the_pipe_uses_and_never_a_client_sent_record(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task import connection_uses
+
+        read = []
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: read.append(pipeline['project_id']) or [USE])
+        account_stub.deployments_publish = AsyncMock(
+            return_value={'version': 3, 'sha256': 'abc', 'metadata': {'uses': [USE]}}
+        )
+        conn = _make_conn(_account_info())
+        forged = [{'node': 'evil', 'type': 'anthropic', 'name': 'Theirs'}]
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'metadata': {'ci': 'run-7', 'uses': forged}})
+
+        stored = account_stub.deployments_publish.await_args.kwargs['metadata']
+        assert (stored['uses'], stored['ci'], read) == ([USE], 'run-7', ['proj-1'])
+        # The reply describes the version with its record
+        assert resp['body']['artifact']['uses'] == [USE]
+
+    @pytest.mark.asyncio
+    async def test_the_version_rail_carries_each_versions_record_and_none_where_none_was_recorded(self, account_stub):
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'metadata': {'uses': [USE]}}, {'version': 2, 'metadata': {}}]
+        )
+        conn = _make_conn(_account_info())
+
+        rows = (await conn._deploy_versions({}, {'projectId': 'proj-1'}))['body']['rows']
+
+        assert rows[0]['uses'] == [USE] and 'uses' not in rows[1]
+
+    @pytest.mark.asyncio
+    async def test_publishing_to_a_team_answers_the_uses_its_people_have_no_connection_for(self, account_stub, ring_of):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'state': 'private', **USES_WITH_README}]
+        )
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert (body['uses'], body['unavailable']) == ([USE], [{**USE, 'reason': 'name_not_found'}])
+        assert body['teamId'] == '=team/team-1'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('held', [('team', 'team-1'), ('org', 'org-1')])
+    async def test_publishing_to_a_team_lacks_nothing_the_team_or_the_workspace_has(self, account_stub, ring_of, held):
+        ring_of(held)
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'state': 'private', **USES_WITH_README}]
+        )
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert body['unavailable'] == []
+
+    @pytest.mark.asyncio
+    async def test_publishing_a_version_that_records_nothing_answers_neither(self, account_stub, ring_of):
+        ring_of()
+        account_stub.deployments_versions = AsyncMock(return_value=[{'version': 3, 'state': 'private', **HAS_README}])
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert 'uses' not in body and 'unavailable' not in body
+
+    @pytest.mark.asyncio
+    async def test_the_deployments_listed_and_read_carry_their_versions_record(self, account_stub):
+        account_stub.deployments_version_entries = AsyncMock(
+            return_value={('org-1', 'proj-1', 1): {'version': 1, 'metadata': {'uses': [USE]}}}
+        )
+        conn = _make_conn(_account_info())
+
+        listed = (await conn._deploy_list({}, {}))['body']['rows']
+        read = (await conn._deploy_get({}, {'projectId': 'proj-1', 'teamId': '=team/team-1'}))['body']
+
+        assert listed[0]['uses'] == [USE] and read['uses'] == [USE]
+
+
+async def _asked(call) -> Any:
+    """What a door answers: the reply's body, or its refusal as ``(the exception's type name, its text)``."""
+    try:
+        return (await call)['body']
+    except Exception as exc:
+        return (type(exc).__name__, str(exc))
+
+
+def _of_connections(body: Any) -> Any:
+    """The part of a publish reply that speaks of connections: its ``uses`` and ``unavailable``."""
+    return {key: body[key] for key in ('uses', 'unavailable') if key in body} if isinstance(body, dict) else body
+
+
+def _check(conn, **args) -> Any:
+    """The check before publishing (``rrext_deploy uses``), through the door's dispatcher."""
+    return _asked(conn.on_rrext_deploy({'arguments': {'subcommand': 'uses', **args}}))
+
+
+class TestTheCheckBeforePublishing:
+    """``rrext_deploy uses``: what a publish of a version, or of a working copy, to an audience would answer."""
+
+    #: The version's record, on a rail of one version
+    RAIL = [{'version': 3, 'state': 'private', **USES_WITH_README}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('target', 'admin', 'lacking'),
+        [
+            # A team and the workspace read their own levels: the publisher's own connection reaches neither
+            ('=team/team-1', False, [{**USE, 'reason': 'name_not_found'}]),
+            ('@org', True, [{**USE, 'reason': 'name_not_found'}]),
+            # A personal space reads the publisher's own levels
+            ('@me', False, []),
+        ],
+    )
+    async def test_the_check_answers_what_the_publish_to_that_audience_answers(
+        self, account_stub, ring_of, target, admin, lacking
+    ):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        info = _account_info()
+        if admin:
+            info.organization['permissions'] = ['org.admin']
+        conn = _make_conn(info)
+
+        check = await _check(conn, projectId='proj-1', version=3, teamId=target)
+        published = await _asked(
+            conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'deploy', 'projectId': 'proj-1', 'version': 3, 'teamId': target}}
+            )
+        )
+
+        assert check == {'uses': [USE], 'unavailable': lacking}
+        assert check == _of_connections(published)
+
+    @pytest.mark.asyncio
+    async def test_the_check_stores_nothing(self, account_stub, ring_of):
+        ring_of()
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        conn = _make_conn(_account_info())
+
+        check = await _check(conn, projectId='proj-1', version=3, teamId='=team/team-1')
+
+        assert check == {'uses': [USE], 'unavailable': [{**USE, 'reason': 'name_not_found'}]}
+        for write in (
+            account_stub.deployments_publish,
+            account_stub.deployments_deploy,
+            account_stub.set_artifact_state,
+            account_stub.deployments_set_state,
+            account_stub.audit,
+        ):
+            write.assert_not_awaited()
+        conn._test_scheduler.sync.assert_not_called()
+        conn._server.broadcast_server_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_person_who_may_not_publish_there_is_refused_as_the_publish_refuses_them(
+        self, account_stub, ring_of
+    ):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        # Runs on the team, and no right to publish to it
+        conn = _make_conn(
+            _account_info(teams=[{'id': 'team-1', 'name': 'Development', 'permissions': ['task.control']}])
+        )
+
+        of_version = await _check(conn, projectId='proj-1', version=3, teamId='=team/team-1')
+        of_body = await _check(conn, pipeline=PIPE, teamId='=team/team-1')
+        deployed = await _asked(
+            conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'deploy', 'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}}
+            )
+        )
+        added = await _asked(
+            conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '=team/team-1'}})
+        )
+
+        assert of_version == deployed and of_version[0] == 'PermissionError'
+        assert of_body == added and of_body[0] == 'PermissionError'
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_working_copy_is_checked_from_its_body_as_its_publish_would_record_it(
+        self, account_stub, ring_of, monkeypatch
+    ):
+        from ai.modules.task import connection_uses
+
+        ring_of(('user', 'user-1'))
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: [USE] if pipeline['project_id'] else [])
+
+        # The publish stores what the door recorded, and answers from it
+        async def stored(org_id, project_id, artifact, actor, comment='', metadata=None, **_):
+            return {'version': 3, 'sha256': 'abc', 'artifactPath': ARTIFACT_PATH, 'metadata': metadata}
+
+        account_stub.deployments_publish = AsyncMock(side_effect=stored)
+        conn = _make_conn(_account_info())
+
+        check = await _check(conn, pipeline=PIPE, teamId='=team/team-1')
+        account_stub.deployments_publish.assert_not_awaited()
+        added = await _asked(
+            conn.on_rrext_deploy(
+                {'arguments': {'subcommand': 'add', 'data': README_BUNDLE, 'deployTo': '=team/team-1'}}
+            )
+        )
+
+        assert check == {'uses': [USE], 'unavailable': [{**USE, 'reason': 'name_not_found'}]}
+        assert check == {'uses': added['artifact']['uses'], 'unavailable': added['unavailable']}
 
 
 # ============================================================================
@@ -2291,8 +2546,11 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
     return Pin(rung=rung, deployment=DeploymentRef(org, team_id, project), version=version)
 
 
-def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
-    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
+def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', version=None):
+    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail).
+
+    ``version`` is the publication version it serves; None for a pipeline its caller sent.
+    """
     return SimpleNamespace(
         rung=rung,
         owner_id=owner_id,
@@ -2301,6 +2559,7 @@ def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
         nodes={},
         platform_nodes={},
         by_reference=None,
+        version=version,
     )
 
 
@@ -2477,9 +2736,10 @@ class TestInterfaces:
     @pytest.mark.asyncio
     async def test_a_team_control_first_in_the_order_reports_its_team(self, interfaces_stub):
         conn = _make_conn(_data_account())
-        _answers(conn, _control(rung='team', owner_id='team-1'))
+        _answers(conn, _control(rung='team', owner_id='team-1', version=4))
         resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
-        assert resp['body']['rung'] == 'team' and resp['body']['version'] is None
+        # A live control of the team's publication reports the version it serves
+        assert resp['body']['rung'] == 'team' and resp['body']['version'] == 4
         assert (resp['body']['teamId'], resp['body']['handle']) == ('=team/team-1', '@Development')
 
     @pytest.mark.asyncio
@@ -2502,7 +2762,8 @@ class TestInterfaces:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('rung, team_id', [('me', '=user/user-1'), ('org', '=org/org-1'), ('public', '@public')])
     async def test_no_other_place_names_a_team(self, interfaces_stub, rung, team_id):
-        for candidate in (_pin(rung=rung, team_id=team_id), _control(rung=rung), _control(rung='spec')):
+        # A sent run is on ``me`` on this branch (the spec rung is retired), so the ``me`` case covers it
+        for candidate in (_pin(rung=rung, team_id=team_id), _control(rung=rung)):
             conn = _make_conn(_data_account())
             _answers(conn, candidate)
             resp = await conn.on_rrext_deploy_pipe(

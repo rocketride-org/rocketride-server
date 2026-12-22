@@ -43,7 +43,6 @@ class FakeSDK:
     def __init__(self, engine):
         self._engine = engine
         self.deploy = SimpleNamespace(list=self._deploy_list)
-        self.account = SimpleNamespace(get_environment_keys=self._get_environment_keys)
 
     def get_account_info(self):
         return {'userId': 'user-1', 'devTeam': 'team-home', 'organization': {'id': 'org-1'}}
@@ -87,12 +86,6 @@ class FakeSDK:
             raise result
         return copy.deepcopy(result)
 
-    async def _get_environment_keys(self):
-        self._engine.get_environment_keys_calls += 1
-        if isinstance(self._engine._env_keys, Exception):
-            raise self._engine._env_keys
-        return list(self._engine._env_keys)
-
 
 class FakeEngineClient:
     """The ``EngineClient`` seam: the caller's SDK client (``with_sdk``)."""
@@ -102,7 +95,6 @@ class FakeEngineClient:
         tasks=None,
         token='tok-1',
         base_url='http://localhost:5565',
-        env_keys=None,
         auth=None,
         runs=None,
     ):
@@ -125,8 +117,6 @@ class FakeEngineClient:
         # The credential this instance was built with, for tests asserting engine_factory()
         # built a per-caller client from the ContextVar-carried value.
         self.auth = auth
-        self._env_keys = env_keys if env_keys is not None else []
-        self.get_environment_keys_calls = 0
         self.closed = False
         self.close_calls = 0
 
