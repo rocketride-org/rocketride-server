@@ -506,6 +506,14 @@ test('"More options" starts open when a setting under it holds a value, and stay
 	assert.equal(moreOf(form.draw())?.open, true);
 });
 
+test('"More options" stays closed over settings that hold only their declared defaults (a saved connection stores each field at its default)', () => {
+	// A MySQL connection as saved: its port and retries at their defaults, nothing the person chose
+	const form = holdForm(ADVANCED_FIELDS, { host: 'db.local', timeout: 30, retries: 3 });
+	assert.equal(moreOf(form.draw())?.open, false);
+	// A value other than the default is one the person set: shown
+	assert.equal(moreOf(holdForm(ADVANCED_FIELDS, { host: 'db.local', timeout: 30, retries: 5 }).draw())?.open, true);
+});
+
 test('a flagged setting that is required with no default stays above "More options"', () => {
 	const schema: ServiceProperty[] = [...ADVANCED_FIELDS, { name: 'region', path: 'region', type: 'string', title: 'Region', required: true, advanced: true } as ServiceProperty];
 	const drawn = holdForm(schema, {}).draw();
