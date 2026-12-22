@@ -58,6 +58,10 @@ if failed:
     raise RuntimeError(f'{failed.code}: {failed.message}')
 ```
 
+`Answer.fromResult` reads the last entry under the key. When several nodes answer
+into one response node, check each entry of `response['answers']` for an `error`.
+A JSON answer is not an error, even when it has an `error` field of its own.
+
 `response.get('stop_reason')` says why an agent's run stopped, when one reported it.
 The RocketRide agent (`agent_rocketride`) reports `done`, or `max_waves` or
 `empty_plan` when the answer is a best effort and not a finished one; any agent

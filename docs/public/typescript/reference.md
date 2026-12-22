@@ -377,7 +377,7 @@ constructor(expectJson?: boolean)  // default false
 | `getJson` | `getJson(): unknown` | The stored answer as parsed JSON; **throws** if it is not JSON-compatible. |
 | `isJson` | `isJson(): boolean` | Returns the `expectJson` flag this `Answer` was constructed with (does not inspect content). |
 | `Answer.parsePython` | `parsePython(value: string): string` | Static. Extracts Python code from a code block in the response. |
-| `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the answer a `client.chat()` returned: a turn, an error, or a text `Answer`, with `agentStopReason` from the result's `stop_reason`. Throws if `result` has no entry under `key`. |
+| `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the last answer a `client.chat()` returned: a turn, an error, a JSON `Answer` for any other object or list, or a text `Answer`, with `agentStopReason` from the result's `stop_reason`. Throws if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
 | `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
 | `error` | field | `{ code, message }` when the model call or the agent's run failed; the answer then has no text. `code` is `tools_unsupported`, `invalid_request` or `provider_error` (a failed agent run, whatever failed, included). |

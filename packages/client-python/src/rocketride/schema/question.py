@@ -54,7 +54,7 @@ import json
 import textwrap
 from enum import Enum
 from typing import Annotated, Literal, Union, List, Dict, Optional, Any
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_serializer, model_validator
 from .doc import Doc
 from .doc_filter import DocFilter
 
@@ -241,8 +241,10 @@ class Answer(BaseModel):
 
         Returns:
             Answer: For a turn, with `message` and `stopReason` set. With `error` set and
-            no text when the model call or the agent's run failed. Otherwise a text Answer.
-            `agentStopReason` is the result's `stop_reason`, when an agent reported one.
+            no text when the model call or the agent's run failed. A JSON answer (any other
+            object or list) gives a JSON Answer; otherwise a text Answer. Only the last
+            entry under `key` is read. `agentStopReason` is the result's `stop_reason`,
+            when an agent reported one.
 
         Raises:
             ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key).
@@ -251,10 +253,15 @@ class Answer(BaseModel):
         if not entries:
             raise ValueError(f"no '{key}' entry in the result")
         entry = entries[-1]
-        if isinstance(entry, dict):
-            answer = cls.model_validate(entry)
-        else:
-            answer = cls()
+        answer = None
+        # A turn has an assistant `message`, a failure an `error` AnswerError reads; any other object is a JSON answer
+        if isinstance(entry, dict) and (isinstance(entry.get('message'), dict) or isinstance(entry.get('error'), dict)):
+            try:
+                answer = cls.model_validate(entry)
+            except ValidationError:
+                pass
+        if answer is None:
+            answer = cls(expectJson=isinstance(entry, (dict, list)))
             answer.setAnswer(entry)
         stop_reason = result.get('stop_reason')
         if isinstance(stop_reason, str):

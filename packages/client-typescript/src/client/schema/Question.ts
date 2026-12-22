@@ -106,6 +106,9 @@ export interface AnswerError {
 	reason?: 'not_allowed';
 }
 
+/** The codes an `AnswerError` can have. */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set<AnswerError['code']>(['tools_unsupported', 'invalid_request', 'provider_error']);
+
 /**
  * Defines different types of questions and queries you can ask.
  */
@@ -186,8 +189,9 @@ export class Answer {
 	/**
 	 * Read the answer a `client.chat()` call returned (the last entry under `key`). For a turn,
 	 * `message` and `stopReason` are set. When the model call or the agent's run failed, `error`
-	 * is set and there is no text. Otherwise it is a text Answer. `agentStopReason` is the
-	 * result's `stop_reason`, when an agent reported one.
+	 * is set and there is no text. A JSON answer (any other object or array) gives a JSON Answer;
+	 * otherwise it is a text Answer. `agentStopReason` is the result's `stop_reason`, when an
+	 * agent reported one.
 	 */
 	static fromResult(result: PIPELINE_RESULT, key = 'answers'): Answer {
 		const entries = (result[key] ?? []) as unknown[];
@@ -195,15 +199,20 @@ export class Answer {
 		if (entry === undefined) {
 			throw new Error(`no '${key}' entry in the result`);
 		}
-		const answer = new Answer();
-		if (typeof entry === 'string') {
-			answer.setAnswer(entry);
-		} else {
-			const turn = entry as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
-			answer.message = turn.message;
+		// A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer
+		const turn = (typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? entry : {}) as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
+		const content = turn.message?.content;
+		const isTurn = turn.message?.role === 'assistant' && (typeof content === 'string' || Array.isArray(content));
+		const failure = turn.error;
+		const isFailure = typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code) && (failure.reason === undefined || failure.reason === 'not_allowed');
+		const answer = new Answer(!isTurn && !isFailure && typeof entry === 'object' && entry !== null);
+		if (isTurn || isFailure) {
+			answer.message = isTurn ? turn.message : undefined;
 			answer.stopReason = turn.stopReason;
-			answer.error = turn.error;
+			answer.error = isFailure ? failure : undefined;
 			answer.tokens = turn.tokens;
+		} else {
+			answer.setAnswer(entry as string | object);
 		}
 		if (typeof result.stop_reason === 'string') {
 			answer.agentStopReason = result.stop_reason;

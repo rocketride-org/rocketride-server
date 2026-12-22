@@ -101,6 +101,14 @@ describe('Question turn mode', () => {
 		expect(answer.message).toBeUndefined();
 	});
 
+	it('reads a JSON entry as a JSON answer, not an error', () => {
+		const entry = { answer: 'yes', error: { code: 'E42', message: 'not found' } };
+		const answer = Answer.fromResult({ answers: [entry] } as never);
+
+		expect(answer.error).toBeUndefined();
+		expect(answer.getJson()).toEqual(entry);
+	});
+
 	it("reads an agent result's stop reason", () => {
 		expect(Answer.fromResult(FIXTURE.agentResult).agentStopReason).toBe('max_waves');
 	});

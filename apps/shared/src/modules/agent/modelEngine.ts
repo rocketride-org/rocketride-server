@@ -354,7 +354,8 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   the provider is busy or down                 no         yes     -
  *   any other provider_error                     yes        yes     -
  *   an empty answer (readAnswer)                 no         yes     -
- *   the engine refused it (invalid_request)      no         no      -
+ *   the engine refused a turn's shape            no         no      -
+ *   a setting or model the connection lacks      yes        no      -
  *
  * The provider's text is a provider_error's message, a turn's or a plain question's alike, or an
  * older engine's **LLM error** answer text.
@@ -419,9 +420,11 @@ function refusedKey(provider: Provider, named: Named, thrown: unknown): KeyTroub
 
 /** A failed request's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
 function failureOfError(error: AnswerError, asked: ModelRequest['kind'], provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
-	// step: invalid_request means our own request broke a rule (a turn's shape, or a node setting or model the connection lacks), so asking again repeats it
+	// step: invalid_request is our own turn breaking a rule, which asking again repeats, or a setting or model the node's
+	// connection lacks (a plain question's is always this): a fresh try ends the control and reads the connection again
 	const what = asked === 'turn' ? "the agent's turn" : "the agent's request";
-	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused ${what}: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { answer: error.message });
+	const retryable = asked === 'text' || error.reason === 'not_allowed';
+	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused ${what}: ${error.message}`, { retryable, billed: false }) : failureOf(provider, named, { answer: error.message });
 	return billedWith(failure, tokens);
 }
 
