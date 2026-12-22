@@ -923,6 +923,33 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 }
 
 /**
+ * Whether the pack would carry a file: the question verify and preflight both ask of a declared asset.
+ *
+ * The selection is taken once, on the first question, from the PACK'S OWN roots: the app folder
+ * and the manifest's `include` entries. The app folder alone is not enough, because a named root
+ * WINS over a rule that would exclude it (`collectPackedFiles`), so an asset inside an ignored
+ * folder that an include entry names IS packed. A broken include entry makes the whole selection
+ * throw; the answer is then undefined, so the asset checks stay SILENT about selection instead of
+ * failing an app over files they could not see.
+ *
+ * @returns A function of an absolute path: true or false, or undefined when the selection cannot be taken.
+ */
+function packSelection(wsAbs: string, appAbs: string, appRootRel: string): (absPath: string) => boolean | undefined {
+	let packed: Set<string> | null | undefined;
+	return (absPath: string): boolean | undefined => {
+		if (packed === undefined) {
+			try {
+				const roots = [appRootRel, ...readIncludeEntries(appAbs, wsAbs)];
+				packed = new Set(collectPackedFiles(wsAbs, roots).map((file) => file.zipPath));
+			} catch {
+				packed = null;
+			}
+		}
+		return packed === null ? undefined : packed.has(path.relative(wsAbs, absPath).split(path.sep).join('/'));
+	};
+}
+
+/**
  * Pre-checks everything an app deploy needs, WITHOUT deploying — the
  * standalone dry run behind `deploy.verifyApp()`. Purely local: manifest
  * shape, id grammar, the listing fields' types and `mode`, declared assets,
@@ -944,29 +971,9 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	};
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
-	// The files the pack would carry, taken once, and only when an asset is actually declared. The
-	// roots are the PACK'S OWN: the app folder and the manifest's `include` entries. The app folder
-	// alone is not enough, because a named root WINS over a rule that would exclude it
-	// (`collectPackedFiles`, "the named root wins over rules that would exclude it"), so an asset
-	// inside an ignored folder that an include entry names IS packed -- and asking the app root
-	// alone called it left out and failed an app that deploys correctly. Taken separately from the
-	// pack dry run below rather than sharing its call, so a broken include entry -- which makes the
-	// whole selection throw -- leaves these checks SILENT about selection (`packCarries` answers
-	// undefined) instead of taking them down with it. That costs one extra read of the app's
-	// package.json, which is the price of the asset checks surviving a selection that cannot run.
-	let packed: Set<string> | null | undefined;
+	// The files the pack would carry, taken once, and only when an asset is actually declared (packSelection).
+	const packCarries = packSelection(wsAbs, appAbs, appRootRel);
 	const packZipPath = (root: string, absPath: string): string => path.relative(root, absPath).split(path.sep).join('/');
-	const packCarries = (absPath: string): boolean | undefined => {
-		if (packed === undefined) {
-			try {
-				const roots = [appRootRel, ...readIncludeEntries(appAbs, wsAbs)];
-				packed = new Set(collectPackedFiles(wsAbs, roots).map((file) => file.zipPath));
-			} catch {
-				packed = null;
-			}
-		}
-		return packed === null ? undefined : packed.has(packZipPath(wsAbs, absPath));
-	};
 
 	// step: manifest readable + shaped
 	let manifest: Record<string, unknown> | undefined;
@@ -1132,9 +1139,23 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 		return checks;
 	}
 	const listing = readAppListing(scanned.folder);
-	// A declared asset counts only as a file inside the app folder: the same rule as verify,
-	// from the same place, so the two never disagree about the same manifest (appAssetFile).
-	const assetOf = (rel: string): { path?: string; why?: string } => appAssetFile(scanned.folder, rel);
+	// A declared asset counts only as a file inside the app folder that the pack carries: the
+	// same rules as verify, from the same place, so the two never disagree about the same manifest
+	// (appAssetFile, packSelection). Without a workspace the selection cannot be taken.
+	let packCarries: (absPath: string) => boolean | undefined = () => undefined;
+	if (workspaceRoot) {
+		try {
+			const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, scanned.folder);
+			packCarries = packSelection(wsAbs, appAbs, appRootRel);
+		} catch {
+			// An app folder outside the workspace: no selection to ask
+		}
+	}
+	const assetOf = (rel: string): { path?: string; why?: string } => {
+		const asset = appAssetFile(scanned.folder, rel);
+		if (asset.path !== undefined && packCarries(asset.path) === false) return { why: 'exists but the pack leaves it out, so the app would deploy without it' };
+		return asset;
+	};
 
 	// ── package tier — the personal-publish bar ──────────
 	checks.push(APP_SLUG_RE.test(scanned.id) ? { id: 'appid', state: 'pass', label: 'App id', note: scanned.id, tier: 'package' } : { id: 'appid', state: 'fail', label: 'App id', note: `"${scanned.id}" must be a slug (a letter, then letters, digits, _ or -); the deploying organization adds its developer id.`, tier: 'package' });

@@ -718,6 +718,25 @@ describe('preflightApp', () => {
 		expect(byId.desc).toMatchObject({ state: 'pass', tier: 'store' });
 	});
 
+	it('fails an icon or readme the pack leaves out, as verify does', async () => {
+		const folder = writeApp('apps/clock', { id: 'acme.clock', name: 'Clock', icon: 'node_modules/icon.png', readme: 'dist/README.md' });
+		fs.mkdirSync(path.join(folder, 'node_modules'));
+		fs.writeFileSync(path.join(folder, 'node_modules', 'icon.png'), 'x');
+		fs.mkdirSync(path.join(folder, 'dist'));
+		fs.writeFileSync(path.join(folder, 'dist', 'README.md'), '# x');
+
+		const byId = Object.fromEntries((await preflightApp(folder, ws)).map((c) => [c.id, c]));
+
+		expect(byId.icon).toMatchObject({ state: 'fail', note: expect.stringContaining('the pack leaves it out') });
+		expect(byId.readme.state).toBe('fail');
+	});
+
+	it('reads a non-string icon as no icon, as verify does, rather than as no app', async () => {
+		const folder = writeApp('apps/clock', { id: 'acme.clock', name: 'Clock', icon: 123 });
+
+		expect((await preflightApp(folder, ws)).find((c) => c.id === 'icon')?.state).toBe('warn');
+	});
+
 	it('reports a missing include when no workspace is known', async () => {
 		const folder = writeApp('apps/clock', { id: 'acme.clock', include: ['shared'] });
 
