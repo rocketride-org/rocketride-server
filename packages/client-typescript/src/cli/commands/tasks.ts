@@ -36,7 +36,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { Command } from 'commander';
 import { DAPMessage, UPLOAD_RESULT } from '../../client/types';
-import { addConnectionOptions, connectClient, envOption, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
+import { addConnectionOptions, connectClient, envOption, loadPipelineConfig, onShutdown, runCliCommand, formatSize, parsePositiveCount } from '../common';
 
 /**
  * glob options for every lookup below. On Windows the backslash is the
@@ -352,6 +352,11 @@ export function registerTaskCommands(program: Command): void {
 				// step: resolve the task token (start a pipeline when asked to)
 				let taskToken: string | undefined = options.token;
 				const managePipeline = Boolean(options.pipeline) && !options.token;
+				// Stops the run this command started, once: from the finally below,
+				// or from a signal, which exits without running that finally
+				let stopping: Promise<void> | undefined;
+				const stopRun = () => (stopping ??= client.terminate(taskToken!));
+				let offShutdown = () => {};
 				if (managePipeline) {
 					const pipelineConfig = loadPipelineConfig(options.pipeline);
 					// A private run: its own pipeline id, so it neither attaches to nor
@@ -363,6 +368,7 @@ export function registerTaskCommands(program: Command): void {
 						args: options.args || [],
 					});
 					taskToken = useResult.token;
+					offShutdown = onShutdown(stopRun);
 					// The private address, so a caller can follow or stop this run
 					out.line(`Token: ${taskToken}`);
 				}
@@ -386,9 +392,10 @@ export function registerTaskCommands(program: Command): void {
 				} finally {
 					// step: tear down a pipeline this command started — in a
 					// finally so a failed send never strands the pipeline
+					offShutdown();
 					if (managePipeline && taskToken) {
 						try {
-							await client.terminate(taskToken);
+							await stopRun();
 						} catch (error) {
 							out.line(`warning: failed to terminate upload pipeline: ${error}`);
 						}

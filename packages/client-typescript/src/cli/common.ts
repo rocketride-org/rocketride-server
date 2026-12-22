@@ -57,6 +57,9 @@ const activeClients = new Set<RocketRideClient>();
 /** Set by a command whose normal end is Ctrl+C; takes the first signal. */
 let interruptHandler: (() => void) | null = null;
 
+/** Cleanups a signal runs before the disconnect, e.g. stopping a run the command started. */
+const shutdownTasks = new Set<() => Promise<unknown>>();
+
 /**
  * Add the development-connection options (`--uri`, `--apikey`, `--json`).
  *
@@ -230,6 +233,34 @@ export async function disconnectAll(): Promise<void> {
 	const clients = [...activeClients];
 	activeClients.clear();
 	await Promise.all(clients.map((client) => client.disconnect().catch(() => {})));
+}
+
+/**
+ * Have a signal run `cleanup` before it disconnects and exits.
+ *
+ * A signal ends the process without unwinding the command, so its
+ * `finally` blocks never run; a cleanup that must happen anyway (stopping
+ * a run the command started) registers here too.
+ *
+ * @param cleanup - Called once when a signal shuts the CLI down.
+ * @returns Unregisters the cleanup.
+ */
+export function onShutdown(cleanup: () => Promise<unknown>): () => void {
+	shutdownTasks.add(cleanup);
+	return () => {
+		shutdownTasks.delete(cleanup);
+	};
+}
+
+/**
+ * Run the registered cleanups, then disconnect every client. What a
+ * signal does before it exits.
+ */
+export async function shutdown(): Promise<void> {
+	const tasks = [...shutdownTasks];
+	shutdownTasks.clear();
+	await Promise.all(tasks.map((task) => task().catch(() => {})));
+	await disconnectAll();
 }
 
 /**

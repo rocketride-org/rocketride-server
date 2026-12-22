@@ -62,7 +62,7 @@ import { registerAppCommands } from './commands/app';
 import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
-import { disconnectAll, takeInterrupt } from './common';
+import { shutdown, takeInterrupt } from './common';
 import { Output } from './output';
 import { SDK_VERSION } from '../client/constants';
 
@@ -72,9 +72,10 @@ import { SDK_VERSION } from '../client/constants';
 loadDotEnv();
 
 /**
- * Install SIGINT/SIGTERM handlers: disconnect any live clients, then
- * exit with the conventional 128+signal code. A second signal — or a
- * hung cleanup — forces the exit.
+ * Install SIGINT/SIGTERM handlers: run the command's shutdown cleanups
+ * (e.g. stop the run `upload --pipeline` started), disconnect any live
+ * clients, then exit with the conventional 128+signal code. A second
+ * signal — or a hung cleanup — forces the exit.
  */
 function setupSignalHandlers(): void {
 	const FORCE_EXIT_TIMEOUT_MS = 5000;
@@ -96,7 +97,7 @@ function setupSignalHandlers(): void {
 		if (signal === 'SIGINT') console.error('\nOperation interrupted by user');
 		const forceExitTimer = setTimeout(() => process.exit(exitCode), FORCE_EXIT_TIMEOUT_MS);
 		try {
-			await disconnectAll();
+			await shutdown();
 		} finally {
 			clearTimeout(forceExitTimer);
 		}

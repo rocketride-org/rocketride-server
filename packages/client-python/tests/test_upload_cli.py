@@ -30,11 +30,14 @@ with '.') and says on stderr how many it left out; a hidden file named on
 the command line is uploaded.
 """
 
+import asyncio
 import errno
 import importlib
 import json
 import os
 import re
+import signal
+import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -280,3 +283,40 @@ async def test_a_named_file_that_cannot_be_stat_is_reported_as_naming_no_file(mo
     err = capsys.readouterr().err
     assert 'No files found matching' in err and 'bad.txt' in err
     assert (run['connected'], client.sent) == (False, [])
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='SIGTERM cannot be caught on Windows')
+def test_sigterm_during_a_pipeline_upload_stops_the_run_it_started(monkeypatch, tmp_path):
+    """
+    SIGTERM mid-send still stops the private run, and the CLI exits 143.
+
+    Failed first: SIGTERM killed the process before the teardown in the ``finally`` ran.
+    """
+    pipe = tmp_path / 'echo.pipe'
+    pipe.write_text(json.dumps({'components': []}))
+    terminated: List[str] = []
+
+    class _Client(_FakeClient):
+        async def use(self, **kwargs) -> Dict[str, Any]:
+            return {'token': kwargs['token']}
+
+        async def send_files(self, files, token, max_concurrent=5):
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.sleep(10)
+
+        async def terminate(self, token) -> None:
+            terminated.append(token)
+
+    client = _Client()
+
+    async def fake_connect_client(uri, apikey='', on_event=None):
+        cli_common._active_clients.append(client)
+        await client.connect()
+        return client
+
+    monkeypatch.setattr(cli_tasks, 'connect_client', fake_connect_client)
+    args = cli_main.setup_parser().parse_args(
+        ['upload', str(_write(tmp_path, 'a.txt')), '--pipeline', str(pipe), '--uri', 'http://engine.test']
+    )
+    assert cli_main._run(args) == 143
+    assert len(terminated) == 1 and terminated[0].startswith('upload-')
