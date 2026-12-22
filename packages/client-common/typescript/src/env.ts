@@ -39,6 +39,7 @@
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { writeFileAtomic } from './atomic-write';
 
 /** The two connection pairs the clients read and write. */
 export const ENV_DEV_URI = 'ROCKETRIDE_URI';
@@ -245,32 +246,65 @@ export function dotEnvStageableByGit(cwd: string = process.cwd()): boolean | nul
 /**
  * Update keys in `<cwd>/.env`, preserving every other line verbatim.
  *
- * Existing assignments to the given keys are rewritten in place; keys
- * with no existing assignment are appended at the end. Creates the file
- * when absent, readable by its owner only (0600) where the platform has
- * POSIX permissions; an existing file keeps its own.
+ * Existing assignments to the given keys are rewritten in place, keeping
+ * an `export ` prefix; keys with no existing assignment are appended at
+ * the end. The file keeps its line ending (CRLF when it has one).
+ *
+ * A key or value holding a line break (or NUL) is refused, since it would
+ * add a line, and so a variable, to the file. A `.env` that is a symbolic
+ * link is refused too: writing through it would put the key into whatever
+ * file it points at, outside the workspace or into a tracked file.
+ *
+ * The file is written atomically ({@link writeFileAtomic}): a temporary
+ * file beside it, flushed to disk and renamed over it, so a reader never
+ * sees it half written and a failed write or a crash leaves the old file
+ * whole. A new file is readable by its owner only (0600) where the
+ * platform has POSIX permissions; an existing file keeps its mode.
  *
  * @param updates - Key/value pairs to persist.
  * @param cwd - Directory holding the `.env` file (default: process.cwd()).
  * @returns The path of the file written.
+ * @throws Error when a key or value holds a line break, or `.env` is a symbolic link.
  */
 export function writeDotEnv(updates: Record<string, string>, cwd: string = process.cwd()): string {
 	const envPath = path.join(cwd, '.env');
+
+	// step: a line break in a key or value would write a second assignment, so it is refused, never escaped
+	for (const [key, value] of Object.entries(updates)) {
+		if (/[\r\n\0]/.test(key) || /[\r\n\0]/.test(value)) {
+			throw new Error(`The key or value for ${JSON.stringify(key)} holds a line break, so nothing was written to ${envPath}.`);
+		}
+	}
+
+	// step: a symbolic link is never written through (lstat does not follow it)
+	let existing: fs.Stats | null = null;
+	try {
+		existing = fs.lstatSync(envPath);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	if (existing?.isSymbolicLink()) {
+		throw new Error(`${envPath} is a symbolic link, so nothing was written to it (the key would go into the file it points at). Replace it with a regular file, then try again.`);
+	}
+
 	const pending = new Map(Object.entries(updates));
-	const lines: string[] = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8').split(/\r?\n/) : [];
+	const content = existing ? fs.readFileSync(envPath, 'utf-8') : '';
+	const eol = content.includes('\r\n') ? '\r\n' : '\n';
+	const lines: string[] = content ? content.split(/\r?\n/) : [];
 	// The file's final line break ends its last line and opens none: the write below puts it back,
 	// so a rewrite in place leaves the file's length as it was (as Python's splitlines reads it)
 	if (lines.length > 0 && lines[lines.length - 1] === '') {
 		lines.pop();
 	}
 
-	// step: rewrite lines that assign one of the updated keys
+	// step: rewrite lines that assign one of the updated keys, keeping an `export ` prefix
 	const output = lines.map((line) => {
 		const pair = parseEnvLine(line);
 		if (pair && pending.has(pair.key)) {
 			const value = pending.get(pair.key)!;
 			pending.delete(pair.key);
-			return `${pair.key}=${value}`;
+			const prefix = line.trim().startsWith('export ') ? 'export ' : '';
+			return `${prefix}${pair.key}=${value}`;
 		}
 		return line;
 	});
@@ -286,8 +320,9 @@ export function writeDotEnv(updates: Record<string, string>, cwd: string = proce
 		}
 	}
 
-	// step: write the file; the mode applies only when this creates it, since it holds credentials.
-	// Windows takes only the read-only bit from a mode, which 0600 leaves clear, so its ACLs stay as they are
-	fs.writeFileSync(envPath, output.join('\n') + '\n', { encoding: 'utf-8', mode: 0o600 });
+	// step: write it whole beside the .env and rename it over it. The temporary file is created 0600 (it
+	// holds credentials) and takes an existing file's mode; its name (`.env.<pid>-<hex>.tmp`) is one
+	// GITIGNORE_ENTRIES ignores. Windows takes only the read-only bit from a mode, which 0600 leaves clear
+	writeFileAtomic(envPath, Buffer.from(output.join(eol) + eol, 'utf-8'), { mode: 0o600, chmod: existing ? existing.mode & 0o7777 : undefined, tempSuffix: '.tmp' });
 	return envPath;
 }

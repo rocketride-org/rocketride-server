@@ -41,6 +41,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import AdmZip from 'adm-zip';
+import { writeFileAtomic } from './atomic-write';
 
 /** Marker protocol delimiting the managed section of agent stub files. */
 export const MARKER_BEGIN = '<!-- ROCKETRIDE:BEGIN -->';
@@ -568,7 +569,8 @@ function reasonOf(err: unknown): string {
 }
 
 /**
- * Write one file the sync owns, whole or not at all, never through a link.
+ * Write one file the sync owns, whole or not at all, never through a link
+ * ({@link writeFileAtomic}).
  *
  * The content goes to a new temporary file beside the target, created
  * exclusively and flushed to disk, which is then renamed over the target.
@@ -588,31 +590,7 @@ function writeCacheFile(target: string, content: Buffer): boolean {
 	if (isOwnFile(target) && readRegular(target)?.equals(content)) {
 		return false;
 	}
-	const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${crypto.randomBytes(4).toString('hex')}${TEMP_SUFFIX}`);
-	const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
-	const fd = fs.openSync(temp, flags, 0o644);
-	try {
-		try {
-			// writeSync may take only part of the buffer (a full disk, a file-size limit): the rest is written
-			// until every byte is, and a call that takes none fails the file
-			for (let offset = 0; offset < content.length; ) {
-				const count = fs.writeSync(fd, content, offset, content.length - offset);
-				if (count <= 0) throw new Error(`could not write ${path.basename(target)}: the write took no bytes`);
-				offset += count;
-			}
-			fs.fsyncSync(fd);
-		} finally {
-			fs.closeSync(fd);
-		}
-		fs.renameSync(temp, target);
-	} catch (err) {
-		try {
-			fs.unlinkSync(temp);
-		} catch {
-			// Already gone
-		}
-		throw err;
-	}
+	writeFileAtomic(target, content, { tempSuffix: TEMP_SUFFIX });
 	return true;
 }
 

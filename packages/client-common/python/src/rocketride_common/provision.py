@@ -40,13 +40,14 @@ import io
 import json
 import os
 import re
-import secrets
 import stat
 import sys
 import urllib.error
 import urllib.request
 import zipfile
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, TypedDict
+
+from .atomic_write import write_file_atomic
 
 # Marker protocol delimiting the managed section of agent stub files
 MARKER_BEGIN = '<!-- ROCKETRIDE:BEGIN -->'
@@ -639,7 +640,7 @@ def _check_unchanged(workspace_root: str, folders: Dict[str, Tuple[int, int]], p
 
 def _write_cache_file(target: str, content: bytes) -> bool:
     """
-    Write one file the sync owns, whole or not at all, never through a link.
+    Write one file the sync owns, whole or not at all, never through a link (``write_file_atomic``).
 
     The content goes to a new temporary file beside the target, created exclusively and flushed to disk, which is
     then renamed over the target. The rename replaces whatever has the target's name (a symlink, a hard link
@@ -659,20 +660,7 @@ def _write_cache_file(target: str, content: bytes) -> bool:
     """
     if _is_own_file(target) and _read_regular(target) == content:
         return False
-    folder, base = os.path.split(target)
-    temp = os.path.join(folder, f'.{base}.{os.getpid()}-{secrets.token_hex(4)}{_TEMP_SUFFIX}')
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    fd = os.open(temp, flags, 0o644)
-    try:
-        with open(fd, 'wb', closefd=True) as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
-        raise
+    write_file_atomic(target, content, temp_suffix=_TEMP_SUFFIX)
     return True
 
 

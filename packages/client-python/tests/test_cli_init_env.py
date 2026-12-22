@@ -461,3 +461,37 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
     lines = _env_lines(workspace)
     assert lines[:2] == ['# mine', 'OTHER=1']
     assert f'ROCKETRIDE_APIKEY={KEY}' in lines
+
+
+def test_write_dot_env_refuses_a_value_with_a_line_break(workspace):
+    """A line break in a value would add a variable to the .env, so the write is refused."""
+    with pytest.raises(ValueError, match='line break'):
+        env_module.write_dot_env({'ROCKETRIDE_URI': f'{URI}\nNODE_OPTIONS=--require=/tmp/x.js'}, str(workspace))
+
+    assert not (workspace / '.env').exists()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='symbolic links need extra rights on Windows')
+def test_write_dot_env_writes_nothing_through_a_symbolic_link(workspace):
+    """A .env that links elsewhere is refused, so the key never lands in the file it points at."""
+    target = workspace / 'notes.txt'
+    target.write_text('notes\n', encoding='utf-8')
+    os.symlink(target, workspace / '.env')
+
+    with pytest.raises(ValueError, match='symbolic link'):
+        env_module.write_dot_env({'ROCKETRIDE_APIKEY': KEY}, str(workspace))
+
+    assert target.read_text(encoding='utf-8') == 'notes\n'
+
+
+def test_write_dot_env_keeps_export_and_crlf_and_replaces_the_file(workspace):
+    """The rewritten key keeps its ``export``, every line keeps CRLF, and the file is renamed into place."""
+    env_path = workspace / '.env'
+    env_path.write_bytes(b'export ROCKETRIDE_APIKEY=old\r\nexport OTHER=1\r\n')
+    inode = os.stat(env_path).st_ino
+
+    env_module.write_dot_env({'ROCKETRIDE_APIKEY': KEY}, str(workspace))
+
+    assert env_path.read_bytes() == f'export ROCKETRIDE_APIKEY={KEY}\r\nexport OTHER=1\r\n'.encode()
+    assert os.stat(env_path).st_ino != inode
+    assert sorted(os.listdir(workspace)) == ['.env']
