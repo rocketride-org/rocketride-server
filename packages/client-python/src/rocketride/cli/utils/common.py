@@ -108,6 +108,43 @@ async def disconnect_all() -> None:
             pass
 
 
+def uri_userinfo(uri: Optional[str]) -> str:
+    """
+    The ``user:password`` part of a server address, without its ``@``.
+
+    It runs from after the scheme to the last ``@``, so a raw ``@`` in the
+    password is all of it. :func:`check_uri` refuses an address where that
+    ``@`` follows a ``/ ? #`` or ``\\``, so the two never disagree on the host.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The userinfo ('' for none).
+    """
+    _, sep, rest = (uri or '').partition('://')
+    if not sep:
+        rest = uri or ''
+    return rest[: max(rest.rfind('@'), 0)]
+
+
+def display_uri(uri: Optional[str]) -> str:
+    """
+    A server address safe to print: its userinfo (``user:password@``) is dropped.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The address without its userinfo ('' for none).
+    """
+    if not uri:
+        return ''
+    prefix = uri[: uri.find('://') + 3] if '://' in uri else ''
+    rest = uri[len(prefix) :]
+    return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
+
+
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     """
     Derive the user-facing hint for a raised error.

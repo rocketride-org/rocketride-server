@@ -35,13 +35,14 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from typing import Optional
 
 from rocketride_common.provision import to_http_base
 
 from ..._app_pack import app_slug_of
 from ...deploy_helpers import parse_registry_version, registry_id_of
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import connect_client, display_uri, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.output import Output
 from .auth import web_app_url_for
@@ -130,10 +131,14 @@ async def _publish_when_built(
     except RuntimeError as err:
         # A wait that timed out or lost the version says what state it left
         if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
+            # A typed version that is not on the rail was never deployed: point at the rail instead
+            if via == 'publish' and not str(err).startswith('Timed out'):
+                raise fail(str(err), f'see the versions with: rocketride app versions {full_id}') from err
+            typed = f'"{target}"' if re.search(r'\s', target) else target
             step = (
-                f'run this deploy again with --publish {target}'
+                f'run this deploy again with --publish {typed}'
                 if via == 'deploy'
-                else f'publish it with: rocketride app publish {full_id} {registry_version} --to {target}'
+                else f'publish it with: rocketride app publish {full_id} {registry_version} --to {typed}'
             )
             raise fail(str(err), f'{full_id} v{registry_version} is deployed but not published; {step}') from err
         # The SDK raises this for a failed build status or a failed version state alike
@@ -161,7 +166,11 @@ async def _publish_when_built(
             state += f'; {via} again with {flag} @me, @<team>, =team/<tid> or @org'
         raise fail(str(err), state) from err
     out.line(f'Published {full_id} v{registry_version} to {target}.')
-    url = f'{web_app_url_for(to_http_base(uri))}?appid={full_id}'
+    from rocketride import RocketRideClient
+
+    # From the address the client connects to (trimmed, default scheme and port), without its user:password@
+    address = urllib.parse.urlsplit(RocketRideClient.normalize_uri(display_uri(uri.strip())))
+    url = f'{web_app_url_for(to_http_base(f"{address.scheme}://{address.netloc}"))}?appid={full_id}'
     out.line(f'Open: {url}')
     if target == '@me':
         out.line(f'Only you can open it. To share it with a team, {via} with {flag} @<team>.')

@@ -259,6 +259,34 @@ export function takeInterrupt(): boolean {
 }
 
 /**
+ * The `user:password` part of a server address, without its `@`.
+ *
+ * It runs from after the scheme to the last `@`, so a raw `@` in the
+ * password is all of it. `checkUri` refuses an address where that `@`
+ * follows a `/ ? #` or `\`, so the two never disagree on the host.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The userinfo ('' for none).
+ */
+export function uriUserinfo(uri?: string): string {
+	const rest = uri?.includes('://') ? uri.slice(uri.indexOf('://') + 3) : (uri ?? '');
+	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
+}
+
+/**
+ * A server address safe to print: its userinfo (`user:password@`) is dropped.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The address without its userinfo ('' for none).
+ */
+export function displayUri(uri?: string): string {
+	if (!uri) return '';
+	const prefix = uri.includes('://') ? uri.slice(0, uri.indexOf('://') + 3) : '';
+	const rest = uri.slice(prefix.length);
+	return rest.includes('@') ? prefix + rest.slice(uriUserinfo(uri).length + 1) : uri;
+}
+
+/**
  * Derive the user-facing hint for a thrown error.
  *
  * An error that carries its own single-line `hint` (the SDK attaches one) wins.

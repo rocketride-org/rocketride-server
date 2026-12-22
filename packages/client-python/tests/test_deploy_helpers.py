@@ -278,7 +278,8 @@ def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     )
     args = SimpleNamespace(
         app_subcommand='deploy',
-        uri='https://deploy.test',
+        # the address the client connects with: no scheme, a password, padding
+        uri=' ci:s3cret@deploy.test:8443 ',
         apikey='k',
         folder='apps/clock-ui',
         workspace=str(tmp_path),
@@ -289,9 +290,9 @@ def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
         assert asyncio.run(app.run_app(args)) == 0
-    assert 'Open: https://deploy.test/?appid=acme.clock' in capsys.readouterr().out
+    assert 'Open: http://deploy.test:8443/?appid=acme.clock' in capsys.readouterr().out
     result = json.loads((tmp_path / 'out.json').read_text())
-    assert result['url'] == 'https://deploy.test/?appid=acme.clock'
+    assert result['url'] == 'http://deploy.test:8443/?appid=acme.clock'
     assert result['registryVersion'] == 5
 
 

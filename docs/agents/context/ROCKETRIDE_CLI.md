@@ -230,8 +230,9 @@ is configured. `app create` reads the development connection
 developer id; `app verify` needs no connection.
 
 The Python package has only `app create`, `app verify`, and `app deploy`,
-and its `app verify` has no `--store`. Every other command in this section
-needs the TypeScript package.
+and its `app verify` has no `--store`. Its `app deploy` takes the app folder
+only (not an app id, and not the current directory by default). Every other
+command in this section needs the TypeScript package.
 
 `[app]` takes an app folder, an app id (`personal.clock`), its name part
 (`clock`), its folder name (`clock-ui`), or nothing — the current

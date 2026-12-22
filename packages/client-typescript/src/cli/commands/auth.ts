@@ -47,7 +47,7 @@ import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
+import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -170,7 +170,7 @@ const CLOUD_WEB_APP_URL = 'https://rocketride.ai/';
  * @returns The web app URL, with a trailing slash.
  */
 export function webAppUrlFor(serverBase: string): string {
-	const origin = serverBase.replace(/\/+$/, '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+	const origin = displayUri(serverBase).replace(/\/+$/, '');
 	// URL.origin lowercases the host and drops a default port, so
 	// https://api.rocketride.ai:443 still reads as the cloud API
 	const canonical = (value: string): string => {

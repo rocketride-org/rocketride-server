@@ -40,7 +40,6 @@ parity with the TypeScript CLI's ``src/cli/commands/auth.ts``.
 import html
 import json
 import os
-import re
 import socket
 import sys
 import threading
@@ -73,7 +72,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
-from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
+from ..utils.common import connect_client, disconnect_all, display_uri, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
 # How long the loopback listener waits for the browser redirect (seconds)
@@ -223,7 +222,7 @@ def web_app_url_for(server_base: str) -> str:
     """
     from ...core.constants import CONST_DEFAULT_WEB_CLOUD
 
-    origin = re.sub(r'^([a-z][a-z0-9+.-]*://)[^/?#]*@', r'\1', server_base.rstrip('/'), flags=re.IGNORECASE)
+    origin = display_uri(server_base).rstrip('/')
     return (
         _CLOUD_WEB_APP_URL if _canonical_origin(origin) == _canonical_origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
     )

@@ -232,16 +232,18 @@ describe('executeAppPublish', () => {
 		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 2, expect.any(Object));
 		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 2, '@me');
 		expect(logs.join('\n')).toContain('Published acme.clock v2 to @me.');
-		expect(logs.join('\n')).toContain('Open: https://deploy.test/?appid=acme.clock');
+		expect(logs.join('\n')).toContain('Open: https://deploy.test:5565/?appid=acme.clock');
 	});
 
 	it('composes the full id for a local working copy, as deploy does', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
-		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws }, new Output(undefined));
+		await executeAppPublish('clock-ui', undefined, { ...target, workspace: ws }, new Output(undefined));
 
-		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 1, '@me');
+		// the rail is filed under the full id, so the default version is looked up by it too
+		expect(client.listDeployments).toHaveBeenCalledWith('acme.clock');
+		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 2, '@me');
 	});
 
 	it('takes an explicit version and target', async () => {
@@ -274,7 +276,8 @@ describe('executeAppDeploy', () => {
 		const jsonFile = path.join(ws, 'out.json');
 		const out = new Output(jsonFile);
 
-		const code = await executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, out);
+		// the address the client connects with: no scheme, a password, padding
+		const code = await executeAppDeploy('clock', { ...target, uri: ' ci:s3cret@deploy.test:8443 ', workspace: ws, publish: 'me' }, out);
 		out.finish();
 
 		expect(code).toBe(0);
@@ -283,8 +286,8 @@ describe('executeAppDeploy', () => {
 		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 5, expect.any(Object));
 		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 5, '@me');
 		expect(logs.join('\n')).toContain('Deployed clock v5 (app 0.1.0)');
-		expect(logs.join('\n')).toContain('Open: https://deploy.test/?appid=acme.clock');
-		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('https://deploy.test/?appid=acme.clock');
+		expect(logs.join('\n')).toContain('Open: http://deploy.test:8443/?appid=acme.clock');
+		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://deploy.test:8443/?appid=acme.clock');
 	});
 
 	it('names the publish step instead when --publish is absent', async () => {
