@@ -1975,15 +1975,17 @@ class TestConflict:
 
         def fake_probe(req_files, override_files, base_path=None, excludes=None):
             probed.append(req_files)
-            # The files of no node resolve; the node's probe fails
-            return None if len(probed) == 1 else reason
+            # No file of no node is probed here, so the first probe is the node's
+            return reason
 
         monkeypatch.setattr(depends, '_probe', fake_probe)
 
         with pytest.raises(RuntimeError) as refused:
             depends.ensure_constraints()
 
+        assert len(probed) == 1
         assert not isinstance(refused.value, depends.RequirementsConflict)
+        assert 'base==1 and base==2 conflict' in str(refused.value)
 
     def test_only_the_last_attempt_of_a_probe_is_judged(self):
         """What the cache alone lacked does not hide a conclusion reached with the network."""
