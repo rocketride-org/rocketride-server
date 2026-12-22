@@ -404,7 +404,7 @@ export function AgentConnectionsOver({ store, waiting, allowedAgents }: IAgentCo
 					groups.map((group) => (
 						<div key={group.type}>
 							<div style={styles.group}>
-								<TypeTile label={group.label} size={18} />
+								<TypeTile label={group.label} type={group.type} size={18} />
 								<span>{group.label}</span>
 							</div>
 							{group.rows.map((connection) => {

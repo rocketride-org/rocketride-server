@@ -24,6 +24,11 @@
 // SETTINGS BUILT-INS — the section sources the shell itself registers
 // =============================================================================
 //
+// Workspace (order 15: Workspaces, Teams and People, then Requests): listed
+// only on a cloud account, and Requests only to a workspace admin on a
+// server that takes app requests. Each source reads the account again after
+// a sign-in, a sign-out or a workspace switch.
+//
 // Agent Connections (order 25, between Account and Integrations): the list
 // of the connections the person can see, over the realm's connected client.
 // A global group, not any one app's, so the shell
@@ -41,9 +46,13 @@
 // =============================================================================
 
 import { registerAgentConnectionsSettings } from '../modules/agent-connections/AgentConnectionsSettings';
+import { registerRequestsSettings } from '../modules/requests/RequestsSettings';
+import { registerWorkspaceSettings } from '../modules/account/WorkspaceSettings';
 
 // =============================================================================
 // REGISTRATION
 // =============================================================================
 
 registerAgentConnectionsSettings();
+registerWorkspaceSettings();
+registerRequestsSettings();

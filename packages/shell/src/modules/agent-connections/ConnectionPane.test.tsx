@@ -66,6 +66,7 @@ import { SAVE_BEFORE_TEST_HINT } from './model';
 import { CALLERS, TYPES, sampleFor } from './sampleWorkspace';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
+import { TypeTile } from './TypeTile';
 
 // =============================================================================
 // HELPERS
@@ -170,6 +171,13 @@ test('Add offers the standard name, a contained drawer, and Provided for at the 
 	// Adding: the primary verb is there from the start, beside Cancel
 	assert.ok(button(tree, 'Add connection'));
 	assert.ok(button(tree, 'Cancel'));
+});
+
+test('the drawer’s avatar is the type’s tile, given the type id so it can draw the type’s logo', async () => {
+	const { store } = await loaded('member');
+	const avatar = drawer(pane(store, { mode: 'add', full: true, type: 'openai' }).tree()).avatar as React.ReactElement;
+	assert.equal(avatar.type, TypeTile);
+	assert.deepEqual([(avatar.props as AnyProps).type, (avatar.props as AnyProps).label], ['openai', 'OpenAI']);
 });
 
 test('Add offers the name the request gives instead of the standard name', async () => {
