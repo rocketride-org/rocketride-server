@@ -171,6 +171,37 @@ function refuseBesideApp(options: { token?: string; appId?: string }): void {
 }
 
 /**
+ * The fields of a failed upload's result beside its `error` text: the server's own (`code`, `hint`,
+ * `missing`, `authUrl`, `reason`, `consent`), and `mayHaveRun` when the file may have been processed.
+ *
+ * A file may have been processed when the server says so, or when its close went out and no answer
+ * came (a dropped connection, a timeout): the server may have finished it, so resending it is the
+ * caller's decision.
+ *
+ * @param err - What the upload threw
+ * @param closeSent - Whether the file's close request had been sent
+ * @returns The fields to spread into the file's UPLOAD_RESULT
+ */
+function uploadErrorFields(err: unknown, closeSent: boolean): Partial<UPLOAD_RESULT> {
+	const fields: Partial<UPLOAD_RESULT> = {};
+	const answered = err instanceof DAPException && !(err instanceof ConnectionException);
+	if (err instanceof DAPException) {
+		// The exception's own fields, which its constructor checked
+		if (err.code) fields.code = err.code;
+		if (err.hint) fields.hint = err.hint;
+		if (err.authUrl) fields.authUrl = err.authUrl;
+		if (err.reason) fields.reason = err.reason;
+		if (err.missing?.length) fields.missing = [...err.missing];
+		if (err.consent) fields.consent = err.consent;
+	}
+	// No field carries mayHaveRun yet (#4597), so it is read from the packet
+	if ((err instanceof DAPException && err.dapResult.mayHaveRun === true) || (closeSent && !answered)) {
+		fields.mayHaveRun = true;
+	}
+	return fields;
+}
+
+/**
  * Streaming data pipe for sending large datasets to RocketRide pipelines.
  *
  * DataPipe provides a stream-like interface for uploading data to an RocketRide
@@ -3018,6 +3049,15 @@ export class RocketRideClient extends DAPClient {
 		token: string,
 		maxConcurrent = 5
 	): Promise<UPLOAD_RESULT[]> {
+		// A malformed entry is refused before any file is sent, as Python's send_files() does
+		if (!Array.isArray(files)) {
+			throw new Error('sendFiles: files must be an array of { file, objinfo?, mimetype? } entries');
+		}
+		files.forEach((entry, index) => {
+			if (!entry || typeof entry !== 'object' || !entry.file || typeof entry.file !== 'object') {
+				throw new Error(`sendFiles: files[${index}] must be an object with a File in its file field`);
+			}
+		});
 		const results: UPLOAD_RESULT[] = new Array(files.length);
 		if (!Number.isFinite(maxConcurrent) || !Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
 			throw new RangeError('maxConcurrent must be a positive integer');
@@ -3050,6 +3090,8 @@ export class RocketRideClient extends DAPClient {
 			let bytesUploaded = 0;
 			let pipe: DataPipe | null = null;
 			let error: string | undefined;
+			let errorFields: Partial<UPLOAD_RESULT> = {};
+			let closeSent = false;
 			let result: PIPELINE_RESULT | undefined;
 
 			// Get file size: from filesystem when filepath in objinfo (Node.js), else file.size (same as Python os.path.getsize)
@@ -3111,9 +3153,11 @@ export class RocketRideClient extends DAPClient {
 					upload_time: (Date.now() - startTime) / 1000,
 				});
 
+				closeSent = true;
 				result = await pipe.close();
 			} catch (err) {
 				error = err instanceof Error ? err.message : String(err);
+				errorFields = uploadErrorFields(err, closeSent);
 			}
 
 			// Send final status
@@ -3126,6 +3170,7 @@ export class RocketRideClient extends DAPClient {
 				upload_time: uploadTime,
 				result,
 				error,
+				...errorFields,
 			};
 
 			sendUploadEvent(finalResult);
@@ -3140,7 +3185,7 @@ export class RocketRideClient extends DAPClient {
 				const fileData = files[index]!;
 				await uploadFile(fileData, index).catch((err) => {
 					// Ensure errors don't kill the whole batch
-					console.error(`Upload failed for ${fileData.file.name}:`, err);
+					console.error(`Upload failed for files[${index}]:`, err);
 				});
 			}
 		});

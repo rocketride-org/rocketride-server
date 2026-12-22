@@ -22,6 +22,9 @@
  * SOFTWARE.
  */
 
+import type { MissingCredential } from '../exceptions/index.js';
+import type { ConsentQuestion } from './consent.js';
+
 /**
  * Response structures from RocketRide pipeline data processing operations.
  * 
@@ -105,4 +108,23 @@ export interface UPLOAD_RESULT {
 
 	/** Error message if upload or processing failed (when action is 'error') */
 	error?: string;
+
+	/**
+	 * On an 'error' result, the server's error code (`TASK_AUTH_REQUIRED`, `TASK_NOT_REGISTERED`, ...)
+	 * and the fields it sent with it, as on the `PipeException` the upload threw.
+	 */
+	code?: string;
+	hint?: string;
+	missing?: MissingCredential[];
+	authUrl?: string;
+	reason?: string;
+	/** A `TASK_AUTH_REQUIRED` refusal's question, answered with `client.consent.answer` */
+	consent?: ConsentQuestion;
+
+	/**
+	 * True on an 'error' result whose file may have been processed anyway: its close went out and no
+	 * answer came (the connection dropped, or the request timed out), or the server said so. The SDK
+	 * never resends it; whether to is the caller's decision. Absent on a file the server never had.
+	 */
+	mayHaveRun?: boolean;
 }

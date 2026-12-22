@@ -47,6 +47,12 @@ Two things to know:
 - `send_files` **requires an API key** on the client (it raises `RuntimeError`
   without one).
 - A missing file raises `ValueError` (`'File not found: …'`).
+- A failed file's result has `action: 'error'`, the `error` text and the server's
+  `code` (with `missing`, `consent`, `authUrl`, `hint` or `reason` when it sent
+  them; answer a `consent` question with `client.consent.answer`).
+  `mayHaveRun: True` marks a file whose close went out with no answer (a dropped
+  connection, a timeout): the server may have processed it, so resending it is
+  your decision.
 
 Watch progress by subscribing to `apaevt_status_upload` events
 ([Events](/clients/python/pipelines#events)) — bodies carry `filepath`,

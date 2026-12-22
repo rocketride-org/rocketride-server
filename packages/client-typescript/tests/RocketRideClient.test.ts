@@ -2293,6 +2293,35 @@ describe('RocketRideClient sendFiles concurrency', () => {
 
 		await expect(client.sendFiles(files, 'task-token', maxConcurrent)).rejects.toThrow(RangeError);
 	});
+
+	it.each([['x.txt'], [null], 'abc'])('refuses a malformed entry before sending any file: %s', async (bad) => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		(client as any).pipe = jest.fn();
+		const files = typeof bad === 'string' ? bad : [{ file: new File(['a'], 'a.txt') }, ...bad];
+
+		await expect(client.sendFiles(files as any, 'task-token')).rejects.toThrow(/sendFiles: files/);
+		expect((client as any).pipe).not.toHaveBeenCalled();
+	});
+
+	it('error results carry the server code and whether the file may have run', async () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		const missing = { node: 'llm_1', type: 'anthropic', label: 'Anthropic', reason: 'no_connection_name', text: 'choose a connection' };
+		const consent = { subject: { kind: 'pipeline', publisherOrgId: 'o1', name: 'p' }, uses: [{ node: 'llm_1', type: 'anthropic', name: 'a', connectionId: 'c1', level: 'user', answerable: true, granted: false }] };
+		const refusal = { message: 'needs a credential', code: 'TASK_AUTH_REQUIRED', authUrl: 'https://example.test/connections', missing: [missing, { node: 'llm_2' }], consent };
+		const pipes: Record<string, unknown> = {
+			refused: { open: jest.fn(async () => { throw new ClientExceptions.PipeException(refusal); }) },
+			cut: { open: jest.fn(async () => undefined), write: jest.fn(async () => undefined), close: jest.fn(async () => { throw new Error('Connection closed unexpectedly'); }) },
+			unsent: { open: jest.fn(async () => { throw new Error('Server is not connected'); }) },
+		};
+		(client as any).pipe = jest.fn(async (_token: string, objinfo: { name: string }) => pipes[objinfo.name]);
+
+		const [refused, cut, unsent] = await client.sendFiles(Object.keys(pipes).map((name) => ({ file: new File(['x'], name) })), 'task-token');
+
+		// Through the exception's fields: the malformed missing entry is dropped, the consent question kept
+		expect([refused!.code, refused!.authUrl, refused!.missing, refused!.consent, refused!.mayHaveRun]).toEqual(['TASK_AUTH_REQUIRED', 'https://example.test/connections', [missing], consent, undefined]);
+		expect([cut!.action, cut!.mayHaveRun]).toEqual(['error', true]);
+		expect([unsent!.action, unsent!.mayHaveRun]).toEqual(['error', undefined]);
+	});
 });
 
 describe('RocketRideClient SSE dispatch', () => {

@@ -2567,6 +2567,53 @@ async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -
 
 
 @pytest.mark.asyncio
+async def test_send_files_error_results_carry_the_code_and_whether_the_file_may_have_run(tmp_path) -> None:
+    """A refusal keeps the server's fields; a close cut by a dropped connection may have run, an open never sent did not."""
+    from rocketride.core import PipeException
+
+    missing = {'node': 'llm_1', 'type': 'anthropic', 'label': 'Anthropic', 'reason': 'no_connection_name', 'text': 't'}
+    use = {
+        'node': 'llm_1',
+        'type': 'anthropic',
+        'name': 'a',
+        'connectionId': 'c1',
+        'level': 'user',
+        'answerable': True,
+        'granted': False,
+    }
+    consent = {'subject': {'kind': 'pipeline', 'publisherOrgId': 'o1', 'name': 'p'}, 'uses': [use]}
+    refusal = {
+        'message': 'needs a credential',
+        'code': 'TASK_AUTH_REQUIRED',
+        'authUrl': 'https://example.test/connections',
+        'missing': [missing, {'node': 'llm_2'}],
+        'consent': consent,
+    }
+    pipes = {
+        'refused': AsyncMock(open=AsyncMock(side_effect=PipeException(refusal))),
+        'cut': AsyncMock(close=AsyncMock(side_effect=ConnectionError('Connection closed'))),
+        'unsent': AsyncMock(open=AsyncMock(side_effect=ConnectionError('Server is not connected'))),
+    }
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    client.pipe = AsyncMock(side_effect=lambda token, objinfo, mimetype: pipes[objinfo['name']])
+    for name in pipes:
+        (tmp_path / name).write_text('x')
+
+    refused, cut, unsent = await client.send_files([str(tmp_path / name) for name in pipes], 'task-token')
+
+    # Through the exception's accessors: the malformed missing entry is dropped, the consent question kept
+    assert (refused['code'], refused['authUrl'], refused['missing'], refused['consent']) == (
+        'TASK_AUTH_REQUIRED',
+        'https://example.test/connections',
+        [missing],
+        consent,
+    )
+    assert 'mayHaveRun' not in refused
+    assert (cut['action'], cut['mayHaveRun']) == ('error', True)
+    assert (unsent['action'], 'mayHaveRun' in unsent) == ('error', False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
 async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
     """A max_concurrent that is not a positive integer raises instead of waiting forever."""
