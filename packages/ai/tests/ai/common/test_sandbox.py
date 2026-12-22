@@ -1666,6 +1666,30 @@ def test_in_place_dict_union_hashes_and_compares_object_keys_as_often_as_python(
     assert sorted(calls) == native
 
 
+def test_in_place_dict_union_keeps_what_a_key_comparison_writes_into_x():
+    """A key's own ``__eq__`` may change x during the union: the change stays, as it does without the sandbox."""
+    from ai.common import sandbox
+
+    class Writing:
+        def __init__(self, target=None):
+            self.target = target
+
+        def __hash__(self):
+            return 1
+
+        def __eq__(self, other):
+            for key in (self, other):
+                if key.target is not None:
+                    key.target['side'] = 7
+            return False
+
+    x = {}
+    x[Writing(x)] = 0
+    y = {Writing(): 1}
+    sandbox._guarded_inplace('|=', x, y, foreign={id(y): y})
+    assert x['side'] == 7 and len(x) == 3
+
+
 def test_in_place_operator_refuses_before_it_takes_a_refused_item(stand_in):
     """A module the call does not allow never lands in the list, even when the script catches the refusal."""
     code = f'import {_STAND_IN} as h\na = []\ntry:\n    a += h.MODS\nexcept Exception:\n    pass\nresult = len(a)'
