@@ -1636,6 +1636,36 @@ def test_in_place_dict_union_compares_keys_once(stand_in):
     assert result is x and len(x) == 3
 
 
+def test_in_place_dict_union_hashes_and_compares_object_keys_as_often_as_python():
+    """An object key from outside is not looked up a second time on its way into x."""
+    from ai.common import sandbox
+
+    calls = []
+
+    class Colliding:
+        def __hash__(self):
+            calls.append('hash')
+            return 1
+
+        def __eq__(self, other):
+            calls.append('eq')
+            return self is other
+
+    def operands():
+        return {Colliding(): 0}, {Colliding(): 1, 'new': 2}
+
+    x, y = operands()
+    calls.clear()
+    x |= y
+    native = sorted(calls)
+
+    x, y = operands()
+    calls.clear()
+    result = sandbox._guarded_inplace('|=', x, y, foreign={id(y): y})
+    assert result is x and len(x) == 3
+    assert sorted(calls) == native
+
+
 def test_in_place_operator_refuses_before_it_takes_a_refused_item(stand_in):
     """A module the call does not allow never lands in the list, even when the script catches the refusal."""
     code = f'import {_STAND_IN} as h\na = []\ntry:\n    a += h.MODS\nexcept Exception:\n    pass\nresult = len(a)'

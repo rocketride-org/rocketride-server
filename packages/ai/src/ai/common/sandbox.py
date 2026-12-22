@@ -1595,13 +1595,22 @@ def _guarded_inplace(
         if type(x) is dict and op == '|=':
             incoming: dict = {}
             incoming |= y
-            for key, value in incoming.items():
-                # y's key object stays out when x already has an equal key. A plain scalar passes the check either
-                # way, so it is not looked up: the union below then compares keys once, as Python does.
-                if type(key) not in _SCALARS and key not in x:
-                    check(key)
+            for value in incoming.values():
                 check(value)
-            x |= incoming
+            if all(type(key) in _SCALARS for key in incoming):
+                # A plain scalar key passes the check either way, so the union is Python's own
+                x |= incoming
+                return x
+            # Which of y's other key objects stay is read by identity from the union made on a copy: looking
+            # them up in x would hash and compare them again. Filling the emptied x from it compares nothing
+            staged = dict(x)
+            staged |= incoming
+            added = {id(key) for key in staged} - {id(key) for key in x}
+            for key in incoming:
+                if id(key) in added:
+                    check(key)
+            x.clear()
+            x.update(staged)
             return x
     if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
         return _INPLACE_OPS[op](x, y)
