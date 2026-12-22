@@ -93,12 +93,17 @@ Usage Patterns:
     ```
 """
 
+import re
 import json
 import asyncio
 from typing import Callable, Dict, Any, Optional
 from rocketride.core.redaction import traced
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
+
+# The location field of an engine exit line, as Location::toString writes it: 'file:line',
+# with the line number grouped by thousands ('jsonCpp.cpp:1,234')
+_LOCATION = re.compile(r'[^\s*:/\\]+:\d{1,3}(?:,\d{3})*')
 
 #: The frame the engine's output sink writes each piece of a node line it cut in: the sink ended the line itself, at
 #: its longest line or after its partial wait (engLib/monitor/OutputSink.hpp). A '>' that starts a node line is
@@ -842,10 +847,23 @@ class TransportStdio(TransportBase):
         Returns:
             str: The exit message the line gave.
         """
-        # Step 2: the text names the exit, and a crash the engine's handlers caught
-        parts = message.split('*', 3)
-        exit_message = parts[2] if len(parts) >= 3 else 'Incomplete exit message'
-        crash = len(parts) == 4 and parts[1] == 'Crash' and exit_code != 0
+        # Step 2: the text names the exit, and a crash the engine's handlers caught.
+        # The line is '>EXIT*code*message*location', and with StackTrace logging
+        # on the backtrace follows as more '*' fields. The message may itself hold
+        # '*' (a refusal quoting an include path 'bucket/*'), so it ends at the
+        # first later field shaped like the location 'file:line'; with none, at
+        # the last '*'
+        parts = message.split('*', 2)
+        located = len(parts) == 3 and '*' in parts[2]
+        if len(parts) < 3:
+            exit_message = 'Incomplete exit message'
+        elif not located:
+            exit_message = parts[2]
+        else:
+            fields = parts[2].split('*')
+            at = next((i for i in range(1, len(fields)) if _LOCATION.fullmatch(fields[i])), len(fields) - 1)
+            exit_message = '*'.join(fields[:at])
+        crash = located and parts[1] == 'Crash' and exit_code != 0
 
         # Step 3: the exit, with the operating system's code
         await self._transport_receive(
