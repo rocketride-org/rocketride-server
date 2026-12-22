@@ -51,6 +51,16 @@
 		}
 	},
 	{
+		"name": "list-short-password-in-a-bad-address",
+		"why": "A password made only of short pieces is still left out when the error quotes the whole address unquoted.",
+		"argv": ["list", "--uri", "http://ci:a/b@127.0.0.1:9", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)" } }
+		}
+	},
+	{
 		"name": "status-no-key",
 		"why": "With no API key, status still checks the server, then exits 1 naming the variable to set.",
 		"argv": ["status", "--uri", "{URI}"],
