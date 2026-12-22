@@ -39,7 +39,14 @@ import threading
 
 import pytest
 
-from ai.credentials.keyring import AccountRef, keyring_backend, secret_fields, set_keyring_backend
+from ai.credentials.keyring import (
+    AccountRef,
+    KeyringAdmin,
+    KeyringBackend,
+    keyring_backend,
+    secret_fields,
+    set_keyring_backend,
+)
 
 
 SECRET = 'sk-REAL-keyring-secret'
@@ -68,23 +75,28 @@ class _Backend:
             raise RuntimeError(f'the database is down while opening {SECRET}')
         return self.secrets[row_id]
 
-    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        return None
-
-    def set_choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id, row_id):
-        pass
-
-    def choices_of(self, *, org_id, row_id):
-        return 0
-
-    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
-        pass
-
-    def requirements(self, *, org_id, pipeline_key=None):
-        return []
-
 
 # ==== The seam ========================================================================
+
+
+#: Calls a keyring has none of: a node names its connection, so no store keeps a choice of one or what a pipeline needs
+CHOOSING_CALLS = {'choice', 'set_choice', 'choices_of', 'put_requirements', 'requirements'}
+
+#: Nor these: the server finds a connection by its name, never from a list of a type's rows (``usable``), and what a
+#: connection allows changes only through an update (``add_scopes``)
+LADDER_CALLS = {'usable', 'add_scopes'}
+
+
+def test_the_keyring_protocol_reads_connections_and_keeps_no_choice_or_requirement():
+    members = {name for name in vars(KeyringBackend) if not name.startswith('_')}
+    assert {'get', 'named', 'secret', 'connection_id'} <= members
+    assert members & CHOOSING_CALLS == set()
+
+
+def test_a_connection_is_found_by_name_and_changed_by_update_alone():
+    members = {name for protocol in (KeyringBackend, KeyringAdmin) for name in vars(protocol) if name[0] != '_'}
+    assert {'named', 'create', 'update', 'delete', 'list'} <= members
+    assert members & LADDER_CALLS == set()
 
 
 def test_a_registered_backend_is_the_one_read_until_replaced_or_removed():
@@ -101,21 +113,29 @@ def test_a_registered_backend_is_the_one_read_until_replaced_or_removed():
 
 
 def test_an_account_ref_is_frozen_and_holds_no_secret():
-    fields = {'region': 'eu'}
-    ref = AccountRef('row-1', 'team', 'qdrant', 'work', '', fields, ['read'])
+    fields, scopes = {'region': 'eu'}, {'collection': ['docs']}
+    ref = AccountRef('row-1', 'team', 'qdrant', 'work', '', fields, scopes)
 
-    # Its fields are a read-only copy and its scopes a tuple, so a ref handed
-    # to the proxy's thread cannot change under it
+    # Its fields and its map of what it allows are read-only copies, so a ref handed
+    # to another thread cannot change under it
     fields['region'] = 'us'
-    assert ref.fields == {'region': 'eu'} and ref.scopes == ('read',)
+    scopes['collection'].append('more')
+    assert ref.fields == {'region': 'eu'} and dict(ref.scopes) == {'collection': ('docs',)}
     with pytest.raises(TypeError):
         ref.fields['region'] = 'us'
+    with pytest.raises(TypeError):
+        ref.scopes['collection'] = '*'
     with pytest.raises(AttributeError):
         ref.name = 'other'
 
-    # Hashable despite its mapping, and nothing secret anywhere on it
-    assert hash(ref) == hash(AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, ('read',)))
+    # Hashable despite its mappings, and nothing secret anywhere on it
+    assert hash(ref) == hash(AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, {}))
     assert not hasattr(ref, 'secret')
+
+
+def test_an_account_ref_holds_a_map_never_a_list_of_names():
+    with pytest.raises(TypeError, match='map of setting name'):
+        AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, ['read'])
 
 
 # ==== The sealed form =================================================================

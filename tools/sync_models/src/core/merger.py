@@ -98,6 +98,7 @@ def _load_openrouter_cache() -> None:
 _REASONING_FAMILIES = (
     'deepseek-r1',
     'qwen3',
+    'qwen4',
     'qwq',
     'magistral',
     'qwen-plus',
@@ -299,6 +300,24 @@ def is_openrouter_available() -> bool:
     """
     _load_openrouter_cache()
     return _OPENROUTER_AVAILABLE
+
+
+def _without_vendor(name: Optional[str]) -> Optional[str]:
+    """
+    Return an OpenRouter model name without its vendor prefix.
+
+    OpenRouter names a model "Vendor: Model" ("Anthropic: Claude Opus 4.7"). A
+    title is the model's own name, as the provider writes it, so the vendor goes.
+
+    Args:
+        name: The name as OpenRouter lists it, or None
+
+    Returns:
+        The text after the first ": ", or the name unchanged when it has none.
+    """
+    if not name or ': ' not in name:
+        return name
+    return name.split(': ', 1)[1].strip() or name
 
 
 def _openrouter_info(model_id: str) -> Tuple[Optional[int], Optional[int], Optional[str], Optional[str]]:
@@ -676,8 +695,8 @@ def merge(
 
         # For existing profiles, anchor OR/LiteLLM lookups to the stored model ID
         # (the "model" field), not the API-returned alias.  This prevents the token
-        # limits from silently changing when the provider API returns "mistral-large-latest"
-        # while the profile stores "mistral-large-2512" — both are valid aliases but OR and
+        # limits from silently changing when the provider API returns "mistral-small-latest"
+        # while the profile stores "mistral-small-2603" — both are valid aliases but OR and
         # LiteLLM may report different context windows for each.  Using the stored ID keeps
         # values stable and consistent between with-key and no-key runs.
         if profile_key is not None:
@@ -707,7 +726,10 @@ def merge(
         _or_ctx, _or_out, _or_name, _or_exp = (
             _openrouter_info(_db_lookup_id) if _use_openrouter else (None, None, None, None)
         )
-        _display_name: Optional[str] = _api_entry_name or _or_name
+        # The provider's own name is the title as written; an OpenRouter name loses its "Vendor: " prefix.
+        if _api_entry_source == 'openrouter':
+            _api_entry_name = _without_vendor(_api_entry_name)
+        _display_name: Optional[str] = _api_entry_name or _without_vendor(_or_name)
         _litellm_ctx, _litellm_out = _litellm_info(_db_lookup_id) if _use_litellm else (None, None)
         # Cast to int — config/litellm/openrouter values may arrive as float or str
         _override = int(_override) if _override is not None else None

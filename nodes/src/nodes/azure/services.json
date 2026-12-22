@@ -139,13 +139,6 @@
 			"format": "textarea",
 			"role": "ca"
 		},
-		"azure_blob.scopes": {
-			"type": "array",
-			"title": "Containers",
-			"description": "The containers this connection may reach. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every container in the account.",
-			"item": { "name": "container", "type": "string", "title": "Container" },
-			"default": []
-		},
 		"azure.account": {
 			"type": "string",
 			"title": "Account label",
@@ -204,8 +197,8 @@
 		"type": "azure_blob",
 		"label": "Azure Blob Storage",
 		"description": "An Azure storage account's Blob service: its endpoint, name and access key, and the containers the connection may reach. Each request is signed with the key (Shared Key); the key itself is never sent.",
-		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.scopes"],
+		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate"],
 		"matches": { "account": "parameters.account" },
-		"scopes": [{ "field": "containers" }]
+		"scopes": [{ "field": "containers", "segment": true }]
 	}
 }

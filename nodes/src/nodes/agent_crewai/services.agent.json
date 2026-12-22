@@ -48,6 +48,7 @@
 			"item": { "name": "instruction", "type": "string", "format": "textarea" }
 		},
 		"require_tool_call": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "boolean",
@@ -56,6 +57,7 @@
 			"description": "Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default."
 		},
 		"role": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -64,6 +66,7 @@
 			"default": "Assistant"
 		},
 		"goal": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -73,6 +76,7 @@
 			"default": ""
 		},
 		"backstory": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -82,6 +86,7 @@
 			"default": ""
 		},
 		"task_description": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"format": "textarea",
@@ -90,6 +95,7 @@
 			"default": ""
 		},
 		"expected_output": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"format": "textarea",

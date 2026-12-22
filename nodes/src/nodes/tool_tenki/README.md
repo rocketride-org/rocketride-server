@@ -51,8 +51,9 @@ Results flag `timed_out`, `truncated`, and any session change: `created`, `resum
 
 ## Configuration
 
-Only **API Key** is required; the generated Schema table lists every field and default. The
-fields below need judgement.
+The node needs a Luxor Sandbox connection (see [Authentication](#authentication)); its own
+settings all have defaults, which the generated Schema table lists. The fields below need
+judgement.
 
 ### Max Duration (minutes) and Pause Retention (hours)
 
@@ -89,42 +90,36 @@ the prefix only. Keep the token read-only: a push matches the `POST` rule. `git_
 URLs carrying credentials, a query string or a fragment, because git stores the URL in
 `.git/config`.
 
-### Sandbox gateway URL
-
-Leave it blank: the node derives Luxor's sandbox gateway from **API URL** the way Luxor's SDK does,
-such as `wss://sandbox-gateway.luxor.ai` for `https://api.luxor.ai`. Set a `wss://` (or `ws://`)
-URL only for a gateway of your own. This field replaces the `LUXORAI_SANDBOX_GATEWAY_URL` and
-`TENKI_SANDBOX_GATEWAY_URL` environment variables, which the node no longer reads: a pipeline
-that relied on one sets its value here. A value that is not a `ws://` or `wss://` URL with a host
-is warned about when the node is saved and when the pipeline starts. With luxor-ai 1.5.2 the SDK
-dials the gateway only for SSH, which the node does not open.
-
 ## Authentication
 
-Create a Luxor workspace API key (`lx_...`) in the Luxor dashboard
-([Luxor: API keys](https://luxor.ai/docs/account/api-keys)), and set it as **API Key**, or leave
-**API Key** empty and use a Luxor Sandbox connection (below). It never enters the VM. A Tenki key
-(`tk_...`) still works until 2027-01-01, when Luxor retires the Tenki names
-([Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)); the node warns about one until
-it is replaced. An **API URL** of `https://api.tenki.cloud` is read as `https://api.luxor.ai`, the
-same service, so a deployed pipeline keeps working past that date once its key is a Luxor key.
-Secret policies also need **Allow Secrets access**, chosen when the key is created
+The node runs on a **Luxor Sandbox** connection (Settings > Agent Connections > Add connection >
+Luxor Sandbox), which its configuration names (`"connection": "Luxor Sandbox"`). Create a Luxor
+workspace API key (`lx_...`) in the Luxor dashboard
+([Luxor: API keys](https://luxor.ai/docs/account/api-keys)) and put it in the connection. It
+never enters the VM. A Tenki key (`tk_...`) still works until 2027-01-01, when Luxor retires the
+Tenki names ([Luxor: migrate to Luxor](https://luxor.ai/docs/migrate-to-luxor)); the node warns
+about one when the pipeline starts until it is replaced. Secret policies also need **Allow Secrets
+access**, chosen when the key is created
 ([Luxor: access permissions](https://luxor.ai/docs/secrets/manage-secrets#access-permissions)).
-That access can change every secret and policy in the workspace, so give the node its own key.
+That access can change every secret and policy in the workspace, so give the node a key of its
+own.
 
-### Agent Connections
+The connection also holds, optionally:
 
-With **API Key** empty, the node holds no key of its own: it uses the one a **Luxor Sandbox**
-connection holds (Settings > Agent Connections > Add connection > Luxor Sandbox, then choose it
-for the node, for yourself, your team or the workspace). The connection holds the API key and,
-optionally, an **API URL** (empty is Luxor's public API, `https://api.luxor.ai`) and a
-**Sandbox gateway URL** (empty is the one derived from the API URL). The node fetches the
-connection when the pipeline starts and keeps its client until the pipeline ends; the key goes
-only to the connection's API URL and gateway. On a connection those addresses are the
-connection's: an **API URL** set on the node (other than Luxor's public API) or a **Sandbox
-gateway URL** set on the node fails the start saying so. A pipeline whose node has neither a key
-nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a
-key runs exactly as before and asks for no connection.
+- **API URL**: empty is Luxor's public API, `https://api.luxor.ai`. `https://api.tenki.cloud` is
+  read as `https://api.luxor.ai`, the same service, so a connection keeps working past 2027-01-01
+  once its key is a Luxor key.
+- **Sandbox gateway URL**: leave it blank, and the node derives Luxor's sandbox gateway from the
+  API URL the way Luxor's SDK does, such as `wss://sandbox-gateway.luxor.ai` for
+  `https://api.luxor.ai`. Set a `wss://` (or `ws://`) URL only for a gateway of your own. The node
+  never reads the `LUXORAI_SANDBOX_GATEWAY_URL` and `TENKI_SANDBOX_GATEWAY_URL` environment
+  variables. A value that is not a `ws://` or `wss://` URL with a host is warned about when the
+  pipeline starts. With luxor-ai 1.5.2 the SDK dials the gateway only for SSH, which the node does
+  not open.
+
+The node fetches the connection when the pipeline starts and keeps its client until the pipeline
+ends; the key goes only to the connection's API URL and gateway. A pipeline whose node names no
+connection, or names one that cannot be had, fails to start with a sentence naming what to do.
 
 ## Notes
 
@@ -175,23 +170,20 @@ the pause retention is longer) is no longer reached by the node and is left to L
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tenki.allow_domains` | `array` | **Allowed outbound domains**<br/>Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore) stops the pipeline at startup. | `[]` |
-| `tenki.apikey` | `string` | **API Key**<br/>Luxor workspace API key (starts with lx_), from the API Keys screen in the Luxor dashboard. A Tenki key (tk_) still works until 2027-01-01. Leave it empty to use a Luxor Sandbox connection (Settings > Agent Connections) instead. | `""` |
-| `tenki.base_url` | `string` | **API URL**<br/>Luxor Sandbox API endpoint. The default is Luxor's public endpoint. https://api.tenki.cloud is read as https://api.luxor.ai; another tenki.cloud endpoint still works until 2027-01-01. | `"https://api.luxor.ai"` |
-| `tenki.cpu_cores` | `integer` | **CPU Cores**<br/>Virtual CPUs for the sandbox VM, 1 to 16. 0 leaves it to Luxor: 2, or what the Image sets. | `0` |
-| `tenki.disk_size_gb` | `integer` | **Disk Size (GB)**<br/>Root disk size, 5 to 100 GB. 0 leaves it to Luxor: 5, or the Image's own disk. Luxor recommends 20 for agents that clone repositories and install dependencies. | `0` |
-| `tenki.exec_timeout_secs` | `integer` | **Execution Timeout (seconds)**<br/>Max seconds a single run_command/run_code call may take. | `120` |
-| `tenki.gateway_url` | `string` | **Sandbox gateway URL**<br/>Luxor's sandbox gateway, a wss:// (or ws://) URL. Leave blank to derive it from the API URL as Luxor's SDK does, such as wss://sandbox-gateway.luxor.ai for https://api.luxor.ai. Set it only for a gateway of your own: it is where the LUXORAI_SANDBOX_GATEWAY_URL and TENKI_SANDBOX_GATEWAY_URL environment variables used to point, which the node no longer reads. | `""` |
-| `tenki.git_auth_secret` | `string` | **Private repositories: Luxor secret**<br/>Name of the Luxor secret holding the HTTP Basic credential for the repositories under the prefix above: for GitHub, the base64 of the whole string x-access-token:<token>, where <token> is a read-only token for those repositories (see the README). Only the name is set here; the value stays in Luxor, which adds it outside the VM. Requires Secret policies and Allowed outbound domains. Leave empty to clone public repositories only. | `""` |
-| `tenki.git_auth_url` | `string` | **Private repositories: URL prefix**<br/>git_clone clones the private repositories under this https prefix, such as https://github.com/acme/, with the Luxor secret named below as their credential; clones of anything else are sent with no credential, as before. Only used when a secret is named. Make an attached secret policy cover the same URLs: a clone under the prefix that no policy covers is refused by Luxor (403 secret_injection_denied), public repositories included. The host must be in Allowed outbound domains. | `"https://github.com/"` |
-| `tenki.image` | `string` | **Image**<br/>Registry image to start the sandbox from, such as a template build like myworkspace/my-node-env. Leave empty for Luxor's base image. | `""` |
-| `tenki.label` | `string` | **Label**<br/>A name for this node instance, put into its sessions' names (rocketride-tool-tenki-<label>-<suffix>) and metadata (label). With several Luxor Sandbox nodes in one pipeline, this is what tells their sessions apart in the Luxor dashboard or in anything that lists them. 1 to 32 lowercase letters, digits or -, starting with a letter or digit; a value outside that stops the pipeline at startup. Leave empty for none. | `""` |
-| `tenki.max_duration_minutes` | `integer` | **Max Duration (minutes)**<br/>How long a caller's session may run before Luxor pauses it, set when the session is created, and the only thing that stops a session its caller stopped using from billing compute: Luxor has no idle timeout and nothing tells the node a caller has left. A paused session keeps its files and memory, and the caller's next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout. | `60` |
-| `tenki.max_output_chars` | `integer` | **Max Output (characters)**<br/>Output longer than this is truncated before being returned to the agent. | `50000` |
-| `tenki.memory_mb` | `integer` | **Memory (MB)**<br/>Memory for the sandbox VM, 512 to 65536 MB; an odd number is rounded down, since Luxor requires an even one. 0 leaves it to Luxor: 4096, or what the Image sets. | `0` |
-| `tenki.pause_retention_hours` | `integer` | **Pause Retention (hours)**<br/>How long Luxor keeps a caller's paused session, memory and files, before discarding them. The node keeps the session's id for the caller for one running stretch plus this after their last request, but never more than seven days: the caller's request within that time resumes the session where it left off, and after it their next request starts a new, empty session. A retention near or above seven days is cut short by that cap, and a paused session the node no longer reaches stays on Luxor until this time ends. Luxor's own default is seven days; a session its caller left behind should not hold its code that long. | `24` |
-| `tenki.secret_policies` | `array` | **Secret policies**<br/>Names of Luxor request policies to attach, for transparent secret injection. Code in the sandbox uses a placeholder such as secrets://GITHUB_BASIC, and Luxor puts the real value, outside the VM, only into requests a policy allows; a service a policy allows can still send the credential back in its response. For private repositories, name the secret under Private repositories below; git_clone then sends Authorization: Basic secrets://NAME (see the README). Create the secrets and policies in Luxor first; the API key needs Secrets access. Requires Allowed outbound domains: a pipeline with policies and no allowlist does not start. Leave empty to attach none. | `[]` |
-| `tenki.toolGroups` | `array` | **Tool groups**<br/>Which groups of Luxor Sandbox tools this node publishes to the agent: <b>execution</b> (run commands and code), <b>filesystem</b> (write, edit, read and list files, make directories, and delete files or directories) and <b>git</b> (clone, check out, diff and log). <b>Leave this empty to publish all three</b> (12 tools). Naming groups publishes only those (this narrows what the agent is offered; it is not a security boundary, since git can run a command the agent configures inside the VM), and a value that names only unknown groups stops the pipeline at startup. | `[]` |
+| `cpu_cores` | `integer` | **CPU Cores**<br/>Virtual CPUs for the sandbox VM, 1 to 16. 0 leaves it to Luxor: 2, or what the Image sets. | `0` |
+| `memory_mb` | `integer` | **Memory (MB)**<br/>Memory for the sandbox VM, 512 to 65536 MB; an odd number is rounded down, since Luxor requires an even one. 0 leaves it to Luxor: 4096, or what the Image sets. | `0` |
+| `disk_size_gb` | `integer` | **Disk Size (GB)**<br/>Root disk size, 5 to 100 GB. 0 leaves it to Luxor: 5, or the Image's own disk. Luxor recommends 20 for agents that clone repositories and install dependencies. | `0` |
+| `max_duration_minutes` | `integer` | **Max Duration (minutes)**<br/>How long a caller's session may run before Luxor pauses it, set when the session is created, and the only thing that stops a session its caller stopped using from billing compute: Luxor has no idle timeout and nothing tells the node a caller has left. A paused session keeps its files and memory, and the caller's next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout. | `60` |
+| `pause_retention_hours` | `integer` | **Pause Retention (hours)**<br/>How long Luxor keeps a caller's paused session, memory and files, before discarding them. The node keeps the session's id for the caller for one running stretch plus this after their last request, but never more than seven days: the caller's request within that time resumes the session where it left off, and after it their next request starts a new, empty session. A retention near or above seven days is cut short by that cap, and a paused session the node no longer reaches stays on Luxor until this time ends. Luxor's own default is seven days; a session its caller left behind should not hold its code that long. | `24` |
+| `exec_timeout_secs` | `integer` | **Execution Timeout (seconds)**<br/>Max seconds a single run_command/run_code call may take. | `120` |
+| `max_output_chars` | `integer` | **Max Output (characters)**<br/>Output longer than this is truncated before being returned to the agent. | `50000` |
+| `image` | `string` | **Image**<br/>Registry image to start the sandbox from, such as a template build like myworkspace/my-node-env. Leave empty for Luxor's base image. | `""` |
+| `label` | `string` | **Label**<br/>A name for this node instance, put into its sessions' names (rocketride-tool-tenki-<label>-<suffix>) and metadata (label). With several Luxor Sandbox nodes in one pipeline, this is what tells their sessions apart in the Luxor dashboard or in anything that lists them. 1 to 32 lowercase letters, digits or -, starting with a letter or digit; a value outside that stops the pipeline at startup. Leave empty for none. | `""` |
+| `secret_policies` | `array<string>` | **Secret policies**<br/>Names of Luxor request policies to attach, for transparent secret injection. Code in the sandbox uses a placeholder such as secrets://GITHUB_BASIC, and Luxor puts the real value, outside the VM, only into requests a policy allows; a service a policy allows can still send the credential back in its response. For private repositories, name the secret under Private repositories below; git_clone then sends Authorization: Basic secrets://NAME (see the README). Create the secrets and policies in Luxor first; the API key needs Secrets access. Requires Allowed outbound domains: a pipeline with policies and no allowlist does not start. Leave empty to attach none. | `[]` |
+| `allow_domains` | `array<string>` | **Allowed outbound domains**<br/>Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore) stops the pipeline at startup. | `[]` |
+| `git_auth_url` | `string` | **Private repositories: URL prefix**<br/>git_clone clones the private repositories under this https prefix, such as https://github.com/acme/, with the Luxor secret named below as their credential; clones of anything else are sent with no credential, as before. Only used when a secret is named. Make an attached secret policy cover the same URLs: a clone under the prefix that no policy covers is refused by Luxor (403 secret_injection_denied), public repositories included. The host must be in Allowed outbound domains. | `"https://github.com/"` |
+| `git_auth_secret` | `string` | **Private repositories: Luxor secret**<br/>Name of the Luxor secret holding the HTTP Basic credential for the repositories under the prefix above: for GitHub, the base64 of the whole string x-access-token:<token>, where <token> is a read-only token for those repositories (see the README). Only the name is set here; the value stays in Luxor, which adds it outside the VM. Requires Secret policies and Allowed outbound domains. Leave empty to clone public repositories only. | `""` |
+| `toolGroups` | `array<string>` | **Tool groups**<br/>Which groups of Luxor Sandbox tools this node publishes to the agent: <b>execution</b> (run commands and code), <b>filesystem</b> (write, edit, read and list files, make directories, and delete files or directories) and <b>git</b> (clone, check out, diff and log). <b>Leave this empty to publish all three</b> (12 tools). Naming groups publishes only those (this narrows what the agent is offered; it is not a security boundary, since git can run a command the agent configures inside the VM). | `[]` |
 
 ## Dependencies
 

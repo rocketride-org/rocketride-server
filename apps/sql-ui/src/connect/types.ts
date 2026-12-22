@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// CONNECT — TYPES (the app-facing contract of the connection layer)
+// CONNECT — TYPES (the app-facing contract of the database layer)
 // =============================================================================
 //
 // EVERYTHING that knows how SQL Explorer attaches to a database — node
@@ -49,7 +49,7 @@ export type SqlDialect = 'mysql' | 'postgres' | 'clickhouse' | 'neo4j' | 'unknow
 // =============================================================================
 
 /**
- * One database node of a pipe the caller can reach — the unit a "connection"
+ * One database node of a pipe the caller can reach — the unit a saved database
  * binds to (plan 3.6). The shared explorer endpoint: a node learned from
  * `interfaces()` is known only by its catalog classType (`database`) until
  * `dialect` answers.
