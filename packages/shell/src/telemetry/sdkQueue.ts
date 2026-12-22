@@ -365,7 +365,12 @@ export class SdkQueue {
 
 	/** Mirror the held captures (inherited first, bounded) to storage. Never throws. */
 	private persist(): void {
-		if (!this.storage || !this.mayStore()) return;
+		if (!this.storage) return;
+		// A withdrawal also removes what was mirrored while storing was allowed
+		if (!this.mayStore()) {
+			this.clearMirror();
+			return;
+		}
 		try {
 			this.storage.setItem(HOLD_STORAGE_KEY, JSON.stringify([...this.inherited, ...this.held].slice(-HOLD_MAX)));
 		} catch {
