@@ -19,8 +19,9 @@ jobs:
   sanitize:
     name: Ubuntu 22.04
     # About 3x the 59 min of a local Sanitize build + tests (32 cores); a compiling Release run takes 42 min here (4 cores).
-    # A run that finds no vcpkg binaries for this compiler builds them all first.
-    timeout-minutes: 300
+    # A run that finds no vcpkg binaries for this compiler builds them all first
+    # (76 minutes in total on the first run; later runs restore them).
+    timeout-minutes: 180
     runs-on: ubuntu-22.04
     permissions:
       contents: read
