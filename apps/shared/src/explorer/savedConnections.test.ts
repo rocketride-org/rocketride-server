@@ -81,6 +81,41 @@ describe('owner realm', () => {
 		assert.deepEqual(older.writes, []);
 		assert.deepEqual(newer.writes, [[PATH, [B, A]]]);
 	});
+
+	it('holds a save made during a reload for the new client, and never writes through the previous one', async () => {
+		let release!: () => void;
+		const previous = fakeStore([A]);
+		const next = fakeStore(new Promise((resolve) => { release = () => resolve([B]); }));
+		await store.load(previous.client);
+		const reload = store.load(next.client);
+		const saved = store.upsert(A);
+		release();
+		await reload;
+		await saved;
+		assert.deepEqual(previous.writes, []);
+		assert.deepEqual(next.writes, [[PATH, [B, A]]]);
+	});
+
+	it('leaves no writer behind when a reload fails', async () => {
+		const previous = fakeStore([A]);
+		await store.load(previous.client);
+		await store.load(fakeStore(new Error('socket hang up')).client);
+		void store.upsert(B);
+		store.remove('a');
+		assert.deepEqual(previous.writes, []);
+	});
+
+	it('fails a save that was waiting on a load that failed, and does not write it later', async () => {
+		const down = store.load(fakeStore(new Error('socket hang up')).client);
+		const saved = store.upsert(A);
+		await down;
+		// Raced, so a save left waiting fails here instead of hanging the suite.
+		await assert.rejects(Promise.race([saved, Promise.resolve()]), /socket hang up/);
+		const up = fakeStore([B]);
+		await store.load(up.client);
+		assert.deepEqual(store.list(), [B]);
+		assert.deepEqual(up.writes, []);
+	});
 });
 
 describe('replica realm', () => {

@@ -88,8 +88,8 @@ export interface ISavedConnectionsStore<C extends SavedConnectionBase> {
 	status(): SavedConnectionsStatus;
 	/**
 	 * Insert or replace by id (queued until the owner load). Resolves once the
-	 * store write landed; rejects when it failed. A save that needs nothing
-	 * durable may ignore it.
+	 * store write landed; rejects when it failed, or when the load it was
+	 * queued behind did. A save that needs nothing durable may ignore it.
 	 */
 	upsert(conn: C): Promise<void>;
 	/** Remove by id. */
@@ -232,6 +232,9 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 		 */
 		async load(client) {
 			const seq = ++loadSeq;
+			// The previous load's writer goes first: a save made from here on
+			// waits for this load instead of writing through the old client.
+			persist = null;
 			status = 'loading';
 			notify();
 			// Ensure the app-data folder exists (idempotent; failure surfaces on write).
@@ -251,6 +254,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 				if (!absent) {
 					if (seq !== loadSeq) return;
 					log(`${logPrefix} failed to load connections`, err);
+					for (const pending of pendingUpserts.splice(0)) pending.reject(err);
 					status = 'idle';
 					notify();
 					return;

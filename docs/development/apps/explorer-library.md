@@ -42,12 +42,13 @@ keeps the user's list in one server-store file per app. Records extend `SavedCon
   `load(client)`, which installs the writer. A failed read other than "file
   not found" installs none, so nothing can overwrite the file with an empty
   list; the newest of overlapping loads wins.
-- `upsert` before the load lands is queued and applied after it. `remove` and
-  other commits without a writer are refused and reported through `log`,
-  as are a failed read and a failed write.
+- `upsert` before a load lands, a reload included, is queued and applied after
+  it. `remove` and other commits without a writer are refused and reported
+  through `log`, as are a failed read and a failed write.
 - `upsert` returns a promise that resolves once the store write landed and
-  rejects when it failed (or when `reset()` closes the list before a queued
-  save was written). A caller that needs nothing durable may ignore it.
+  rejects when it failed, when the load a queued save was waiting on failed, or
+  when `reset()` closes the list before a queued save was written. A caller that
+  needs nothing durable may ignore it.
 - Document realms call `apply(list)` with the controller's published list: a
   read-only replica. An identical list is ignored, which stops the
   publish/apply loop when both realms share the store.
