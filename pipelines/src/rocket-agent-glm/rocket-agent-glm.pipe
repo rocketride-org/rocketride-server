@@ -23,7 +23,9 @@
 			"id": "llm_glm_1",
 			"name": "GLM (Z.ai)",
 			"provider": "rocketride.llm_glm",
-			"config": {},
+			"config": {
+				"connection": "Z.ai"
+			},
 			"input": [
 				{
 					"lane": "questions",

@@ -39,7 +39,6 @@
 import type { StopReason } from 'rocketride';
 import type { ChatCard } from 'shell';
 
-import { CHOOSE_CONNECTIONS } from '../../tools/pipelines/authRequired';
 import type { ApprovalMode } from './host';
 import type { KeyTrouble } from './model';
 import { UUID_RE } from './sessions';
@@ -104,29 +103,53 @@ export interface TurnUsage {
 
 /**
  * What a needs_input turn asks of the user. `question` comes from ask_user;
- * `connection` from ask_user for a pipeline node that needs one, or from a
- * model whose agent has no usable connection.
+ * `connection` from ask_user for a pipeline node whose connection is missing,
+ * or from a model whose pipeline's connection cannot serve it. The session
+ * asks the last two itself, before any model: `model_key` when no model
+ * connection can serve at all (the row draws the key card, and the message
+ * waits for the key), and `pasted_key` for a model provider's key the person
+ * typed into the chat, which may be saved as that provider's connection.
  */
 export interface NeedsInputRequest {
-	/** A short id; the reply that answers it says "(answering request <id>)" to the model. */
+	/** A short id; the reply that answers a model's request says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'connection';
+	kind: 'question' | 'connection' | 'model_key' | 'pasted_key';
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
 	choices?: string[];
-	/** For a connection ask_user asked for: the node that needs one (its component id or service name). */
+	/**
+	 * For a connection ask_user asked for: the node that needs one (its component id). Unset for the model's own
+	 * connection (keyRequest): a conversation's first turn that ends on that keeps no model (AgentSession.execute).
+	 */
 	node?: string;
-	/** For a connection: the Settings section the button opens, an agent's Agent Connections page or their landing. */
-	section?: string;
+	/** For a connection ask_user asked for: the node's title, which the card shows in place of its id. */
+	title?: string;
+	/** For a connection: its type. */
+	type?: string;
+	/** For a connection: the name the node gives it. */
+	name?: string;
+	/** For a connection ask_user asked for: why, in the server's words; the card shows it after the node. */
+	text?: string;
+	/** For a connection: the name finds one for the person, so the button opens it rather than adding one. */
+	found?: boolean;
+	/** For the model's own connection: the provider refused the key it holds, so the button reads Fix the key. */
+	rejected?: boolean;
+	/** For the model's own connection, a model key or a pasted key: its provider's chat node, which the connection screen (and the key card) opens on. */
+	service?: string;
+	/** For a model key: the person's message, sent again once a key is added. */
+	message?: string;
+	/** For a pasted key: its connection type's display name ("Anthropic"). */
+	label?: string;
 	/** The id of the turn whose user message answered it. Unset while it is open. */
 	answeredBy?: string;
 }
 
 /**
- * A run this conversation started with `use`: the engine said it was not a
- * reused run, and a status read right after gave its start time. Only these
- * runs are the conversation's own.
+ * A run this conversation acts on as its own: one a `use` or `submit` of it
+ * started, or one the user let it put its pipeline on (RunLedger in
+ * toolkits/rocketrideClient.ts); a status read right after the call gave its
+ * start time. Only these runs are the conversation's own.
  */
 export interface RunRecord {
 	token: string;
@@ -417,8 +440,17 @@ export class TurnError extends Error {
 // THE CARD
 // =============================================================================
 
-/** The button that opens Settings at Agent Connections, where a connection is chosen. */
+/** The button that opens the connection screen over the conversation, for the request's type and name. */
 export const OPEN_CONNECTIONS = 'open-connections';
+
+/** Its label when the name finds no connection for the person. */
+const ADD_CONNECTION = 'Add connection…';
+
+/** Its label when the name finds one that cannot serve: it is opened to fix it. */
+const OPEN_CONNECTION = 'Open connection…';
+
+/** Its label when the provider refused the key the connection holds: it is opened to put the right key in. */
+const FIX_KEY = 'Fix the key';
 
 /** The Continue button of a connection request. */
 export const CONTINUE = 'continue';
@@ -426,8 +458,52 @@ export const CONTINUE = 'continue';
 /** The text the Continue button sends. */
 export const CONTINUE_TEXT = 'Continue.';
 
+/**
+ * What the key card, or the connection screen a card opened, reports once a key is saved: a model key
+ * request sends its kept message again, and a connection request goes on as Continue does.
+ */
+export const KEY_ADDED = 'key-added';
+
+/** The button that saves a pasted key as its provider's connection. */
+export const SAVE_KEY = 'save-key';
+
+/** The body kind of a row whose turn asks for a model key: the host draws the key card in its bubble. */
+export const MODEL_KEY_BODY = 'model-key';
+
+/** What a turn says when no model connection can serve. */
+export const KEY_NEEDED = 'To answer, I need a model key.';
+
+/**
+ * The end of a turn the session asks itself, before any model: the request's question is its answer,
+ * and nothing was sent or changed.
+ *
+ * @param turnId - The turn.
+ * @param request - What it asks.
+ * @param scopeKey - The workspace scope it ran in, when the host has scopes.
+ * @returns The answer row's text and the turn.
+ */
+export function askedTurn(turnId: string, request: NeedsInputRequest, scopeKey?: string): { results: Array<{ text: string; key: string }>; turn: TurnResult } {
+	const turn: TurnResult = {
+		turnId,
+		...(scopeKey !== undefined ? { scopeKey } : {}),
+		outcome: 'needs_input',
+		reason: 'needs_input',
+		finalText: request.question,
+		files: [],
+		checks: [],
+		usage: { waves: 0, modelRequests: 0, toolCalls: 0 },
+		request,
+	};
+	return { results: [{ text: request.question, key: '' }], turn };
+}
+
+/** The Save button's label for a pasted key of a type. */
+export function saveKeyLabel(label: string): string {
+	return `Save it as your ${label} connection`;
+}
+
 /** What a saved request of a kind no longer asked (a variable) shows above its Continue button. */
-const LEGACY_REQUEST_LINE = 'Credentials now live in Agent Connections: choose one there for the agent or the node that needs it, then press Continue.';
+const UNKNOWN_REQUEST_LINE = 'This request is no longer asked here. Press Continue to go on.';
 
 /** The button that undoes the latest turn's file changes. */
 export const UNDO = 'undo';
@@ -442,9 +518,9 @@ export function choiceAction(index: number): string {
  *
  * - done: "Done", the changed files and every check.
  * - failed and incomplete: "Not finished", the failing checks or the error.
- * - needs_input: "Needs you", with a button per choice, or Choose
- *   connections and Continue for a connection. An answered request's
- *   buttons are disabled.
+ * - needs_input: "Needs you", with a button per choice, or Add (or Open)
+ *   connection and Continue for a connection. An answered request's
+ *   Continue and choices are disabled.
  * - stopped: "Stopped", the files changed so far.
  *
  * Files the turn left in place are links; deleted ones are lines.
@@ -497,11 +573,14 @@ export function undoParts(state: 'ready' | 'waiting' | { unavailable: string }):
 }
 
 /**
- * The request for a connection the model needs. The turn's answer row shows its question.
+ * The request for the connection the model's pipeline names. The turn's answer row shows its question, which
+ * carries the server's sentence (or the provider's refusal of the key).
  */
-export function keyRequest({ provider, section, state }: KeyTrouble): NeedsInputRequest {
-	const question = state === 'missing' ? `The agent has no ${provider} connection to use. Choose one in Agent Connections, then press Continue.` : `${provider} refused the key in the agent's connection. Fix it in Agent Connections, then press Continue.`;
-	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question, section };
+export function keyRequest({ provider, service, type, name, text, found, state }: KeyTrouble): NeedsInputRequest {
+	// step: a key the provider refused is fixed on the connection's screen, and the chat carries on once it is saved
+	if (state === 'rejected') return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question: `${text}. Fix the key: the chat carries on once it is saved.`, type, name, service, found: true, rejected: true };
+	const fix = found ? 'Fix the connection' : 'Add the connection';
+	return { id: crypto.randomUUID().slice(0, 8), kind: 'connection', question: `The agent cannot ask ${provider}: ${text}. ${fix}, then press Continue.`, type, name, service, ...(found ? { found } : {}) };
 }
 
 /** A request's lines and buttons. */
@@ -512,10 +591,18 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 		case 'question':
 			return { actions: (request.choices ?? []).map((choice, i) => ({ id: choiceAction(i), label: choice, ...(disabled ? { disabled } : {}) })) };
 		case 'connection':
-			return { ...(request.node ? { lines: [`${request.node} needs a connection`] } : {}), actions: [{ id: OPEN_CONNECTIONS, label: CHOOSE_CONNECTIONS }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
+			return {
+				...(request.node && request.text ? { lines: [`${request.title || request.node}: ${request.text}`] } : {}),
+				actions: [{ id: OPEN_CONNECTIONS, label: request.rejected ? FIX_KEY : request.found ? OPEN_CONNECTION : ADD_CONNECTION }, { id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }],
+			};
+		case 'model_key':
+			// step: the key card in the row's bubble is the request's whole answer
+			return {};
+		case 'pasted_key':
+			// step: the session shows Save only while the page holds the key (AgentSession.withCards)
+			return { actions: [{ id: SAVE_KEY, label: saveKeyLabel(request.label ?? request.type ?? '') }] };
 		default:
-			// step: a saved session can hold a kind no longer asked (ask_user's old `variable`, which names no
-			// Agent Connections section to open): it says where credentials live now, and Continue still answers it
-			return { lines: [LEGACY_REQUEST_LINE], actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
+			// step: a saved session can hold a kind no longer asked (ask_user's old `variable`): Continue still answers it
+			return { lines: [UNKNOWN_REQUEST_LINE], actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };
 	}
 }

@@ -91,8 +91,8 @@ void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
 ///		Error
 //------------------------------------------------------------------
 Error MsNode::requestToken() noexcept {
-    // THE CONNECTION IS ASKED FOR AGAIN FIRST, in connection mode, and
-    // deliberately before the token lock below: the fetch blocks on the
+    // THE CONNECTION IS ASKED FOR AGAIN FIRST, and deliberately before the
+    // token lock below: the fetch blocks on the
     // server and takes the GIL, and holding this node's lock across it would
     // make the engine's own Python work wait on a network round trip. Asking
     // again is what picks up a secret rotated between two sign-ins, and the
@@ -101,8 +101,7 @@ Error MsNode::requestToken() noexcept {
     //
     // It costs a round trip only when the token has expired, because that is
     // the only time this function signs in at all
-    if (m_msConfig->m_fromConnection
-        && m_msConfig->m_expires_at <= std::time(0)) {
+    if (m_msConfig->m_expires_at <= std::time(0)) {
         // THE HOOK IS COPIED OUT UNDER THE CONFIG'S LOCK and called from the
         // copy. endEndpoint clears it under that lock, so reading it here
         // unguarded could call a std::function while it is being destroyed -
@@ -125,35 +124,46 @@ Error MsNode::requestToken() noexcept {
     auto graph = msEndpoint("RR_TEST_MS_GRAPH_URL", GRAPH_API_ENDPOINT);
     if (!graph) return graph.ccode();
 
-    Text url;
-    url.append(
-        *signIn + m_msConfig->m_tenantId + "/oauth2/v2.0/token"_t);
-
     {
         // acquire lock
         std::unique_lock lock{m_tokenLock};
         if (m_msConfig->m_expires_at <= std::time(0)) {
             setupSslOptions();
-            http_client login(U_STRING_T(url));
             // THE APP REGISTRATION IS COPIED OUT UNDER THE CONFIG'S OWN
             // LOCK. One MsConfig is shared by every client of an endpoint
-            // (createClient) and each client has its own token lock, so in
-            // connection mode the endpoint's fetch can be writing these two
-            // Texts while this sign-in reads them. The copy is taken under
-            // the lock and the request is built from the copy
+            // (createClient) and each client has its own token lock, so the
+            // endpoint's fetch can be writing these Texts while this sign-in
+            // reads them. The copy is taken under the lock, and the sign-in
+            // and the token's config are built from the copy
+            Text tenant;
             Text clientId;
             Text clientSecret;
             _block() {
                 std::lock_guard guard{m_msConfig->m_credentialLock};
                 if (!m_msConfig->isValid())
                     return APERR(Ec::Empty, "Credentials not found!");
+                tenant = m_msConfig->m_connectionTenant;
                 clientId = m_msConfig->m_clientId;
                 clientSecret = m_msConfig->m_clientSecret;
             }
 
-            Text body{"client_id=" + clientId + "&client_secret=" +
-                      clientSecret};
-            body.append("&grant_type=client_credentials&scope=.default"_t);
+            // THE APP SIGNS IN AT ITS CONNECTION'S TENANT, the directory its
+            // registration belongs to. The tenant is one path segment of the
+            // sign-in URL, percent-encoded so that no character of it can
+            // reach another path; the host is the constant's
+            const Text url = _ts(*signIn, ap::string::urlEncode(tenant, true),
+                                 "/oauth2/v2.0/token");
+            http_client login(U_STRING_T(url));
+
+            // THE BODY IS FORM-ENCODED, every value of it: a secret holding
+            // "+", "&", "=" or "%" is sent as the characters it holds, never
+            // read by the sign-in as a space, another field or an escape
+            Text body = _ts(
+                "client_id=", ap::string::urlEncode(clientId, true),
+                "&client_secret=", ap::string::urlEncode(clientSecret, true),
+                "&grant_type=",
+                ap::string::urlEncode("client_credentials", true),
+                "&scope=", ap::string::urlEncode(".default", true));
 
             http_headers headers;
             http_response response;
@@ -275,7 +285,7 @@ Error MsNode::requestToken() noexcept {
             m_msConfig->m_expires_at += expiresIn;
 
             oauth2_config m_oauth2_config(
-                m_msConfig->m_clientId, m_msConfig->m_clientSecret,
+                clientId, clientSecret,
                 U_STRING_T("dummy"), U_STRING_T("dummy"), U_STRING_T("dummy"));
             m_oauth2_config.set_token(token);
             m_msConfig->m_http_config.set_oauth2(m_oauth2_config);
@@ -602,6 +612,25 @@ ErrorOr<const http_response> MsNode::requestAndCheck(
 
 //-----------------------------------------------------------------
 /// @details
+///		A client on a next page's link. The link is requested with the
+///		access token, so it is followed only on the origin of this node's
+///		own Graph client - the Graph endpoint, or its loopback stand-in in
+///		a test (msEndpoint) - and refused on any other scheme, host or
+///		port. The base is copied: a sign-in replaces the client
+///	@param[in]	link
+///		The @odata.nextLink as Graph wrote it
+///	@returns
+///		The client, or the refusal naming the link's origin
+//------------------------------------------------------------------
+ErrorOr<std::shared_ptr<http_client>> MsNode::nextPageClient(
+    const utility::string_t &link) noexcept {
+    if (!m_api) return APERR(Ec::Failed, "Client not initialized");
+    const web::uri graph = m_api->base_uri();
+    return graphClient(link, "a next page's link", getHttpConfig(), &graph);
+}
+
+//-----------------------------------------------------------------
+/// @details
 ///		A listing's error when a page after its first failed:
 ///		Ec::ShortRead with its cause, so the scan reports it rather than
 ///		succeed with the pages before it
@@ -739,8 +768,10 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     //
     // Kept by PATH AND QUERY, not by the link as written: this page's URL is
     // relative to the client's base and a next link is absolute, so the two
-    // never compared equal and seeding the URL as written did nothing at all
-    const web::uri &base = m_api->base_uri();
+    // never compared equal and seeding the URL as written did nothing at all.
+    // The base is a COPY: a sign-in in the loop below replaces the client,
+    // and a reference into the old one would then name freed memory
+    const web::uri base = m_api->base_uri();
     std::set<utility::string_t> fetchedLinks{
         graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
@@ -757,9 +788,9 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) return listingCutShort(ccode);
 
-        // A next link that is not an http(s) URL stops the listing part way
-        auto tempClient =
-            graphClient(nextLink, "a next page's link", getHttpConfig());
+        // A next link that is not an http(s) URL, or that is not on the
+        // Graph origin, stops the listing part way
+        auto tempClient = nextPageClient(nextLink);
         if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {
@@ -868,8 +899,8 @@ ErrorOr<MsContainer> MsNode::requestValues(
     // the listing. Seeded with THIS page, which nothing follows and which a
     // next link can therefore name without being caught, and keyed by path
     // and query because this page's URL is relative while a next link is
-    // absolute
-    const web::uri &base = m_api->base_uri();
+    // absolute. A copy, since a sign-in in the loop replaces the client
+    const web::uri base = m_api->base_uri();
     std::set<utility::string_t> fetchedLinks{
         graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
@@ -886,9 +917,9 @@ ErrorOr<MsContainer> MsNode::requestValues(
         if (m_msConfig->m_expires_at <= std::time(0))
             if (auto ccode = requestToken()) return listingCutShort(ccode);
 
-        // A next link that is not an http(s) URL stops the listing part way
-        auto tempClient =
-            graphClient(nextLink, "a next page's link", getHttpConfig());
+        // A next link that is not an http(s) URL, or that is not on the
+        // Graph origin, stops the listing part way
+        auto tempClient = nextPageClient(nextLink);
         if (!tempClient) return listingCutShort(tempClient.ccode());
         const RequestCallBack requestCallBackNextLink =
             [this, &tempClient]() -> ErrorOr<const http_response> {

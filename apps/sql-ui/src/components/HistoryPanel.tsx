@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// SQL-UI — HISTORY PANEL (what you ran on this connection, and when)
+// SQL-UI — HISTORY PANEL (what you ran on this database, and when)
 // =============================================================================
 //
 // A MODELESS right drawer: the editor behind it stays usable, because the
@@ -73,7 +73,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link HistoryPanel} component. */
 export interface HistoryPanelProps {
-	/** The connection whose history is shown. */
+	/** The database whose history is shown. */
 	endpoint: SqlEndpoint;
 	/** Whether the drawer is open. */
 	open: boolean;
@@ -337,8 +337,8 @@ function rowLabel(entry: HistoryEntry): string {
 // =============================================================================
 
 /**
- * The per-connection history drawer: search, filter, inspect, reload, rerun,
- * pin, annotate and delete the statements run on one connection.
+ * The per-database history drawer: search, filter, inspect, reload, rerun,
+ * pin, annotate and delete the statements run on one database.
  *
  * @param props - {@link HistoryPanelProps}.
  * @returns The drawer element.
@@ -398,7 +398,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 	 * @param entry - The entry to open.
 	 */
 	const openInNewQuery = (entry: HistoryEntry): void => {
-		// The statement re-seeds the connection's QUERY page. No
+		// The statement re-seeds the database's QUERY page. No
 		// `origin: 'generated'` — this statement is the user's own text, not
 		// something this app wrote, and must not claim otherwise.
 		pageNav.openQuery({ sql: entry.sql, label: 'Query' });
@@ -430,9 +430,9 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 			return (
 				<EmptyState
 					icon={<DatabaseIcon />}
-					title={isRecording ? 'No history yet' : 'Recording is off for this connection'}
+					title={isRecording ? 'No history yet' : 'Recording is off for this database'}
 					description={isRecording
-						? 'Statements you run on this connection appear here.'
+						? 'Statements you run on this database appear here.'
 						: 'Statements you run are not being recorded. Existing entries are kept.'}
 				/>
 			);
@@ -565,7 +565,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 				persistKey="sqlHistoryWidth"
 				avatar={<span style={styles.avatar}><DatabaseIcon /></span>}
 				title="History"
-				subtitle={`${endpoint.nodeName} · this connection`}
+				subtitle={`${endpoint.nodeName} · this database`}
 				footer={
 					<>
 						{/* The label carries the state in TEXT. `pressed` alone
@@ -575,10 +575,10 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 							variant="ghost"
 							small
 							pressed={isRecording}
-							title="Record the statements you run on this connection"
+							title="Record the statements you run on this database"
 							onClick={() => {
 								setRecording(endpoint.key, !isRecording);
-								announce(isRecording ? 'Recording off for this connection' : 'Recording on for this connection');
+								announce(isRecording ? 'Recording off for this database' : 'Recording on for this database');
 							}}
 						>
 							{isRecording ? 'Recording: on' : 'Recording: off'}
@@ -640,7 +640,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 						clearForKey(endpoint.key);
 						setConfirmClear(false);
 						setExpandedId(null);
-						announce('History cleared for this connection');
+						announce('History cleared for this database');
 					}}
 				/>
 			)}

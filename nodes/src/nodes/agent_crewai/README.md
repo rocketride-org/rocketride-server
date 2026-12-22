@@ -82,8 +82,8 @@ description that a parent agent sees.
 ## Configuration
 
 Each variant has the `default` profile. Begin by wiring the LLM and, where
-applicable, the Manager-to-Subagent and tool connections; use **Advanced Mode**
-only after the basic role is clear. Empty advanced text fields fall back to the
+applicable, the Manager-to-Subagent and tool connections; open **More options**
+only after the basic role is clear. Empty text fields under it fall back to the
 drivers' built-in goal, backstory, and expected-output text where that driver
 uses those fields.
 
@@ -104,7 +104,7 @@ Instructions are appended as a bullet list to the CrewAI Agent's backstory.
 For a Manager, they guide its delegation strategy through the manager
 backstory; for a Subagent, they become part of the specialist's backstory.
 Use short, durable constraints such as “cite the evidence supplied by tools,”
-rather than duplicating the role and task text configured in Advanced Mode.
+rather than duplicating the role and task text configured under More options.
 
 ### Require tool call
 
@@ -114,12 +114,15 @@ answer produced without external work. For a Manager, tool invocations made by
 delegated Subagents count toward the same guard. Leave it off when a valid
 answer may require no tool call.
 
-### Advanced Mode
+### More options
 
-Advanced Mode is off by default and reveals the CrewAI Agent and Task fields.
-Turn it on only when the default Assistant/Specialist behavior and built-in
-fallbacks are insufficient. It does not make a Subagent independently
-runnable: that node remains a Manager-only component.
+The node panel keeps the CrewAI Agent and Task fields, and Require tool call,
+under a closed **More options** line; a Subagent's Role stays above it, as the
+Subagent has no description of its own. The fields are always in effect: the
+line only keeps them out of the way. Set them only when the default
+Assistant/Specialist behavior and built-in fallbacks are insufficient. They do
+not make a Subagent independently runnable: that node remains a Manager-only
+component.
 
 ### Agent and task fields
 
