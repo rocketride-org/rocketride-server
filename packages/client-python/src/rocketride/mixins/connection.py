@@ -52,6 +52,7 @@ Usage:
 
 import asyncio
 import os
+import re
 import urllib.parse
 from contextvars import ContextVar
 from typing import Any, Dict, Optional
@@ -64,7 +65,6 @@ from ..core import (
 )
 from ..core.constants import WIRE_PROTOCOL
 from ..core.transport import transport_is_draining, wait_for_drain
-from ..core.transport_websocket import _without_userinfo
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -815,7 +815,10 @@ class ConnectionMixin(DAPClient):
         if parsed.port is None and 'rocketride.ai' not in (parsed.hostname or ''):
             hostname = parsed.hostname
             if not hostname:
-                raise ValueError(f"Invalid URI '{_without_userinfo(uri)}': missing hostname")
+                # Quoted without its user:password@ (up to the last @); only a leading scheme is kept
+                scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri)
+                cut = scheme.end() if scheme else 0
+                raise ValueError(f"Invalid URI '{uri[:cut] + uri[cut:].rpartition('@')[2]}': missing hostname")
             parsed = parsed._replace(netloc=f'{hostname}:{CONST_DEFAULT_WEB_PORT}')
 
         return parsed.geturl()
@@ -831,6 +834,8 @@ class ConnectionMixin(DAPClient):
         """
         normalized = ConnectionMixin.normalize_uri(uri)
         parsed = urllib.parse.urlparse(normalized)
+        # No user name or password, as in the TypeScript SDK: websockets would quote them in its errors
+        parsed = parsed._replace(netloc=parsed.netloc.rpartition('@')[2])
 
         ws_scheme = 'wss' if parsed.scheme in ('https', 'wss') else 'ws'
         normalized_ws_path = f'/{ws_path.lstrip("/")}'

@@ -181,28 +181,6 @@ def _top_level_fields(text: str, names: tuple = ('type', 'seq', 'command')) -> D
     return found
 
 
-def _without_userinfo(uri: str, text: Optional[str] = None) -> str:
-    """
-    Take the URI's ``user:password@`` out of text (the URI itself when text is None), for error messages.
-
-    Everything between the scheme and the URI's last ``@`` is its user name and password, so one
-    holding a space or an ``@`` goes too. TypeScript never dials one.
-
-    Args:
-        uri: The address the client dialled, as given.
-        text: The text to clean, such as the library's error; the address itself when None.
-
-    Returns:
-        The text without the URI's user name and password.
-    """
-    # Only a scheme that opens the address counts, as in TypeScript: a '://' later on, as in a query, is not one
-    scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri)
-    start = scheme.end() if scheme else 0
-    userinfo = uri[start : uri.rfind('@') + 1]
-    text = uri if text is None else text
-    return text.replace(userinfo, '') if userinfo else text
-
-
 def _discard_opening(opening: 'asyncio.Future') -> None:
     """
     Drop a connect given up on: retrieve its error, or close a connection it opened anyway.
@@ -630,7 +608,7 @@ class TransportWebSocket(TransportBase):
             raise ImportError(error_msg)
 
         try:
-            self._debug_message(f'Connecting to WebSocket server at {_without_userinfo(self._uri)}')
+            self._debug_message(f'Connecting to WebSocket server at {self._uri}')
 
             # Convert ms to seconds for websockets library, or use default
             effective_open_timeout = timeout / 1000.0 if timeout is not None else CONST_SOCKET_TIMEOUT
@@ -662,16 +640,14 @@ class TransportWebSocket(TransportBase):
 
             self._connected = True
             self._draining = False
-            self._debug_message(f'Successfully connected to {_without_userinfo(self._uri)}')
+            self._debug_message(f'Successfully connected to {self._uri}')
 
             # Start background receive task — _run_receive_task owns its cleanup
             self._receive_task = asyncio.create_task(self._run_receive_task())
             self._debug_message('Started background message receiving')
 
         except Exception as e:
-            self._debug_message(
-                f'Failed to connect to {_without_userinfo(self._uri)}: {_without_userinfo(self._uri, str(e))}'
-            )
+            self._debug_message(f'Failed to connect to {self._uri}: {e}')
             self._connected = False
 
             # Cancel receive task if it was started before the exception
@@ -686,19 +662,13 @@ class TransportWebSocket(TransportBase):
             await self._close_websocket()
             # Name the address, as TypeScript does; the library's own timeout says neither it nor the time
             # (an OS-level connect timeout carries an errno and keeps its own text)
-            address = _without_userinfo(self._uri)
             if isinstance(e, (asyncio.TimeoutError, TimeoutError)) and getattr(e, 'errno', None) is None:
                 ms = timeout if timeout is not None else CONST_SOCKET_TIMEOUT * 1000
                 ms = int(ms) if float(ms).is_integer() else ms
-                message = f'Connection timeout after {ms}ms: no answer from {address} while opening the connection (TCP connect, TLS or the WebSocket handshake)'
+                message = f'Connection timeout after {ms}ms: no answer from {self._uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)'
             else:
-                # The library's own text can quote the URI as given, password included
-                message = f'Failed to connect to {address}: {_without_userinfo(self._uri, str(e))}'
+                message = f'Failed to connect to {self._uri}: {e}'
             await self._transport_disconnected(message, has_error=True)
-            if address != self._uri:
-                # A traceback would print the library's error, which quotes the password; it stays the
-                # __context__ that hint_for and the engine's _dial_refused read
-                raise ConnectionError(message) from None
             raise ConnectionError(message)
 
     async def accept(self, websocket) -> None:
