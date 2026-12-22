@@ -82,8 +82,8 @@ The engine reads configuration from its environment — pass variables with
 `-e`/`--env-file`:
 
 - **Provider credentials** for your pipelines (OpenAI, Anthropic, database
-  DSNs, …) do not go here: a node's key is its connection, and nothing
-  fills a `${...}` placeholder in a pipeline — see
+  DSNs, …) do not go here: a node's key is a field of the connection it names,
+  and nothing fills a `${...}` placeholder in a pipeline — see
   [Self-hosting](/operate/self-hosting#provider-credentials).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see

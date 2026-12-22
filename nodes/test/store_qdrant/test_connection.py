@@ -119,12 +119,13 @@ def _begun(monkeypatch, fields=None, refuse=None):
 # =============================================================================
 
 
-def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
+def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection():
+    """The collection is scoped: each call's is checked against what the node's connection allows."""
     assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'qdrant',
-        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
+        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.caCertificate'],
+        # qdrant_client puts the collection in its request paths (/collections/<collection>): one segment
+        'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
@@ -143,7 +144,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, driver, server = _begun(monkeypatch)
 
-    assert server.fetches == [('qdrant', ())]
+    assert server.fetches == ['qdrant']
     assert driver.QdrantClient.call_count == 1
     sent = driver.QdrantClient.call_args.kwargs
     assert sent['url'] == FIELDS['url']
