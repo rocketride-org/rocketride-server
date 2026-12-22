@@ -39,7 +39,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, dispatch, real_node, response
+from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app_config, dispatch, real_node, response
 from ._stubs import scoped_stubs
 
 
@@ -60,7 +60,7 @@ def sessions(monkeypatch):
 
 def test_a_tool_call_rides_the_session_the_control_opened(sessions):
     """The session the library is handed is the one ``beginGlobal`` built, not a per-call stand-in."""
-    with real_node({'authType': 'pat'}) as inst:
+    with real_node({}) as inst:
         sessions.fake.routes[('GET', '/repos/owner/repo')] = response({'full_name': 'owner/repo'})
         dispatch(inst, 'repo_get', {'repo': 'owner/repo'})
 
@@ -83,24 +83,6 @@ def test_an_app_token_mint_rides_the_same_session(sessions, rsa_private_key_pem)
         assert any(call.path.endswith('/access_tokens') for call in sessions.fake.calls)
 
 
-def test_a_credential_map_row_rides_the_controls_session(sessions, rsa_private_key_pem):
-    """A map's App row was built before any control existed, and still sends on the control's own.
-
-    Those rows are built while the node's configuration is read, where there is no session to give
-    them, so the control hands its own over at start. Without that, their mints and installation
-    lookups would go on a session built for the call.
-    """
-    with real_node({'credentialMap': {'acme/*': app(rsa_private_key_pem, installation_id='88')}}) as inst:
-        sessions.fake.routes[('GET', '/repos/acme/app')] = response({'full_name': 'acme/app'})
-        dispatch(inst, 'repo_get', {'repo': 'acme/app'})
-
-    assert sessions.seen, 'no request was sent at all'
-    assert all(s is inst.IGlobal.session for s in sessions.seen), (
-        "a map row's request went on a session this control does not own"
-    )
-    assert any(call.path.endswith('/access_tokens') for call in sessions.fake.calls), 'no token was minted'
-
-
 def test_a_retried_request_rides_the_same_session(sessions):
     """A rate limit is retried on the session the control holds, not on a fresh one each attempt."""
     attempts: list = []
@@ -116,7 +98,7 @@ def test_a_retried_request_rides_the_same_session(sessions):
             )
         return response({'full_name': 'owner/repo'})
 
-    with real_node({'authType': 'pat'}) as inst:
+    with real_node({}) as inst:
         sessions.fake.routes[('GET', '/repos/owner/repo')] = answer
         dispatch(inst, 'repo_get', {'repo': 'owner/repo'})
 
@@ -133,7 +115,7 @@ def test_the_session_is_let_go_when_the_control_ends():
     closes each adapter and leaves the mapping in place, so a session that was closed looks
     exactly like one that was not.
     """
-    with real_node({'authType': 'pat'}) as inst:
+    with real_node({}) as inst:
         session = inst.IGlobal.session
         assert session is not None
         closed: list = []
@@ -152,7 +134,7 @@ def test_a_failed_start_does_not_leave_the_session_open():
     ``endGlobal`` never runs for a control whose start raised, so the session opened before the
     credential call would be left holding its connections until the interpreter collected it.
     """
-    with scoped_stubs({'authType': 'pat'}):
+    with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
 
         opened: list = []

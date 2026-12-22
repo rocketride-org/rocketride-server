@@ -11,9 +11,11 @@
  * integrations. Everything the page needs from the host rides the bus:
  * settings via `host.settings.*`, staged cloud auth via `host.cloud.*`,
  * engine installs/status via `host.engine.*`, the server probe via
- * `host.server.probe`, and checkout via the brokered `client.billing.*`
- * ops. Results answer each call directly — there is no message switch, no
- * resolver table, and no echo-routing.
+ * `host.server.probe`, a connection's sign-in in the system browser via
+ * `host.settings.oauthStart` (its return comes back on the retained
+ * `settings:signIn` topic and goes to the shell's sign-in), and checkout via
+ * the brokered `client.billing.*` ops. Results answer each call directly —
+ * there is no message switch, no resolver table, and no echo-routing.
  *
  * NOTE (scope): the VS Code and cloud settings surfaces are intentionally
  * different UIs today — unifying them is a later sprint. This page migrated
@@ -21,8 +23,8 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback, CSSProperties } from 'react';
-import { ConnectionManager, SettingsPage, buildSettingsRegistry, registerSettings, getSettingsContributions, onSettingsContributionsChanged, AccountProvider, CheckoutFlow, createMirroredPrefsStore, useGridConfigAnswering } from 'shell';
-import type { SettingsRichSection, ISettingsRichContext, AppManifestEntry } from 'shell';
+import { ConnectionManager, SettingsPage, buildSettingsRegistry, registerSettings, getSettingsContributions, onSettingsContributionsChanged, AccountProvider, CheckoutFlow, createMirroredPrefsStore, useGridConfigAnswering, OAuthEnvProvider, OAUTH_ROOT_URL, deliverSignInReturn } from 'shell';
+import type { SettingsRichSection, ISettingsRichContext, AppManifestEntry, IOAuthEnv } from 'shell';
 import { SHELL_PARTITION } from 'shell';
 import { CheckoutUnavailableNotice } from '../components/CheckoutUnavailableNotice';
 import type { StripeKeyReason } from 'shared/ops/hostOps';
@@ -37,6 +39,7 @@ import { PLATFORM_APP_ID } from '../../../shared/types';
 import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
+import { handSignInReturns } from '../../../shared/util/settingsSignIn';
 import type { SettingsData as SharedSettingsData, SettingsConnectionMode, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem as SharedEngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineControlResult, EngineProgress, ServerProbeResult } from 'shared/ops/settingsOps';
 
 import 'shell/themes/rocketride-default.css';
@@ -201,21 +204,8 @@ export const settingsStyles = {
 		marginBottom: 8,
 		lineHeight: 1.4,
 	} as CSSProperties,
-	// Per-page header — names the page the user is on (matches the browser
-	// settings page's section head). Sits at the top of each flat page body.
-	pageHeader: {
-		display: 'flex',
-		alignItems: 'baseline',
-		gap: 8,
-	} as CSSProperties,
-	pageTitle: {
-		margin: 0,
-		fontSize: 17,
-		fontWeight: 500,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-	// Flat page column — stacks header, description, and controls with a uniform
-	// gap (replaces the old card body now that pages are card-less).
+	// Flat page column — stacks description and controls with a uniform
+	// gap (the page names the section above it).
 	pageBody: {
 		display: 'flex',
 		flexDirection: 'column',
@@ -369,6 +359,13 @@ export const Settings: React.FC = () => {
 	// Auth error banner — shown when the settings page opens due to an auth failure
 	const [authError, setAuthError] = useState<string | null>(null);
 
+	// A connection's sign-in (Settings › Agent Connections): the broker, the
+	// host's return address, and the system browser; the return comes back on
+	// the host's deep link (handSignInReturns below). Until the host says
+	// where the broker returns, the sign-in renders disabled.
+	const [oauthReturnUrl, setOauthReturnUrl] = useState('');
+	const oauthEnv = useMemo<IOAuthEnv>(() => (oauthReturnUrl ? { oauth2RootUrl: OAUTH_ROOT_URL, oauthReturnUrl, onOpenExternal: (url: string) => cm.emitOp('host.settings.oauthStart', { url }) } : { oauth2RootUrl: '', oauthReturnUrl: '' }), [cm, oauthReturnUrl]);
+
 	// Deep-link target — the nav section the page opens (or re-focuses) on.
 	// SettingsPage follows changes live, so a re-fired open command retargets
 	// the nav without a remount (an unsaved draft survives).
@@ -434,6 +431,7 @@ export const Settings: React.FC = () => {
 
 	const applySettingsPayload = useCallback((payload: SettingsPayload): void => {
 		setSettings(payload.settings);
+		setOauthReturnUrl(payload.oauthReturnUrl);
 		// Deep-clone for cancel/reset so future edits don't mutate the snapshot
 		savedSettingsRef.current = JSON.parse(JSON.stringify(payload.settings));
 		setDirty(false);
@@ -456,8 +454,7 @@ export const Settings: React.FC = () => {
 		// Focus ids are the LEGACY tab names (the open command's public
 		// vocabulary — commands and the auth-failure flow still speak them);
 		// they map onto the unified page's section ids.
-		// Any other focus is a section id itself (a rich section's, such as
-		// Agent Connections' `agent-connections:agent:<key>`), taken as given.
+		// Any other focus is a section id itself (a rich section's), taken as given.
 		const focus = typeof args.focus === 'string' ? args.focus : undefined;
 		const section = focus && Object.prototype.hasOwnProperty.call(FOCUS_TO_SECTION, focus) ? FOCUS_TO_SECTION[focus] : focus;
 		if (section) setInitialSection(section);
@@ -503,6 +500,8 @@ export const Settings: React.FC = () => {
 					setDockerError(null);
 				}
 			}),
+			// A connection sign-in's return, from the host's deep link: to the sign-in waiting for it, once.
+			handSignInReturns(cm, deliverSignInReturn),
 		];
 		return () => offs.forEach((off) => off());
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1007,13 +1006,15 @@ export const Settings: React.FC = () => {
 			{/* ── The unified settings page: schema sections (Rocket Builder,
 			     Integrations, desktop apps) + the Connections rich sections. ── */}
 			<div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-				<SettingsPage
-					registry={settingsRegistry}
-					overrides={overrides}
-					updateSetting={updateSetting}
-					extraSections={allSections}
-					{...(initialSection !== undefined ? { initialSectionId: initialSection } : {})}
-				/>
+				<OAuthEnvProvider value={oauthEnv}>
+					<SettingsPage
+						registry={settingsRegistry}
+						overrides={overrides}
+						updateSetting={updateSetting}
+						extraSections={allSections}
+						{...(initialSection !== undefined ? { initialSectionId: initialSection } : {})}
+					/>
+				</OAuthEnvProvider>
 			</div>
 
 			{/* ── Checkout (the Billing section's Subscribe → shell:subscribe) ── */}

@@ -141,8 +141,7 @@ class KeyGuard:
 
     The command checks both first, on the row it read; a keyring checks them
     again inside its one write (:meth:`check`), against the fields and key it
-    holds then, as it applies a :class:`~ai.credentials.keyring.ScopeEdit`, so no
-    write between the read and the write slips past them.
+    holds then, so no write between the read and the write slips past them.
 
     Values are compared as a connection's fields are saved: each text value
     without the spaces, tabs, CRs and LFs around it unless its field keeps

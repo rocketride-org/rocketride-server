@@ -32,7 +32,8 @@
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
 			"config": {
-				"model": "claude-haiku-4-5"
+				"connection": "Anthropic",
+				"model": "claude-haiku-5-5"
 			},
 			"control": [
 				{

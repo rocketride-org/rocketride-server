@@ -102,7 +102,7 @@ const SHOW_RETRY_MS = 1_000;
  * for (see `catchUp`).
  *
  * Why it exists: gaps are NORMAL on a healthy connection (the server
- * records the run-begin, run-end and restart markers and never sends them; an event
+ * records the run-begin and run-end markers and never sends them; an event
  * it routes to no control still takes a seq; on an engine shared with
  * another control every event of that control is a gap here), and each
  * catch-up is two round trips (the catalog and the last segment). Unpaced,
@@ -117,8 +117,9 @@ const CATCH_UP_MS = 250;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
- * How long after a run's end or a restart the disk is read once more, for the
- * marker the server records and never sends (see `armTailRead`).
+ * How long after a run's end is delivered the disk is read once more, for
+ * the run-end marker the server records after it and never sends (see
+ * `armTailRead`).
  */
 const TAIL_READ_MS = 1_000;
 
@@ -241,8 +242,7 @@ const MAX_RESIDENT_SEGMENTS = 6;
  *   on the catalog its own walk used, never on one stored meanwhile;
  * - a run's end is followed by one more read of the disk a moment later:
  *   the run-end marker is recorded after the last event sent, so no
- *   arrival would ever reveal it. A run put on another version is too, for
- *   its restart marker.
+ *   arrival would ever reveal it.
  *
  * A gap the disk does not fill either (a seq the server gave an event it
  * sent to no one) is then crossed. The disk reads a gap asks for are paced
@@ -1059,13 +1059,7 @@ export class LogEventStream {
 		const eventTime = stamps?.eventTime;
 		// A seq is a whole number (the continuum counts events): anything
 		// else is not a continuum stamp, in either SDK
-		if (this.closed) return;
-		if (typeof seq !== 'number' || !Number.isInteger(seq) || typeof eventTime !== 'number' || !Number.isFinite(eventTime)) {
-			// The server tells a run's move to another version without a stamp,
-			// and has recorded its restart marker before that
-			this.armTailRead(msg);
-			return;
-		}
+		if (this.closed || typeof seq !== 'number' || !Number.isInteger(seq) || typeof eventTime !== 'number' || !Number.isFinite(eventTime)) return;
 		// A duplicate of something already bucketed: nothing new.
 		const last = this.live.events[this.live.events.length - 1];
 		if (seq <= (last?.body.logSeq ?? 0)) return;
@@ -1169,21 +1163,19 @@ export class LogEventStream {
 	}
 
 	/**
-	 * After a run's end, or its move to another version: read the disk once more, a moment later.
+	 * After a run's end was delivered: read the disk once more, a moment later.
 	 *
 	 * The server records the run-end marker AFTER the last event it sends
 	 * (the task's end), and never sends the marker. No later arrival reveals
 	 * it, so without this a live stream would deliver it only with the next
 	 * run or the next reconnect. One read, `TAIL_READ_MS` after the hand-over
 	 * that follows the end; a marker not there yet is found by whichever of
-	 * those comes first, as before. The same holds for the restart marker of a
-	 * run that a call put on another version: the server sends `restart`, or
-	 * `end` when the run left its engine, without a place in the sequence.
+	 * those comes first, as before.
 	 *
-	 * @param delivered - The event just delivered or told, when there is one (the pump calls with none at its hand-over).
+	 * @param delivered - The event just delivered, when there is one (the pump calls with none at its hand-over).
 	 */
 	private armTailRead(delivered?: LogEvent): void {
-		if (delivered && owesMarker(delivered)) this.tailDue = true;
+		if (delivered && delivered.event === 'apaevt_task' && (delivered.body as Record<string, unknown>).action === 'end') this.tailDue = true;
 		if (!this.tailDue || !this.direct || this.tailTimer !== null) return;
 		this.tailTimer = setTimeout(() => {
 			this.tailTimer = null;
@@ -1346,7 +1338,7 @@ export class LogEventStream {
 
 			this.watermark = next.body.logSeq;
 			this.basePos = Math.max(this.basePos, eventTime);
-			if (owesMarker(next)) this.tailDue = true;
+			if (next.event === 'apaevt_task' && (next.body as Record<string, unknown>).action === 'end') this.tailDue = true;
 			this.deliver(this.callback, { event: next });
 			// The callback may have taken the transport (a pause, a re-show)
 			if (epoch !== this.pumpEpoch || !this.playing || this.closed || !this.callback) return;
@@ -1825,10 +1817,4 @@ function firstSeqAbove(events: LogEvent[], afterSeq: number): number {
 		else hi = mid;
 	}
 	return lo;
-}
-
-/** Whether an event comes with a marker the server records and never SENDS: a run's end, or a restart. */
-function owesMarker(event: LogEvent): boolean {
-	const { action } = event.body as Record<string, unknown>;
-	return event.event === 'apaevt_task' && (action === 'end' || action === 'restart');
 }

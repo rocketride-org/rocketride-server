@@ -10,7 +10,7 @@
 	"prefix": "masky",
 	"icon": "masky.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_masky",
-	"description": ["Masky AI avatars that speak, plus scene video, images and live conversations.", "Use it as an agent tool covering the Masky API, or as a pipeline step that turns text into a talking head, a scene clip, an image or a live-conversation turn.", "Requires a Masky API key from https://masky.ai/developer"],
+	"description": ["Masky AI avatars that speak, plus scene video, images and live conversations.", "Use it as an agent tool covering the Masky API, or as a pipeline step that turns text into a talking head, a scene clip, an image or a live-conversation turn.", "Requires a Masky connection holding an API key from https://masky.ai/developer"],
 	"tile": ["Masky: ${parameters.tool_masky.action}"],
 	"lanes": {
 		"text": ["video", "audio", "image", "text"],
@@ -19,19 +19,13 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a secret the account variable
-	//		supplies, or a Masky connection's when it is left empty. The pipeline
-	//		action is a plain choice, not a selector: the agent tools read every
-	//		render setting whatever the pipeline action is.
+	//		Local property definitions. The API key and the endpoint are the Masky
+	//		connection's (the tool_masky_connection.* fields, which only the
+	//		credentials block below uses). The pipeline action is a plain choice,
+	//		not a selector: the agent tools read every render setting whatever the
+	//		pipeline action is.
 	//
 	"propertyDefinitions": {
-		"tool_masky.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Masky API key (mky_...). Get one at https://masky.ai/developer. Leave it empty to use a Masky connection (Settings > Agent Connections) instead.",
-			"secret": true,
-			"optional": true
-		},
 		"tool_masky_connection.apikey": {
 			"type": "string",
 			"title": "API Key",
@@ -50,14 +44,6 @@
 			"title": "Server name",
 			"description": "Namespace prefix for the tools: <serverName>.list_avatars, <serverName>.speak, ...",
 			"default": "masky"
-		},
-		"tool_masky.baseUrl": {
-			"hidden": true,
-			"type": "string",
-			"title": "API base URL",
-			"description": "Masky API root. Change only to point at a staging environment.",
-			"default": "https://masky.ai/api",
-			"minLength": 1
 		},
 		"tool_masky.defaultAvatar": {
 			"param": true,
@@ -84,6 +70,7 @@
 			"minLength": 1
 		},
 		"tool_masky.maxCreditsPerCall": {
+			"advanced": true,
 			"type": "number",
 			"title": "Max Credits per Call",
 			"description": "Cost guard: refuse any render whose estimate is higher. 0 turns the guard off.",
@@ -91,6 +78,7 @@
 			"minimum": 0
 		},
 		"tool_masky.timeoutSec": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "integer",
@@ -100,6 +88,7 @@
 			"minimum": 10
 		},
 		"tool_masky.pollIntervalSec": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "integer",
@@ -108,6 +97,7 @@
 			"minimum": 1
 		},
 		"tool_masky.includeMediaUrls": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Include Media URLs in Tool Results",
@@ -174,6 +164,7 @@
 			]
 		},
 		"tool_masky.textMode": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Text Mode",
@@ -214,6 +205,7 @@
 			]
 		},
 		"tool_masky.fps": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Frame Rate",
@@ -234,6 +226,7 @@
 			"maximum": 20
 		},
 		"tool_masky.seed": {
+			"advanced": true,
 			"param": true,
 			"optional": true,
 			"type": "integer",
@@ -242,6 +235,7 @@
 			"minimum": 0
 		},
 		"tool_masky.silent": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Silent",
@@ -253,6 +247,7 @@
 			]
 		},
 		"tool_masky.expandPrompt": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Expand Prompt",
@@ -264,6 +259,7 @@
 			]
 		},
 		"tool_masky.share": {
+			"advanced": true,
 			"type": "string",
 			"title": "Share Page",
 			"description": "Scene video: Masky creates a share page for every clip; choose who can open it.",
@@ -274,6 +270,7 @@
 			]
 		},
 		"tool_masky.sourceImageUrl": {
+			"advanced": true,
 			"param": true,
 			"optional": true,
 			"type": "string",
@@ -282,6 +279,7 @@
 			"default": ""
 		},
 		"tool_masky.speechLine": {
+			"advanced": true,
 			"param": true,
 			"optional": true,
 			"type": "string",
@@ -290,6 +288,7 @@
 			"default": ""
 		},
 		"tool_masky.engine": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Generation Engine",
@@ -301,6 +300,7 @@
 			]
 		},
 		"tool_masky.editEngine": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Edit Engine",
@@ -312,6 +312,7 @@
 			]
 		},
 		"tool_masky.conversation": {
+			"advanced": true,
 			"param": true,
 			"optional": true,
 			"type": "string",
@@ -320,6 +321,7 @@
 			"default": ""
 		},
 		"tool_masky.turnMode": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Turn Mode",
@@ -331,6 +333,7 @@
 			]
 		},
 		"tool_masky.turnOutput": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Turn Output",
@@ -342,6 +345,7 @@
 			]
 		},
 		"tool_masky.waitForTurn": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Wait for Each Turn",
@@ -356,8 +360,6 @@
 	"properties": [
 		"type",
 		"tool_masky.serverName",
-		"tool_masky.baseUrl",
-		"tool_masky.apikey",
 		"tool_masky.action",
 		"tool_masky.defaultAvatar",
 		"tool_masky.defaultLook",
@@ -388,9 +390,15 @@
 		"tool_masky.turnOutput",
 		"tool_masky.waitForTurn"
 	],
+	//
+	// Optional:
+	//		Test configuration: the connection the test adds for the node holds
+	//		the API key the tester's environment names.
+	//
 	"test": {
 		"requires": ["ROCKETRIDE_MASKY_KEY"],
 		"profiles": ["default"],
+		"connection": { "secretFields": { "apikey": "${ROCKETRIDE_MASKY_KEY}" } },
 		"outputs": [],
 		"cases": [
 			{
@@ -401,19 +409,15 @@
 	},
 	//
 	// Optional:
-	//		The connection mode (no API key in the node): a Masky connection the
-	//		server holds, its key and an optional custom endpoint. The node fetches
-	//		it when it starts, with self.server.credentials('masky'), and sends the
-	//		key only to the connection's endpoint (Masky's own API when it names
-	//		none); a base URL of the node's own beside it is refused. A node with
-	//		its own key asks for no connection and runs as before. "when": only a
-	//		node whose key is absent, or empty once resolved (null), asks.
+	//		The node's Masky connection, which it always takes: its key and an
+	//		optional custom endpoint. The node fetches it when it starts, with
+	//		self.server.credentials('masky'), and sends the key only to the
+	//		connection's endpoint (Masky's own API when it names none).
 	//
 	"credentials": {
 		"type": "masky",
 		"label": "Masky",
 		"description": "The Masky API (masky.ai), with an API key (mky_...) from https://masky.ai/developer: Masky's own API, or another endpoint at the connection's custom endpoint. The node sends the key only to that endpoint.",
-		"properties": ["tool_masky_connection.apikey", "tool_masky_connection.endpoint"],
-		"when": { "apikey": [null] }
+		"properties": ["tool_masky_connection.apikey", "tool_masky_connection.endpoint"]
 	}
 }

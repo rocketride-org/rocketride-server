@@ -23,7 +23,9 @@
 			"id": "llm_openai_1",
 			"name": "OpenAI",
 			"provider": "rocketride.llm_openai",
-			"config": {},
+			"config": {
+				"connection": "OpenAI"
+			},
 			"input": [
 				{
 					"lane": "questions",

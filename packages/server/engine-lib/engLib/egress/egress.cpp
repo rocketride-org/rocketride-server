@@ -566,11 +566,13 @@ ErrorOr<Opt<TrustBundle>> connectionTrust(const json::Value &fields) noexcept {
 ///
 ///		The engine's channel to the server is Python, so this goes out
 ///		through rocketlib: the GIL is taken only around that send, never
-///		around the caller's client build, and the frame's two identifying
+///		around the caller's client build, and the frame's identifying
 ///		members are the engine's - the component id from the record the
-///		server put in this node's config, and no binding at all, because
-///		a client built in beginEndpoint belongs to the control rather
-///		than to any one request
+///		server put in this node's config, and the binding current on this
+///		thread when one is (its correlationId), left out when none is. A
+///		client built in beginEndpoint is engine-level work with no binding
+///		current, which the server answers as the control's own only on an
+///		engine holding one control
 ///	@param[in]	config
 ///		The node's service config; its serviceConfig holds `credential`
 ///	@param[in]	type

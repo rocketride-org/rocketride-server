@@ -10,33 +10,27 @@
 	"prefix": "git",
 	"icon": "git.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_git",
-	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Supports secure authentication via personal access tokens and SSH keys."],
+	"description": ["Exposes local Git repository operations as agent tools. ", "Covers clone, init, status, log, show, diff, blame, stage, commit, stash, branch management, pull, push, and code search. ", "A cloned or new repository is one request's working tree, deleted when the request ends: the agent pushes what it wants to keep. ", "Runs entirely in-process without requiring a host git installation. ", "Authenticates with a Git connection: a personal access token for HTTPS remotes, an SSH key for SSH remotes."],
 	"tile": ["Git: ${parameters.git.repoPath || 'not configured'}"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The authentication type is the selector; each
-	//		branch carries its own credentials (secrets the account variables supply),
-	//		so switching the type keeps the other branch's values.
+	//		Local property definitions. The authentication type is the selector: none,
+	//		or a Git connection whose fields (the git.connection* definitions, which
+	//		only the credentials block below uses) hold the token and the SSH key. The
+	//		node holds no credential of its own.
 	//
 	"propertyDefinitions": {
 		"git.repoPath": {
 			"type": "string",
 			"title": "Repository Path",
-			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder.",
+			"description": "Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder. A remote URL holds no token or password (an SSH user such as git@ is fine): a private repository takes a Git connection (Authentication Type).",
 			"default": ""
-		},
-		"git.username": {
-			"type": "string",
-			"title": "Username",
-			"description": "Git username for token-based HTTPS authentication.",
-			"default": "",
-			"optional": true
 		},
 		"git.connectionUrl": {
 			"type": "string",
 			"title": "Server URL",
-			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme. A user name or password written in it is not used: the credential goes in its own field.",
+			"description": "The Git server's URL, http or https: its host, and optionally the path every repository stays under (https://github.com, or https://github.com/acme to reach acme's repositories only). The token is given only to repositories there, over the same scheme, and the SSH key only to SSH remotes on the SSH host (below; this URL's host when empty) under the same path (git@github.com:acme/...). A repository on any other server is cloned and fetched with no credential, and never pushed to. A user name or password written in it is not used: the credential goes in its own field.",
 			"format": "url",
 			"required": true
 		},
@@ -48,30 +42,27 @@
 		"git.connectionToken": {
 			"type": "string",
 			"title": "Token",
-			"description": "The personal access token or password the Git server issued.",
-			"secret": true,
-			"required": true
+			"description": "The personal access token or password the Git server issued, for HTTPS remotes. Leave it empty to use the SSH key alone.",
+			"secret": true
 		},
-		"git.token": {
+		"git.connectionSshKey": {
 			"type": "string",
-			"title": "Token / Password",
-			"description": "Personal access token or password for HTTPS authentication.",
-			"secret": true,
-			"required": true
+			"title": "SSH private key",
+			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...), for SSH remotes. Leave it empty to use the token alone.",
+			"format": "textarea",
+			"secret": true
 		},
-		"git.sshKey": {
+		"git.connectionSshPassphrase": {
 			"type": "string",
-			"title": "SSH Private Key",
-			"description": "PEM-encoded SSH private key content (starts with -----BEGIN ...).",
-			"secret": true,
-			"required": true
-		},
-		"git.sshPassphrase": {
-			"type": "string",
-			"title": "SSH Key Passphrase",
+			"title": "SSH key passphrase",
 			"description": "Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys.",
 			"secret": true,
-			"optional": true
+			"trim": false
+		},
+		"git.connectionSshHost": {
+			"type": "string",
+			"title": "SSH host (optional)",
+			"description": "The host the server's SSH remotes name when it is not the URL's host, such as ssh.github.com, ssh.dev.azure.com or a GitLab's own SSH name. The SSH key is given only to SSH remotes on this host, under the URL's path. A host name alone: no user, port or path. Empty, the URL's host."
 		},
 		"git.safeMode": {
 			"param": true,
@@ -105,19 +96,11 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication Type",
-			"description": "How to authenticate with remote repositories. With a Git connection the user name and token are the connection's (Settings > Agent Connections), given only to repositories on its server and port, over its scheme (http or https), under its path; a configured remote URL must be there, and SSH is not used.",
+			"description": "How to authenticate with remote repositories. With a Git connection the credentials are the connection's (Settings > Agent Connections): the user name and token, given only to repositories on its server and port, over its scheme (http or https), under its path; the SSH key, given only to SSH remotes on its SSH host under its path. A repository on another server is cloned and fetched with no credential, and never pushed to.",
 			"default": "none",
 			"enum": {
 				"none": {
 					"title": "None (public repos / no remote ops)"
-				},
-				"token": {
-					"title": "Token / HTTPS (username + token)",
-					"properties": ["git.username", "git.token"]
-				},
-				"ssh": {
-					"title": "SSH key",
-					"properties": ["git.sshKey", "git.sshPassphrase"]
 				},
 				"connection": {
 					"title": "Git connection (Settings > Agent Connections)"
@@ -130,17 +113,20 @@
 	//
 	// Optional:
 	//		The connection mode (authType "connection" only): a Git connection the
-	//		server holds. The node fetches it when it starts and gives its user name
-	//		and token to libgit2 only for a URL on the connection's server and port,
-	//		over its scheme (http or https), under its path (ai.common.utils.ConnectionOrigin),
-	//		checked in libgit2's own credential call; SSH is not used. Every other
-	//		authType, the default included, asks for no connection and runs as before.
+	//		server holds, with a token, an SSH key, or both. The node fetches it when
+	//		it starts and gives libgit2, in its own credential call, the user name and
+	//		token only for a URL on the connection's server and port, over its scheme
+	//		(http or https), under its path (ai.common.utils.ConnectionOrigin), and the
+	//		SSH key only for an SSH URL on the connection's SSH host (its URL's host
+	//		unless it names another) under its path. A clone or fetch from another
+	//		server runs with no credential; a push there is refused. The default,
+	//		none, holds no credential and asks for no connection.
 	//
 	"credentials": {
 		"type": "git",
 		"label": "Git server",
-		"description": "A Git server reached over HTTP or HTTPS: its URL (the host, and optionally the path every repository stays under, such as an organization), a user name and a token. The Git tool gives the token only to repositories on that server and port, over the same scheme, under that path.",
-		"properties": ["git.connectionUrl", "git.connectionUsername", "git.connectionToken"],
+		"description": "A Git server: its URL (the host, and optionally the path every repository stays under, such as an organization), with a user name and token for HTTPS remotes, an SSH private key for SSH remotes, or both, and the host its SSH remotes name when that is not the URL's. The Git tool gives the token only to repositories on that server and port, over the same scheme, under that path, and the SSH key only to SSH remotes on that SSH host under that path.",
+		"properties": ["git.connectionUrl", "git.connectionUsername", "git.connectionToken", "git.connectionSshKey", "git.connectionSshPassphrase", "git.connectionSshHost"],
 		"when": { "authType": ["connection"] }
 	}
 }

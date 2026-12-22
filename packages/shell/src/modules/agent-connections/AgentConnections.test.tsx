@@ -21,39 +21,44 @@
 // SOFTWARE.
 
 /**
- * node:test smoke suite for the Agent Connections screens over the stand-in
- * and the sample workspace: the agent page's rows, the service page's cards
- * per caller, the node panel's sections, captions and level filtering, the
- * connection panel in add and edit, the pill bar and landing states (its
- * Services and Other services), and the section source the shell registers.
- * Run via `./builder shell:test`.
+ * node:test suite for Settings › Agent Connections (AgentConnections): its
+ * two tabs (the connections, and the allowed agents and publishers with the
+ * count of requests waiting), the
+ * list of the connections the person can see, grouped by type, each row with
+ * who provides it, what it allows, "you use this" or "overridden by yours",
+ * and View or Edit;
+ * its own "Add connection…" type picker; what it says while nothing is
+ * loaded; and each type's tile and the logo lookup behind it. Drawn by a static render (the words a person reads) and a shallow
+ * render (util/testShallow, the verbs). Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DetailPanel } from '../../components/detail-panel/DetailPanel';
+import { Button } from '../../components/button/Button';
+import { PopupRow } from '../../components/PopupRow';
+import { TabControl } from '../../components/tab-control/TabControl';
+import { find, findAll, shallow } from '../../util/testShallow';
 
-import type { IConnection } from './api';
-import { AgentConnectionsPage, agentConnectionsSource, identityKey, onIdentityEvents, onSignOutEvent } from './AgentConnectionsSettings';
-import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettings';
-import { AgentPageView } from './AgentPage';
-import { ConnectionPanel } from './ConnectionPanel';
-import type { IConnectionActions } from './ConnectionPanel';
-import { ADD_CONNECTION, LandingPageView, NO_CONNECTIONS, OTHER_SERVICES, connectionCountWords } from './LandingPage';
+import type { AgentConnectionsApi, IConnection, IConnectionType } from './api';
+import { OAUTH_ROOT_URL } from '../../auth/oauth';
+
+import { AgentConnectionsOver, OVERRIDDEN_BY_TEAM, OVERRIDDEN_BY_YOURS, groupsOf, overriddenWords, rowSummary, settingsOAuthEnv } from './AgentConnections';
+import { ConnectionPaneOver } from './ConnectionPane';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { NodePanel } from './NodePanel';
-import type { INodePanelActions } from './NodePanel';
-import { OpenableRow } from './OpenableRow';
-import type { IOpenableRowProps } from './OpenableRow';
-import { ServicePageView } from './ServicePage';
-import { createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
-import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
+import { CONNECTIONS, TYPES, sampleFor } from './sampleWorkspace';
+import { logosByType } from './serviceLogos';
+import { createAgentConnectionsStore } from './store';
+import type { AgentConnectionsStore } from './store';
+import { TypeTile } from './TypeTile';
 
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/** An element's props, read loosely. */
+type AnyProps = Record<string, any>;
 
 /**
  * Markup as the text a person reads: tags dropped, entities decoded.
@@ -65,535 +70,258 @@ function text(markup: string): string {
 	return markup
 		.replace(/<[^>]+>/g, ' ')
 		.replace(/&#x27;/g, "'")
-		.replace(/&quot;/g, '"')
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
 		.replace(/&amp;/g, '&')
-		.replace(/\s+/g, ' ');
+		.replace(/\s+/g, ' ')
+		.trim();
 }
 
 /**
- * How many times a phrase occurs.
+ * A store over a seam, loaded.
  *
- * @param haystack - The text.
- * @param needle - The phrase.
- * @returns The count.
+ * @param api - The seam, or null for no server.
+ * @returns The store.
  */
-function occurrences(haystack: string, needle: string): number {
-	return haystack.split(needle).length - 1;
-}
-
-/**
- * A tree with each open record drawer drawn in place: its title, subtitle,
- * body and footer in a dialog. The shell's DetailPanel portals a contained
- * drawer into the surface that owns it once it has found that surface, which
- * a static render never reaches, so it would draw nothing here.
- *
- * @param node - What a panel returned.
- * @returns The same tree, its open drawers in place.
- */
-function drawersInPlace(node: React.ReactNode): React.ReactNode {
-	// Step 1: text and nothing stay as they are
-	if (!React.isValidElement(node)) return node;
-	const props = node.props as { open?: boolean; title?: React.ReactNode; subtitle?: React.ReactNode; footer?: React.ReactNode; children?: React.ReactNode };
-
-	// Step 2: an open drawer is drawn in place; a closed one draws nothing, as the shell's does
-	if (node.type === DetailPanel) {
-		if (!props.open) return null;
-		return (
-			<div role="dialog">
-				<h2>{props.title}</h2>
-				{props.subtitle != null && <p>{props.subtitle}</p>}
-				{props.children}
-				{props.footer != null && <footer>{props.footer}</footer>}
-			</div>
-		);
-	}
-
-	// Step 3: a fragment's members each; any other element renders as it is
-	if (node.type === React.Fragment) return <>{React.Children.map(props.children, drawersInPlace)}</>;
-	return node;
-}
-
-/**
- * Renders a panel with its drawer in place (see {@link drawersInPlace}). The
- * panel's function runs inside this component's render, so its hooks are
- * this component's.
- *
- * @param props - `panel`: the panel element (NodePanel, ConnectionPanel).
- * @returns The panel, drawn.
- */
-function InPlace({ panel }: { panel: React.ReactElement }): React.ReactElement {
-	const draw = panel.type as (props: unknown) => React.ReactNode;
-	return <>{drawersInPlace(draw(panel.props))}</>;
-}
-
-/**
- * The sample workspace's connections, as a caller sees them (with used counts).
- *
- * @param caller - Who is looking.
- * @returns The connections.
- */
-async function connectionsFor(caller: keyof typeof CALLERS): Promise<IConnection[]> {
-	return createMemoryAgentConnectionsApi(seedFor(caller)).listConnections();
-}
-
-/** Operations that do nothing (the smoke tests only draw). */
-const NO_ACTIONS: INodePanelActions & IConnectionActions = {
-	saveChoices: async () => undefined,
-	allow: async () => undefined,
-	create: async () => {
-		throw new Error('not in a smoke test');
-	},
-	update: async () => {
-		throw new Error('not in a smoke test');
-	},
-	remove: async () => undefined,
-	test: async () => ({ ok: true }),
-	refresh: async () => undefined,
-};
-
-/**
- * An agent of the sample workspace.
- *
- * @param name - Its name.
- * @returns The agent.
- */
-function agent(name: string) {
-	const found = AGENTS.find((candidate) => candidate.name === name);
-	assert.ok(found);
-	return found;
-}
-
-// =============================================================================
-// THE AGENT PAGE
-// =============================================================================
-
-test('an agent page lists each node, its service and the connection the person will use', async () => {
-	const connections = await connectionsFor('admin');
-	const email = text(renderToStaticMarkup(<AgentPageView agent={agent('Email pipeline')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(email, /Email pipeline/);
-	assert.match(email, /1 node needs attention/);
-	assert.match(email, /Send mail Google rod-gmail · yours/);
-	assert.match(email, /rod-gmail: needs access \(Sheets: edit\)/);
-	assert.match(email, /Archive search Qdrant prod-vectors · yours/);
-
-	const rag = text(renderToStaticMarkup(<AgentPageView agent={agent('My Rag')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(rag, /Ready to run/);
-	assert.match(rag, /Knowledge base Qdrant team-vectors · the Development team's default/);
-
-	const sales = text(renderToStaticMarkup(<AgentPageView agent={agent('Sales report')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(sales, /Orders PostgreSQL Not set/);
-});
-
-// =============================================================================
-// THE SERVICE PAGE
-// =============================================================================
-
-test('a service page has a card per level the caller manages', async () => {
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const draw = async (caller: keyof typeof CALLERS): Promise<string> => text(renderToStaticMarkup(<ServicePageView type={qdrant} ctx={CALLERS[caller]} connections={await connectionsFor(caller)} onAdd={() => undefined} onEdit={() => undefined} />));
-
-	// A workspace admin of both teams: four cards, compact rows
-	const admin = await draw('admin');
-	for (const heading of ['My connections', 'Team Development connections', 'Team Data Science connections', 'Workspace connections']) assert.match(admin, new RegExp(heading));
-	assert.match(admin, /prod-vectors qdrant\.acme\.io:6333 used by 1/);
-	assert.match(admin, /ds-vectors qdrant\.ds\.io:6333 used by 1/);
-	assert.equal(occurrences(admin, '+ Add Connection'), 4);
-	assert.doesNotMatch(admin, /managed by their admins/);
-
-	// A team admin: no workspace card
-	const teamAdmin = await draw('teamAdmin');
-	assert.doesNotMatch(teamAdmin, /Workspace connections/);
-	assert.doesNotMatch(teamAdmin, /Team Data Science connections/);
-
-	// A member: their own card and the note
-	const member = await draw('member');
-	assert.match(member, /My connections/);
-	assert.doesNotMatch(member, /Team Development connections/);
-	assert.match(member, /Team and workspace connections are managed by their admins\./);
-
-	// An empty level says so
-	const postgres = TYPES.find((type) => type.type === 'postgres')!;
-	assert.match(text(renderToStaticMarkup(<ServicePageView type={postgres} ctx={CALLERS.member} connections={[]} onAdd={() => undefined} onEdit={() => undefined} />)), /No PostgreSQL connections at this level\./);
-});
-
-// =============================================================================
-// THE NODE PANEL
-// =============================================================================
-
-test('the node panel: a section per level, only its own connections, live captions', async () => {
-	const connections = await connectionsFor('admin');
-	const rag = agent('My Rag');
-	const markup = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={rag} node={rag.nodes[0]} ctx={CALLERS.admin} connections={connections} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-
-	// Header and the four sections, in the accepted words
-	assert.match(markup, /Knowledge base Qdrant · in My Rag/);
-	assert.match(markup, /Me Used when you run this agent\./);
-	assert.match(markup, /Team Development Used by everyone in the Development team who hasn't chosen their own connection\./);
-	assert.match(markup, /Team Data Science Used by everyone/);
-	assert.match(markup, /Workspace acme Used by everyone in the workspace when neither they nor their team has chosen a connection\./);
-
-	// Each dropdown: its default, ONLY its level's connections, then Add
-	assert.match(markup, /<Use the default team or workspace connection> prod-vectors · qdrant\.acme\.io:6333 \+ Add a connection…/);
-	assert.equal(occurrences(markup, 'team-vectors · '), 1);
-	assert.equal(occurrences(markup, 'archive-vectors · '), 1);
-	assert.equal(occurrences(markup, '+ Add a connection…'), 4);
-
-	// Captions: Me falls to the team's choice; the workspace has none
-	assert.match(markup, /That is team-vectors, the Development team's connection\./);
-	assert.match(markup, /No workspace connection is set for this node\./);
-
-	// Clean: Cancel only
-	assert.match(markup, /Cancel/);
-	assert.doesNotMatch(markup, /Save/);
-});
-
-test('the node panel: nothing resolves, in red; missing access with Allow', async () => {
-	// A member whose team and workspace have nothing for the node
-	const sales = agent('Sales report');
-	const member = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={sales} node={sales.nodes[0]} ctx={CALLERS.member} connections={await connectionsFor('member')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-	assert.match(member, /Neither your team nor the workspace has a connection, so this agent can't be run for you\./);
-	assert.doesNotMatch(member, /Team Development/);
-
-	// A sign-in without the node's scope
-	const email = agent('Email pipeline');
-	const sheet = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={email} node={email.nodes[1]} ctx={CALLERS.admin} connections={await connectionsFor('admin')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-	assert.match(sheet, /rod-gmail has not allowed Sheets: edit\. Allow/);
-});
-
-// =============================================================================
-// THE CONNECTION PANEL
-// =============================================================================
-
-test('the connection panel adds from a node section: fields generated, no Delete, clean footer', () => {
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const markup = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={{ kind: 'team', teamId: DEV.id }} ctx={CALLERS.admin} forNode={{ agentName: 'My Rag', nodeTitle: 'Knowledge base' }} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-	assert.match(markup, /New Qdrant connection Qdrant · for Team Development/);
-	assert.match(markup, /When you add it, My Rag › Knowledge base will use it for Team Development\./);
-	assert.match(markup, /Name/);
-	assert.match(markup, /Server/);
-	assert.match(markup, /API key/);
-	assert.match(markup, /Test connection/);
-	assert.doesNotMatch(markup, /Delete/);
-	assert.doesNotMatch(markup, /Add connection/);
-});
-
-test('the name field gives the rule in words and an example it accepts', () => {
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const markup = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
-	assert.match(markup, /placeholder="work-qdrant"/);
-	assert.match(text(markup), /Letters, digits, - and _ only, up to 64 characters\./);
-	// The input names the hint, so a screen reader reads the rule with the field
-	assert.match(markup, /id="rr-connection-name"[^>]*aria-describedby="rr-connection-name-help"|aria-describedby="rr-connection-name-help"[^>]*id="rr-connection-name"/);
-	assert.match(markup, /id="rr-connection-name-help"/);
-});
-
-test('the connection panel edits: secrets saved securely with Replace, Delete on the left', async () => {
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
-	const raw = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
-	const markup = text(raw);
-	assert.match(markup, /prod-vectors Qdrant · for Me/);
-	assert.match(markup, /Saved securely/);
-	assert.match(markup, /Replace/);
-	assert.match(markup, /Used by 1 node choice\(s\)\./);
-	assert.match(markup, /Delete/);
-	assert.doesNotMatch(markup, / Save /);
-	// Unchanged, the saved connection can be tested: Test is enabled, with no hint beside it
-	assert.match(raw, /<button type="button" style="[^"]*">Test connection<\/button>/);
-	assert.doesNotMatch(markup, /Save your changes first/);
-});
-
-test('the connection panel of a type with scopes edits what the connection allows', async () => {
-	// Qdrant as the server answers it: its collections are a field of the form
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const scoped = { ...qdrant, fields: [...qdrant.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', description: 'The collections this connection may reach.', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] }] };
-	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
-	const allowing = { ...prod, fields: { ...prod.fields, scopes: ['docs', 'invoices'] }, grants: ['docs', 'invoices'] };
-	const markup = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={scoped} level={allowing.level} connection={allowing} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
-	assert.match(text(markup), /Collections/);
-	// Each collection it allows is a value of the form, to change or remove
-	assert.match(markup, /value="docs"/);
-	assert.match(markup, /value="invoices"/);
-	// A new one offers the field too, empty
-	const adding = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={scoped} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-	assert.match(adding, /Collections/);
-});
-
-test('an agent page says when a chosen connection can no longer be used, and when one allows too little', async () => {
-	const rag = agent('My Rag');
-	const connections = (await connectionsFor('admin')).map((connection) => {
-		// The team's Qdrant is disabled; the team's OpenAI key allows nothing the node needs
-		if (connection.id === 'c4') return { ...connection, status: 'disabled' as const };
-		return connection.id === 'c7' ? { ...connection, grants: [] } : connection;
-	});
-	const needy = { ...rag, nodes: rag.nodes.map((node) => (node.nodeId === 'r6' ? { ...node, scopes: ['chat'] } : node)) };
-	const markup = text(renderToStaticMarkup(<AgentPageView agent={needy} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(markup, /Not set: the connection Team Development chose can no longer be used/);
-	assert.match(markup, /team-key: needs access \(chat\)/);
-	assert.match(markup, /2 nodes need attention/);
-});
-
-test('a connection the server says cannot be used shows why on its card and in its panel, and its nodes need attention', async () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	const connections = (await connectionsFor('admin')).map((connection) => (connection.id === 'c4' ? { ...connection, problem } : connection));
-	const broken = connections.find((connection) => connection.id === 'c4')!;
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-
-	// Its card: a warning banner under its own row, nowhere else, and its dot warns with the same words
-	const card = renderToStaticMarkup(<ServicePageView type={qdrant} ctx={CALLERS.admin} connections={connections} onAdd={() => undefined} onEdit={() => undefined} />);
-	assert.equal(card.match(/role="status"[^>]*border-color:var\(--rr-color-warning\)/g)?.length ?? 0, 1);
-	assert.equal(occurrences(card, `title="${problem}"`), 1);
-	assert.match(text(card), new RegExp(`team-vectors qdrant\\.dev\\.io:6333 used by 1 [^]*?${problem.slice(0, 30)}`));
-
-	// Its panel: the same warning above its fields, and Delete in the footer as for any other
-	const panel = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={broken.level} connection={broken} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />));
-	assert.match(panel, new RegExp(`team-vectors Qdrant · for Team Development ${problem.slice(0, 30)}`));
-	assert.match(panel, /Delete/);
-
-	// The agent whose node the team chose it for: the row says so, the header counts it
-	const rag = text(renderToStaticMarkup(<AgentPageView agent={agent('My Rag')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
-	assert.match(rag, /Knowledge base Qdrant Not set: the connection Team Development chose can no longer be used/);
-	assert.match(rag, /1 node needs attention/);
-	assert.doesNotMatch(rag, /Ready to run/);
-});
-
-test('an agent page does not count a choice of another type as ready', async () => {
-	// The node now declares Qdrant; the person's choice is still their OpenAI key
-	const rag = agent('My Rag');
-	const retyped = { ...rag, nodes: rag.nodes.map((node) => (node.nodeId === 'r6' ? { ...node, type: 'qdrant', choices: { user: 'c6', teams: {} } } : node)) };
-	const markup = text(renderToStaticMarkup(<AgentPageView agent={retyped} ctx={CALLERS.admin} connections={await connectionsFor('admin')} types={TYPES} onEdit={() => undefined} />));
-	assert.match(markup, /Not set: the connection you chose can no longer be used/);
-	assert.match(markup, /1 node needs attention/);
-	assert.doesNotMatch(markup, /Ready to run/);
-});
-
-// =============================================================================
-// THE GROUP: THE LANDING, THE PAGES, THE SOURCE
-// =============================================================================
-
-test('the landing has Add Connection in its header, a row per service the person has, with how many, then Other services', async () => {
-	const connections = await connectionsFor('admin');
-	const opened: string[] = [];
-	const element = LandingPageView({ rows: serviceRows(TYPES, connections), others: otherServiceRows(TYPES, connections), onAdd: () => undefined, onOpen: (type) => opened.push(type.type) });
-	const markup = renderToStaticMarkup(element);
-	// The header, its primary action, then the services: by label, each with its count and Open
-	assert.match(text(markup), /^ Connections Add Connection /);
-	assert.match(text(markup), /SERVICES|Services/);
-	assert.match(text(markup), /Google 2 connections Open .*OpenAI 3 connections Open .*Qdrant 4 connections Open/);
-	// The service the person has no connection to is under Other services, after them, with Open and no count
-	assert.match(text(markup), /Qdrant 4 connections Open Other services PS PostgreSQL Open $/);
-	assert.equal(occurrences(markup, 'role="button"'), 4);
-	assert.equal(connectionCountWords(1), '1 connection');
-	// Its row opens its service, as a Services row does
-	const other = findElement(element.props.children, (candidate) => candidate.type === OpenableRow && findElement((candidate.props as IOpenableRowProps).children, (cell) => (cell.props as { children?: unknown }).children === 'PostgreSQL') !== undefined);
-	assert.ok(other);
-	(other.props as { onOpen: () => void }).onOpen();
-	assert.deepEqual(opened, ['postgres']);
-});
-
-test('with no connections the landing is an empty state, whose action is Add Connection, over every service in Other services', () => {
-	const added: string[] = [];
-	const element = LandingPageView({ rows: [], others: otherServiceRows(TYPES, []), onAdd: () => added.push('add'), onOpen: () => undefined });
-	const markup = text(renderToStaticMarkup(element));
-	assert.match(markup, /No connections yet/);
-	assert.doesNotMatch(markup, /connections Open/);
-	// Every served type, by label, under Other services below the empty state
-	assert.match(markup, /No connections yet .* Add Connection Other services G Google Open OA OpenAI Open PS PostgreSQL Open Q Qdrant Open $/);
-	// The empty state's own action is Add Connection, and it opens the panel as the header's does
-	const empty = findElement(element.props.children, (candidate) => (candidate.props as { title?: unknown }).title === NO_CONNECTIONS);
-	assert.ok(empty);
-	const action = (empty.props as { action: React.ReactElement }).action;
-	assert.equal((action.props as { children: unknown }).children, ADD_CONNECTION);
-	(action.props as { onClick: () => void }).onClick();
-	assert.deepEqual(added, ['add']);
-});
-
-test('with a connection to every service the landing draws no Other services', async () => {
-	const login = { ...(await connectionsFor('admin'))[0], id: 'p1', name: 'warehouse', type: 'postgres' };
-	const connections = [...(await connectionsFor('admin')), login];
-	const markup = text(renderToStaticMarkup(<LandingPageView rows={serviceRows(TYPES, connections)} others={otherServiceRows(TYPES, connections)} onAdd={() => undefined} onOpen={() => undefined} />));
-	assert.match(markup, /PostgreSQL 1 connection Open/);
-	assert.doesNotMatch(markup, new RegExp(OTHER_SERVICES));
-});
-
-test('a page is the landing or an agent’s page, with no pill bar; the states while there is neither', async () => {
-	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(seedFor('admin')) });
+async function storeOver(api: AgentConnectionsApi | null): Promise<AgentConnectionsStore> {
+	const store = createAgentConnectionsStore({ getApi: () => api });
 	await store.reload();
-	// The landing: no pill bar (no pressed-state buttons), its header and rows
-	const landing = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={store.entries()[0]} />);
-	assert.doesNotMatch(landing, /aria-pressed/);
-	assert.match(text(landing), /Connections Add Connection .* Qdrant 4 connections/);
-	// An agent's page
-	const entry = store.entries().find((candidate) => candidate.title === 'My Rag')!;
-	const page = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={entry} />);
-	assert.doesNotMatch(page, /aria-pressed/);
-	assert.match(text(page), /Knowledge base Qdrant team-vectors/);
+	return store;
+}
 
-	// No connections at all, and no server
-	const empty = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi() });
-	await empty.reload();
-	assert.match(text(renderToStaticMarkup(<AgentConnectionsPage store={empty} entry={empty.entries()[0]} />)), /No connections yet/);
-	const offline = createAgentConnectionsStore({ getApi: () => null });
-	await offline.reload();
-	assert.match(text(renderToStaticMarkup(<AgentConnectionsPage store={offline} entry={offline.entries()[0]} />)), /Not connected/);
-});
+/** The consent half of the page where a test is about the connections: nothing waits, nothing drawn. */
+const NO_CONSENT = { waiting: 0, allowedAgents: null };
 
-test('the source gives the group at order 25: Connections first, then the agents with their counts, stable between changes', async () => {
-	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(seedFor('admin')) });
-	await store.reload();
-	const source = agentConnectionsSource(store);
-	const sections = source.getSections();
-	assert.equal(source.getSections(), sections);
-	assert.deepEqual(
-		sections.map((section) => [section.title, section.group?.label, section.order, section.count, section.severity]),
-		[
-			['Connections', 'Agent Connections', 25, undefined, undefined],
-			['Docs search', 'Agent Connections', 25, 1, 'error'],
-			['Email pipeline', 'Agent Connections', 25, 1, 'error'],
-			['My Rag', 'Agent Connections', 25, undefined, undefined],
-			['Sales report', 'Agent Connections', 25, 1, 'error'],
-		],
-	);
-	assert.ok(sections.every((section) => section.icon !== undefined));
-});
-
-test('the group reloads on a connect as well as on an account update, and stops listening to both', () => {
-	// A connection manager that records its listeners
-	const handlers = new Map<string, Set<() => void>>();
-	const manager: IIdentityEvents = {
-		on(event, handler) {
-			if (!handlers.has(event)) handlers.set(event, new Set());
-			handlers.get(event)!.add(handler);
-			return () => handlers.get(event)?.delete(handler);
-		},
-	};
-	const emit = (event: string): void => handlers.get(event)?.forEach((handler) => handler());
-	let calls = 0;
-	const off = onIdentityEvents(manager, () => calls++);
-
-	// A connect with no account update still reloads; so does an account update
-	emit('shell:connected');
-	emit('shell:accountUpdate');
-	assert.equal(calls, 2);
-
-	// Unsubscribed: neither reaches it
-	off();
-	emit('shell:connected');
-	emit('shell:accountUpdate');
-	assert.equal(calls, 2);
-});
-
-test('a sign-out reaches the group through the shell’s logout event, until it stops listening', () => {
-	// A connection manager that records its listeners
-	const handlers = new Map<string, Set<() => void>>();
-	const manager: IIdentityEvents = {
-		on(event, handler) {
-			if (!handlers.has(event)) handlers.set(event, new Set());
-			handlers.get(event)!.add(handler);
-			return () => handlers.get(event)?.delete(handler);
-		},
-	};
-	const emit = (event: string): void => handlers.get(event)?.forEach((handler) => handler());
-	let signedOut = 0;
-	const off = onSignOutEvent(manager, () => signedOut++);
-
-	// Only the logout event signs out; a connect or an account update does not
-	emit('shell:connected');
-	emit('shell:accountUpdate');
-	emit('shell:logout');
-	assert.equal(signedOut, 1);
-	off();
-	emit('shell:logout');
-	assert.equal(signedOut, 1);
-});
-
-test('the identity key is the signed-in person in their workspace', () => {
-	// The same person and workspace, however the rest of the account changed, is the same key
-	assert.equal(identityKey({ userId: 'u1', organization: { id: 'acme' } }), 'u1/acme');
-	assert.equal(identityKey({ userId: 'u1', organization: { id: 'acme' }, displayName: 'Rod' } as IIdentityAccount), 'u1/acme');
-	// Another workspace, or none, is another key
-	assert.equal(identityKey({ userId: 'u1', organization: { id: 'globex' } }), 'u1/globex');
-	assert.equal(identityKey({ userId: 'u1', organization: null }), 'u1/');
-	// No one signed in
-	assert.equal(identityKey(undefined), null);
-	assert.equal(identityKey({ organization: { id: 'acme' } }), null);
-});
+/** The sample connections as the member sees them. */
+async function memberConnections(): Promise<IConnection[]> {
+	return createMemoryAgentConnectionsApi(sampleFor('member')).listConnections();
+}
 
 // =============================================================================
 // THE ROWS
 // =============================================================================
 
-/**
- * The first element in a tree (not rendered: walked through `children`) that matches.
- *
- * @param node - The tree.
- * @param match - The test.
- * @returns The element, or undefined.
- */
-function findElement(node: React.ReactNode, match: (element: React.ReactElement) => boolean): React.ReactElement | undefined {
-	for (const child of React.Children.toArray(node)) {
-		if (!React.isValidElement(child)) continue;
-		if (match(child)) return child;
-		const found = findElement((child.props as { children?: React.ReactNode }).children, match);
-		if (found) return found;
-	}
-	return undefined;
-}
-
-/**
- * A click as the DOM delivers it: the target's own handler, then each
- * ancestor's, out to the root, until one stops propagation.
- *
- * @param path - The elements from the root to the target.
- */
-function click(path: React.ReactElement[]): void {
-	let stopped = false;
-	const event = {
-		stopPropagation: () => {
-			stopped = true;
-		},
-	};
-	for (const element of [...path].reverse()) {
-		(element.props as { onClick?: (event: unknown) => void }).onClick?.(event);
-		if (stopped) return;
-	}
-}
-
-test('a row opens its record once: from its Edit button, the row, or its keys', () => {
-	let opened = 0;
-	const row = OpenableRow({ onOpen: () => opened++, children: <span>prod-vectors</span> });
-	const edit = findElement(row.props.children, (element) => (element.props as { children?: unknown }).children === 'Edit');
-	assert.ok(edit);
-
-	// The Edit button's click bubbles to the row: one open, not two
-	click([row, edit]);
-	assert.equal(opened, 1);
-	click([row]);
-	assert.equal(opened, 2);
-
-	// Enter or Space on the focused row opens it; a key on the Edit button is the button's own
-	const self = {};
-	const key = (pressed: string, target: object): void => row.props.onKeyDown({ key: pressed, target, currentTarget: self, preventDefault: () => undefined });
-	key('Enter', self);
-	key(' ', self);
-	assert.equal(opened, 4);
-	key('Enter', {});
-	key('Tab', self);
-	assert.equal(opened, 4);
+test('the rows: grouped by type, each with who provides it, you use this, or overridden by yours', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} {...NO_CONSENT} />));
+	// Anthropic: the person's own Claude is used; the team's and the workspace's are overridden by it; each says what it allows
+	assert.match(page, /Anthropic Claude All mine you use this Edit Claude 2 of 4 · overridden by yours Development View Claude 1 of 4 · overridden by yours acme View/);
+	// Names the person gets from above: used, viewed; a type that narrows nothing says nothing of it
+	assert.match(page, /Qdrant team-vectors https:\/\/qdrant\.dev\.acme\.io:6333 Development you use this View/);
+	assert.match(page, /MySQL Sales DB db\.corp\.com · sales acme you use this View/);
+	// A signed-out connection says so
+	assert.match(page, /Google Google Signed out: sign in again mine you use this Edit/);
+	// No uses, defaults, attention or counts
+	assert.doesNotMatch(page, /default|Needs your attention|Setup|\bAllow\b/i);
 });
 
-test('a service page’s Edit opens its connection once', async () => {
-	// The page's rows are OpenableRows; the first one, drawn, then its Edit clicked
-	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const edited: string[] = [];
-	const page = ServicePageView({ type: qdrant, ctx: CALLERS.admin, connections: await connectionsFor('admin'), onAdd: () => undefined, onEdit: (connection) => edited.push(connection.id) });
-	const rowElement = findElement(page, (element) => element.type === OpenableRow);
-	assert.ok(rowElement);
-	const row = OpenableRow(rowElement.props as IOpenableRowProps);
-	const edit = findElement(row.props.children, (element) => (element.props as { children?: unknown }).children === 'Edit');
-	assert.ok(edit);
-	click([row, edit]);
-	assert.deepEqual(edited, ['c3']);
+test('overridden words name whose is used instead: yours, or your team', async () => {
+	const connections = await memberConnections();
+	const byId = (id: string): IConnection => connections.find((connection) => connection.id === id)!;
+	assert.equal(overriddenWords(byId('c1'), connections), null);
+	assert.equal(overriddenWords(byId('c2'), connections), OVERRIDDEN_BY_YOURS);
+	// Without the person's own, the workspace's Claude is overridden by the team's
+	const withoutOwn = connections.filter((connection) => connection.id !== 'c1').map((connection) => (connection.id === 'c2' ? { ...connection, used: true } : connection));
+	assert.equal(overriddenWords(withoutOwn.find((connection) => connection.id === 'c3')!, withoutOwn), OVERRIDDEN_BY_TEAM);
+});
+
+test('a row summary: its plain text fields and what it allows by its type, or why it cannot be used', async () => {
+	const connections = await memberConnections();
+	const typeOf = (type: string): IConnectionType => TYPES.find((candidate) => candidate.type === type)!;
+	// One setting: what it allows, without the setting's title
+	assert.deepEqual(rowSummary(connections.find((connection) => connection.id === 'c7')!, typeOf('mysql')), { text: 'db.corp.com · sales', bad: false });
+	assert.deepEqual(rowSummary(connections.find((connection) => connection.id === 'c2')!, typeOf('anthropic')), { text: '2 of 4', bad: false });
+	// A type that narrows nothing: the plain fields alone
+	assert.deepEqual(rowSummary(connections.find((connection) => connection.id === 'c5')!, typeOf('qdrant')), { text: 'https://qdrant.dev.acme.io:6333', bad: false });
+	assert.deepEqual(rowSummary({ ...connections[0], status: 'disabled' }, typeOf('anthropic')), { text: 'Disabled', bad: true });
+});
+
+test('a row summary of a type that narrows more than one setting: each setting titled, in the type’s order', async () => {
+	const type: IConnectionType = {
+		...TYPES.find((candidate) => candidate.type === 'mysql')!,
+		scopes: [
+			{ field: 'database', kind: 'text', title: 'Database' },
+			{ field: 'size', kind: 'number', title: 'Size', min: 1, max: 16 },
+			{ field: 'tenant', kind: 'text', title: 'Tenant' },
+		],
+	};
+	const connection: IConnection = { ...(await memberConnections()).find((candidate) => candidate.id === 'c7')!, scopes: { size: { min: 1, max: 8 }, database: ['sales', 'inventory', 'hr', 'logs-*'] } };
+	assert.deepEqual(rowSummary(connection, type), { text: 'db.corp.com · Database: sales, inventory +2 · Size: 1 to 8 · Tenant: allows no tenant yet', bad: false });
+});
+
+test('groups are ordered by type label, rows by name then whose (the person first)', async () => {
+	const groups = groupsOf(await memberConnections(), TYPES);
+	assert.deepEqual(
+		groups.map((group) => group.label),
+		['Anthropic', 'Google', 'MySQL', 'Qdrant', 'Tavily'],
+	);
+	assert.deepEqual(
+		groups[0].rows.map((row) => row.id),
+		['c1', 'c2', 'c3'],
+	);
+});
+
+test('a workspace admin may change the team and workspace rows: Edit, not View', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin')));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} {...NO_CONSENT} />));
+	assert.match(page, /team-vectors .* Development you use this Edit/);
+	assert.doesNotMatch(page, /View/);
+});
+
+// =============================================================================
+// THE VERBS
+// =============================================================================
+
+test('View and Edit open the connection pane over the page', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = shallow(AgentConnectionsOver, { store, ...NO_CONSENT });
+	const pane = (): AnyProps => find(page.render(), (element) => element.type === ConnectionPaneOver)!.props as AnyProps;
+	assert.equal(pane().request, null);
+	(find(page.render(), (element) => element.type === Button && (element.props as AnyProps).children === 'View')!.props as AnyProps).onClick();
+	assert.equal(pane().request.mode, 'view');
+	pane().onClose();
+	(find(page.render(), (element) => element.type === Button && (element.props as AnyProps).children === 'Edit')!.props as AnyProps).onClick();
+	assert.deepEqual(pane().request, { mode: 'edit', connectionId: 'c1', full: true });
+});
+
+test('Add connection… opens a type picker; a type chosen opens the pane to add one of it', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = shallow(AgentConnectionsOver, { store, ...NO_CONSENT });
+	// The header's actions hold the verb and its picker
+	const header = (): AnyProps => (page.render().props as { children: React.ReactElement[] }).children[0].props as AnyProps;
+	const actions = (): React.ReactElement => header().actions as React.ReactElement;
+	(find(actions(), (element) => element.type === Button)!.props as AnyProps).onClick();
+	const rows = (): React.ReactElement[] => {
+		const popup = (actions().props as { children: React.ReactElement[] }).children[1];
+		return React.Children.toArray((popup.props as { children: React.ReactNode }).children).flat().filter((child): child is React.ReactElement => React.isValidElement(child) && child.type === PopupRow);
+	};
+	assert.deepEqual(
+		rows().map((row) => (row.props as AnyProps).children),
+		['Anthropic', 'Google', 'MySQL', 'OpenAI', 'Qdrant', 'Tavily'],
+	);
+	(rows().find((row) => (row.props as AnyProps).children === 'OpenAI')!.props as AnyProps).onClick();
+	// Settings manages connections: the whole screen, every part at once
+	assert.deepEqual((find(page.render(), (element) => element.type === ConnectionPaneOver)!.props as AnyProps).request, { mode: 'add', type: 'openai', full: true });
+});
+
+// =============================================================================
+// THE TWO TABS
+// =============================================================================
+
+test('the page has two tabs: Connections and Allowed agents and publishers, Connections first', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} waiting={0} allowedAgents={<span>the allowed agents</span>} />));
+	assert.match(page, /Connections Allowed agents and publishers/);
+	// The first tab shows the list, not the allowed agents
+	assert.match(page, /Claude All mine you use this/);
+	assert.doesNotMatch(page, /the allowed agents/);
+	// No count while nothing waits
+	assert.doesNotMatch(page, /publishers \d/);
+});
+
+test('the second tab’s label shows how many requests wait, when any do', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} waiting={2} allowedAgents={<span>the allowed agents</span>} />));
+	assert.match(page, /Allowed agents and publishers 2/);
+});
+
+test('with requests waiting the page opens on them; the person can still go to the list', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = shallow(AgentConnectionsOver, { store, waiting: 1, allowedAgents: <span>the allowed agents</span> });
+	const strip = (): AnyProps => find(page.render(), (element) => element.type === TabControl)!.props as AnyProps;
+	assert.equal(strip().activeId, 'allowed');
+	assert.match(text(renderToStaticMarkup(page.render())), /the allowed agents/);
+	strip().onSelect('connections');
+	assert.equal(strip().activeId, 'connections');
+});
+
+test('the second tab mounts the allowed agents and publishers, without the list or its Add', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = shallow(AgentConnectionsOver, { store, waiting: 0, allowedAgents: <span>the allowed agents</span> });
+	const strip = (): AnyProps => find(page.render(), (element) => element.type === TabControl)!.props as AnyProps;
+	assert.ok(find(page.render(), (element) => element.type === TabControl), 'the page draws a tab strip');
+	assert.equal(strip().activeId, 'connections');
+	strip().onSelect('allowed');
+	assert.equal(strip().activeId, 'allowed');
+	const shown = text(renderToStaticMarkup(page.render()));
+	assert.match(shown, /the allowed agents/);
+	assert.doesNotMatch(shown, /Claude|Add connection…/);
+});
+
+// =============================================================================
+// NOTHING LOADED
+// =============================================================================
+
+test('while nothing is loaded the page says why: loading, not connected, or the failure with Retry', async () => {
+	const loading = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(sampleFor('member')) });
+	assert.match(text(renderToStaticMarkup(<AgentConnectionsOver store={loading} {...NO_CONSENT} />)), /Loading…/);
+	const offline = await storeOver(null);
+	assert.match(text(renderToStaticMarkup(<AgentConnectionsOver store={offline} {...NO_CONSENT} />)), /Not connected/);
+	const failing: AgentConnectionsApi = {
+		...createMemoryAgentConnectionsApi(sampleFor('member')),
+		listConnections: async () => {
+			throw new Error('Session expired');
+		},
+	};
+	assert.match(text(renderToStaticMarkup(<AgentConnectionsOver store={await storeOver(failing)} {...NO_CONSENT} />)), /Could not load the connections: Session expired Retry/);
+});
+
+test('with no connection at all the page says so, and still offers Add', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi({ ...sampleFor('member'), connections: [] }));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} {...NO_CONSENT} />));
+	assert.match(page, /Add connection… .*No connections yet/);
+	assert.equal(CONNECTIONS.length > 0, true);
+});
+
+test('the pane signs in through the OAuth environment the host gives (VS Code Settings tab), else through the broker in a window of its own', () => {
+	const host = { oauth2RootUrl: 'https://broker.example', oauthReturnUrl: 'https://bounce.example/auth/vscode/google?scheme=vscode', onOpenExternal: (_url: string) => undefined };
+	assert.deepEqual(settingsOAuthEnv(host), host);
+	// No environment from the host: the broker, the return read from the sign-in window (the web)
+	assert.deepEqual(settingsOAuthEnv({ oauth2RootUrl: '', oauthReturnUrl: '' }), { oauth2RootUrl: OAUTH_ROOT_URL, oauthReturnUrl: '' });
+});
+
+// =============================================================================
+// THE OPEN-SOURCE SERVER
+// =============================================================================
+
+test('Edit and View open the whole screen from Settings', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const page = shallow(AgentConnectionsOver, { store, ...NO_CONSENT });
+	const edit = find(page.render(), (element) => element.type === Button && (element.props as AnyProps).children === 'Edit')!;
+	(edit.props as AnyProps).onClick();
+	assert.equal((find(page.render(), (element) => element.type === ConnectionPaneOver)!.props as AnyProps).request.full, true);
+});
+
+test('on the open-source server the page has no tabs, says nothing of who provides a connection, and shows no owner', async () => {
+	const seeded = sampleFor('member');
+	const store = await storeOver(createMemoryAgentConnectionsApi({ ...seeded, context: { ...seeded.context!, openSource: true } }));
+	const page = text(renderToStaticMarkup(<AgentConnectionsOver store={store} waiting={0} allowedAgents={<span>the allowed agents</span>} />));
+	assert.doesNotMatch(page, /Allowed agents and publishers/);
+	assert.doesNotMatch(page, /who provides each/);
+	assert.match(page, /Anthropic Claude All you use this Edit/);
+});
+
+// =============================================================================
+// THE TYPE'S LOGO
+// =============================================================================
+
+test('each type heading draws its tile with the type id, so the tile can find the type’s logo', async () => {
+	const store = await storeOver(createMemoryAgentConnectionsApi(sampleFor('member')));
+	const tree = shallow(AgentConnectionsOver, { store, ...NO_CONSENT }).render();
+	const tiles = findAll(tree, (element) => element.type === TypeTile).map((element) => [(element.props as AnyProps).type, (element.props as AnyProps).label]);
+	const data = store.getState().data!;
+	assert.ok(tiles.length > 0);
+	assert.deepEqual(tiles, groupsOf(data.connections, data.types).map((group) => [group.type, group.label]));
+});
+
+test('a type takes the shell mark, else the icon most of its services carry, and none when that icon is not one colour', () => {
+	// anthropic: two services carry i2, one i1; postgres's own icon is multi-colour, so no other service's icon stands in; slack's mark wins over its icon
+	const services = { llm_c: { icon: 'i2', credentials: { type: 'anthropic' } }, llm_b: { icon: 'i1', credentials: { type: 'anthropic' } }, llm_d: { icon: 'i2', credentials: { type: 'anthropic' } }, db_a: { icon: 'i3', credentials: { type: 'postgres' } }, db_a_hosted: { icon: 'i1', credentials: { type: 'postgres' } }, db_b: { icon: 'i3', credentials: { type: 'postgres' } }, tool_x: { icon: 'i1' }, tool_slack: { icon: 'i1', credentials: { type: 'slack' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two', i3: 'multi' }, (svg) => (svg === 'multi' ? null : `<${svg}>`), { slack: 'mark' });
+	assert.deepEqual(logos, { slack: '<mark>', anthropic: '<two>' });
+});
+
+test('a type that serves several products shows letters, not one product’s icon', () => {
+	// every icon is one colour, so only the type rule keeps them off; anthropic shows the rule leaves other types alone
+	const services = { tool_calendar: { icon: 'i1', credentials: { type: 'google' } }, tool_gmail: { icon: 'i2', credentials: { type: 'google' } }, db_firestore: { icon: 'i1', credentials: { type: 'google_cloud' } }, tool_gcs: { icon: 'i2', credentials: { type: 'google_cloud' } }, llm_a: { icon: 'i1', credentials: { type: 'anthropic' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two' }, (svg) => `<${svg}>`, {});
+	assert.deepEqual(logos, { anthropic: '<one>' });
 });

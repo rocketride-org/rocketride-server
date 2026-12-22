@@ -15,10 +15,11 @@
  * registered in those surfaces.
  *
  * - An org admin (or a viewer the host cannot place) gets the claim form:
- *   the id, Register (Enter submits), and the server's refusal in place.
- * - A member is told their organization's admin must set it, naming the
- *   active admins (the organization's member list; the sentence alone when
- *   the list cannot be read).
+ *   the public name (required, a real one: the workspace is renamed to it
+ *   before the claim when it differs), the id, Register (Enter submits), and
+ *   the server's refusal in place.
+ * - A member is told only an admin of the workspace can set it, and no one
+ *   is named.
  *
  * The decision is `developerGateOf`'s, kept current by `watchDeveloperGate`
  * over the shell's ConnectionManager (the root realm in rocket-ui, the bus
@@ -30,11 +31,11 @@
  * Shell controls only: Card, InputField, Button, EmptyState.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Card, ConnectionManager, EmptyState, InputField } from 'shell';
 
-import { currentAccountOf, developerGateOf, isValidDeveloperId, noteRegistered } from '../developerRequired';
+import { currentAccountOf, developerGateOf, isDefaultWorkspaceName, isValidDeveloperId, noteRegistered, PUBLIC_NAME_MAX, publicNameDefault, publicNameProblem } from '../developerRequired';
 import type { IDeveloperGate } from '../developerRequired';
 import { DEVELOPER_STATUS_TIMEOUT_MS, watchDeveloperGate } from '../developerGateWatch';
 import type { IDeveloperGateWatch } from '../developerGateWatch';
@@ -89,6 +90,18 @@ const styles: Record<string, CSSProperties> = {
 		flex: 1,
 		minWidth: 0,
 	},
+	label: {
+		display: 'block',
+		margin: '4px 0 4px',
+		fontSize: 12,
+		fontWeight: 600,
+		color: 'var(--rr-text-primary)',
+	},
+	fieldError: {
+		margin: '-4px 0 10px',
+		fontSize: 12,
+		color: 'var(--rr-color-error)',
+	},
 	error: {
 		marginTop: 8,
 		fontSize: 12,
@@ -113,14 +126,16 @@ export interface IDeveloperIdGatePageProps {
 // =============================================================================
 
 /**
- * The sentence that names an organization's admins.
+ * The signed-in person's display name, or undefined when the realm cannot say.
  *
- * @param names - The admins as shown: display name, and email beside it.
- * @returns The sentence, or '' when there is no one to name.
+ * @returns The name.
  */
-function adminsSentence(names: readonly string[]): string {
-	if (names.length === 0) return '';
-	return names.length === 1 ? `Your admin is ${names[0]}.` : `Your admins are ${names.join(', ')}.`;
+function personName(): string | undefined {
+	try {
+		return currentAccountOf<{ displayName?: string }>(ConnectionManager.getInstance())?.displayName;
+	} catch {
+		return undefined;
+	}
 }
 
 // =============================================================================
@@ -138,6 +153,14 @@ function adminsSentence(names: readonly string[]): string {
  */
 export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate, onRegistered }) => {
 	const { canRegister, organizationId, organizationName } = gate;
+	const nameId = useId();
+
+	// ── Admin: the public name, per organization (the problem line shows once typed in) ──
+
+	const [nameEdit, setNameEdit] = useState<{ organizationId: string | undefined; value: string } | null>(null);
+	const edited = nameEdit !== null && nameEdit.organizationId === organizationId;
+	const publicName = edited ? nameEdit.value : publicNameDefault(organizationName, personName());
+	const nameProblem = publicNameProblem(publicName);
 
 	// ── Admin: the claim ──────────────────────────────────────────────────
 
@@ -163,67 +186,74 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 				async () => (await client.developerStatus({ timeout: DEVELOPER_STATUS_TIMEOUT_MS }))?.developerId ?? '',
 				remember
 			);
+			// The public name first: the workspace takes it when it differs (kept if the claim then fails)
+			const renameFor = claimedFor ?? organizationId;
+			if (renameFor && publicName.trim() !== (organizationName ?? '')) {
+				await client.account.updateOrgName(renameFor, publicName.trim(), { timeout: DEVELOPER_REGISTER_TIMEOUT_MS });
+			}
 			const registered = await claim(developerId);
 			remember(registered);
 			return registered;
 		},
-		[onRegistered]
+		[onRegistered, publicName, organizationId, organizationName]
 	);
 	const registration = useDeveloperRegistration(register, isValidDeveloperId);
 	const slug = registration.slug.trim();
 	const slugValid = isValidDeveloperId(slug);
 
-	// ── Member: the admins, once per organization ─────────────────────────
-
-	const [admins, setAdmins] = useState<{ organizationId: string; names: string[] } | null>(null);
-	useEffect(() => {
-		if (canRegister !== false || !organizationId) return;
-		const client = ConnectionManager.getInstance().getClient();
-		if (!client) return;
-		let live = true;
-		client.account.listMembers(organizationId).then(
-			(members) => {
-				const names = members.filter((m) => m.role === 'admin' && m.status === 'active').map((m) => (m.displayName && m.email && m.displayName !== m.email ? `${m.displayName} (${m.email})` : m.displayName || m.email));
-				if (live) setAdmins({ organizationId, names: names.filter(Boolean) });
-			},
-			// The list could not be read: the sentence alone
-			() => {
-				if (live) setAdmins({ organizationId, names: [] });
-			}
-		);
-		return () => {
-			live = false;
-		};
-	}, [canRegister, organizationId]);
-	const adminNames = admins && admins.organizationId === organizationId ? admins.names : [];
-
 	// ── Render ────────────────────────────────────────────────────────────
 
-	const who = organizationName ? `${organizationName} has no developer id yet.` : 'Your organization has no developer id yet.';
+	// A named organization reads as one; a personal workspace (no name, or the one sign-up gave it) as "your workspace"
+	const company = !!organizationName && !isDefaultWorkspaceName(organizationName);
+	const unit = company ? 'organization' : 'workspace';
+	const who = company ? `${organizationName} has no developer id yet.` : 'Your workspace has no developer id yet.';
 	return (
 		<div style={styles.page}>
 			<div style={styles.card}>
-				<Card header="Register your organization's developer id">
+				<Card header={`Register your ${unit}'s developer id`}>
 					<p style={styles.text}>{who} Every run and every app is named &lt;developerId&gt;.&lt;pipeline&gt;.&lt;source&gt;, so nothing runs, deploys or publishes until it is set.</p>
-					<p style={styles.note}>It is set once for the whole organization and cannot be changed afterwards.</p>
+					<p style={styles.note}>{`It is set once for the whole ${unit} and cannot be changed afterwards.`}</p>
 					{canRegister !== false ? (
 						<>
+							<label htmlFor={`${nameId}-name`} style={styles.label}>
+								Public name
+							</label>
+							<InputField
+								id={`${nameId}-name`}
+								value={publicName}
+								maxLength={PUBLIC_NAME_MAX}
+								aria-describedby={`${nameId}-note`}
+								onChange={(e) => setNameEdit({ organizationId, value: e.target.value })}
+								disabled={registration.busy}
+								autoFocus
+							/>
+							{edited && nameProblem ? (
+								<div role="alert" style={styles.fieldError}>
+									{nameProblem}
+								</div>
+							) : null}
+							<p id={`${nameId}-note`} style={styles.note}>
+								People see this on everything you publish. You can change it later.
+							</p>
+							<label htmlFor={`${nameId}-id`} style={styles.label}>
+								Developer id
+							</label>
 							<div style={styles.row}>
 								<div style={styles.field}>
 									<InputField
+										id={`${nameId}-id`}
 										placeholder="developer id (e.g. acme_labs)"
 										value={registration.slug}
 										onChange={(e) => registration.setSlug(e.target.value)}
 										onKeyDown={(e) => {
 											if (e.key !== 'Enter') return;
 											e.preventDefault();
-											if (!registration.busy && slugValid) void registration.submit();
+											if (!registration.busy && slugValid && !nameProblem) void registration.submit();
 										}}
 										disabled={registration.busy}
-										autoFocus
 									/>
 								</div>
-								<Button variant="primary" disabled={registration.busy || !slugValid} onClick={() => void registration.submit()}>
+								<Button variant="primary" disabled={registration.busy || !slugValid || !!nameProblem} onClick={() => void registration.submit()}>
 									{registration.busy ? 'Registering…' : 'Register'}
 								</Button>
 							</div>
@@ -231,9 +261,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 							{registration.error ? <div style={styles.error}>{registration.error}</div> : null}
 						</>
 					) : (
-						<p style={styles.text}>
-							Your organization&rsquo;s admin must set it. {adminsSentence(adminNames)}
-						</p>
+						<p style={styles.text}>Only an admin of your workspace can set it.</p>
 					)}
 				</Card>
 			</div>

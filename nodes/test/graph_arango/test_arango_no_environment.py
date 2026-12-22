@@ -35,6 +35,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
+from rocketlib.testing.credentials import StandInServer
 from urllib3 import HTTPResponse
 
 #: The connection's endpoint: the discard port on loopback, which nothing here connects to.
@@ -171,11 +172,12 @@ def operator_netrc(monkeypatch, tmp_path):
 
 
 def _unstarted(node, token: str):
-    """The node's global on a token login to the endpoint, as the engine builds it before the start."""
-    glb = node.IGlobal.__new__(node.IGlobal)
+    """The node's global on a connection that holds a token login to the endpoint, as the engine builds it."""
+    served = StandInServer({'arangodb': {'endpoint': _ENDPOINT, 'token': token}})
+    node_class = type('_Node', (node.IGlobal,), {'server': served})
+    glb = node_class.__new__(node_class)
     glb.glb = SimpleNamespace(
-        logicalType='rocketride.db_arango',
-        connConfig={'endpoint': _ENDPOINT, 'database': '_system', 'auth_method': 'token', 'token': {'token': token}},
+        logicalType='rocketride.db_arango', connConfig={'connection': 'ArangoDB', 'database': '_system'}
     )
     return glb
 

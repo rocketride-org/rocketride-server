@@ -51,13 +51,15 @@ class TestSiblingShape:
             # An LLM node none of whose branches pins reasoning gets none
             ('llm_gemini', ('modelTotalTokens', 'modelOutputTokens')),
             # A vision node pins the context window only
-            ('llm_vision_mistral', ('modelTotalTokens',)),
-            # A host pins the context window only, and no reasoning although it is an LLM node
-            ('llm_gmi_cloud', ('modelTotalTokens',)),
+            ('llm_vision_ollama', ('modelTotalTokens',)),
+            # A vision node pins the context window, and the output window and reasoning of the model that thinks
+            ('llm_vision_mistral', ('modelTotalTokens', 'modelOutputTokens', 'reasoning')),
+            # A host pins the context window, and the output window and reasoning of the models that think
+            ('llm_gmi_cloud', ('modelTotalTokens', 'modelOutputTokens', 'reasoning')),
             # An embedding node's branches pin nothing
             ('embedding_openai', ()),
-            # The selector in propertyDefinitions, title-only branches
-            ('accessibility_describe', ()),
+            # The selector in propertyDefinitions; the models that think pin their output window and reasoning
+            ('accessibility_describe', ('modelOutputTokens', 'reasoning')),
         ],
     )
     def test_the_constants_are_the_ones_its_branches_pin(self, node, constants):
@@ -74,11 +76,11 @@ class TestSiblingShape:
 
 
 class TestPatchRealVisionNode:
-    """End to end on a copy of the real llm_vision_mistral services.json."""
+    """End to end on a copy of the real llm_vision_ollama services.json, whose branches pin the window alone."""
 
     def test_an_added_model_is_wired_like_its_siblings(self, tmp_path):
         """The new branch pins what its siblings pin; siblings, shared properties and default are untouched."""
-        source = _NODES / 'llm_vision_mistral' / 'services.json'
+        source = _NODES / 'llm_vision_ollama' / 'services.json'
         target = tmp_path / 'services.json'
         shutil.copyfile(source, target)
         before = json5.loads(source.read_text(encoding='utf-8'))
@@ -109,5 +111,6 @@ class TestPatchRealVisionNode:
         assert {key: branches[key] for key in siblings} == {key: _selector(before)['enum'][key] for key in siblings}
         assert data['properties'][1:] == before['properties'][1:]
         assert _selector(data)['default'] == _selector(before)['default']
-        # Appended after the last model, custom stays last
-        assert list(branches)[-2:] == ['pixtral-large-2411', 'custom']
+        # Inserted first (the newest model), custom stays last
+        assert list(branches)[0] == 'pixtral-large-2411'
+        assert list(branches)[-1] == 'custom'
