@@ -815,7 +815,9 @@ class ConnectionMixin(DAPClient):
             hostname = parsed.hostname
             if not hostname:
                 raise ValueError(f"Invalid URI '{uri}': missing hostname")
-            parsed = parsed._replace(netloc=f'{hostname}:{CONST_DEFAULT_WEB_PORT}')
+            # An IPv6 literal keeps its brackets (hostname drops them)
+            host = f'[{hostname}]' if ':' in hostname else hostname
+            parsed = parsed._replace(netloc=f'{host}:{CONST_DEFAULT_WEB_PORT}')
 
         return parsed.geturl()
 

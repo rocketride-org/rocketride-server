@@ -110,7 +110,8 @@ class Output:
             text: The line to print.
         """
         if self._mode != 'stdout':
-            print(text)
+            # Flushed, so a caller reading a pipe sees each line as it happens (a long wait, a timeout)
+            print(text, flush=True)
 
     def warn(self, text: str) -> None:
         """

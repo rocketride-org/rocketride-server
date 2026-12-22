@@ -41,10 +41,10 @@
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { parseRegistryVersion, pickPublishVersion, registryIdOf } from '../../client/deploy-helpers';
-import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, connectClient, connectDeploy, displayUri, formatWhen, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
 import { openBrowser, webAppUrlFor } from './auth';
 import type { ConnectionOptions } from '../common';
-import type { Output } from '../output';
+import { Output } from '../output';
 import { toHttpBase } from '../../../../client-common/typescript/src/provision';
 
 // =============================================================================
@@ -230,15 +230,26 @@ export type PublishVia = 'deploy' | 'publish';
 export async function publishWhenBuilt(client: RocketRideClient, appId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: PublishVia }): Promise<{ publish: Record<string, unknown>; url: string }> {
 	const fullId = await fullAppId(client, appId);
 	const flag = step.via === 'deploy' ? '--publish' : '--to';
+	const typed = /\s/.test(target) ? `"${target}"` : target;
+	const notPublished = `${fullId} v${registryVersion} is deployed but not published; ${step.via === 'deploy' ? `run this deploy again with --publish ${typed}` : `publish it with: rocketride app publish ${fullId} ${registryVersion} --to ${typed}`}`;
 	try {
-		await waitForBuild(client, fullId, registryVersion, out);
+		// Ctrl+C during the wait: say what it leaves behind (--json reads it too), then end as interrupted.
+		// SIGTERM ends silently, as it does everywhere else (and in the Python CLI)
+		const interrupted = new Promise<never>((_, reject) =>
+			onInterrupt((signal) => {
+				if (signal === 'SIGTERM') Output.silenced = true;
+				reject(Object.assign(new Error('Interrupted while waiting for the server build'), { hint: notPublished, interrupted: signal }));
+			})
+		);
+		await Promise.race([waitForBuild(client, fullId, registryVersion, out), interrupted]);
 	} catch (err) {
-		// A failed build carries its own step; a wait that timed out or lost the version says what state it left
+		// A failed build or an interrupt carries its own step; a wait that timed out or lost the version says what state it left
 		if (!(err instanceof Error) || (err as { hint?: unknown }).hint || !/^(Timed out waiting for version |Version \d+ of .* not found$)/.test(err.message)) throw err;
 		// A typed version that is not on the rail was never deployed: point at the rail instead
 		if (step.via === 'publish' && !err.message.startsWith('Timed out')) throw Object.assign(new Error(err.message), { hint: `see the versions with: rocketride app versions ${fullId}` });
-		const typed = /\s/.test(target) ? `"${target}"` : target;
-		throw Object.assign(new Error(err.message), { hint: `${fullId} v${registryVersion} is deployed but not published; ${step.via === 'deploy' ? `run this deploy again with --publish ${typed}` : `publish it with: rocketride app publish ${fullId} ${registryVersion} --to ${typed}`}` });
+		throw Object.assign(new Error(err.message), { hint: notPublished });
+	} finally {
+		onInterrupt(null);
 	}
 	let publish: Record<string, unknown>;
 	try {
@@ -250,8 +261,9 @@ export async function publishWhenBuilt(client: RocketRideClient, appId: string, 
 		throw Object.assign(new Error(err instanceof Error ? err.message : String(err)), { hint: target === '@public' ? state : `${state}; ${step.via} again with ${flag} @me, @<team>, =team/<tid> or @org` });
 	}
 	out.line(`Published ${fullId} v${registryVersion} to ${target}.`);
-	// From the address the client connects to (trimmed, default scheme and port), without its user:password@
-	const url = `${webAppUrlFor(toHttpBase(RocketRideClient.normalizeUri(displayUri(String(step.uri).trim()))))}?appid=${fullId}`;
+	// The origin of the address the client connects to (default scheme and port): normalizeUri keeps only the
+	// authority's host and port, so a user:password@ and an @ in a path, query or fragment name no host
+	const url = `${webAppUrlFor(toHttpBase(RocketRideClient.normalizeUri(String(step.uri))))}?appid=${fullId}`;
 	out.line(`Open: ${url}`);
 	if (target === '@me') out.line(`Only you can open it. To share it with a team, ${step.via} with ${flag} @<team>.`);
 	return { publish, url };

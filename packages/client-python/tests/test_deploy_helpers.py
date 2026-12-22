@@ -260,7 +260,19 @@ def test_app_deploy_checks_the_folder_before_the_deploy_target(tmp_path, capsys)
     assert 'gone has no working copy here to deploy' in capsys.readouterr().err
 
 
-def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ('uri', 'link'),
+    [
+        # the address the client connects with: no scheme, a password, padding
+        (' ci:s3cret@deploy.test:8443 ', 'http://deploy.test:8443/'),
+        # the host as the TypeScript CLI's URL reads it; an @ past the authority names no host
+        ('HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'),
+        ('http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'),
+        ('http://[::1]', 'http://[::1]:5565/'),
+        ('https://m\u00fcnchen.example', 'https://xn--mnchen-3ya.example:5565/'),
+    ],
+)
+def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys):
     from rocketride.cli.commands import app
 
     app_dir = tmp_path / 'apps' / 'clock-ui'
@@ -278,8 +290,7 @@ def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     )
     args = SimpleNamespace(
         app_subcommand='deploy',
-        # the address the client connects with: no scheme, a password, padding
-        uri=' ci:s3cret@deploy.test:8443 ',
+        uri=uri,
         apikey='k',
         folder='apps/clock-ui',
         workspace=str(tmp_path),
@@ -290,9 +301,9 @@ def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
         assert asyncio.run(app.run_app(args)) == 0
-    assert 'Open: http://deploy.test:8443/?appid=acme.clock' in capsys.readouterr().out
+    assert f'Open: {link}?appid=acme.clock' in capsys.readouterr().out
     result = json.loads((tmp_path / 'out.json').read_text())
-    assert result['url'] == 'http://deploy.test:8443/?appid=acme.clock'
+    assert result['url'] == f'{link}?appid=acme.clock'
     assert result['registryVersion'] == 5
 
 
@@ -318,3 +329,53 @@ def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
         assert asyncio.run(app.run_app(args)) == 1
     assert "Could not read the app's package.json: Unexpected UTF-8 BOM" in capsys.readouterr().err
     connect.assert_not_called()
+
+
+def test_app_deploy_interrupted_in_the_build_wait_says_the_version_is_not_published(tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    app_dir = tmp_path / 'clock-ui'
+    app_dir.mkdir()
+    (app_dir / 'package.json').write_text(json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}}))
+    client = SimpleNamespace(
+        developer_status=mock.AsyncMock(return_value={'developerId': 'acme'}),
+        deploy=SimpleNamespace(
+            add_app=mock.AsyncMock(
+                return_value={'artifact': {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}}
+            )
+        ),
+        # Ctrl+C: asyncio.run cancels the command where it waits
+        wait_for_app_build=mock.AsyncMock(side_effect=asyncio.CancelledError),
+        publish_app=mock.AsyncMock(),
+    )
+    args = SimpleNamespace(
+        app_subcommand='deploy',
+        uri='https://deploy.test',
+        apikey='k',
+        folder='clock-ui',
+        workspace=str(tmp_path),
+        comment=None,
+        verbose=False,
+        publish='me',
+        json='-',
+    )
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(app.run_app(args))
+    client.publish_app.assert_not_called()
+    captured = capsys.readouterr()
+    hint = 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me'
+    assert json.loads(captured.out)['error']['hint'] == hint
+    assert f'Error: Interrupted while waiting for the server build — {hint}' in captured.err
+
+
+def test_progress_lines_reach_a_pipe_as_they_are_printed(monkeypatch):
+    # stdout on a pipe is block-buffered: a deploy's lines must not wait in it through the build wait
+    import io
+
+    from rocketride.cli.utils.output import Output
+
+    pipe = io.BytesIO()
+    monkeypatch.setattr('sys.stdout', io.TextIOWrapper(pipe, encoding='utf-8'))
+    Output(None).line('Deployed clock v5 (app 0.1.0); server build queued.')
+    assert pipe.getvalue() == b'Deployed clock v5 (app 0.1.0); server build queued.\n'

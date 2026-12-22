@@ -55,7 +55,7 @@ export interface ConnectionOptions {
 const activeClients = new Set<RocketRideClient>();
 
 /** Set by a command whose normal end is Ctrl+C; takes the first signal. */
-let interruptHandler: (() => void) | null = null;
+let interruptHandler: ((signal: string) => void) | null = null;
 
 /**
  * Add the development-connection options (`--uri`, `--apikey`, `--json`).
@@ -239,22 +239,23 @@ export async function disconnectAll(): Promise<void> {
  * command still has its connection to finish on; the one after that
  * shuts down as usual.
  *
- * @param handler - Called on the next signal, or null to stop listening.
+ * @param handler - Called with the next signal's name, or null to stop listening.
  */
-export function onInterrupt(handler: (() => void) | null): void {
+export function onInterrupt(handler: ((signal: string) => void) | null): void {
 	interruptHandler = handler;
 }
 
 /**
  * Hand a signal to the running command, if one is listening.
  *
+ * @param signal - The signal's name.
  * @returns True when the command took the signal.
  */
-export function takeInterrupt(): boolean {
+export function takeInterrupt(signal: string = 'SIGINT'): boolean {
 	const handler = interruptHandler;
 	if (!handler) return false;
 	interruptHandler = null;
-	handler();
+	handler(signal);
 	return true;
 }
 
@@ -382,6 +383,12 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 		// A refused run: which node needs which connection, beneath the error, on stderr with it
 		for (const line of missingLines(err)) {
 			if (!Output.silenced) console.error(line);
+		}
+		// A command that ended on a signal it took (onInterrupt) exits as a signalled run does
+		const signal = (err as { interrupted?: unknown } | null)?.interrupted;
+		if (signal === 'SIGINT' || signal === 'SIGTERM') {
+			if (!Output.silenced) console.error('\nOperation interrupted by user');
+			code = signal === 'SIGINT' ? 130 : 143;
 		}
 	} finally {
 		await disconnectAll();

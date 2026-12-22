@@ -286,7 +286,8 @@ required.
   waits for that build, publishes the new version in the same command, and
   prints the link that opens it (`Open: <web app>/?appid=<developerId>.<slug>`;
   `url` in `--json`). A failed build prints its log on stderr (with
-  `--json` too) and publishes nothing.
+  `--json` too) and publishes nothing. Ctrl+C during the wait exits 130
+  with an error that says the version is deployed but not published.
   Without `--publish`, deploying activates nothing. It reads the
   organization's developer id before packing, and stops with nothing packed
   or uploaded when there is none (an org admin sets it once with

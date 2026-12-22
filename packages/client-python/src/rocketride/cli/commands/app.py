@@ -31,6 +31,7 @@ development server. ``app verify`` needs no connection at all. Kept in
 exact parity with the TypeScript CLI's ``src/cli/commands/app.ts``.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -42,7 +43,7 @@ from rocketride_common.provision import to_http_base
 
 from ..._app_pack import app_slug_of
 from ...deploy_helpers import parse_registry_version, registry_id_of
-from ..utils.common import connect_client, display_uri, run_cli_command
+from ..utils.common import connect_client, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.output import Output
 from .auth import web_app_url_for
@@ -89,6 +90,36 @@ def _manifest_id_at(app_dir: str) -> Optional[str]:
     return app_id if isinstance(app_id, str) and app_id else None
 
 
+def _link_origin(uri: str) -> str:
+    """
+    The origin of the address the client connects to, as the TypeScript CLI's ``new URL(...)`` reads it.
+
+    Default scheme and port added, then only the authority's host and port kept: no ``user:password@``,
+    no path, query or fragment (an ``@`` there names no host). The host is lower-cased, IDNA-encoded and,
+    when IPv6, bracketed; a port that is the scheme's default is dropped.
+
+    Args:
+        uri: The deploy target's address as given.
+
+    Returns:
+        ``scheme://host[:port]``.
+    """
+    from rocketride import RocketRideClient
+
+    address = urllib.parse.urlsplit(RocketRideClient.normalize_uri(uri.strip()))
+    host = address.hostname or ''
+    try:
+        host = host.encode('idna').decode('ascii')
+    except UnicodeError:
+        # Not IDNA-encodable: kept as typed (the WHATWG parser would refuse it, and so the connect)
+        pass
+    if ':' in host:
+        host = f'[{host}]'
+    port = address.port
+    default = {'http': 80, 'ws': 80, 'https': 443, 'wss': 443}.get(address.scheme)
+    return f'{address.scheme}://{host}' + (f':{port}' if port is not None and port != default else '')
+
+
 async def _publish_when_built(
     client, app_id: str, registry_version: int, target: str, out: Output, *, uri: str, via: str
 ) -> dict:
@@ -126,21 +157,28 @@ async def _publish_when_built(
         if status != 'ok':
             out.line(f'  build v{registry_version}: {status or "pending"}...')
 
+    def not_published() -> str:
+        typed = f'"{target}"' if re.search(r'\s', target) else target
+        step = (
+            f'run this deploy again with --publish {typed}'
+            if via == 'deploy'
+            else f'publish it with: rocketride app publish {full_id} {registry_version} --to {typed}'
+        )
+        return f'{full_id} v{registry_version} is deployed but not published; {step}'
+
     try:
         await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        # Ctrl+C during the wait: say what it leaves behind (--json reads it too), then end as interrupted
+        out.fail('Interrupted while waiting for the server build', not_published())
+        raise
     except RuntimeError as err:
         # A wait that timed out or lost the version says what state it left
         if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
             # A typed version that is not on the rail was never deployed: point at the rail instead
             if via == 'publish' and not str(err).startswith('Timed out'):
                 raise fail(str(err), f'see the versions with: rocketride app versions {full_id}') from err
-            typed = f'"{target}"' if re.search(r'\s', target) else target
-            step = (
-                f'run this deploy again with --publish {typed}'
-                if via == 'deploy'
-                else f'publish it with: rocketride app publish {full_id} {registry_version} --to {typed}'
-            )
-            raise fail(str(err), f'{full_id} v{registry_version} is deployed but not published; {step}') from err
+            raise fail(str(err), not_published()) from err
         # The SDK raises this for a failed build status or a failed version state alike
         if 'failed its server build' not in str(err):
             raise
@@ -166,11 +204,7 @@ async def _publish_when_built(
             state += f'; {via} again with {flag} @me, @<team>, =team/<tid> or @org'
         raise fail(str(err), state) from err
     out.line(f'Published {full_id} v{registry_version} to {target}.')
-    from rocketride import RocketRideClient
-
-    # From the address the client connects to (trimmed, default scheme and port), without its user:password@
-    address = urllib.parse.urlsplit(RocketRideClient.normalize_uri(display_uri(uri.strip())))
-    url = f'{web_app_url_for(to_http_base(f"{address.scheme}://{address.netloc}"))}?appid={full_id}'
+    url = f'{web_app_url_for(to_http_base(_link_origin(uri)))}?appid={full_id}'
     out.line(f'Open: {url}')
     if target == '@me':
         out.line(f'Only you can open it. To share it with a team, {via} with {flag} @<team>.')

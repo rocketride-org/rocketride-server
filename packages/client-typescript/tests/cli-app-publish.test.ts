@@ -202,6 +202,14 @@ describe('findApp', () => {
 		await expect(findApp(ws, undefined, ws)).rejects.toThrow(/not an app folder/);
 	});
 
+	it("names why the current directory's package.json cannot be read, as for a typed folder", async () => {
+		const dir = path.join(ws, 'clock-ui');
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, 'package.json'), '\ufeff{"appManifest": {"id": "clock"}}');
+
+		await expect(findApp(ws, undefined, dir)).rejects.toThrow(/^Could not read the app's package.json: /);
+	});
+
 	it('binds one working copy per slug: the shallowest folder wins, the other stays reachable by path', async () => {
 		const shallow = writeApp('clock-ui', 'clock');
 		const nested = writeApp(path.join('nested', 'clock-copy'), 'clock');
@@ -288,6 +296,44 @@ describe('executeAppDeploy', () => {
 		expect(logs.join('\n')).toContain('Deployed clock v5 (app 0.1.0)');
 		expect(logs.join('\n')).toContain('Open: http://deploy.test:8443/?appid=acme.clock');
 		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://deploy.test:8443/?appid=acme.clock');
+	});
+
+	it.each([
+		// the host as the Python CLI reads it; an @ past the authority names no host
+		['HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'],
+		['http://deploy.test:8443/x@evil.example:443', 'http://deploy.test:8443/'],
+		['http://[::1]', 'http://[::1]:5565/'],
+		['https://m\u00fcnchen.example', 'https://xn--mnchen-3ya.example:5565/'],
+	])('links the host the client connects to for %s', async (uri, link) => {
+		writeApp('clock-ui', 'clock');
+		stubClient();
+		const jsonFile = path.join(ws, 'out.json');
+		const out = new Output(jsonFile);
+
+		expect(await executeAppDeploy('clock', { ...target, uri, workspace: ws, publish: 'me' }, out)).toBe(0);
+		out.finish();
+
+		expect(logs.join('\n')).toContain(`Open: ${link}?appid=acme.clock`);
+		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe(`${link}?appid=acme.clock`);
+	});
+
+	it('on Ctrl+C in the build wait, says the version is deployed but not published', async () => {
+		writeApp('clock-ui', 'clock');
+		const client = stubClient({ waitForAppBuild: jest.fn(() => new Promise(() => {})) });
+
+		const run = executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		// the signal handler hands the first Ctrl+C to the command waiting on it
+		expect(common.takeInterrupt()).toBe(true);
+
+		await expect(run).rejects.toMatchObject({
+			message: 'Interrupted while waiting for the server build',
+			hint: 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me',
+			interrupted: 'SIGINT',
+		});
+		expect(client.publishApp).not.toHaveBeenCalled();
+		// the next Ctrl+C shuts down as usual
+		expect(common.takeInterrupt()).toBe(false);
 	});
 
 	it('names the publish step instead when --publish is absent', async () => {

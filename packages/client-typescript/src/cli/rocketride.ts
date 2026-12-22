@@ -86,7 +86,7 @@ function setupSignalHandlers(): void {
 			process.exit(exitCode);
 		}
 		// A command that ends on Ctrl+C (profile run) finishes on its own
-		if (takeInterrupt()) {
+		if (takeInterrupt(signal)) {
 			return;
 		}
 		shuttingDown = true;
