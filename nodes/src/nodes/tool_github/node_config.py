@@ -24,19 +24,19 @@
 # =============================================================================
 
 """
-GitHub tool node - reading the resolved node config.
+GitHub tool node - reading the resolved node config and the GitHub connection.
 
-The schema validates the scalars (types, ranges, the selector, the tool
-allowlist's names); this module keeps the checks it cannot express: the PEM
-upload decodes to an RSA key, the installation id is numeric, ``defaultRepo``
-is ``owner/repo``, and the ``credentialMap`` rows parse into credentials.
-``IGlobal.beginGlobal`` and ``IValidator.validateConfig`` share these readers so
-they can never disagree. No message holds a credential.
+The schema validates the node's scalars (types, ranges, the tool allowlist's
+names); this module keeps the checks it cannot express: ``defaultRepo`` is
+``owner/repo``, and the connection's fields are one credential: a personal
+access token, or a GitHub App whose PEM key decodes to an RSA key and whose
+installation id is numeric. ``IGlobal.beginGlobal`` and
+``IValidator.validateConfig`` share the option readers so they can never
+disagree. No message holds a credential.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 
@@ -45,9 +45,15 @@ from ai.common.utils import decode_data_url
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-_APP_FIELDS = frozenset({'appId', 'privateKey', 'installationId'})
-# The node credential's fields for each authType; any of them set means the node has one.
-_NODE_FIELDS = {'pat': ('token',), 'app': ('appId', 'privateKey', 'installationId')}
+# The fields of the connection type's GitHub App group ("oneOf"); either held means the connection holds an App.
+_APP_FIELDS = ('appId', 'privateKey')
+# Every field of the connection the node reads, with the words a message names it by.
+_FIELD_WORDS = (
+    ('pat', 'token'),
+    ('appId', 'App ID'),
+    ('privateKey', 'private key'),
+    ('installationId', 'installation ID'),
+)
 
 
 def _decode_pem_blob(value: str) -> str:
@@ -67,86 +73,85 @@ def _text(value) -> str:
     return '' if value is None else str(value).strip()
 
 
-def _empty(value) -> bool:
-    """Whether a setting is empty as the service's credentials ``when`` reads a null.
-
-    None, text that is empty or whitespace only, and an empty list or object: the
-    server's rule (``task_credentials._empty``), so the node uses its connection
-    exactly when the server gave it one.
+def _check_filled(what: str, value: str) -> None:
     """
-    if value is None:
-        return True
-    if isinstance(value, str):
-        return not value.strip()
-    if isinstance(value, (list, tuple, Mapping)):
-        return len(value) == 0
-    return False
+    Refuse a field of the GitHub connection that holds ``<REDACTED>``, never printing the value.
 
+    ``<REDACTED>`` stands where a credential was taken out, so it is not a
+    credential to send. The message writes the word without its angle
+    brackets: the server masks a connection's value wherever it shows, and
+    the mask would hide what is wrong.
 
-# ==== Auth ===================================================================
+    Args:
+        what: The field as a person reads it (``token``, ``App ID``).
+        value: The field's value as text.
 
-
-def read_auth(cfg) -> dict:
-    """Read the auth fields of the resolved config.
-
-    ``cfg`` is the node's ``ConfigView``: the selected ``authType`` branch is
-    flattened beside the options, so the other branch's leaves are absent and
-    read as ``None``. A PAT node with no credential map holds no token: it
-    returns ``{'authType': 'pat', 'connection': True}`` and the node reaches
-    GitHub through its connection, its ``token`` never read. Otherwise returns
-    ``{'authType': 'pat', 'token': ...}`` or
-    ``{'authType': 'app', 'appId': ..., 'privateKeyPem': ..., 'installationId': ...}``
-    (installation ID ``''`` to find it per repository), plus
-    ``'credentialMap': CredentialMap`` when one is set. With a map the node
-    credential is optional: when given it serves the repositories no entry
-    matches, and a map with its own ``*`` entry may not have one. Raises
-    ``ValueError`` with a user-facing message on any missing or malformed field.
+    Raises:
+        ValueError: The value holds ``<REDACTED>``.
     """
-    # The selector is validated by the schema: an unknown value never gets here.
-    auth_type = cfg.authType
-
-    raw_map = cfg.get('credentialMap')
-    if auth_type == 'pat' and _empty(raw_map):
-        # The service's credentials "when" (authType pat, credentialMap empty) holds:
-        # the server resolved the node's connection, and the node holds no token
-        return {'authType': 'pat', 'connection': True}
-
-    credential_map = read_credential_map(raw_map)
-    if credential_map is None:
-        return _read_node_credential(cfg, auth_type)
-    given = [name for name in _NODE_FIELDS[auth_type] if _text(cfg.get(name))]
-    if not given:
-        return {'authType': auth_type, 'credentialMap': credential_map}
-    if credential_map.has_default:
-        fields = ', '.join(given)
+    if '<REDACTED>' in value:
         raise ValueError(
-            f'tool_github: credentialMap has a default entry and the node has its own credential ({fields}); '
-            f'remove one of them: the default entry from credentialMap, or {fields} from the node settings'
+            f"tool_github: the GitHub connection's {what} holds REDACTED in place of a credential; write the "
+            'credential itself in the GitHub connection'
         )
-    return {**_read_node_credential(cfg, auth_type), 'credentialMap': credential_map}
 
 
-def _read_node_credential(cfg, auth_type: str) -> dict:
-    """The node's own credential: a PAT, or a GitHub App (installation ID optional)."""
-    if auth_type == 'pat':
-        token = _text(cfg.get('token'))
-        if not token:
-            raise ValueError('tool_github: token is required')
-        _check_filled('token', token, 'Personal Access Token (with a credential map)')
-        # A line break inside a token would be refused by requests with the header value in
-        # its error text; refuse it here, without the value.
-        if any(char.isspace() for char in token):
-            raise ValueError('tool_github: token must not contain spaces or line breaks')
-        return {'authType': 'pat', 'token': token}
-
-    _check_filled('App ID', _text(cfg.get('appId')), 'App ID')
-    # As stored, then decoded: an uploaded key file is stored encoded
-    _check_filled('private key', _text(cfg.get('privateKey')), 'App Private Key (.pem)')
-    _check_filled('private key', _decode_pem_blob(cfg.get('privateKey')), 'App Private Key (.pem)')
-    return {'authType': 'app', **read_app(cfg.get('appId'), cfg.get('privateKey'), cfg.get('installationId'))}
+# ==== The connection =========================================================
 
 
-def read_app(app_id, private_key, installation_id) -> dict:
+def read_connection(fields: Mapping) -> dict:
+    """
+    Read the GitHub connection's fields as the one credential the node uses.
+
+    The connection holds a personal access token (``pat``) or a GitHub App
+    (``appId``, ``privateKey`` and an optional ``installationId``), never both:
+    the type's ``oneOf`` says so when the connection is saved, and the node
+    refuses any other shape again here, before anything is sent. It holds an
+    App when it holds an App ID or a private key, as the ``oneOf`` reads it;
+    the installation ID is read with the App only.
+
+    Args:
+        fields: The connection's fields by short name (``Credential.fields``).
+
+    Returns:
+        ``{'kind': 'pat', 'token': ...}``, or ``{'kind': 'app', 'appId': ...,
+        'privateKeyPem': ..., 'installationId': ..., 'rawKey': ...}`` with the
+        installation ID ``''`` to find it per repository.
+
+    Raises:
+        ValueError: The connection holds both a token and App fields, neither,
+            a token with a space or line break in it, a field holding
+            ``<REDACTED>``, or a missing or malformed App field. The message
+            never holds a value.
+    """
+    for name, what in _FIELD_WORDS:
+        _check_filled(what, _text(fields.get(name)))
+    token = _text(fields.get('pat'))
+    app = [name for name in _APP_FIELDS if _text(fields.get(name))]
+    if token and app:
+        raise ValueError(
+            'tool_github: the GitHub connection holds both a personal access token and a GitHub App; '
+            'keep one of them in the connection: the token, or the App ID and private key'
+        )
+    if app:
+        # Checked above as stored; an uploaded key file is stored encoded, so its text is checked too
+        _check_filled('private key', _decode_pem_blob(fields.get('privateKey')))
+        return {'kind': 'app', **_read_app(fields.get('appId'), fields.get('privateKey'), fields.get('installationId'))}
+    if not token:
+        raise ValueError(
+            'tool_github: the GitHub connection holds neither a personal access token nor a GitHub App; '
+            'give it one of them: a personal access token, or an App ID and a private key'
+        )
+    # A line break inside a token would be refused by requests with the header value in
+    # its error text; refuse it here, without the value.
+    if any(char.isspace() for char in token):
+        raise ValueError(
+            "tool_github: the GitHub connection's personal access token must not contain spaces or line breaks"
+        )
+    return {'kind': 'pat', 'token': token}
+
+
+def _read_app(app_id, private_key, installation_id) -> dict:
     """Validate one GitHub App credential; the installation ID may be empty (found per repository)."""
     app_id = _text(app_id)
     private_key_pem = _decode_pem_blob(private_key)
@@ -170,193 +175,6 @@ def read_app(app_id, private_key, installation_id) -> dict:
         'installationId': installation_id,
         'rawKey': private_key if isinstance(private_key, str) else '',
     }
-
-
-# ==== credentialMap ==========================================================
-
-
-def _entry_name(pattern: str) -> str:
-    """Name a credentialMap entry in a message without the asterisk the engine splits error text on."""
-    if pattern == '*':
-        return 'the credentialMap default entry'
-    owner, _, repo = pattern.partition('/')
-    if repo == '*':
-        return f'the credentialMap entry for owner {owner}'
-    return f'the credentialMap entry for {pattern}'
-
-
-def _check_filled(where: str, value: str, setting: str = 'Credential map') -> None:
-    """Refuse a credential of the node that holds ``<REDACTED>``, never printing the value.
-
-    ``<REDACTED>`` stands where a credential was taken out, so it is not a credential to send.
-    The message names what holds it and the node's setting it is written in, never the value.
-    """
-    if '<REDACTED>' in value:
-        raise ValueError(
-            f'tool_github: {where} holds <REDACTED> in place of a credential; write the credential itself in the '
-            f"node's {setting} setting"
-        )
-
-
-def check_connection_token(token: str) -> str:
-    """The GitHub connection's token, refused when it holds ``<REDACTED>``.
-
-    The word is written without its angle brackets: the server masks a connection's value
-    wherever it shows, and the mask would hide what is wrong.
-    """
-    if '<REDACTED>' in (token or ''):
-        raise ValueError(
-            "tool_github: the GitHub connection's token holds REDACTED in place of a credential; write the "
-            'credential itself in the GitHub connection'
-        )
-    return token
-
-
-def read_credential_map(raw):
-    """Parse and validate ``credentialMap``; ``None`` when unset.
-
-    The canvas form edits it as rows of ``credentialRepository`` and ``credentialValue``; a
-    hand-written pipeline may write a JSON object of repository to credential instead, or
-    JSON text of either form. Every key must be an exact ``owner/repo``,
-    an owner entry or the default entry, and every value a token, the JSON text of an App
-    credential (``appId``, ``privateKey``, optional ``installationId``) or, in a hand-written
-    pipeline, that App credential as an object. Messages name a bad key by its position and
-    a bad value by its entry, never the value, and never contain an asterisk.
-    """
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            return None
-        if text == '<REDACTED>':
-            _check_filled('credentialMap', text)
-        try:
-            # strict=False: a PEM's line breaks may stand in a string as they are.
-            raw = json.loads(text, strict=False)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f'tool_github: credentialMap is not valid JSON (line {exc.lineno}, column {exc.colno})'
-            ) from None
-    if isinstance(raw, list):
-        raw = _rows_to_map(raw)
-    if not isinstance(raw, dict):
-        raise ValueError(
-            'tool_github: credentialMap must be a list of rows (credentialRepository and credentialValue) or a '
-            'JSON object that maps repositories, owners or the default entry to credentials'
-        )
-    entries: dict = {}
-    for position, (key, value) in enumerate(raw.items(), 1):
-        pattern = credentials.map_key(key)
-        if pattern is None:
-            # By position: a value pasted where its key belongs must not be echoed.
-            raise ValueError(
-                f'tool_github: credentialMap key {position} is not a repository (owner/repo), an owner entry '
-                '(the owner, a slash and an asterisk) or the default entry (a single asterisk)'
-            )
-        if pattern in entries:
-            raise ValueError(f'tool_github: {_entry_name(pattern)} appears twice (keys are not case sensitive)')
-        entries[pattern] = _map_credential(_entry_name(pattern), value)
-    return credentials.CredentialMap(entries) if entries else None
-
-
-_ROW_FIELDS = ('credentialRepository', 'credentialValue')
-
-
-def _rows_to_map(rows: list) -> dict:
-    """The canvas form's rows as the map; messages name a row by its position, never a value."""
-    entries: dict = {}
-    for position, row in enumerate(rows, 1):
-        if not isinstance(row, dict):
-            raise ValueError(
-                f'tool_github: credentialMap row {position} must be an object with credentialRepository and credentialValue'
-            )
-        unknown = sum(1 for name in row if name not in _ROW_FIELDS)
-        if unknown:
-            # Counted, not named: a token pasted as a field name must not be printed.
-            raise ValueError(
-                f'tool_github: credentialMap row {position} has {unknown} unknown field(s); only credentialRepository '
-                'and credentialValue are allowed'
-            )
-        key = row.get('credentialRepository')
-        value = row.get('credentialValue')
-        if key is not None and not isinstance(key, str):
-            raise ValueError(f'tool_github: credentialMap row {position}: credentialRepository must be text')
-        if value is not None and not isinstance(value, (str, dict)):
-            raise ValueError(
-                f'tool_github: credentialMap row {position}: credentialValue must be text or an App credential object'
-            )
-        key = (key or '').strip()
-        blank = value is None or (isinstance(value, str) and not value.strip())
-        if not key and blank:
-            continue  # a row the form added and nobody filled
-        if not key:
-            raise ValueError(f'tool_github: credentialMap row {position} has a credential but no repository')
-        if blank:
-            raise ValueError(f'tool_github: credentialMap row {position} has no credential')
-        if credentials.map_key(key) is None:
-            raise ValueError(
-                f'tool_github: credentialMap row {position}: credentialRepository is not a repository (owner/repo), '
-                'an owner entry (the owner, a slash and an asterisk) or the default entry (a single asterisk)'
-            )
-        if key in entries:
-            raise ValueError(f'tool_github: credentialMap row {position} repeats the repository of an earlier row')
-        entries[key] = value
-    return entries
-
-
-def _map_credential(where: str, value):
-    """One credentialMap value: a token, the JSON text of an App credential, or that object."""
-    if isinstance(value, str):
-        _check_filled(where, value)
-        if value.lstrip().startswith('{'):
-            # The JSON text of an App credential: the canvas form edits every value as text.
-            try:
-                value = json.loads(value, strict=False)
-            except json.JSONDecodeError as exc:
-                raise ValueError(
-                    f'tool_github: {where} is not valid JSON (line {exc.lineno}, column {exc.colno})'
-                ) from None
-            if not isinstance(value, dict):
-                raise ValueError(
-                    f'tool_github: {where} must be a token or the JSON text of an object with appId, '
-                    'privateKey and an optional installationId'
-                )
-            return _map_credential(where, value)
-        token = value.strip()
-        if not token or any(char.isspace() for char in token):
-            raise ValueError(f'tool_github: {where} must be a non-empty token without spaces or line breaks')
-        return credentials.PatCredential(token)
-    if not isinstance(value, dict):
-        raise ValueError(
-            f'tool_github: {where} must be a token string or an object with appId, privateKey '
-            'and an optional installationId'
-        )
-    unknown = sum(1 for name in value if name not in _APP_FIELDS)
-    if unknown:
-        # Counted, not named: a token pasted as a field name must not be printed.
-        raise ValueError(
-            f'tool_github: {where} has {unknown} unknown field(s); '
-            'expected appId, privateKey and an optional installationId'
-        )
-    for name in sorted(_APP_FIELDS & set(value)):
-        field = value[name]
-        if field is None:
-            continue
-        # An App ID or installation ID may be written as a number; the key is text.
-        allowed = (str,) if name == 'privateKey' else (str, int)
-        if isinstance(field, bool) or not isinstance(field, allowed):
-            kinds = 'a string' if name == 'privateKey' else 'a string or a number'
-            raise ValueError(f'tool_github: {where}: {name} must be {kinds}')
-        if isinstance(field, str):
-            _check_filled(f'{where}: {name}', field)
-    try:
-        # As text it was checked above; an uploaded key file is stored encoded
-        _check_filled('privateKey', _decode_pem_blob(value.get('privateKey')))
-        app = read_app(value.get('appId'), value.get('privateKey'), value.get('installationId'))
-    except ValueError as exc:
-        raise ValueError(f'tool_github: {where}: {str(exc).removeprefix("tool_github: ")}') from None
-    return credentials.AppCredential(app['appId'], app['privateKeyPem'], app['installationId'], app['rawKey'])
 
 
 # ==== Options ================================================================

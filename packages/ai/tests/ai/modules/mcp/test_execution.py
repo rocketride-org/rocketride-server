@@ -1898,13 +1898,39 @@ async def test_a_start_tool_refuses_an_attach_to_a_different_pipeline(fake_engin
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
     assert FAKE_ADDRESS in result['message']
-    # The server compares the whole configuration, so the message names all of it, not the pipeline alone
-    assert 'different configuration (pipeline, threads or roots)' in result['message']
-    assert 'use_existing' in result['hint']
+    # The server compares the pipeline and its roots, so the message names both
+    assert 'different configuration (pipeline or roots)' in result['message']
+    assert 'use_existing attached to it' in result['message']
+    # Without use_existing the call puts the pipeline on the caller's own run in place: no run beside it
+    assert 'without use_existing' in result['hint'] and 'in place' in result['hint']
+    assert 'beside' not in result['hint'] and '--isolated' not in result['hint'] + result['message']
     # Nothing is sent into the other pipeline, and the run it attached to keeps running
     assert fake_engine.sent == []
     assert fake_engine.terminated == []
     assert tasks.list() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['run_pipeline', 'run_dropper_pipe'])
+async def test_a_start_tool_refuses_when_a_debug_run_answers_a_call_without_use_existing(fake_engine, tool):
+    """No use_existing: the caller's debug run (the builder's Play) answered as it runs, so the pipeline did not run.
+
+    Such a run answers every call of the caller's for the pipeline until it is
+    stopped, so the advice is to stop it, never to call again the same way.
+    """
+    _answering_use(fake_engine, reused=True, ignored=['pipeline'])
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler(tool)(fake_engine, tasks, {'pipeline': PIPE, 'inputs': 'hello'})
+
+    assert result['ok'] is False and result['error_type'] == 'BadRequest'
+    assert FAKE_ADDRESS in result['message'] and 'debug run' in result['message']
+    assert 'use_existing' not in result['message'] + result['hint']
+    assert 'terminate' in result['hint']
+    assert 'beside' not in result['hint'] and '--isolated' not in result['hint'] + result['message']
+    assert fake_engine.sent == [] and fake_engine.terminated == [] and tasks.list() == []
 
 
 @pytest.mark.asyncio

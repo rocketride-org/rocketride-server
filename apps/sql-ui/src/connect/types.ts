@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// CONNECT — TYPES (the app-facing contract of the connection layer)
+// CONNECT — TYPES (the app-facing contract of the database layer)
 // =============================================================================
 //
 // EVERYTHING that knows how SQL Explorer attaches to a database — node
@@ -47,7 +47,7 @@ export type SqlDialect = 'mysql' | 'postgres' | 'clickhouse' | 'neo4j' | 'unknow
 // =============================================================================
 
 /**
- * One database node of a pipe the caller can reach — the unit a "connection"
+ * One database node of a pipe the caller can reach — the unit a saved database
  * binds to (plan 3.6). Two facts matter: the ADDRESS to call and the NODE to
  * call on it. Nothing here says whether an engine is running: a standalone
  * tool call starts a dormant one. Purely descriptive: holds no client state.
@@ -58,7 +58,7 @@ export interface SqlEndpoint {
 	/**
 	 * What the tool call is made on — what `client.tool()` takes: the pipe
 	 * address (`developerId.pipelineId` or `developerId.pipelineId.source`)
-	 * of a pipeline-bound endpoint, or the control id a direct connection's
+	 * of a pipeline-bound endpoint, or the control id a direct database's
 	 * temp pipeline answered with (the `use()` token slot, C.22).
 	 */
 	address: string;
@@ -69,7 +69,7 @@ export interface SqlEndpoint {
 	/** Display name of the database component (falls back to nodeId). */
 	nodeName: string;
 	/**
-	 * Component provider when known: a direct connection names the node it
+	 * Component provider when known: a direct database names the node it
 	 * configures; a node learned from `interfaces()` is known only by its
 	 * catalog classType (`database`) until `dialect` answers.
 	 */

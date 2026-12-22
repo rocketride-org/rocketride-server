@@ -175,7 +175,6 @@ class EngineClient(Protocol):
     ) -> Dict[str, Any]: ...
     async def credential_types(self) -> List[Dict[str, Any]]: ...
     async def credential_list(self) -> List[Dict[str, Any]]: ...
-    async def credential_context(self) -> Dict[str, Any]: ...
     async def close(self) -> None: ...
 
 
@@ -515,14 +514,10 @@ class WsEngineClient:
 
     async def credential_list(self) -> List[Dict[str, Any]]:
         # Every connection the caller sees, of every type: their own, their
-        # teams' and the org's, whatever the status; one read serves every
-        # type a call needs, and a record never carries a secret
+        # teams' and the org's, whatever the status, each with whether the
+        # caller's own lookup of its name finds it (used); one read serves
+        # every type a call needs, and a record never carries a secret
         return await self._guarded(lambda: self._client.credentials.list())
-
-    async def credential_context(self) -> Dict[str, Any]:
-        # Who the caller is to Agent Connections: their home team among it,
-        # the one team whose connections serve their own runs
-        return await self._guarded(lambda: self._client.credentials.context())
 
 
 def make_engine_client(config: Dict[str, Any]) -> EngineClient:

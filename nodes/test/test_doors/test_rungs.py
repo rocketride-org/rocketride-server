@@ -23,10 +23,12 @@
 # =============================================================================
 
 """
-The doors probe on every rung of a live server: @spec, @me, @team, @org, @public.
+The doors probe on every rung of a live server: @me, @team, @org, @public.
 
-One pipeline (webhook -> test_doors -> response) runs inline on @spec and is
-deployed to the four published rungs. Every call carries a JSON script the probe
+One pipeline (webhook -> test_doors -> response) is sent inline, which runs it
+on @me as the caller's own, and is deployed to the four published rungs. The
+caller's one control on @me answers both their sent pipeline and their call
+of the @me publication by name. Every call carries a JSON script the probe
 runs against its doors; its report says what each door answered. The test
 reads that report AND the account store on disk (``~/.rocketlib/store``, or
 the ``filesystem://`` root ``RR_STORE_URL`` names) to show:
@@ -93,15 +95,20 @@ from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SEC
 #: The probe's component id in the pipeline.
 NODE_ID = 'probe_1'
 
-#: Every rung, in the server's order.
-RUNGS = ('spec', 'me', 'team', 'org', 'public')
+#: Every way the run is called, in the server's order: ``sent`` sends the pipeline inline (it runs on @me, the
+#: caller's own), each other one calls the deployment on that rung by a rooted address.
+RUNGS = ('sent', 'me', 'team', 'org', 'public')
+
+#: The rung that answers each call: a sent pipeline is the caller's own, on @me.
+RUNG_OF = {'sent': 'me', 'me': 'me', 'team': 'team', 'org': 'org', 'public': 'public'}
 
 #: The published rungs: each serves the deployed version.
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
 #: The scope engine-level work (no binding, no caller) reaches on each rung: the
 #: owner the rung's control was started for (a person's, the team's, the org's).
-ENGINE_SCOPE = {'spec': 'user', 'me': 'user', 'public': 'user', 'team': 'team', 'org': 'org'}
+#: The sent pipeline is the caller's control on @me, so it is the ``me`` row.
+ENGINE_SCOPE = {'me': 'user', 'public': 'user', 'team': 'team', 'org': 'org'}
 
 #: The scope word a request with a caller names to reach each kind of scope.
 WORD_OF = {'user': '', 'team': '@team', 'org': '@org'}
@@ -320,9 +327,9 @@ class Rig:
         Send one script to one rung and return the raw submit result.
 
         Args:
-            rung: ``spec`` runs the pipeline inline; the others call the deployment.
+            rung: ``sent`` sends the pipeline inline; the others call the deployment.
             ops: The probe's operations.
-            pipe: Which of the run's pipes, or a pipeline dict for an inline @spec call.
+            pipe: Which of the run's pipes, or a pipeline dict for an inline call.
             **options: ``params``, ``on_sse`` as ``submit`` takes them, or ``env``, which goes on the wire
                 as an older client sent it (``submit`` takes none).
 
@@ -334,9 +341,9 @@ class Rig:
             if str(op.get('op', '')).startswith('state.') and op.get('key'):
                 self.keys.add((op.get('scope') or '', op['key']))
 
-        # Step 2: one request, inline on @spec, by rooted address elsewhere
+        # Step 2: one request, the pipeline sent inline, or by rooted address
         arguments = {'data': json.dumps({'ops': ops}), 'mimetype': 'text/plain', **options}
-        if rung == 'spec':
+        if rung == 'sent':
             arguments['pipeline'] = pipe if isinstance(pipe, dict) else self.pipes[pipe]
         else:
             arguments['name'] = self.target(rung, pipe)
@@ -359,11 +366,11 @@ class Rig:
         Run one script on one rung and parse the probe's report.
 
         Args:
-            rung: ``spec`` runs the pipeline inline; the others call the deployment.
+            rung: ``sent`` sends the pipeline inline; the others call the deployment.
             ops: The probe's operations.
             params: Per-call parameters by public name.
             on_sse: An async ``(type, data)`` callback for the call's events.
-            pipe: Which of the run's pipes, or a pipeline dict for an inline @spec call.
+            pipe: Which of the run's pipes, or a pipeline dict for an inline call.
 
         Returns:
             The probe's report.
@@ -446,7 +453,7 @@ class Rig:
         if self.keys and self.pipes:
             ops = [{'op': 'state.delete', 'key': key, 'scope': word} for word, key in sorted(self.keys)]
             try:
-                await self.submit('spec', ops)
+                await self.submit('sent', ops)
             except Exception:  # noqa: BLE001 - best effort; every value also expires
                 pass
 
@@ -482,7 +489,7 @@ class Rig:
 @pytest_asyncio.fixture(scope='module', loop_scope='module')
 async def rig(tmp_path_factory):
     """
-    The deployed probes: @spec answered once, each pipe published on the rungs it may reach.
+    The deployed probes: the sent pipeline answered once, each pipe published on the rungs it may reach.
 
     Skips without a local server: the run publishes to @public on its target.
     """
@@ -506,9 +513,9 @@ async def rig(tmp_path_factory):
 
     probe = Rig(client, store, uuid.uuid4().hex[:12])
     try:
-        # Step 2: @spec first; its caller names the user, team, org and the
+        # Step 2: the sent pipeline first; its caller names the user, team, org and the
         # developer id (the first segment of every address)
-        first = await probe.call('spec', [{'op': 'report'}])
+        first = await probe.call('sent', [{'op': 'report'}])
         caller = first.value(0)['caller']
         probe.user, probe.team, probe.org = caller['userId'], caller['teamId'], caller['orgId']
         probe.developer = caller['address'].split('.', 1)[0]
@@ -540,8 +547,8 @@ async def test_each_rung_answers_with_its_own_caller_and_identity(rig, rung):
     report = (await rig.call(rung, [{'op': 'report'}])).value(0)
     caller, node = report['caller'], report['node']
 
-    # The server stamped this rung, this address and this binding
-    assert caller['rung'] == rung
+    # The server stamped this rung (a sent pipeline is on @me), this address and this binding
+    assert caller['rung'] == RUNG_OF[rung]
     assert caller['address'] in (rig.address(), f'{rig.address()}.webhook_1')
     assert (caller['userId'], caller['teamId'], caller['orgId']) == (rig.user, rig.team, rig.org)
     assert caller['correlationId'] and caller['controlId']
@@ -559,9 +566,11 @@ async def test_every_rung_is_its_own_control_and_every_call_its_own_binding(rig)
     reports = [(await rig.call(rung, [{'op': 'report'}])).value(0) for rung in RUNGS]
     again = (await rig.call('me', [{'op': 'report'}])).value(0)
 
-    # Five rungs, five controls; a second @me call is the same control, a new binding
-    assert len({r['caller']['controlId'] for r in reports}) == len(RUNGS)
-    assert again['caller']['controlId'] == reports[1]['caller']['controlId']
+    # Four rungs, four controls: the sent pipeline and the @me call by name are the caller's one control on @me.
+    # A second @me call is the same control, a new binding
+    controls = {call: r['caller']['controlId'] for call, r in zip(RUNGS, reports)}
+    assert controls['sent'] == controls['me'] and len(set(controls.values())) == len(PUBLISHED_RUNGS)
+    assert again['caller']['controlId'] == controls['me']
     assert len({r['caller']['correlationId'] for r in reports + [again]}) == len(RUNGS) + 1
 
 
@@ -615,7 +624,7 @@ async def test_settings_are_each_calls_own_and_a_selector_reresolves_them(rig, r
         {'mode': 'alpha', 'betaValue': 'x'},  # a leaf of a branch the call does not select
     ],
 )
-@pytest.mark.parametrize('rung', ('spec', 'me', 'team'))
+@pytest.mark.parametrize('rung', ('sent', 'me', 'team'))
 async def test_a_call_cannot_set_what_the_pipe_does_not_admit(rig, rung, params):
     with pytest.raises(Exception, match=r'(?i)param'):
         await rig.call(rung, [{'op': 'report'}], params=params)
@@ -775,7 +784,7 @@ async def test_one_key_is_one_value_for_two_pipelines_and_two_nodes_of_the_calle
     first = await rig.call(
         'me', [{'op': 'state.put', 'key': key, 'value': 'probe_1 of main'}, {'op': 'state.incr', 'key': count}]
     )
-    second = await rig.call('spec', [{'op': 'state.get', 'key': key}, {'op': 'state.incr', 'key': count}], pipe=twin)
+    second = await rig.call('sent', [{'op': 'state.get', 'key': key}, {'op': 'state.incr', 'key': count}], pipe=twin)
     third = await rig.call('team', [{'op': 'state.incr', 'key': count}])
 
     # No pipeline address and no node id in a key: one caller, one value, counted on across them all
@@ -1016,7 +1025,7 @@ async def test_engine_level_work_reaches_only_the_rung_it_runs_for(rig):
     for rung, kind in ENGINE_SCOPE.items():
         key = rig.key(f'engine-{rung}')
         ops = [{'op': 'state.get', 'key': key, 'scope': word} for word in WORD_OF.values()]
-        values = dict(zip(WORD_OF, (await rig.call('spec', ops)).results))
+        values = dict(zip(WORD_OF, (await rig.call('sent', ops)).results))
         for other, outcome in values.items():
             expected = rung if answered[rung] and other == kind else None
             assert outcome['ok'] and outcome['value'] == expected, f'@{rung} engine-level, {other}: {outcome}'
@@ -1322,7 +1331,7 @@ async def test_a_sub_pipe_cannot_be_given_parameters_through_its_caller(rig):
     assert _nested(report, 2)[0]['value']['settings']['greeting'] == inherited
 
 
-@pytest.mark.parametrize('rung', ('spec', 'team'))
+@pytest.mark.parametrize('rung', ('sent', 'team'))
 async def test_sub_pipes_nest_no_deeper_than_the_engine_allows(rig, rung):
     report = await rig.call(rung, [{'op': 'recurse', 'depth': MAX_BIND_DEPTH * 2}])
 
@@ -1355,7 +1364,7 @@ async def test_a_pipe_holding_a_placeholder_starts_and_the_node_reads_it_as_writ
     # a ${...}, so the pipe starts and the node reads the text exactly as written
     text = '${' + name + '}'
     pipe = _pipeline(f'doorsprobe_placeholder_{rig.nonce}', label=text)
-    report = (await rig.call('spec', [{'op': 'report'}], pipe=pipe)).value(0)
+    report = (await rig.call('sent', [{'op': 'report'}], pipe=pipe)).value(0)
     assert report['global']['label'] == text and report['configLabel'] == text, report
 
 

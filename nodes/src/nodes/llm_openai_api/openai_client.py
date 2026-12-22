@@ -39,7 +39,7 @@ from typing import Any, Dict, Iterator, Mapping, Tuple
 import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
-from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, UNBOUND_MODEL
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import (
@@ -336,13 +336,12 @@ class Chat(ChatBase):
             ChatCall: The call's model, limits and reasoning flag.
 
         Raises:
-            ValueError: The call names no model, or its values are refused by ``ChatBase.resolve_call``.
+            SettingMissing: The call names no model.
+            ValueError: Its values are refused by ``ChatBase.resolve_call``.
         """
         call = super().resolve_call(settings)
         if call.model is None:
-            raise ValueError(
-                "No model: set the node's Model, or pass the model with the call (the pipeline's model parameter)"
-            )
+            raise SettingMissing('model')
         return call
 
     def call_kwargs(self) -> Dict[str, Any]:
