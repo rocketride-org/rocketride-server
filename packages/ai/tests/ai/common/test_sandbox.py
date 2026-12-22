@@ -1616,6 +1616,34 @@ def test_yield_from_a_generator_from_outside_keeps_send_throw_close_and_its_retu
 
 
 @pytest.mark.parametrize(
+    'thrown',
+    [(KeyError, 'payload'), (StopIteration('payload'),)],
+    ids=['class and value', 'StopIteration'],
+)
+def test_yield_from_an_outside_iterator_without_throw_raises_as_python_does(thrown):
+    """An iterator that takes no exceptions: what is thrown in behaves as it does without the sandbox."""
+    from ai.common import sandbox
+
+    def delegating(value):
+        try:
+            yield from value
+        except Exception as error:
+            yield type(error), error.args
+
+    def outcome(value):
+        generator = delegating(value)
+        next(generator)
+        try:
+            return generator.throw(*thrown)
+        except StopIteration as stop:
+            return 'ended', stop.value
+
+    items = [1]
+    native = outcome(items)
+    assert outcome(sandbox._guarded_delegate(items, foreign={id(items): items})) == native
+
+
+@pytest.mark.parametrize(
     'code, expected',
     [
         ('[a, b] = [1, 2]\nresult = a + b', 3),
