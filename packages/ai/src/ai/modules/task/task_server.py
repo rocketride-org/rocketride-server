@@ -199,6 +199,7 @@ from .task_engine import (
     pipeline_args_macro_refusal,
     wants_isolation,
 )
+from .commands.cmd_deploy import _canonical_json
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_consent import Revoked, require_consent, rests_on
@@ -8895,6 +8896,14 @@ class TaskServer(DAPBase):
             candidate = control.identity_copy()
             candidate.pipeline = pipeline
             self._admit_spec(candidate)
+            # A deployed version holds 1.0 as 1 (``_deploy_add_pipe``), and the
+            # file it came from still says 1.0, so what is sent to its run is
+            # given the numbers a deploy would store. A run of a file, or of a
+            # version stored before that rule with a 1.0, is compared as written
+            if _runs_a_version(control) and _canonical_pipeline(
+                _canonical_json(control.pipeline)
+            ) == _canonical_pipeline(control.pipeline):
+                candidate.pipeline = _canonical_json(candidate.pipeline)
             if candidate.project_id != control.project_id:
                 raise ValueError(
                     f"The project_id is part of the task's identity and cannot change on a restart "

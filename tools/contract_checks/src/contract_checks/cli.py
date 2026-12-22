@@ -509,6 +509,7 @@ def _install_all_requirements(
     verbose: bool,
     scan: Optional[dict[Path, list[Path]]] = None,
     admitted: Optional[set[Path]] = None,
+    withheld: Optional[set[Path]] = None,
 ) -> dict[Path, str]:
     """
     Walk every ``requirement*.txt`` under each scanned tree and install via
@@ -528,7 +529,8 @@ def _install_all_requirements(
     Each file goes into the engine's packages or not at all (``shared``): a
     folder of this process's own would hold other versions, and every later
     check would read them. A file that does not resolve under the engine's
-    versions is returned, for a process of its own (``--own-folder``).
+    versions is returned, for a process of its own (``--own-folder``), while it still holds the
+    bytes the run read; one that no longer does is ``withheld``.
 
     Args:
         trees:       Iterable of :class:`Tree` configs to walk.
@@ -542,10 +544,12 @@ def _install_all_requirements(
                      scanned here when not given.
         admitted:    Gets each file the markers let through to ``depends()``, whatever
                      came of it: the record of what this run installs.
+        withheld:    Gets each file the engine refused that changed or went away before it
+                     could be handed on.
 
     Returns:
-        The files that do not resolve under the engine's versions, in the order found, each with
-        the sha256 of the bytes the engine refused.
+        The files that do not resolve under the engine's versions and still hold the bytes the run
+        read, in the order found, each with the sha256 of those bytes.
     """
     unresolved: dict[Path, str] = {}
     for req in _scanned_requirements(trees) if scan is None else scan:
@@ -604,6 +608,8 @@ def _install_all_requirements(
                     f'[install-failed] {req}: RuntimeError: the file changed or went away during its install',
                     file=sys.stderr,
                 )
+                if withheld is not None:
+                    withheld.add(req)
                 continue
             print(f"[own-folder] {req}: does not resolve under the engine's versions: {e}")
             unresolved[req] = hashlib.sha256(admitted_bytes).hexdigest()
@@ -683,6 +689,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     unresolved: dict[Path, str] = {}
     # The files the run let through to an install: the guard below reads this record, not the markers again
     admitted: set[Path] = set()
+    # The refused files that changed before they could be handed on: their components' packages are not checked
+    withheld: set[Path] = set()
     # The components (tree/component) the process of its own checks
     owners: set[str] = set()
     # In a process its run started: each component its run handed on, with the packages selected
@@ -778,7 +786,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         # requirements_finder mechanism (which only saw the exact filename
         # `requirements.txt` and only at the tree-root immediate subdir).
         unresolved = _install_all_requirements(
-            trees, install_all=args.install_all, verbose=args.verbose, scan=scan, admitted=admitted
+            trees, install_all=args.install_all, verbose=args.verbose, scan=scan, admitted=admitted, withheld=withheld
         )
 
     def selected(triple_id: str, package: str) -> bool:
@@ -788,6 +796,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         if allowed_modules is not None and package not in allowed_modules:
             return False
         return pattern_filter is None or any(p in triple_id for p in pattern_filter)
+
+    def let_through(component_dir: Path) -> set[Path]:
+        """The files the component holds that the run let through to an install."""
+        return {other for other, places in scan.items() if _owns(component_dir, places) and other in admitted}
 
     passed = skipped = failed = 0
     # The run checks the components it listed before it installed. One that appeared while it installed
@@ -846,9 +858,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     'contract': _contract_digest(contract),
                 }
             # The files it holds that the run installed: a refused one, and any other it let through
-            files = set(delegated) | {
-                other for other, places in scan.items() if _owns(component_dir, places) and other in admitted
-            }
+            files = set(delegated) | let_through(component_dir)
             if len(files) > 1:
                 _emit(
                     component,
@@ -861,6 +871,24 @@ def main(argv: Optional[list[str]] = None) -> int:
                 failed += 1
             continue
         contract = contracts[component] if component in contracts else extract_component(tree, component_dir)
+        # A withheld file never went into the engine's packages, and its node runs with other versions
+        holds_withheld = any(_owns(component_dir, scan[req]) for req in withheld)
+        file_not_installed = not_installed or holds_withheld
+        # Its other files' packages read as not installed with it: their checks do not run
+        if (
+            holds_withheld
+            and len(let_through(component_dir)) > 1
+            and any(selected(f'{component}/{package}', package) for package in contract.packages)
+        ):
+            _emit(
+                component,
+                '',
+                'fail',
+                'holds more than one requirements file, and one changed after the engine refused it; '
+                'none of its packages is checked',
+                False,
+            )
+            failed += 1
 
         for package in contract.packages:
             triple_id = f'{tree.name}/{component_dir.name}/{package}'
@@ -871,7 +899,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             # Mirror pytest.importorskip: a missing top-level package is
             # SKIP, not FAIL — we report interface drift, not absence.
-            missing = 'its requirements file could not be installed' if not_installed else None
+            missing = 'its requirements file could not be installed' if file_not_installed else None
             if missing is None and importlib.util.find_spec(package) is None:
                 missing = 'package not installed in engine env'
             if missing is not None:

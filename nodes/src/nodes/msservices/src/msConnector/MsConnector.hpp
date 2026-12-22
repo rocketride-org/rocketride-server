@@ -537,13 +537,13 @@ private:
     /// @details
     ///		status code of the response
     //-------------------------------------------------------------------------
-    web::http::status_code m_statusCode;
+    web::http::status_code m_statusCode{};
 
     //-------------------------------------------------------------------------
     /// @details
     ///		specifies if the request is delta or full
     //-------------------------------------------------------------------------
-    bool m_isDelta;
+    bool m_isDelta{};
 
     //-------------------------------------------------------------------------
     /// @details
