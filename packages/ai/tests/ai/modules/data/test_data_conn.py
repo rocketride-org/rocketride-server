@@ -1420,12 +1420,14 @@ async def test_cancel_flags_the_pipe_and_keeps_the_binding(monkeypatch):
     """The engine accepts, the record carries it, nothing is removed: the close that follows releases the slot."""
     # The engine accepts the cancel (its close pass has not begun)
     conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.trace_id = 7
 
     body = await conn._cancel({}, {'pipeId': 1})
 
     conn_pipe.pipe.cancel.assert_called_once_with()
     assert conn_pipe.cancelled, 'the record carries the flag for the tool path'
-    assert body == {'pipeId': 1, 'cancelled': True}
+    # The answer names the request tree, as the open's did (the server gives it its wire form)
+    assert body == {'pipeId': 1, 'traceId': 7, 'cancelled': True}
     assert conn._pipe_map[1] is conn_pipe
     assert conn_pipe.is_open
 
@@ -1557,7 +1559,7 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
     with pytest.raises(ValueError, match='another request'):
         await conn._cancel({}, {'pipeId': 1, '_caller': {'correlationId': 'req-b'}})
     body = await conn._cancel({}, {'pipeId': 1, '_caller': {'correlationId': 'req-a'}})
-    assert body == {'pipeId': 1, 'cancelled': True}
+    assert body == {'pipeId': 1, 'traceId': None, 'cancelled': True}
 
     with pytest.raises(RequestCancelled):
         await closing
@@ -1828,7 +1830,7 @@ async def test_a_cancel_during_the_flush_pass_is_accepted_and_the_close_answers_
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
     try:
-        assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+        assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'traceId': None, 'cancelled': True}
     finally:
         tried.set()
 
@@ -1934,7 +1936,7 @@ async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_befo
     # The cancel is accepted while the text is being worked on
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
-    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'traceId': None, 'cancelled': True}
 
     # The object is failed before any node's close hook runs, so none commits
     # it, and the close answers cancelled, counted failed
@@ -1984,7 +1986,7 @@ async def test_a_cancel_accepted_while_the_text_flush_fails_still_fails_the_obje
     # The cancel is accepted while the flush works
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
-    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'traceId': None, 'cancelled': True}
 
     # The close answers as the accepted cancel did, the decode error kept as its cause
     with pytest.raises(RequestCancelled) as err:

@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, note_trace, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -362,6 +362,10 @@ class DataCommands(DAPConn):
                 try:
                     body = await self._forward(control, frame, request, arguments)
                     succeeded = True
+                except Exception as e:
+                    # The failure names the request tree it ran under, as the success answers do
+                    note_trace(e, frame.record.trace_id if frame.record is not None else claimed)
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the

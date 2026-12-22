@@ -81,7 +81,7 @@ from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
 from ..task_credentials import levels_seen
-from ..types import TaskError, require_session
+from ..types import TaskError, note_trace, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -480,7 +480,12 @@ class SubmitCommands(DAPConn):
             control.stats.totalCount += 1
             succeeded = False
             try:
-                answered = await task._send_data(_stamped(process_arguments))
+                try:
+                    answered = await task._send_data(_stamped(process_arguments))
+                except Exception as e:
+                    # A one-frame caller saw no open: its error is where it learns the request's tree
+                    note_trace(e, trace_id)
+                    raise
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
                 # engine was relaunched between the claim and the send, so its
