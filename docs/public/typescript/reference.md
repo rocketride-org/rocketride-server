@@ -93,10 +93,10 @@ reject it. See
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
 | `fsOpen` | `fsOpen(path: string, mode?: 'r' \| 'w'): Promise<{ handle: string; size?: number }>` | `Promise<{ handle; size? }>` | Open a handle (`mode` default `'r'`). Read mode also returns `size`. |
-| `fsRead` | `fsRead(handle: string, offset?: number, length?: number): Promise<Uint8Array>` | `Promise<Uint8Array>` | Read up to `length` bytes (default 4 MB) from `offset`. Empty array = EOF. |
+| `fsRead` | `fsRead(handle: string, offset?: number, length?: number): Promise<Uint8Array>` | `Promise<Uint8Array>` | Read up to `length` bytes (default and most 4 MB) from `offset`. Empty array = EOF. An `offset` below 0 or a `length` below 1 (or either not a whole number) is refused. |
 | `fsWrite` | `fsWrite(handle: string, data: Uint8Array): Promise<number>` | `Promise<number>` | Write raw bytes to a write handle. Resolves to the number of bytes written. |
 | `fsClose` | `fsClose(handle: string, mode: 'r' \| 'w'): Promise<void>` | `Promise<void>` | Close a handle. `mode` must match the mode passed to `fsOpen`. |
-| `fsReadString` | `fsReadString(path: string): Promise<string>` | `Promise<string>` | Read an entire file as a UTF-8 string. |
+| `fsReadString` | `fsReadString(path: string): Promise<string>` | `Promise<string>` | Read an entire file as a UTF-8 string. Bytes that are not UTF-8 throw a `TypeError`. |
 | `fsWriteString` | `fsWriteString(path: string, text: string): Promise<void>` | `Promise<void>` | Write a UTF-8 string to a file (overwrites). |
 | `fsReadJson` | `fsReadJson<T = any>(path: string): Promise<T>` | `Promise<T>` | Read and parse a JSON file. |
 | `fsReadJsonVersioned` | `fsReadJsonVersioned<T = any>(path: string): Promise<{ value: T; version?: string \| null }>` | `Promise<{ value; version? }>` | Read and parse a JSON file with the version of exactly what was read, for a later `ifVersion`. The version is an opaque string: compare it for equality only. `version` is absent when the server predates versions. |

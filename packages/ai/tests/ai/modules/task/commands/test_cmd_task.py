@@ -1200,24 +1200,30 @@ async def test_store_fs_open_read_returns_metadata(monkeypatch):
     assert response['body'] == {'handle': 'h-456', 'size': 1024}
 
 
+@pytest.mark.parametrize(
+    'window',
+    [
+        {'offset': -5},
+        {'offset': '0'},
+        {'length': 0},
+        {'length': -1},
+        {'length': '10'},
+        {'length': 1.5},
+        {'length': None},
+        {'length': True},
+    ],
+)
 @pytest.mark.asyncio
-async def test_store_fs_read_clamps_negative_offset(monkeypatch):
-    """Negative offset is reset to 0 before forwarding to FileStore."""
-    server = MagicMock()
+async def test_store_fs_read_refuses_a_bad_window(monkeypatch, window):
+    """A bad offset or length is refused, not read as offset 0 or 4 MiB."""
     fs = MagicMock()
     fs.read_chunk = AsyncMock(return_value=b'data')
     _patch_store_file_store(monkeypatch, fs)
 
-    conn = _make_conn(account_info=_account_info(), server=server)
-    args = {'handle': 'h-1', 'offset': -50, 'length': 100}
-    await StoreCommands._store_fs_read(conn, {}, args)
-    fs.read_chunk.assert_awaited_once()
-    call_args = fs.read_chunk.call_args
-    # The clamped offset is the second positional or 'offset' kwarg.
-    if 'offset' in call_args.kwargs:
-        assert call_args.kwargs['offset'] == 0
-    else:
-        assert call_args.args[1] == 0
+    conn = _make_conn(account_info=_account_info(), server=MagicMock())
+    with pytest.raises(ValueError, match='fs_read: (offset|length) must be'):
+        await StoreCommands._store_fs_read(conn, {}, {'handle': 'h-1', 'offset': 0, 'length': 100, **window})
+    fs.read_chunk.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

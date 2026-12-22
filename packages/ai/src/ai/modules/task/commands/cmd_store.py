@@ -305,17 +305,23 @@ class StoreCommands(DAPConn):
 
         Returns:
             DAP response with body.size and arguments.data.
+
+        Raises:
+            ValueError: ``offset`` is not a whole number of at least 0, or
+                ``length`` is not a whole number of at least 1. Either would
+                otherwise read a window the caller did not ask for.
         """
         fs = self._get_file_store()
         handle = args.get('handle')
         offset = args.get('offset', 0)
         length = args.get('length', 4_194_304)
 
-        # Clamp to safe defaults
-        if not isinstance(offset, int) or offset < 0:
-            offset = 0
-        if not isinstance(length, int) or length <= 0:
-            length = 4_194_304
+        # Refuse a window that is not one: a length of 0 is not "the default",
+        # and a negative offset is not "the start"
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError(f'fs_read: offset must be a whole number of 0 or more (got {offset!r})')
+        if isinstance(length, bool) or not isinstance(length, int) or length < 1:
+            raise ValueError(f'fs_read: length must be a whole number of 1 or more (got {length!r})')
         length = min(length, 4_194_304)
 
         # Read the chunk
