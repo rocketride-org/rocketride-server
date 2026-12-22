@@ -805,7 +805,8 @@ useEffect(() => {
 | `shell:accountUpdate` | `ConnectResult` | Server → Shell | Server-pushed account/subscription change |
 | `shell:sidebarCollapsing` | `{}` | Shell → Apps | Sidebar is collapsing (for layout adjustments) |
 | `shell:themeChange` | `{ tokens: Record<string, string> }` | Shell → Apps | Theme CSS tokens changed |
-| `shell:statusChange` | `{ message: string \| null }` | Shell → Apps | Transient status bar text changed |
+| `shell:statusMessage` | `{ message: string \| null }` | Shell → Apps | Transient status bar text changed; `null` clears it |
+| `shell:statusChange` | `ShellConnectionStatus` (`{ state, connectionMode, hasCredentials, retryAttempt, maxRetryAttempts, lastError?, progressMessage? }`) | Shell → Apps | Connection state changed |
 | `shell:event` | `{ event: unknown }` | Server → Apps | Raw server event forwarded from WebSocket |
 | `shell:telemetry` | `TelemetryFact` (`{ event: string; props: Record<string, unknown>; ts: number; id: string }`) | Shell → Apps | DEPRECATED, never emitted (the shell owns the telemetry transport). Typed only for frozen-floor compatibility; see [Telemetry facts](#telemetry-facts) |
 | `shell:appsUpdated` | `{ apps: ShellAppEntry[] }` | Shell-internal | App list updated |
