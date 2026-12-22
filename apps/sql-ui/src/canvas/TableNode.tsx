@@ -47,7 +47,7 @@ const styles = {
 		width: NODE_WIDTH,
 		borderRadius: 6,
 		border: `1px solid ${selected ? 'var(--rr-brand)' : 'var(--rr-border)'}`,
-		boxShadow: selected ? '0 0 0 1px var(--rr-brand), 0 2px 8px rgba(0,0,0,.15)' : '0 1px 4px rgba(0,0,0,.08)',
+		boxShadow: selected ? '0 0 0 1px var(--rr-brand), 0 2px 8px var(--rr-shadow-widget)' : '0 1px 4px var(--rr-shadow-widget)',
 		background: 'var(--rr-bg-paper)',
 		fontSize: 11.5,
 		overflow: 'hidden',

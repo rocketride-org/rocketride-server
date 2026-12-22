@@ -42,7 +42,8 @@
 			"default": 6379,
 			"description": "The port the server answers on: 6379 unless the server says otherwise. A rediss://host:port host gives its own.",
 			"minimum": 1,
-			"maximum": 65535
+			"maximum": 65535,
+			"advanced": true
 		},
 		"tool_redis_connection.username": {
 			"type": "string",
@@ -60,7 +61,8 @@
 			"type": "boolean",
 			"title": "Use TLS",
 			"default": false,
-			"description": "Connect with TLS, with required certificate and hostname verification. A rediss:// host always uses TLS."
+			"description": "Connect with TLS, with required certificate and hostname verification. A rediss:// host always uses TLS.",
+			"advanced": true
 		},
 		"tool_redis.key_prefix": {
 			"type": "string",

@@ -63,6 +63,6 @@
 		"label": "Google",
 		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
 		"properties": ["google.grant"],
-		"scopes": [{ "field": "gmailAccess" }]
+		"scopes": [{ "field": "gmailAccess", "title": "Gmail access" }]
 	}
 }
