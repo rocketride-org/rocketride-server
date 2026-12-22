@@ -160,6 +160,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
@@ -3961,6 +3962,7 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
@@ -4969,6 +4971,7 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -5008,6 +5011,7 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -5035,6 +5039,7 @@ async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -5057,6 +5062,7 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 
@@ -5097,6 +5103,7 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     t._run_logs = {}
     t._run_log_streams = {}
     t._run_logs_left = {}
+    t._ending_run_logs = set()
     t._run_logs_borrowed = {}
     t._run_logs_left_borrowed = {}
 

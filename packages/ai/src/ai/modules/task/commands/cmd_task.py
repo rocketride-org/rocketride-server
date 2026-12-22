@@ -411,7 +411,7 @@ class TaskCommands(DAPConn):
             raise
 
     async def on_rrext_release_task(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """Release this connection's attachment to a shared ``@spec`` control without stopping other callers."""
+        """Release this connection's attachment to its caller's sent-pipeline control without stopping other callers."""
         control = self.get_control(request, 'task.control')
         args = request.get('arguments') or {}
         created = args.get('created') is True

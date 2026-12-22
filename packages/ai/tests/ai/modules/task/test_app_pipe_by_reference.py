@@ -246,6 +246,22 @@ async def test_the_same_call_again_reuses_the_by_reference_control(catalog, engi
     assert (again['token'], again['reused']) == (first['token'], True)
 
 
+@pytest.mark.asyncio
+async def test_a_by_reference_run_takes_no_attachment_and_a_release_leaves_it_running(
+    catalog, engines, deployments, app_version
+):
+    """An app's pipe run by reference is a registry version, not a sent pipeline: no execute attaches to it."""
+    ts = _server()
+    conn = _conn(ts)
+    first = await _execute(conn, app=_app())
+    await _execute(conn, app=_app())
+    control = ts._task_control[first['token']]
+
+    assert control.attached_conns == {}
+    assert await ts.release_task_attachment(control, conn.get_connection_id(), created=True) is False
+    assert ts._task_control.get(control.key) is control and control.release_on_empty is False
+
+
 # =============================================================================
 # THE REFUSALS
 # =============================================================================

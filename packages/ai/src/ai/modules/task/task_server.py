@@ -1845,9 +1845,8 @@ class TaskServer(DAPBase):
         # A connection that attached to a sent-pipeline control via execute and disconnected without releasing
         # (such as `rocketride start`) expects that control to outlive the connection
         for _key, control in list(self._task_control.items()):
-            attached = getattr(control, 'attached_conns', None)
-            if isinstance(attached, dict) and connection_id in attached:
-                attached.pop(connection_id, None)
+            if connection_id in control.attached_conns:
+                control.attached_conns.pop(connection_id, None)
                 control.persistent = True
                 control.release_on_empty = False
 
@@ -9461,8 +9460,13 @@ class TaskServer(DAPBase):
 
     @staticmethod
     def _runs_sent_pipeline(control: TaskControl) -> bool:
-        """Whether ``control`` runs a pipeline its caller sent (no publication): the only kind an execute attaches to."""
-        return control.deployment is None
+        """
+        Whether ``control`` runs a pipeline its caller sent: the only kind an execute attaches to.
+
+        A registry version (a publication's run, or an app's own pipe run by reference) is not one
+        (``_runs_a_version``): no execute attaches to it, and ``rrext_release_task`` leaves it running.
+        """
+        return not _runs_a_version(control)
 
     def _attach_connection(self, control: TaskControl, conn: Any) -> Optional[int]:
         """Record one live execute attachment of ``conn`` on the caller's sent-pipeline control."""

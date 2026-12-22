@@ -1222,7 +1222,7 @@ class TaskControl:
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
 
-    # Live connections whose execute call created or reused this @spec control (conn_id -> attach count)
+    # Live connections whose execute call created or reused this sent-pipeline control (conn_id -> attach count)
     attached_conns: Dict[int, int] = field(default_factory=dict, repr=False, compare=False)
 
     # True once an ephemeral creator (upload --pipeline) released its attachment; cleared if another caller persists it

@@ -4529,7 +4529,7 @@ class TaskEngine(DAPBase):
             self._run_logs.clear()
             self._run_logs_left.clear()
 
-        ending = list(getattr(self, '_ending_run_logs', ()))
+        ending = list(self._ending_run_logs)
         if ending:
             await asyncio.gather(*ending, return_exceptions=True)
 
@@ -5751,7 +5751,7 @@ class TaskEngine(DAPBase):
             except Exception as e:
                 self.debug_message(f'Run-log close failed for {control_key}: {e}')
 
-        ending = self.__dict__.setdefault('_ending_run_logs', set())
+        ending = self._ending_run_logs
         close_task = asyncio.create_task(_finish())
         ending.add(close_task)
         close_task.add_done_callback(ending.discard)
