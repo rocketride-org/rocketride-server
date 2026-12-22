@@ -205,6 +205,10 @@ describe('gearOf', () => {
 		assert.deepEqual(gearOf(false, null), { red: true });
 	});
 
+	it("is red for the pipeline validation's errors on the node, said in its title", () => {
+		assert.deepEqual(gearOf(true, null, ['a', 'b']), { red: true, title: 'a\nb' });
+	});
+
 	it("is red for every connection reason, its sentence the gear's title", () => {
 		for (const reason of ['no_connection_name', 'name_not_found', 'connection_disabled', 'sign_in_needed', 'not_allowed', 'connection_mismatch', 'no_keyring', 'unavailable'] as const) {
 			assert.deepEqual(gearOf(true, { reason, text: `the reason is ${reason}` }), { red: true, title: `The reason is ${reason}.` });
