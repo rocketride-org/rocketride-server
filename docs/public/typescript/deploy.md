@@ -50,18 +50,22 @@ JSON, sha256-verified server-side.
 ## Failures
 
 `deploy.failures(projectId, { version? })` says why a deployment failed: its
-shared engine failed to start, stopped unexpectedly or exited with an error, or
-its schedule was refused. It returns the same envelope as `deploy.history`,
+shared engine failed to start, stopped unexpectedly or exited with an error, a
+node of it failed to start for a request, or its schedule was refused. It returns the same envelope as `deploy.history`,
 newest first, and takes the same paging and filter params. Each row is a
 `DeployFailure`: a history row with the action `engine_failed` and its record in
 `data`: `kind`, `sentence`, and when known `text`, `startedBy`, `audience`,
-`source` and `repeated` (how many more of the same kind were held back since the
-last row).
+`source` and `repeated` (how many more like it, of the same version, kind and sentence
+and with or without `text`, were held back since the last row; one row in ten
+minutes is written for each).
 
 `text` is the engine's own text of a failed start the publishing side
-started, or the server's own refusal of a scheduled run. `startedBy` stands in
-place of `text` on a failed start that a caller outside the publishing team
-started. A crash or an error exit carries neither.
+started, or the server's own refusal of a scheduled run. A node that failed to
+start for a request is a `failed_to_start` row with the sentence "A node failed
+to start for a request" and the node's error as `text`, for a request of the
+publishing side. `startedBy` stands in place of `text` on a failed start that a
+caller outside the publishing team started. A crash or an error exit carries
+neither. An engine that ends while the server stops is not listed.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published

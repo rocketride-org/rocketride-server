@@ -1695,6 +1695,22 @@ class TaskServer(DAPBase):
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
 
+    def is_stopping(self) -> bool:
+        """
+        Whether the server's stop has begun: the web server was told to exit (a signal, ``WebServer.stop``), which comes
+        before the lifespan's end, or that end began (:meth:`stop_listener_restarts`).
+
+        Returns:
+            True once the stop has begun.
+        """
+        if getattr(self, '_restarts_stopped', False) is True:
+            return True
+        uvicorn_server = getattr(getattr(self, '_server', None), 'server', None)
+        return (
+            getattr(uvicorn_server, 'should_exit', False) is True
+            or getattr(uvicorn_server, 'force_exit', False) is True
+        )
+
     def stop_listener_restarts(self) -> None:
         """
         Schedule no more automatic listener restarts, and cancel the pending ones (the stop begins).

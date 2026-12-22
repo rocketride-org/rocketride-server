@@ -27,6 +27,8 @@ import contextvars
 import copy
 import functools
 import json
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDict, Callable, Protocol
@@ -35,7 +37,7 @@ from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
 from .server import NodeServer, node_server
-from .credentials import BindingServer
+from .credentials import BindingServer, CredentialRefused
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -405,6 +407,68 @@ def _close_pools(node_global: Any, abandon: bool = False) -> None:
 _IN_GLOBAL_HOOK: contextvars.ContextVar[frozenset] = contextvars.ContextVar('rr_in_global_hook', default=frozenset())
 
 
+#: The node starts that failed, by the request they were built for, until the request's answer reads its mark
+#: (``take_failed_start``): the first of each, for the last 256 requests. Nodes start on many threads
+_FAILED_STARTS: 'OrderedDict[str, Dict[str, str]]' = OrderedDict()
+_FAILED_STARTS_LOCK = threading.Lock()
+
+
+def _note_failed_start(node_global: Any, failure: BaseException) -> None:
+    """
+    Mark that a node could not start for the request it was being built for. Never raises: the failure goes on.
+
+    A refused connection is not such a failure (the server answers it itself), nor is anything raised while one was
+    handled, nor a start for engine-level work, which has no request.
+    """
+    try:
+        cause: Optional[BaseException] = failure
+        seen = set()
+        while cause is not None and id(cause) not in seen:
+            if isinstance(cause, CredentialRefused):
+                return
+            seen.add(id(cause))
+            cause = cause.__cause__ or cause.__context__
+        request = getattr(node_global, '_rr_binding', None)
+        if not request:
+            return
+        text = str(failure.msg if isinstance(failure, APERR) else failure)
+        with _FAILED_STARTS_LOCK:
+            if str(request) not in _FAILED_STARTS:
+                _FAILED_STARTS[str(request)] = {'node': str(getattr(node_global, '_rr_node', '') or ''), 'text': text}
+                while len(_FAILED_STARTS) > 256:
+                    _FAILED_STARTS.popitem(last=False)
+    except Exception as e:
+        from .engine import debug
+
+        debug(f'A failed node start was not marked: {type(e).__name__}')
+
+
+def _without_place(text: str) -> str:
+    """``text`` without where it was raised, when it ends with that (`` at (file:line)``)."""
+    words, at, place = text.rpartition(' at (')
+    return words if at and place.endswith(')') and ':' in place else text
+
+
+def take_failed_start(request: Any, answer: Any) -> Optional[Dict[str, str]]:
+    """
+    The node start that failed ``request``, when one did and its answer gives that failure: ``{'node', 'text'}``.
+
+    Read once. A start that failed and was dealt with by the node that asked for it did not fail the request, whose
+    answer then gives another error: None.
+
+    Args:
+        request: The request's id (its caller's ``correlationId``).
+        answer: The error the request is answered with: its text, or a result's ``error``, whose ``message`` is it.
+    """
+    with _FAILED_STARTS_LOCK:
+        failed = _FAILED_STARTS.pop(str(request or ''), None)
+    if failed is None:
+        return None
+    said = answer.get('message') if isinstance(answer, dict) else answer
+    words = _without_place(failed['text'])
+    return failed if words and words in str(said or '') else None
+
+
 def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
     """
     Wrap a node's ``beginGlobal`` or ``endGlobal`` to run as engine work.
@@ -443,7 +507,9 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
             with _engine_work(), _defining_pools(name == 'beginGlobal'):
                 try:
                     return fn(self, *args, **kwargs)
-                except BaseException:
+                except BaseException as failure:
+                    if not closes_pools:
+                        _note_failed_start(self, failure)
                     # The engine drops a node global whose beginGlobal fails without
                     # ending it: its pools close here, as after an endGlobal (closing
                     # them twice, after an endGlobal it called itself, is harmless),
