@@ -982,7 +982,7 @@ describe('LogEventStream live events', () => {
 
 	it("a pinned stream refuses, on the client's feed, a body that names no version: it is another run's (R402)", async () => {
 		const refused = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [
-			live(1, { runKind: 'deploy', audience: '=team/t1', rung: 'spec' }),
+			live(1, { runKind: 'deploy', audience: '=team/t1', rung: 'me' }),
 			live(2, { runKind: 'deploy', audience: '=team/t1', rung: 'team', version: 3, pinned: true }),
 		]);
 		expect(refused).toEqual([2]);
@@ -1005,7 +1005,7 @@ describe('LogEventStream live events', () => {
 	});
 
 	it('a stamp sent as null reads as absent: a pinned stream refuses a null version as it refuses none, and a null project_id falls back to projectId', async () => {
-		const pinned = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [live(1, { runKind: 'deploy', audience: '=team/t1', rung: 'spec', version: null })]);
+		const pinned = await taken({ ...STREAM, teamId: '=team/t1', version: 3 }, [live(1, { runKind: 'deploy', audience: '=team/t1', rung: 'me', version: null })]);
 		expect(pinned).toEqual([]);
 		const fallback = await taken(STREAM, [live(1, { project_id: null, projectId: 'myPipe' }), live(2, { project_id: null, projectId: 'otherPipe' })]);
 		expect(fallback).toEqual([1]);

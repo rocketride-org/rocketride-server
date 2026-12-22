@@ -19,6 +19,19 @@ import { getAppVersionOverride, applyAppVersionOverride } from '../../util/versi
 import { switchAppRequestOf, type LaunchableEntry } from './launch';
 import type { DesktopAdapter, DesktopVersionRow } from './types';
 
+/**
+ * One desktop write as a promise: a returned promise is adopted, a plain
+ * return resolves, and a synchronous throw rejects (a host adapter may be
+ * either kind). An absent member resolves: the host chose not to write.
+ *
+ * @param write - The adapter member, bound, or undefined.
+ * @param appId - The app it writes.
+ * @returns The settled-able write.
+ */
+export function settleWrite(write: ((appId: string) => void | Promise<void>) | undefined, appId: string): Promise<void> {
+	return new Promise<void>((resolve) => resolve(write?.(appId)));
+}
+
 /** Rail rung audience types -> the display handles the drop list shows. */
 const RUNG_LABEL: Record<string, string> = { user: '@me', team: '@team', org: '@org', public: '@public' };
 
@@ -107,11 +120,8 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 		async removeApp(appId: string): Promise<void> {
 			const client = ConnectionManager.getInstance().getClient();
 			if (!client) return;
-			// A failed removal leaves the tile; say why rather than drop it.
-			// Logged and settled here, not rethrown: the tile's Remove ignores
-			// the result, and a rethrow would surface there as an unhandled
-			// rejection
-			await client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch((err) => console.log(`[desktop] desktop_remove ${appId} failed:`, err));
+			// A failed removal rejects: the tile says so and comes back
+			await client.call('rrext_app', { subcommand: 'desktop_remove', appId });
 		},
 
 		unsubscribeApp(appId: string): void {

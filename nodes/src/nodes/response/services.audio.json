@@ -77,7 +77,7 @@
 				// the object failed; the webhook adds status. A lane mapped to one would crash on append or be
 				// overwritten (#2438). Validate and publish read this for the nodes a source reaches, and the
 				// node reads it at its own validate and at each call
-				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens", "controlId", "address", "traceId", "token", "resolved", "engineKey", "converged", "ignored", "team", "version", "appId"],
+				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens", "controlId", "address", "traceId", "token", "resolved", "engineKey", "converged", "ignored", "team", "version", "appId", "credentials"],
 				"message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
 			},
 			"type": "string",

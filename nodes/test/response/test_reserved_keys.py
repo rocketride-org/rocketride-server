@@ -98,6 +98,7 @@ _KEYS_THE_RESULT_ALREADY_HOLDS = (
     'team',
     'version',
     'appId',
+    'credentials',
 )
 
 

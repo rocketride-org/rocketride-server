@@ -21,10 +21,12 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the Agent Connections model: resolution and its
- * captions, level filtering, the node panel's sections, draft, Save changes
- * and stacking return, the connection panel's footer and dirty state, and the
- * row words. Run via `./builder shell:test`.
+ * node:test suite for the Agent Connections model: levels (keys, headings,
+ * who writes them, the levels a person adds for and the sentence an admin
+ * reads), the connection pane's title, dirty state, test verdict and the
+ * create / update it sends (never what a connection allows, the name as
+ * stored, the key again on a move, its destination, removed secrets), the
+ * delete confirmation and the rename warning. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -32,342 +34,160 @@ import { test } from 'node:test';
 
 import type { ServiceProperty } from 'rocketride';
 
-import type { IAgentNode, IConnection } from './api';
+import type { IConnection, IConnectionType } from './api';
 import {
-	CANT_RUN_CAPTION,
-	EVERY_SCOPE,
 	SAVE_BEFORE_TEST_HINT,
-	UNUSABLE_CAPTION,
-	agentProblemCount,
+	addLevels,
 	buildConnectionCreate,
 	buildConnectionUpdate,
+	canWriteLevel,
 	configOfConnection,
-	connectionDot,
 	connectionDraftDirty,
-	connectionIndex,
-	connectionSummary,
-	connectionsOwnedBy,
+	connectionPaneTitle,
+	declaredSecrets,
 	deleteConfirmMessage,
 	destinationRefusal,
-	draftChanges,
-	draftDirty,
-	draftOf,
-	everyScopeHelp,
-	everyScopeLabel,
-	footerVerbs,
-	formFieldsFor,
-	keptScopes,
 	keyAgainNote,
 	keyAgainNotes,
 	keyAgainRefusal,
+	levelHeading,
 	levelKey,
-	levelOfKey,
-	missingScopes,
-	nodePanelSections,
-	nodeRowStatus,
 	pointsToWords,
+	providedForLabel,
 	removableSecretPaths,
-	rebaseDraft,
+	renameWarning,
 	savedWithWarnings,
-	nodeTestTarget,
-	resolveChoices,
-	scopeAdmitted,
-	scopeChoiceOf,
-	scopeWordsOf,
-	sectionCaption,
 	sendingChanges,
 	sendingDestination,
-	sectionMissing,
+	sharedSentence,
 	shownVerdict,
 	testVerb,
-	unlistedAdditions,
-	unusableWords,
-	usableConnection,
-	usedByWords,
-	withChoice,
 	withoutTypedSecrets,
-	withScopeChoice,
 } from './model';
-import { AGENTS, CALLERS, CONNECTIONS, DEV, DS, TYPES } from './testSeed';
+import { CALLERS, CONNECTIONS, DEV, TYPES } from './sampleWorkspace';
 
 // =============================================================================
 // FIXTURES
 // =============================================================================
 
-/** The seed's connections as the screens see them (used counts aside). */
-const CONNS: IConnection[] = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
-const BY_ID = connectionIndex(CONNS);
+/** The person's own Qdrant connection, holding its key (the sample workspace has none of their own). */
+const PROD: IConnection = { id: 'p1', name: 'prod-vectors', type: 'qdrant', level: { kind: 'user' }, ownerName: 'Rod', fields: { url: 'https://qdrant.acme.io:6333' }, scopes: {}, status: 'active', canEdit: true, used: true };
 
 /**
- * One seeded node.
+ * A connection of the sample workspace as the screens see it.
  *
- * @param agentName - Its agent's name.
- * @param nodeId - Its id.
- * @returns The node.
+ * @param id - The connection.
+ * @returns It.
  */
-function node(agentName: string, nodeId: string): IAgentNode {
-	const found = AGENTS.find((agent) => agent.name === agentName)?.nodes.find((candidate) => candidate.nodeId === nodeId);
-	assert.ok(found, `no node ${agentName} › ${nodeId}`);
-	return found;
+function sampled(id: string): IConnection {
+	const found = CONNECTIONS.find((connection) => connection.id === id);
+	assert.ok(found, `no connection ${id}`);
+	const { secrets: _secrets, ...connection } = found;
+	return { ...connection, canEdit: true, used: true };
 }
 
-/**
- * The section of a caller's node panel with a key.
- *
- * @param caller - Who is looking.
- * @param key - The section key.
- * @returns The section.
- */
-function section(caller: keyof typeof CALLERS, key: string) {
-	const found = nodePanelSections(CALLERS[caller]).find((candidate) => candidate.key === key);
-	assert.ok(found, `no section ${key}`);
-	return found;
-}
+/** The sample workspace's team Qdrant (team-vectors), the person's own Claude, the team's and the workspace's. */
+const TEAM_VECTORS = 'c5';
+const MY_CLAUDE = 'c1';
+const TEAM_CLAUDE = 'c2';
+const ORG_CLAUDE = 'c3';
 
 const QDRANT = TYPES.find((type) => type.type === 'qdrant')!;
-
-/** Qdrant's fields as the server answers them: with `scopes`, the collections a connection allows. */
-const SCOPED_FIELDS: ServiceProperty[] = [...QDRANT.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] } as unknown as ServiceProperty];
+const ANTHROPIC = TYPES.find((type) => type.type === 'anthropic')!;
 const GOOGLE = TYPES.find((type) => type.type === 'google')!;
+const MYSQL = TYPES.find((type) => type.type === 'mysql')!;
+
+/** Another team the workspace admin administers. */
+const DS = { id: 'team-ds', name: 'Data Science' };
+
+/** PostgreSQL: several plain fields and an optional password (the sample workspace has no database). */
+const POSTGRES: IConnectionType = {
+	type: 'postgres',
+	label: 'PostgreSQL',
+	standardName: 'PostgreSQL',
+	fields: [
+		{ name: 'host', path: 'host', title: 'Host', type: 'string', placeholder: 'db.example.com' },
+		{ name: 'port', path: 'port', title: 'Port', type: 'number', default: 5432 },
+		{ name: 'user', path: 'user', title: 'User', type: 'string' },
+		{ name: 'password', path: 'password', title: 'Password', type: 'string', secret: true },
+	] as ServiceProperty[],
+};
 
 // =============================================================================
-// LEVELS AND FILTERING
+// LEVELS
 // =============================================================================
 
-test('a level key round-trips, a team by its id', () => {
+test('a level’s key names its kind, a team by its id', () => {
 	assert.equal(levelKey({ kind: 'user' }), 'user');
 	assert.equal(levelKey({ kind: 'team', teamId: DEV.id }), `team:${DEV.id}`);
 	assert.equal(levelKey({ kind: 'org' }), 'org');
-	assert.deepEqual(levelOfKey(`team:${DS.id}`), { kind: 'team', teamId: DS.id });
-	assert.deepEqual(levelOfKey('org'), { kind: 'org' });
 });
 
-test('each level lists only its OWN connections of the type', () => {
-	const names = (level: Parameters<typeof connectionsOwnedBy>[2]): string[] => connectionsOwnedBy(CONNS, 'qdrant', level).map((connection) => connection.name);
-	assert.deepEqual(names({ kind: 'user' }), ['prod-vectors']);
-	assert.deepEqual(names({ kind: 'team', teamId: DEV.id }), ['team-vectors']);
-	assert.deepEqual(names({ kind: 'team', teamId: DS.id }), ['ds-vectors']);
-	assert.deepEqual(names({ kind: 'org' }), ['archive-vectors']);
-	// Another type's connections never appear
-	assert.deepEqual(connectionsOwnedBy(CONNS, 'postgres', { kind: 'user' }), []);
+test('a level’s heading: Me, the team by its name (its id when unknown), the workspace by its name', () => {
+	const ctx = CALLERS.member;
+	assert.equal(levelHeading({ kind: 'user' }, ctx), 'Me');
+	assert.equal(levelHeading({ kind: 'team', teamId: DEV.id }, ctx), 'Team Development');
+	assert.equal(levelHeading({ kind: 'team', teamId: 'team-unknown' }, ctx), 'Team team-unknown');
+	assert.equal(levelHeading({ kind: 'org' }, ctx), 'Workspace acme');
 });
 
-// =============================================================================
-// RESOLUTION AND THE ROWS
-// =============================================================================
-
-test('a node resolves by the ladder: own, home team, workspace, else not set', () => {
-	const ctx = CALLERS.admin;
-	// Own choice wins
-	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r1'), ctx, BY_ID, TYPES), { kind: 'set', connection: BY_ID.get('c1'), from: 'yours' });
-	// No own choice: the home team's (Development), never Data Science's
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), ctx, BY_ID, TYPES), { kind: 'set', connection: BY_ID.get('c4'), from: "the Development team's default" });
-	// Nothing anywhere
-	assert.deepEqual(nodeRowStatus(node('Sales report', 'r8'), ctx, BY_ID, TYPES), { kind: 'not_set' });
-	// A Google sign-in without the node's scope needs access
-	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r2'), ctx, BY_ID, TYPES), { kind: 'needs_access', connection: BY_ID.get('c1'), missing: ['sheets'] });
+test('a level is written by the person (their own), a team’s admin and the workspace’s admin', () => {
+	const team = { kind: 'team' as const, teamId: DEV.id };
+	const other = { kind: 'team' as const, teamId: DS.id };
+	assert.deepEqual(
+		(['workspaceAdmin', 'teamAdmin', 'member'] as const).map((caller) => [caller, canWriteLevel({ kind: 'user' }, CALLERS[caller]), canWriteLevel(team, CALLERS[caller]), canWriteLevel(other, CALLERS[caller]), canWriteLevel({ kind: 'org' }, CALLERS[caller])]),
+		[
+			['workspaceAdmin', true, true, false, true],
+			['teamAdmin', true, true, false, false],
+			['member', true, false, false, false],
+		],
+	);
 });
 
-test('the first level that chose decides, as in a run: a connection gone or not active is not skipped', () => {
-	// The home team chose c4, which is gone: the run is refused, it does not fall further
-	const gone = connectionIndex(CONNS.filter((connection) => connection.id !== 'c4'));
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone, TYPES), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
-	assert.equal(unusableWords({ kind: 'team', teamId: DEV.id }, CALLERS.admin), 'Not set: the connection Team Development chose can no longer be used');
-	assert.equal(unusableWords({ kind: 'user' }, CALLERS.admin), 'Not set: the connection you chose can no longer be used');
-	// The team chose c7 and the workspace c8: with c7 gone the workspace's is NOT used
-	const noTeamKey = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
-	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, noTeamKey, TYPES).kind, 'unusable');
-	assert.equal(resolveChoices(node('My Rag', 'r6').choices, CALLERS.admin, noTeamKey, 'openai'), null);
-	// A disabled connection is as unusable as a deleted one, and counts as a node needing attention
-	const disabled = connectionIndex(CONNS.map((connection) => (connection.id === 'c7' ? { ...connection, status: 'disabled' as const } : connection)));
-	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, disabled, TYPES).kind, 'unusable');
-	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, disabled, TYPES), 1);
-	// The captions say so: under the section that chose it, and under Me, whose default it is
-	const draft = draftOf(node('My Rag', 'r6').choices);
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, disabled, 'openai'), { text: UNUSABLE_CAPTION, bad: true });
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, disabled, 'openai'), { text: 'The connection the Development team chose can no longer be used.', bad: true });
+test('the levels a person adds for: their own, each team they administer in order, the workspace as its admin', () => {
+	assert.deepEqual(addLevels(CALLERS.workspaceAdmin), [{ kind: 'user' }, { kind: 'team', teamId: DEV.id }, { kind: 'org' }]);
+	assert.deepEqual(addLevels(CALLERS.teamAdmin), [{ kind: 'user' }, { kind: 'team', teamId: DEV.id }]);
+	assert.deepEqual(addLevels(CALLERS.member), [{ kind: 'user' }]);
+	assert.deepEqual(addLevels({ ...CALLERS.workspaceAdmin, teamsAdministered: [DS, DEV] }), [{ kind: 'user' }, { kind: 'team', teamId: DS.id }, { kind: 'team', teamId: DEV.id }, { kind: 'org' }]);
 });
 
-test('a choice of a connection of another type is unusable, as the run holds it', () => {
-	// The node now declares Qdrant; the person's choice is still their OpenAI key, active and unscoped
-	const retyped: IAgentNode = { ...node('My Rag', 'r6'), type: 'qdrant', choices: { user: 'c6', teams: {} } };
-	assert.deepEqual(nodeRowStatus(retyped, CALLERS.admin, BY_ID, TYPES), { kind: 'unusable', level: { kind: 'user' } });
-	assert.equal(resolveChoices(retyped.choices, CALLERS.admin, BY_ID, retyped.type), null);
-	// The header counts it
-	assert.equal(agentProblemCount({ key: 'k', name: 'Retyped', nodes: [retyped] }, CALLERS.admin, BY_ID, TYPES), 1);
-	// The node panel says the same under Me, and asks no access of a connection that cannot serve the node
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draftOf(retyped.choices), CALLERS.admin, BY_ID, retyped.type), { text: UNUSABLE_CAPTION, bad: true });
-	const signIn = { ...retyped, scopes: ['docs'], choices: { user: 'c1', teams: {} } };
-	assert.equal(sectionMissing(section('admin', 'user'), draftOf(signIn.choices), signIn, BY_ID, QDRANT), null);
+test('"Provided for" names a level Me, the team’s name, or Workspace', () => {
+	const ctx = { ...CALLERS.workspaceAdmin, teamsAdministered: [DEV, DS] };
+	assert.equal(providedForLabel({ kind: 'user' }, ctx), 'Me');
+	assert.equal(providedForLabel({ kind: 'team', teamId: DEV.id }, ctx), 'Development');
+	assert.equal(providedForLabel({ kind: 'team', teamId: DS.id }, ctx), 'Data Science');
+	assert.equal(providedForLabel({ kind: 'org' }, ctx), 'Workspace');
 });
 
-test('a connection with a problem cannot be used: its choices read so, are counted, and its dot says why', () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	// The team's Qdrant (c4), chosen for My Rag's knowledge base, saved before its type
-	const broken = connectionIndex(CONNS.map((connection) => (connection.id === 'c4' ? { ...connection, problem } : connection)));
-	assert.equal(usableConnection('c4', broken, 'qdrant'), undefined);
-	assert.equal(usableConnection('c4', BY_ID, 'qdrant'), BY_ID.get('c4'));
-	// The row: the level that chose it can no longer use it; the header counts it
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, broken, TYPES), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
-	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, broken, TYPES), 1);
-	// The node panel: under the team's own section, and under Me, whose default it is
-	const draft = draftOf(node('My Rag', 'r3').choices);
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, broken, 'qdrant'), { text: UNUSABLE_CAPTION, bad: true });
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, broken, 'qdrant'), { text: 'The connection the Development team chose can no longer be used.', bad: true });
-	// Its dot warns, with the server's words; disabled still reads as disabled first
-	assert.deepEqual(connectionDot(broken.get('c4')!), { variant: 'warning', title: problem });
-	assert.deepEqual(connectionDot({ ...broken.get('c4')!, status: 'disabled' }), { variant: 'muted', title: 'Disabled' });
-});
-
-test('what a connection allows is the server’s: one that lists nothing allows nothing', () => {
-	const needsDocs = { scopes: ['read', 'docs'] };
-	const base = BY_ID.get('c3')!;
-	// The server always says what a connection allows
-	assert.deepEqual(missingScopes({ ...base, grants: [] }, needsDocs, QDRANT), ['read', 'docs']);
-	assert.deepEqual(missingScopes({ ...base, grants: ['docs'] }, needsDocs, QDRANT), ['read']);
-	assert.deepEqual(missingScopes({ ...base, grants: ['docs', 'read', 'more'] }, needsDocs, QDRANT), []);
-	// A node that needs nothing is never missing anything
-	assert.deepEqual(missingScopes({ ...base, grants: [] }, { scopes: [] }, QDRANT), []);
-	// The row and the node panel's section (with its Allow) read the same rule
-	const r4 = node('Email pipeline', 'r4');
-	const narrow = connectionIndex(CONNS.map((connection) => (connection.id === 'c3' ? { ...connection, grants: ['other'] } : connection)));
-	assert.deepEqual(nodeRowStatus(r4, CALLERS.admin, narrow, TYPES), { kind: 'needs_access', connection: narrow.get('c3'), missing: ['tickets'] });
-	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(r4.choices), r4, narrow, QDRANT), { connection: narrow.get('c3'), missing: ['tickets'] });
-});
-
-test('a type with scopes: the connection opens with what it allows, and an update replaces it', () => {
-	const connection = { ...BY_ID.get('c3')!, fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] }, grants: ['docs'] };
-	const config = configOfConnection(connection, SCOPED_FIELDS);
-	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] });
-	// Opened and saved untouched: nothing to send, whatever order the server answered the fields in
-	assert.equal(buildConnectionUpdate({ ...connection, fields: { scopes: ['docs'], url: 'https://qdrant.acme.io:6333' } }, 'prod-vectors', SCOPED_FIELDS, config), null);
-	// A collection added: the fields go whole, the scopes among them, beside what was loaded; the kept key is not sent
-	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: ['docs', 'invoices'] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs', 'invoices'] }, scopesLoaded: ['docs'] });
-	// Every collection removed: an empty list, and the server takes away only what was loaded
-	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: [] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: [] }, scopesLoaded: ['docs'] });
-	// A new connection sends them with its fields
-	assert.deepEqual(buildConnectionCreate('qdrant', { kind: 'user' }, 'new', SCOPED_FIELDS, { url: 'https://q.example:6333', apikey: 'k-12345', scopes: ['docs'] }).fields, { url: 'https://q.example:6333', scopes: ['docs'] });
-});
-
-test("an agent's count is its nodes that need attention", () => {
-	const count = (name: string): number => agentProblemCount(AGENTS.find((agent) => agent.name === name)!, CALLERS.admin, BY_ID, TYPES);
-	assert.equal(count('Email pipeline'), 1);
-	assert.equal(count('My Rag'), 0);
-	assert.equal(count('Docs search'), 1);
-	assert.equal(count('Sales report'), 1);
+test('an admin providing a connection for a team or the workspace reads that everyone in it can use it; their own has no sentence', () => {
+	const ctx = CALLERS.workspaceAdmin;
+	assert.equal(sharedSentence({ kind: 'team', teamId: DEV.id }, ctx), 'Everyone in Development can use this connection in any pipeline they run.');
+	assert.equal(sharedSentence({ kind: 'org' }, ctx), 'Everyone in acme can use this connection in any pipeline they run.');
+	assert.equal(sharedSentence({ kind: 'user' }, ctx), null);
 });
 
 // =============================================================================
-// THE NODE PANEL
+// THE CONNECTION PANE
 // =============================================================================
 
-test('the sections follow what the caller administers, in the accepted words', () => {
-	const keys = (caller: keyof typeof CALLERS): string[] => nodePanelSections(CALLERS[caller]).map((candidate) => candidate.key);
-	assert.deepEqual(keys('admin'), ['user', `team:${DEV.id}`, `team:${DS.id}`, 'org']);
-	assert.deepEqual(keys('teamAdmin'), ['user', `team:${DEV.id}`]);
-	assert.deepEqual(keys('member'), ['user']);
-
-	const [me, dev, , workspace] = nodePanelSections(CALLERS.admin);
-	assert.deepEqual([me.heading, me.description, me.defaultLabel], ['Me', 'Used when you run this agent.', '<Use the default team or workspace connection>']);
-	assert.deepEqual([dev.heading, dev.description, dev.defaultLabel], ['Team Development', "Used by everyone in the Development team who hasn't chosen their own connection.", '<Use the default workspace connection>']);
-	assert.deepEqual([workspace.heading, workspace.description, workspace.defaultLabel], ['Workspace acme', 'Used by everyone in the workspace when neither they nor their team has chosen a connection.', '<Not specified>']);
+test('the pane’s title: a new one by its type, an override as the person’s own, a view or an edit by the connection’s name', () => {
+	const claude = sampled(TEAM_CLAUDE);
+	assert.equal(connectionPaneTitle('add', 'Anthropic'), 'New Anthropic connection');
+	assert.equal(connectionPaneTitle('add', 'Anthropic', claude), 'New Anthropic connection');
+	assert.equal(connectionPaneTitle('view', 'Anthropic', claude), 'Claude');
+	assert.equal(connectionPaneTitle('edit', 'Anthropic', claude), 'Claude');
+	assert.equal(connectionPaneTitle('override', 'Anthropic', claude), 'My own Claude');
 });
 
-test("the captions say what each default gives, live from the draft", () => {
-	const ctx = CALLERS.admin;
-	const draft = draftOf(node('My Rag', 'r3').choices);
-
-	// Me on its default: the home team's choice
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, ctx, BY_ID, 'qdrant'), { text: "That is team-vectors, the Development team's connection.", bad: false });
-	// A section with its own choice says nothing
-	assert.equal(sectionCaption(section('admin', `team:${DEV.id}`), draft, ctx, BY_ID, 'qdrant'), null);
-	// The workspace on its default
-	assert.deepEqual(sectionCaption(section('admin', 'org'), draft, ctx, BY_ID, 'qdrant'), { text: 'No workspace connection is set for this node.', bad: false });
-
-	// Clearing the team's choice in the draft moves Me's caption at once: nothing below, red
-	const cleared = { ...draft, [`team:${DEV.id}`]: '' };
-	assert.deepEqual(sectionCaption(section('admin', 'user'), cleared, ctx, BY_ID, 'qdrant'), { text: CANT_RUN_CAPTION, bad: true });
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), cleared, ctx, BY_ID, 'qdrant'), { text: 'The workspace has none set either.', bad: false });
-
-	// With a workspace choice instead, both fall to it
-	const workspace = { ...cleared, org: 'c5' };
-	assert.deepEqual(sectionCaption(section('admin', 'user'), workspace, ctx, BY_ID, 'qdrant'), { text: "That is archive-vectors, the workspace's connection.", bad: false });
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), workspace, ctx, BY_ID, 'qdrant'), { text: "That is archive-vectors, the workspace's connection.", bad: false });
-});
-
-test("a member's Me caption reads the home team's saved choice they cannot see", () => {
-	const draft = draftOf(node('My Rag', 'r6').choices);
-	assert.deepEqual(sectionCaption(section('member', 'user'), draft, CALLERS.member, BY_ID, 'openai'), { text: "That is team-key, the Development team's connection.", bad: false });
-});
-
-test('a chosen connection missing the node’s access says so in its section', () => {
-	const draft = draftOf(node('Email pipeline', 'r2').choices);
-	assert.deepEqual(sectionMissing(section('admin', 'user'), draft, node('Email pipeline', 'r2'), BY_ID, GOOGLE), { connection: BY_ID.get('c1'), missing: ['sheets'] });
-	// The workspace's sign-in allows it
-	assert.equal(sectionMissing(section('admin', 'org'), { ...draft, org: 'c2' }, node('Email pipeline', 'r2'), BY_ID, GOOGLE), null);
-});
-
-test('Save writes only the sections the person sees, and a default as null', () => {
-	const saved = draftOf(node('My Rag', 'r3').choices);
-	// A member changes Me; a team value in the draft (not theirs to see) is never written
-	const draft = { ...saved, user: 'c3', [`team:${DEV.id}`]: '' };
-	assert.deepEqual(draftChanges(draft, saved, nodePanelSections(CALLERS.member)), [{ level: { kind: 'user' }, connectionId: 'c3' }]);
-	// An admin sees both: the team goes back to its default
-	assert.deepEqual(draftChanges(draft, saved, nodePanelSections(CALLERS.teamAdmin)), [
-		{ level: { kind: 'user' }, connectionId: 'c3' },
-		{ level: { kind: 'team', teamId: DEV.id }, connectionId: null },
-	]);
-});
-
-test('the draft is dirty only when it differs; the stacking return selects the new connection', () => {
-	const saved = draftOf(node('Docs search', 'r5').choices);
-	assert.equal(draftDirty(saved, saved), false);
-	// '' and absent are the same default
-	assert.equal(draftDirty({ ...saved, [`team:${DS.id}`]: '' }, saved), false);
-	// Added from the Team Development section: selected there, and now dirty
-	const returned = withChoice(saved, `team:${DEV.id}`, 'conn-new');
-	assert.equal(returned[`team:${DEV.id}`], 'conn-new');
-	assert.equal(draftDirty(returned, saved), true);
-});
-
-test('new saved choices rebase the draft: untouched follow, edited keep', () => {
-	const previous = { user: '', org: '', 'team:a': 'x' };
-	const draft = { user: 'mine', org: '', 'team:a': 'x' };
-	const saved = { user: 'mine', org: 'w', 'team:a': 'x' };
-	// After a Save: the edit is saved, the workspace moved meanwhile: clean, both followed
-	assert.deepEqual(rebaseDraft(draft, previous, saved), saved);
-	// Another surface changed the workspace while Me is still unsaved: Me kept, workspace followed
-	assert.deepEqual(rebaseDraft(draft, previous, { ...previous, org: 'w' }), { user: 'mine', org: 'w', 'team:a': 'x' });
-});
-
-test('a connection the node panel added retires once the page lists it', () => {
-	const ids = (connections: IConnection[]): string[] => connections.map((connection) => connection.id);
-	const added = [
-		{ ...BY_ID.get('c3')!, id: 'new-1' },
-		{ ...BY_ID.get('c3')!, id: 'new-2' },
-	];
-	// Not listed yet: both are the panel's
-	assert.deepEqual(ids(unlistedAdditions(added, CONNS)), ['new-1', 'new-2']);
-	// The list holds one: the list speaks for it
-	const kept = unlistedAdditions(added, [...CONNS, added[0]]);
-	assert.deepEqual(ids(kept), ['new-2']);
-	// A later list without it (deleted elsewhere) cannot bring it back
-	assert.deepEqual(ids(unlistedAdditions(kept, CONNS)), ['new-2']);
-});
-
-// =============================================================================
-// THE CONNECTION PANEL
-// =============================================================================
-
-test('the footer: Delete only when editing, the primary verb only once dirty', () => {
-	assert.deepEqual(footerVerbs(false, false), { del: false, primary: null });
-	assert.deepEqual(footerVerbs(false, true), { del: false, primary: 'Add connection' });
-	assert.deepEqual(footerVerbs(true, false), { del: true, primary: null });
-	assert.deepEqual(footerVerbs(true, true), { del: true, primary: 'Save' });
+test('the secret fields a type declares, a sign-in’s grant among them, by path', () => {
+	assert.deepEqual(declaredSecrets(QDRANT.fields), ['apikey']);
+	assert.deepEqual(declaredSecrets(GOOGLE.fields), ['grant']);
+	assert.deepEqual(declaredSecrets(MYSQL.fields), ['password']);
+	assert.deepEqual(declaredSecrets(null), []);
 });
 
 test('the form is dirty on a name or field change, not on opening', () => {
-	const connection = BY_ID.get('c3')!;
+	const connection = PROD;
 	const config = configOfConnection(connection, QDRANT.fields);
 	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config), false);
 	assert.equal(connectionDraftDirty('prod-vectors-2', config, 'prod-vectors', config), true);
@@ -375,9 +195,9 @@ test('the form is dirty on a name or field change, not on opening', () => {
 });
 
 test('removing a held secret makes the form dirty, and restoring it makes it clean again', () => {
-	const connection = BY_ID.get('c3')!;
+	const connection = PROD;
 	const config = configOfConnection(connection, QDRANT.fields);
-	const initial = connection.secretsSet;
+	const initial = ['apikey'];
 	// Nothing reported, or the list as it opened: clean
 	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, undefined, initial), false);
 	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial], initial), false);
@@ -389,7 +209,7 @@ test('removing a held secret makes the form dirty, and restoring it makes it cle
 
 test('a test verdict shows only while the form is the one it ran against', () => {
 	const config = { url: 'https://qdrant.acme.io:6333' };
-	const baseline = { name: 'prod-vectors', config, connection: BY_ID.get('c3') };
+	const baseline = { name: 'prod-vectors', config, connection: PROD };
 	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
 	assert.deepEqual(shownVerdict(run, config, baseline), run.result);
 	assert.equal(shownVerdict(null, config, baseline), null);
@@ -409,7 +229,7 @@ test('a saved connection is tested only while its form is unchanged, so a pass n
 	assert.deepEqual(testVerb(false, false), { enabled: true, hint: null });
 
 	// The saved case: a pass on the unchanged form shows; typing a new key retires it, and Test waits
-	const connection = BY_ID.get('c3')!;
+	const connection = PROD;
 	const config = configOfConnection(connection, QDRANT.fields);
 	const baseline = { name: connection.name, config, connection };
 	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
@@ -420,12 +240,66 @@ test('a saved connection is tested only while its form is unchanged, so a pass n
 });
 
 test('an edited connection opens with its fields; its secrets stay out of the config (the form holds them by path)', () => {
-	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333' });
+	assert.deepEqual(configOfConnection(PROD, QDRANT.fields), { url: 'https://qdrant.acme.io:6333' });
 	assert.deepEqual(configOfConnection(undefined, QDRANT.fields), {});
 });
 
+test('the config holds a connection’s plain fields only, never what it allows', () => {
+	// The sample's Sales DB allows one database: the form opens on its host alone
+	const salesDb = sampled('c7');
+	assert.deepEqual(salesDb.scopes, { database: ['sales'] });
+	const config = configOfConnection(salesDb, MYSQL.fields);
+	assert.deepEqual(config, { host: 'db.corp.com' });
+	assert.equal('scopes' in config, false);
+	assert.equal('database' in config, false);
+});
+
+test('a create never carries what a connection allows, as scopes or among the fields', () => {
+	// A typed form: the fields apart from the key, and no scopes at all
+	const input = buildConnectionCreate('mysql', { kind: 'org' }, 'Sales DB', MYSQL.fields!, { host: 'db.corp.com', password: 'p-12345' });
+	assert.deepEqual(input, { type: 'mysql', level: { kind: 'org' }, name: 'Sales DB', fields: { host: 'db.corp.com' }, secretFields: { password: 'p-12345' } });
+	assert.equal('scopes' in input, false);
+	// A scopes key in the config is no field of the type: it goes nowhere
+	const stray = buildConnectionCreate('mysql', { kind: 'org' }, 'Sales DB', MYSQL.fields!, { host: 'db.corp.com', scopes: { database: ['sales'] } });
+	assert.equal('scopes' in stray, false);
+	assert.equal('scopes' in stray.fields, false);
+});
+
+test('a create sends the name as stored: spaces around taken off, a run of spaces one', () => {
+	assert.equal(buildConnectionCreate('qdrant', { kind: 'user' }, '  Sales   DB.v2 ', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' }).name, 'Sales DB.v2');
+});
+
+test('a create splits secret and non-secret fields at the panel’s level', () => {
+	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
+	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' } });
+});
+
+test('an update never carries what a connection allows, as scopes or among the fields', () => {
+	const salesDb = sampled('c7');
+	const config = configOfConnection(salesDb, MYSQL.fields);
+	// Opened and saved untouched: nothing to send, though the connection allows a database
+	assert.equal(buildConnectionUpdate(salesDb, salesDb.name, MYSQL.fields, config), null);
+	// A field changed: the fields alone
+	const changed = buildConnectionUpdate(salesDb, salesDb.name, MYSQL.fields, { ...config, host: 'db2.corp.com' });
+	assert.deepEqual(changed, { fields: { host: 'db2.corp.com' } });
+	assert.equal('scopes' in changed!, false);
+	// A scopes key in the config is no field of the type: nothing to send
+	assert.equal(buildConnectionUpdate(salesDb, salesDb.name, MYSQL.fields, { ...config, scopes: { database: ['hr'] } }), null);
+});
+
+test('an update sends the name as stored, and only when it differs from the name held', () => {
+	const salesDb = sampled('c7');
+	const config = configOfConnection(salesDb, MYSQL.fields);
+	// Spaces around and a run of spaces: the same name, nothing to send
+	assert.equal(buildConnectionUpdate(salesDb, '  Sales   DB ', MYSQL.fields, config), null);
+	// Another name: as stored
+	assert.deepEqual(buildConnectionUpdate(salesDb, ' Sales  DB.v2 ', MYSQL.fields, config), { name: 'Sales DB.v2' });
+	// Another case is another name to the form: the keyring keeps what is typed
+	assert.deepEqual(buildConnectionUpdate(salesDb, 'sales db', MYSQL.fields, config), { name: 'sales db' });
+});
+
 test('an update sends only what changed; a kept secret is never sent', () => {
-	const connection = BY_ID.get('c3')!;
+	const connection = PROD;
 	const config = configOfConnection(connection, QDRANT.fields);
 	// Nothing changed
 	assert.equal(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, config), null);
@@ -433,8 +307,29 @@ test('an update sends only what changed; a kept secret is never sent', () => {
 	assert.deepEqual(buildConnectionUpdate(connection, ' prod-2 ', QDRANT.fields, config), { name: 'prod-2' });
 	// A replaced key goes as a secret, nothing else
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, apikey: 'new-key-1234' }), { secretFields: { apikey: 'new-key-1234' } });
-	// A moved server is its field, and only its field: where requests go is the type's to say, never a sent origin
+	// A moved server is its field, and only its field
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, url: 'https://other.example:6333' }), { fields: { url: 'https://other.example:6333' } });
+});
+
+test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
+	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
+	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
+	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
+});
+
+// =============================================================================
+// THE DELETE CONFIRMATION AND THE RENAME WARNING
+// =============================================================================
+
+test('the delete confirmation says pipelines that name it will not find it, or which connection they use instead', () => {
+	assert.equal(deleteConfirmMessage(sampled(TEAM_VECTORS)), 'team-vectors will be deleted. Pipelines that name it will not find it.');
+	// The person's own Claude over the team's, and over the workspace's
+	assert.equal(deleteConfirmMessage(sampled(MY_CLAUDE), sampled(TEAM_CLAUDE)), 'Claude will be deleted. Pipelines that name it will use Claude (team Development) instead.');
+	assert.equal(deleteConfirmMessage(sampled(MY_CLAUDE), sampled(ORG_CLAUDE)), 'Claude will be deleted. Pipelines that name it will use Claude (workspace acme) instead.');
+});
+
+test('a rename warns that pipelines naming the old name will not find the connection', () => {
+	assert.equal(renameWarning('Sales DB'), 'Pipelines that name Sales DB will no longer find this connection.');
 });
 
 // =============================================================================
@@ -497,20 +392,19 @@ const SENDING_CLASSES: ISendingClass[] = [
 ];
 
 /**
- * A saved connection of a class's type, holding its key.
+ * A saved connection of a class's type.
  *
  * @param held - Its fields.
- * @param secret - Its secret field.
  * @returns The connection.
  */
-function heldConnection(held: Record<string, unknown>, secret: string): IConnection {
-	return { id: 'k1', type: 'kind', name: 'held', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: { ...held }, secretsSet: [secret], status: 'active', canEdit: true };
+function heldConnection(held: Record<string, unknown>): IConnection {
+	return { id: 'k1', type: 'kind', name: 'held', level: { kind: 'user' }, ownerName: 'Rod', fields: { ...held }, scopes: {}, status: 'active', canEdit: true, used: true };
 }
 
 for (const sendingClass of SENDING_CLASSES) {
 	test(`an edit of ${sendingClass.name} needs the key entered again, and carries it`, () => {
 		const { fields, sendingFields, held, edit, moved, secret } = sendingClass;
-		const connection = heldConnection(held, secret);
+		const connection = heldConnection(held);
 		const config = { ...configOfConnection(connection, fields), ...edit };
 		const note = keyAgainNote([moved]);
 		assert.equal(note, `Changing ${moved} needs the key entered again`);
@@ -537,7 +431,7 @@ for (const sendingClass of SENDING_CLASSES) {
 
 test('a key sent on a type with sending fields states its destination: the edited fields, else the connection’s as loaded; none on a fixed-origin type', () => {
 	// A key alone, nothing else edited: where the connection points as loaded
-	const prod = BY_ID.get('c3')!;
+	const prod = PROD;
 	const rotated = { ...configOfConnection(prod, QDRANT.fields), apikey: 'new-key-1234' };
 	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, rotated, ['url']), { secretFields: { apikey: 'new-key-1234' }, destination: { url: 'https://qdrant.acme.io:6333' } });
 
@@ -549,15 +443,14 @@ test('a key sent on a type with sending fields states its destination: the edite
 	});
 
 	// A login: defaults filled (port, sslmode), a blank left out (sslrootcert)
-	const login = heldConnection(LOGIN_HELD, 'password');
+	const login = heldConnection(LOGIN_HELD);
 	const loginKey = { ...configOfConnection(login, LOGIN_FIELDS), password: 'pw-0001' };
 	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginKey, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 	assert.deepEqual(sendingDestination({ host: 'db.acme.io', sslrootcert: '  ' }, LOGIN_FIELDS, LOGIN_SENDING), { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 
-	// A fixed-origin type (OpenAI: no sending fields): the key alone
-	const openai = TYPES.find((type) => type.type === 'openai')!;
-	const projectX = BY_ID.get('c6')!;
-	const changes = buildConnectionUpdate(projectX, 'project-x', openai.fields, { apikey: 'sk-new-0001' }, openai.sendingFields ?? []);
+	// A fixed-origin type (Anthropic: no sending fields): the key alone
+	const myClaude = sampled(MY_CLAUDE);
+	const changes = buildConnectionUpdate(myClaude, 'Claude', ANTHROPIC.fields, { apikey: 'sk-new-0001' }, ANTHROPIC.sendingFields ?? []);
 	assert.deepEqual(changes, { secretFields: { apikey: 'sk-new-0001' } });
 	assert.equal(changes && 'destination' in changes, false);
 
@@ -577,12 +470,12 @@ test('the server’s refusal of a key’s destination is read by its requires ma
 	assert.equal(destinationRefusal(new Error(sentence)), null);
 
 	// Where a reloaded connection points, by field title
-	assert.equal(pointsToWords(BY_ID.get('c3')!, QDRANT.fields, ['url']), 'Where it sends its key now: Server https://qdrant.acme.io:6333');
-	assert.equal(pointsToWords(BY_ID.get('c6')!, TYPES.find((type) => type.type === 'openai')!.fields, []), '');
+	assert.equal(pointsToWords(PROD, QDRANT.fields, ['url']), 'Where it sends its key now: Server https://qdrant.acme.io:6333');
+	assert.equal(pointsToWords(sampled(MY_CLAUDE), ANTHROPIC.fields, []), '');
 });
 
 test('a sending field is compared as the save keeps it: trimmed, unless a textarea or trim false keeps it exactly', () => {
-	const connection = heldConnection({ ...LOGIN_HELD, sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, 'password');
+	const connection = heldConnection({ ...LOGIN_HELD, sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' });
 	const loaded = configOfConnection(connection, LOGIN_FIELDS);
 
 	// Spaces, tabs, CR or LF around a plain text field: the save keeps the same value, so nothing moves and no key is asked for
@@ -602,7 +495,7 @@ test('a sending field is compared as the save keeps it: trimmed, unless a textar
 
 test('an edit that changes no sending field asks for no key and sends none', () => {
 	// A login: its user, and a resent default the row never stored (port 5432, sslmode prefer), change nothing that sends
-	const connection = heldConnection(LOGIN_HELD, 'password');
+	const connection = heldConnection(LOGIN_HELD);
 	const config = { ...configOfConnection(connection, LOGIN_FIELDS), user: 'writer', port: 5432, sslmode: 'prefer' };
 	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, config, LOGIN_SENDING), []);
 	assert.deepEqual(keyAgainNotes(connection, LOGIN_FIELDS, config, LOGIN_SENDING), {});
@@ -615,21 +508,25 @@ test('an edit that changes no sending field asks for no key and sends none', () 
 	assert.equal(renamed?.name, 'renamed');
 	assert.equal(renamed?.secretFields, undefined);
 
-	// A type whose server answers no sending fields (one before them): a moved server asks for nothing, as before
-	const qdrant = BY_ID.get('c3')!;
+	// A type whose server answers no sending fields: a moved server asks for nothing
+	const qdrant = PROD;
 	const moved = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://other.example:6333' };
 	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, moved, []), {});
 	assert.deepEqual(buildConnectionUpdate(qdrant, 'prod-vectors', QDRANT.fields, moved, []), { fields: { url: 'https://other.example:6333' } });
 
-	// A connection holding no secret moves freely
-	const keyless = { ...heldConnection(LOGIN_HELD, 'password'), secretsSet: [] };
-	assert.equal(buildConnectionUpdate(keyless, 'held', LOGIN_FIELDS, { ...configOfConnection(keyless, LOGIN_FIELDS), host: 'db2.acme.io' }, LOGIN_SENDING)?.secretFields, undefined);
+	// A type that declares no secret has no key to move: it moves freely
+	const keyless = LOGIN_FIELDS.filter((field) => field.path !== 'password');
+	const plain = heldConnection(LOGIN_HELD);
+	assert.deepEqual(sendingChanges(plain, keyless, { ...configOfConnection(plain, keyless), host: 'db2.acme.io' }, LOGIN_SENDING), []);
+	const free = buildConnectionUpdate(plain, 'held', keyless, { ...configOfConnection(plain, keyless), host: 'db2.acme.io' }, LOGIN_SENDING);
+	assert.equal(free?.fields?.host, 'db2.acme.io');
+	assert.equal(free?.secretFields, undefined);
 });
 
 test('a key the type does not require: left blank, a move sends no secret fields (never clears it); typed, it goes with the fields', () => {
-	// PostgreSQL as the seed has it: the password optional, held
-	const postgres = TYPES.find((type) => type.type === 'postgres')!;
-	const connection = heldConnection({ host: 'db.acme.io' }, 'password');
+	// PostgreSQL as the fixture has it: the password optional, held
+	const postgres = POSTGRES;
+	const connection = heldConnection({ host: 'db.acme.io' });
 	const config = { ...configOfConnection(connection, postgres.fields), host: 'db.attacker.example' };
 
 	// The note still says the key is needed again
@@ -670,14 +567,13 @@ test('the server’s refusal of a move without the key is read from its code, ar
 	assert.equal(keyAgainRefusal(sentence), null);
 
 	// Its field joins the sending fields (none answered), and the secret field shows the server's sentence
-	const qdrant = BY_ID.get('c3')!;
+	const qdrant = PROD;
 	const moved = { ...configOfConnection(qdrant, QDRANT.fields), url: 'https://other.example:6333' };
 	assert.deepEqual(keyAgainNotes(qdrant, QDRANT.fields, moved, ['url'], sentence), { apikey: sentence });
 });
 
 test('a refused key is taken out of every branch of the form, the branch left as well as the chosen one', () => {
-	// Failing first (CodeRabbit round 2, #3745): only the chosen branch's key went, so a key typed on branch a stayed,
-	// and switching back to a could send it to a moved destination without being entered again
+	// A key typed on branch a stays out too: switching back to a would otherwise send it to a moved destination
 	const fields = [
 		{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true },
 		{
@@ -698,8 +594,7 @@ test('a refused key is taken out of every branch of the form, the branch left as
 });
 
 test('a refused grant is taken out of the form as a refused key is: an oauth2 field is sealed and sent as a secret', () => {
-	// Failing first (CodeRabbit T26, #3745): only `secret`-flagged leaves went, so a grant at an unflagged oauth2
-	// leaf stayed in the form and a later save sent it (buildCreateInput seals it) to the current destination
+	// A grant at an oauth2 leaf with no secret flag goes too: a later save would seal and send it
 	const fields = [
 		{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true },
 		{ name: 'token', path: 'token', title: 'Sign in', type: 'oauth2' },
@@ -708,219 +603,14 @@ test('a refused grant is taken out of the form as a refused key is: an oauth2 fi
 	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example' });
 });
 
-test('a create splits secret and non-secret fields at the panel’s level', () => {
-	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
-	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' } });
-});
-
 // =============================================================================
-// ROW WORDS
+// REMOVED SECRETS
 // =============================================================================
-
-test('a row summarises a connection by its server, account or masked key', () => {
-	assert.equal(connectionSummary(BY_ID.get('c3')!, QDRANT), 'qdrant.acme.io:6333');
-	assert.equal(connectionSummary(BY_ID.get('c1')!, GOOGLE), 'rod@gmail.com');
-	assert.equal(connectionSummary(BY_ID.get('c2')!, GOOGLE), 'Service account · admin@acme.com');
-	assert.equal(connectionSummary(BY_ID.get('c6')!), 'key ••••a1d0');
-});
-
-test('used-by words and the delete confirmation', () => {
-	assert.equal(usedByWords(undefined), '');
-	assert.equal(usedByWords(0), 'unused');
-	assert.equal(usedByWords(3), 'used by 3');
-	const connection = BY_ID.get('c4')!;
-	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 0 }), 'team-vectors will be deleted.');
-	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 1 }), 'team-vectors will be deleted. The 1 node choice that uses it will go back to their default.');
-	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 3 }), 'team-vectors will be deleted. The 3 node choices that use it will go back to their default.');
-});
-
-test('a node Test is bound to the target it tested: the connection, the scopes in any order, and the provider', () => {
-	const tested = nodeTestTarget('conn-a', ['read', 'orders'], 'db_postgres');
-	// The same target, its scopes in another order: the result still stands
-	assert.equal(nodeTestTarget('conn-a', ['orders', 'read'], 'db_postgres'), tested);
-	// Another connection saved (CodeRabbit #3742: A's pass must not sit under B), other scopes, or a provider learned
-	assert.notEqual(nodeTestTarget('conn-b', ['read', 'orders'], 'db_postgres'), tested);
-	assert.notEqual(nodeTestTarget('conn-a', ['read'], 'db_postgres'), tested);
-	assert.notEqual(nodeTestTarget('conn-a', ['read', 'orders'], undefined), tested);
-	assert.equal(nodeTestTarget('conn-a', undefined, undefined), nodeTestTarget('conn-a', [], ''));
-});
-
-// =============================================================================
-// A STORAGE CONNECTION'S REACH
-// =============================================================================
-
-/** A storage type's fields: an endpoint, and its buckets list (titled as the shipped s3's). */
-const BUCKET_FIELDS = [
-	{ name: 'endpoint', path: 'endpoint', type: 'string', title: 'Endpoint' },
-	{ name: 'scopes', path: 'scopes', type: 'array', title: 'Buckets', item: { name: 'bucket', type: 'string', title: 'Bucket' } },
-] as unknown as ServiceProperty[];
-
-const BUCKETS = { type: 's3', label: 'Amazon S3', fields: BUCKET_FIELDS, scopePatterns: true };
-
-test("a storage connection's reach is an on/off control, labelled and helped in the type's own words", () => {
-	const words = scopeWordsOf(BUCKET_FIELDS)!;
-	assert.deepEqual(words, { one: 'bucket', many: 'buckets' });
-	assert.equal(everyScopeLabel(words), 'Every bucket in the account');
-	assert.equal(everyScopeHelp(words), 'This connection may reach any bucket the key can. Leave off to list buckets.');
-	const containers = { one: 'container', many: 'containers' };
-	assert.equal(everyScopeLabel(containers), 'Every container in the account');
-	assert.equal(everyScopeHelp(containers), 'This connection may reach any container the key can. Leave off to list containers.');
-});
-
-test('"*" among the scopes is every bucket (on); a type that takes no patterns has no control', () => {
-	assert.equal(scopeChoiceOf(BUCKETS, { scopes: ['logs-*', 'photos'] }), 'named');
-	assert.equal(scopeChoiceOf(BUCKETS, { scopes: [EVERY_SCOPE] }), 'every');
-	assert.equal(scopeChoiceOf(BUCKETS, { scopes: ['photos', EVERY_SCOPE] }), 'every');
-	assert.equal(scopeChoiceOf(BUCKETS, {}), 'named');
-	assert.equal(scopeChoiceOf({ ...BUCKETS, scopePatterns: undefined }, { scopes: [EVERY_SCOPE] }), null);
-	assert.equal(scopeChoiceOf({ ...BUCKETS, fields: [BUCKET_FIELDS[0]] }, {}), null);
-	assert.equal(scopeChoiceOf(undefined, {}), null);
-});
-
-test('on, every bucket is "*" in place of the list; off, the named ones come back as they were', () => {
-	const every = withScopeChoice({ endpoint: 'https://s3.example.com', scopes: ['logs-*'] }, 'every', ['logs-*']);
-	assert.deepEqual(every, { endpoint: 'https://s3.example.com', scopes: ['*'] });
-	assert.deepEqual(withScopeChoice(every, 'named', ['logs-*', 'photos']).scopes, ['logs-*', 'photos']);
-	// a connection that held only "*" names none when turned off
-	assert.deepEqual(withScopeChoice(every, 'named', ['*']).scopes, []);
-	// the form draws no list while it is on
-	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'every').map((field) => field.path), ['endpoint']);
-	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, 'named').map((field) => field.path), ['endpoint', 'scopes']);
-	assert.deepEqual(formFieldsFor(BUCKET_FIELDS, null).map((field) => field.path), ['endpoint', 'scopes']);
-});
-
-test('a saved connection naming buckets beside "*" keeps them aside; a save that comes back with one added keeps that too', () => {
-	// Opened holding logs-* and every bucket: logs-* is kept for the toggle's off; one holding only "*" keeps none
-	assert.deepEqual(keptScopes([], ['logs-*', EVERY_SCOPE]), ['logs-*']);
-	assert.deepEqual(keptScopes([], [EVERY_SCOPE]), []);
-	assert.deepEqual(keptScopes([], undefined), []);
-	// Kept logs, saved with every bucket on while photos was allowed elsewhere: both come back, logs first, each once
-	assert.deepEqual(keptScopes(['logs'], [EVERY_SCOPE, 'photos', 'logs']), ['logs', 'photos']);
-	assert.deepEqual(withScopeChoice({ scopes: [EVERY_SCOPE, 'photos'] }, 'named', keptScopes(['logs'], [EVERY_SCOPE, 'photos'])).scopes, ['logs', 'photos']);
-});
-
-test('what a connection allows admits a bucket by its own name or by a pattern it lists, on every type', () => {
-	const conn = (grants: string[]): IConnection => ({ ...BY_ID.get('c3')!, type: 's3', grants });
-	const photos = { scopes: ['photos'] };
-	// Every bucket in the account: nothing missing; a named grant as the control
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, BUCKETS), []);
-	assert.deepEqual(missingScopes(conn(['photos']), photos, BUCKETS), []);
-	assert.deepEqual(missingScopes(conn(['logs']), photos, BUCKETS), ['photos']);
-	// A node's target holding a pattern character names no bucket: neither the same pattern nor "*" admits it
-	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-*', 'logs-2*'] }, BUCKETS), ['logs-*', 'logs-2*']);
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), { scopes: ['logs-2*'] }, BUCKETS), ['logs-2*']);
-	// A narrower pattern the API set admits the names it matches, as the server's rule does
-	assert.deepEqual(missingScopes(conn(['logs-*']), { scopes: ['logs-2024'] }, BUCKETS), []);
-	// A type not flagged as taking patterns reads "*" as a pattern too: the rule is one for every type
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, { ...BUCKETS, scopePatterns: undefined }), []);
-	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, undefined), []);
-
-	// A per-call node lists its names and the server's mark, which is no target. Failing first: the mark holds a
-	// '/', so it was admitted by nothing and every connection with a list showed the node as missing access
-	const perCall = { scopes: ['read', '/per-call'] };
-	assert.deepEqual(missingScopes(conn(['read', 'photos']), perCall, BUCKETS), []);
-	assert.deepEqual(missingScopes(conn(['read', 'logs-*']), perCall, BUCKETS), []);
-	// The server's rule: a connection that lists nothing beyond the names the node asks for lists no target
-	assert.deepEqual(missingScopes(conn(['read']), perCall, BUCKETS), ['/per-call']);
-	assert.deepEqual(missingScopes(conn([]), perCall, BUCKETS), ['read', '/per-call']);
-	assert.deepEqual(missingScopes(conn(['photos']), perCall, BUCKETS), ['read']);
-
-	// The row and the node panel's section read the same rule: set, with no Allow
-	const node: IAgentNode = { nodeId: 's1', title: 'Photos', type: 's3', scopes: ['photos'], choices: { user: 'c3', teams: {} } };
-	const every = connectionIndex([conn([EVERY_SCOPE])]);
-	assert.equal(nodeRowStatus(node, CALLERS.admin, every, [...TYPES, BUCKETS]).kind, 'set');
-	assert.equal(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, every, BUCKETS), null);
-	const named = connectionIndex([conn(['logs'])]);
-	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
-	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
-});
-
-// The server's own cases (packages/ai/tests/ai/common/test_scopes.py), so the panel's verdict and the
-// server's (ai.common.scopes.scopes_admit) cannot drift apart unseen.
-
-/** Patterns, the names each admits and those it does not (the server's SCOPE_PATTERNS). */
-const SCOPE_PATTERNS: Array<[string, string[], string[]]> = [
-	['logs-*', ['logs-a', 'logs-', 'logs-2026.01'], ['log', 'xlogs-a', 'logsa']],
-	['*', ['a', '$web', 'my-bucket'], []],
-	['[ab]*', ['a', 'bx'], ['c', 'xa']],
-	['[!x]?', ['ab', '$w'], ['xb', 'a', 'abc']],
-	['a[0-9]b', ['a5b'], ['aab', 'a55b']],
-	['[a-c-]x', ['bx', '-x'], ['dx']],
-	['$web', ['$web'], ['web', 'xweb']],
-	['logs-??', ['logs-ab'], ['logs-a', 'logs-abc']],
-	['logs-?', ['logs-a'], ['logs-ab']],
-	['[ab]-x', ['b-x'], ['c-x']],
-	['db*prod', ['dbXprod', 'db_test_prod'], ['db*prod', 'dbprodx']],
-];
-
-/** Entries written as patterns that are not one (the server's BROKEN_PATTERNS): each admits nothing, its own text included. */
-const BROKEN_PATTERNS = ['[ab', 'a]', '[]', '[!]', '[z-a]', '[a-9]', '[a b]', 'a[[b]'];
-
-/** Entries, a target, and the server's verdict (the server's scopes_admit cases). */
-const ADMISSIONS: Array<[string[], string, boolean]> = [
-	// A name or a pattern the list holds
-	[['*'], 'any-bucket', true],
-	[['logs-*'], 'logs-2026', true],
-	[['docs'], 'docs', true],
-	[['docs', 'logs-*'], 'reports', false],
-	[[], 'docs', false],
-	// A target holding a pattern character: neither the same pattern nor "*" admits it
-	[['logs-*'], 'logs-a', true],
-	[['logs-*'], 'log', false],
-	[['logs-*'], 'logs-*', false],
-	[['*'], 'logs-*', false],
-	[['logs-*'], 'logs-b*', false],
-	// An entry with no pattern character admits only its own name
-	[['docs'], 'docsx', false],
-	[['docs'], 'doc', false],
-	[['docs'], 'Docs', false],
-	// The many-stars pattern the server matches in linear time
-	[['*a*a*a*a*a*a*a*a*a*a*b'], 'a'.repeat(40), false],
-	[['*a*a*a*a*a*a*a*a*a*a*b'], `${'a'.repeat(40)}b`, true],
-	// A name with no "/", "\\", "%" or control character is a usable target
-	...['docs', 'My Collection', 'gmail.send', 'a.b', '...', 'Ünïcode'].map((name): [string[], string, boolean] => [[name], name, true]),
-	// A target holding a pattern character, by the identical entry, "*", or both
-	...['db*prod', 'db?prod', 'db[prod', 'db]prod', '[ab]', '*'].flatMap((target): Array<[string[], string, boolean]> => [
-		[[target], target, false],
-		[['*'], target, false],
-		[[target, '*'], target, false],
-	]),
-	// A target no grant may name: a dot segment, a path separator, an escape, a control character, empty
-	...['.', '..', 'a/b', 'a\\b', 'a%62', 'a\nb', 'a\x7fb', ''].flatMap((target): Array<[string[], string, boolean]> => [
-		[['*'], target, false],
-		[[target, '*'], target, false],
-	]),
-	// Each pattern's names, and the names it does not admit
-	...SCOPE_PATTERNS.flatMap(([pattern, names, others]): Array<[string[], string, boolean]> => [
-		...names.map((name): [string[], string, boolean] => [[pattern], name, true]),
-		...others.map((name): [string[], string, boolean] => [[pattern], name, false]),
-	]),
-	// A pattern stored broken admits nothing, its own text included
-	...BROKEN_PATTERNS.flatMap((pattern): Array<[string[], string, boolean]> => [
-		[[pattern], 'a', false],
-		[[pattern], pattern, false],
-	]),
-];
-
-test("the panel's admission gives the server's verdict for every entry and target, whatever the type's pattern flag", () => {
-	for (const [allowed, target, admitted] of ADMISSIONS) {
-		for (const patterns of [true, false]) {
-			assert.equal(scopeAdmitted(allowed, target, patterns), admitted, `${JSON.stringify(allowed)} admits ${JSON.stringify(target)} (patterns ${patterns})`);
-		}
-	}
-});
-
-test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
-	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
-	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
-	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
-});
 
 test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
-	const pg = TYPES.find((type) => type.type === 'postgres')!;
-	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
+	const pg = POSTGRES;
 	// As saved: the form fills the port's default, so the connection holds it too and no field changes
-	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h', port: 5432 }, secretsSet: ['password'], canEdit: true };
+	const connection: IConnection = { ...PROD, id: 'db1', name: 'warehouse', type: 'postgres', fields: { host: 'h', port: 5432 } };
 	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
 	assert.deepEqual(removed, { clearSecretFields: ['password'] });
 	// Typed again in the same save: sent as typed, not removed

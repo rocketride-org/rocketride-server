@@ -30,18 +30,20 @@ Documents must be run through an embedding node before reaching this node (vecto
 | Profile                  | Default port | Description                                   |
 | ------------------------ | ------------ | --------------------------------------------- |
 | Self-managed _(default)_ | `9200`       | Your own Elasticsearch instance               |
-| Elastic Cloud Hosted     | `9243`       | Hosted deployment: requires host and API key |
-| Elastic Cloud Serverless | `443`        | Serverless: requires host and API key        |
+| Elastic Cloud Hosted     | `9243`       | Hosted deployment: takes an Elasticsearch connection |
+| Elastic Cloud Serverless | `443`        | Serverless: takes an Elasticsearch connection        |
 
 ## Configuration
 
-| Field      | Required   | Description                                             |
-| ---------- | ---------- | ------------------------------------------------------- |
-| Host       | yes        | Elasticsearch server address                            |
-| Port       | yes        | Elasticsearch server port                               |
-| API Key    | cloud only | Authentication token                                    |
-| Index Name | yes        | Elasticsearch index (lowercase, max 255 chars)          |
-| Store Mode | yes        | `Index` (BM25 text search) or `Vector Store` (semantic) |
+| Field      | Required          | Description                                             |
+| ---------- | ----------------- | ------------------------------------------------------- |
+| Host       | self-managed only | Elasticsearch server address                            |
+| Port       | self-managed only | Elasticsearch server port                               |
+| Index Name | yes               | Elasticsearch index (lowercase, max 255 chars)          |
+| Store Mode | yes               | `Index` (BM25 text search) or `Vector Store` (semantic) |
+
+On the two Elastic Cloud profiles the deployment's URL, its API key and an optional CA certificate are the node's
+**Elasticsearch** connection's (Settings > Agent Connections); the node holds none of them.
 
 ## Index mode: search options
 

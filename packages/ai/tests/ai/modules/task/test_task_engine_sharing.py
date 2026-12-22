@@ -25,14 +25,13 @@
 One engine per SHAPE: controls are the callers' views (owner, rung,
 ``project_id``, resolved config, billing, ttl, parameters), handled by a
 control id and identified by their configuration; engines are processes
-keyed by the shape of the spec (providers, wiring, source), qualified by the
-owner on ``@spec`` and bare on the published rungs, where every caller's
-control of one shape holds one engine (a self-driven source keeps its owner
-on every rung; a RocketRide cloud database node does not, R7). Specs of one
-owner that share a shape share an engine whatever their configuration; a spec differing in
+keyed by the shape of the spec (providers, wiring, source) and its node
+versions, bare on every rung, where every caller's control of one shape holds
+one engine (an isolated run and a self-driven source keep an owner; a
+RocketRide cloud database node does not, R7). Specs that share a shape share
+an engine whatever their configuration or owner; a spec differing in
 configuration under the same ``project_id`` is another control on that
-engine; another user's identical spec on ``@spec`` is another engine, on a
-published rung the same one. Terminate releases a hold; the
+engine. Terminate releases a hold; the
 engine stops with its last hold; publisher disable releases the
 deployment's holds; an operator, or the owner the key names, may stop an
 engine outright.
@@ -222,6 +221,17 @@ class _Clock:
 
 
 @pytest.fixture
+def members(monkeypatch):
+    """The account counts every person a member of every org: a personal publication's run with no person starts."""
+    import ai.account
+
+    async def is_org_member(org_id, user_id):
+        return True
+
+    monkeypatch.setattr(ai.account.account, 'is_org_member', is_org_member)
+
+
+@pytest.fixture
 def clock(monkeypatch):
     """Drive the idle clocks of controls, engines and the ttl pass by hand."""
     fake_clock = _Clock()
@@ -305,12 +315,23 @@ async def _start(
     """
     Start (or attach) a control as ``user``, the way on_execute does.
 
-    A deployment run is stamped with the rung its owner answers on (the
-    trusted dispatch stamps it from the audience): a user-owned one on
-    ``@me``, a team-owned one on its team's rung.
+    ``run_kind='deploy'`` (or a ``deployment``) starts a publication's run
+    the way the trusted dispatch does: with its deployment (its owner's
+    audience when the test names none), its owner kind (a team by default)
+    and the rung its owner answers on: a user-owned one on ``@me``, a
+    team-owned one on its team's rung. Any other start is a pipeline the
+    caller sent.
     """
     request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline), **arguments}}
-    rung = '' if run_kind == 'dev' else {'user': 'me', 'team': 'team', 'org': 'org'}[owner_kind or 'team']
+    rung = ''
+    if run_kind == 'deploy' or deployment is not None:
+        owner_kind = owner_kind or 'team'
+        rung = {'user': 'me', 'team': 'team', 'org': 'org'}[owner_kind]
+        if deployment is None:
+            owner_id = {'user': user, 'team': team, 'org': org}[owner_kind]
+            deployment = DeploymentRef(
+                org_id=org, team_id=f'={owner_kind}/{owner_id}', project_id=f'acme.{pipeline.get("project_id")}'
+            )
     result = await ts.start_task(
         request,
         MagicMock(),
@@ -318,7 +339,6 @@ async def _start(
         user_id=user,
         team_id=team,
         org_id=org,
-        run_kind=run_kind,
         owner_kind=owner_kind,
         developer_id='acme',
         deployment=deployment,
@@ -392,18 +412,17 @@ def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
     """The entry source's declared sourceKind decides (plan 4.4): a request source shares by shape; any other drives itself."""
     door = engine_content(_pipeline(), 'webhook_1', component_facts)
     assert door.source_kind == 'request' and not door.self_driven
-    assert door.key(rung='public', owner_id='user-a') == door.key_hash
+    assert door.key(owner_id='user-a') == door.key_hash
 
     # A custom (non-catalog) node shares like a catalog one: nothing certifies
     extra = {'id': 'tool_1', 'provider': 'rocketride.local_tool', 'config': {}}
     assert not engine_content(_pipeline(extra=extra), 'webhook_1', component_facts).self_driven
 
     # An entry source whose service declares no kind is a scan (a listener's
-    # shape): it keeps its owner on every rung
+    # shape): it keeps its owner
     listener = engine_content(_pipeline(), 'prompt_1', component_facts)
     assert listener.source_kind == 'scan' and listener.self_driven
-    for rung in ('spec', 'me', 'team', 'public'):
-        assert listener.key(rung=rung, owner_id='user-a') == f'{listener.key_hash}:user-a'
+    assert listener.key(owner_id='user-a') == f'{listener.key_hash}:user-a'
 
     # A component the resolver cannot resolve is an ERROR, never a private key
     # over its raw config (audit 2026-11-12): the start refuses the spec
@@ -440,7 +459,7 @@ async def test_the_engine_key_and_the_schedule_rule_read_one_kind_for_the_pipeli
     # The key: a request source, so its engine is not private to its owner
     content = engine_content(_tool_pipeline(), 'run', component_facts)
     assert content.source_kind == 'request' and not content.self_driven
-    assert content.key(rung='public', owner_id='user-a') == content.key_hash
+    assert content.key(owner_id='user-a') == content.key_hash
 
     # The schedule rule reads the same declaration: a request source takes no schedule
     async def lookup(provider):
@@ -467,22 +486,20 @@ def test_the_real_resolver_applies_schema_defaults():
     )
 
 
-def test_engine_key_is_owner_qualified_on_spec_only():
-    """Plan 4.4: (shape, owner) on @spec, the bare shape on the published rungs; a private shape keeps its owner."""
-    assert qualified_key('abc', rung='spec', owner_id='user-a') == 'abc:user-a'
-    for rung in ('me', 'team', 'public'):
-        assert qualified_key('abc', rung=rung, owner_id='user-a') == 'abc'
-        assert qualified_key('abc', rung=rung, owner_id='user-a', private=True) == 'abc:user-a'
-    assert qualified_key('abc', rung='spec', owner_id='') == 'abc'
+def test_engine_key_is_owner_qualified_only_when_private():
+    """The bare shape is every run's that is not private; an isolated or self-driven engine keeps its owner."""
+    assert qualified_key('abc', owner_id='user-a') == 'abc'
+    assert qualified_key('abc', owner_id='user-a', private=True) == 'abc:user-a'
+    assert qualified_key('abc', owner_id='', private=True) == 'abc'
 
 
-def test_off_policy_engine_properties_key_their_own_spec_engine():
-    """A @spec call's threads/args departing from policy key an engine of their own; a published rung ignores them."""
+def test_an_isolated_engines_properties_key_it_and_a_shared_key_carries_none():
+    """An isolated run's threads, args and payer key its engine; a shared key ignores properties."""
     digest = properties_digest(4, ['--x'])
     assert digest == properties_digest(4, ['--x']) and digest != properties_digest(4, ['--y'])
-    assert qualified_key('abc', rung='spec', owner_id='user-a', properties=digest) == f'abc+{digest}:user-a'
-    assert qualified_key('abc', rung='public', owner_id='user-a', properties=digest) == 'abc'
-    assert qualified_key('abc', rung='me', owner_id='user-a', private=True, properties=digest) == 'abc:user-a'
+    assert properties_digest(4, ['--x'], 'org-1') != digest
+    assert qualified_key('abc', owner_id='user-a', private=True, properties=digest) == f'abc+{digest}:user-a'
+    assert qualified_key('abc', owner_id='user-a', properties=digest) == 'abc'
 
 
 def test_key_owner_reads_the_owner_a_key_names():
@@ -499,34 +516,34 @@ def test_key_owner_reads_the_owner_a_key_names():
 
 
 @pytest.mark.asyncio
-async def test_two_users_identical_specs_on_spec_are_two_engines(catalog, engines):
-    """@spec engines are owner-qualified (plan 4.4): a second user's identical spec is a second engine."""
+async def test_two_users_identical_specs_on_spec_are_two_controls_on_one_engine(catalog, engines):
+    """A sent spec shares by shape: a second user's identical spec is a second control on the same shared engine."""
     ts = _server()
     a = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a')
     b = await _start(ts, _pipeline(), user='user-b', team='team-b', org='org-b')
 
     content = engine_content(_pipeline(), 'webhook_1', component_facts).key_hash
-    assert a is not b and a.task is not b.task
-    assert (a.task.engine_key, b.task.engine_key) == (f'{content}:user-a', f'{content}:user-b')
-    assert a.task.holds == {a.key} and b.task.holds == {b.key}
+    assert a is not b and a.task is b.task and a.task.shared
+    assert a.task.engine_key == content
+    assert a.task.holds == {a.key, b.key}
     assert a.billing != b.billing
     assert (a.billing.org_id, a.billing.user_id) == ('org-a', 'user-a')
     assert (b.billing.org_id, b.billing.user_id) == ('org-b', 'user-b')
 
 
 @pytest.mark.asyncio
-async def test_a_different_configuration_is_another_control_on_the_same_engine(catalog, engines):
-    """Plan 3.4: one owner, one project_id, two configs: two controls, two ids, ONE engine."""
+async def test_a_different_configuration_is_the_same_control_restarted_on_the_same_engine(catalog, engines):
+    """One caller, one pipe, two configs: ONE control, its id kept, the new config on the same engine and hold."""
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
+    engine, brief = a.task, a.config_hash
     b = await _start(ts, _pipeline(instructions=['Be thorough.']), user='user-a')
 
-    assert a is not b and a.control_id != b.control_id
-    assert a.task is b.task and len(ts._engines) == 1
-    assert a.task.holds == {a.key, b.key}
-    assert a.config_hash != b.config_hash
-    assert a.index_key == b.index_key and {id(c) for c in ts._task_control.lookup(a.index_key)} == {id(a), id(b)}
-    assert a.task.engine_key == f'{engine_content(_pipeline(), "webhook_1", component_facts).key_hash}:user-a'
+    assert b is a and len(ts._task_control) == 1
+    assert a.task is engine and len(ts._engines) == 1 and engine.holds == {a.key}
+    assert a.config_hash != brief and not a.moved
+    assert ts._task_control.lookup(a.index_key) == [a]
+    assert a.task.engine_key == engine_content(_pipeline(), 'webhook_1', component_facts).key_hash
 
 
 @pytest.mark.asyncio
@@ -541,7 +558,7 @@ async def test_the_same_configuration_reuses_the_control(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever_its_config(catalog, engines):
-    """useExisting: the caller's live @spec control of that project_id answers, its running spec kept, stamped reused."""
+    """useExisting: the caller's live sent control of that project_id answers, its running spec kept, stamped reused."""
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
 
@@ -558,9 +575,10 @@ async def test_use_existing_attaches_to_the_live_control_of_the_project_whatever
 
     assert (result['token'], result['reused'], result['converged']) == (a.control_id, True, 'none')
     assert len(ts._task_control) == 1 and a.pipeline['components'][1]['config']['instructions'] == ['Be brief.']
-    # Without useExisting the differing configuration is another control
+    # Without useExisting the differing configuration is put on the same control
     b = await _start(ts, _pipeline(instructions=['Other.']), user='user-a')
-    assert b is not a and len(ts._task_control) == 2
+    assert b is a and len(ts._task_control) == 1
+    assert a.pipeline['components'][1]['config']['instructions'] == ['Other.']
 
 
 @pytest.mark.asyncio
@@ -576,8 +594,8 @@ async def test_specs_differing_only_in_parameters_share_one_engine(catalog, engi
 
 
 @pytest.mark.asyncio
-async def test_every_spec_engine_is_the_owners(catalog, engines):
-    """On @spec the key is (shape, owner): the owner's runs share; another user's do not."""
+async def test_every_spec_engine_is_shared_by_shape(catalog, engines):
+    """A sent run's key is the shape: the owner's runs and another user's share one engine, each on a control of its own."""
     ts = _server()
 
     mine = await _start(ts, _pipeline(), user='user-a')
@@ -590,26 +608,25 @@ async def test_every_spec_engine_is_the_owners(catalog, engines):
     content = engine_content(_pipeline(), 'webhook_1', component_facts).key_hash
     assert again is mine
     assert copy_of_mine is not mine and copy_of_mine.task is mine.task
-    assert mine.task.engine_key == f'{content}:user-a'
-    assert theirs.task is not mine.task
-    assert theirs.task.engine_key == f'{content}:user-b'
+    assert mine.task.engine_key == content
+    assert theirs is not mine and theirs.task is mine.task
 
 
 @pytest.mark.asyncio
-async def test_threads_off_policy_on_a_spec_call_key_an_engine_of_their_own(catalog, engines):
-    """A @spec call may set threads/args; off policy they key the owner's own engine, which keeps the starter's values."""
+async def test_threads_and_args_key_an_engine_of_their_own_only_when_isolated(catalog, engines):
+    """A spec call's threads/args apply on an isolated engine of the caller's, which keeps the starter's values."""
     ts = _server()
-    custom = await _start(ts, _pipeline(), user='user-a', threads=4)
+    custom = await _start(ts, _pipeline(), user='user-a', threads=4, args=['--isolated'])
     stock = await _start(ts, _copy(), user='user-a')
-    argued = await _start(ts, _pipeline(project_id='docBrainArgs'), user='user-a', args=['--x'])
+    ignored = await _start(ts, _pipeline(project_id='docBrainArgs'), user='user-a', threads=4, args=['--x'])
 
     content = engine_content(_pipeline(), 'webhook_1', component_facts).key_hash
-    assert custom.task.engine_key == f'{content}+{properties_digest(4, [])}:user-a'
+    assert custom.task.engine_key == f'{content}+{properties_digest(4, ["--isolated"], "org-1")}:user-a'
     assert custom.task._threads == 4
-    assert stock.task is not custom.task and stock.task.engine_key == f'{content}:user-a'
+    assert stock.task is not custom.task and stock.task.engine_key == content
     assert stock.task._threads == CONST_DEFAULT_MAX_THREADS
-    assert argued.task.engine_key == f'{content}+{properties_digest(CONST_DEFAULT_MAX_THREADS, ["--x"])}:user-a'
-    assert len({custom.task, stock.task, argued.task}) == 3
+    # Not isolated: the call's threads and args are not applied, and the run shares the stock engine
+    assert ignored.task is stock.task
 
 
 # =============================================================================
@@ -627,7 +644,6 @@ async def _publish(ts, pipeline, *, user, rung='public', team='team-1', org='org
         user_id=user,
         team_id=team,
         org_id=org,
-        run_kind='deploy',
         owner_kind='user',
         rung=rung,
         developer_id='acme',
@@ -656,11 +672,12 @@ async def test_two_users_configs_of_one_published_shape_share_one_engine(catalog
     assert (a.billing.org_id, a.billing.user_id) == ('org-a', 'user-a')
     assert (b.billing.org_id, b.billing.user_id) == ('org-b', 'user-b')
 
-    # @me shares the same way, on its own engine beside the owner's @spec one
+    # @me shares the same way; the owner's identical sent spec of the shape is answered by their own control
+    # on @me (one control per caller and pipe), on the same engine
     mine = await _publish(ts, _pipeline(), user='user-a', rung='me')
-    dev = await _start(ts, _pipeline(), user='user-a')
+    sent = await _start(ts, _pipeline(), user='user-a')
     assert mine.task is a.task
-    assert dev.task is not a.task and dev.task.engine_key == f'{content}:user-a'
+    assert sent is mine and sent.task is a.task
 
 
 @pytest.mark.asyncio
@@ -712,12 +729,12 @@ async def test_one_owners_two_self_driven_controls_of_one_shape_get_two_engines(
 def test_a_request_source_shares_by_shape_whatever_the_control():
     """Only a self-driven source's key carries its control; a request source's controls share one engine."""
     door = engine_content(_pipeline(), 'webhook_1', component_facts)
-    first = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
-    second = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'b' * 32)
+    first = door.key(owner_id='user-a', control_id='=control/' + 'a' * 32)
+    second = door.key(owner_id='user-a', control_id='=control/' + 'b' * 32)
     assert first == second == door.key_hash
 
     listener = engine_content(_pipeline(), 'prompt_1', component_facts)
-    keyed = listener.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    keyed = listener.key(owner_id='user-a', control_id='=control/' + 'a' * 32)
     assert keyed == f'{listener.key_hash}~{"a" * 32}:user-a' and key_owner(keyed) == 'user-a'
 
 
@@ -829,7 +846,7 @@ async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog,
     assert engine.shared
     assert (engine.client_id, engine.team_id, engine.org_id, engine.address, engine.project_id) == ('', '', '', '', '')
     assert 'user-a' not in engine.id and control.address not in engine.id
-    assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {}
+    assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {'args': []}
 
     task = engine._build_task(engine._pipeline)
     written = task['config']['pipeline']
@@ -859,12 +876,13 @@ async def test_a_shared_engines_credit_check_asks_the_callers_org_and_refuses_no
     import ai.account
     from ai.account.models import AccountInfo
 
-    check = AsyncMock(return_value=None)
-    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     ts = _server()
     engine = (await _publish(ts, _pipeline(), user='user-a', org='org-a')).task
     b = await _publish(ts, _pipeline(project_id='docBeta'), user='user-b', org='org-b')
     assert b.task is engine and b.orgId == 'org-b'
+    # Asked from here on: each start above asked its own org already
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
     caller = AccountInfo(userId='user-b', organization={'id': 'org-b', 'name': '', 'permissions': [], 'teams': []})
     engine.admit_binding('d' * 32, b.key, caller)
 
@@ -910,10 +928,10 @@ async def test_a_shared_engines_lifecycle_events_name_each_holder_never_another(
 
 @pytest.mark.asyncio
 async def test_a_private_engines_end_names_each_holders_own_run_never_its_starters(catalog, engines):
-    """Two runs of one owner under two project ids hold one private engine: each end names its own run."""
+    """Two isolated runs of one owner under two project ids hold one private engine: each end names its own run."""
     ts = _server()
-    a = await _start(ts, _pipeline(name='Alpha'))
-    b = await _start(ts, _copy(name='Beta'))
+    a = await _start(ts, _pipeline(name='Alpha'), args=['--isolated'])
+    b = await _start(ts, _copy(name='Beta'), args=['--isolated'])
     engine = a.task
     assert engine is b.task and not engine.shared
     ts.broadcast_task_event = AsyncMock()
@@ -999,7 +1017,7 @@ async def test_stop_on_dev_releases_only_that_hold(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_stop_on_the_last_hold_stops_the_engine(catalog, engines):
-    """The last hold's Stop takes the engine with it, and a @spec control is gone."""
+    """The last hold's Stop takes the engine with it, and a sent run's control is gone."""
     ts = _server()
     a = await _start(ts, _pipeline(), user='user-a')
     engine = a.task
@@ -1024,9 +1042,10 @@ async def test_the_last_control_dropping_stops_the_engine_at_once(catalog, engin
     assert engines == [] and engine.holds == {short_lived.key}
 
     # The short hold lapses at 60s: it was the last, so the engine stops now
+    # (the ended control is the cleanup pass's to remove)
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert list(ts._task_control) == [short_lived.key] and not short_lived.live
     assert engines == [(engine, 'ttl')]
     assert ts._engines == {}
 
@@ -1121,7 +1140,7 @@ async def test_a_start_longer_than_the_ttl_keeps_its_run_and_ages_from_when_it_r
     clock.advance(5)
     await ts._ttl_cycle()
     await asyncio.gather(*ts._ttl_stops)
-    assert ts._task_control.get(control.key) is None
+    assert engines == [(control.task, 'ttl')] and not control.live
 
 
 @pytest.mark.asyncio
@@ -1328,9 +1347,10 @@ async def test_a_busy_engine_outlives_a_patient_holder_and_stops_with_the_last(c
     assert engines == []
 
     # The busy holder goes quiet and lapses at 60s: the last hold, the engine stops
+    # (the ended control is the cleanup pass's to remove)
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert list(ts._task_control) == [busy.key] and not busy.live
     assert engines == [(engine, 'ttl')]
 
 
@@ -1344,7 +1364,7 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
 
     clock.advance(60)
     await ts._ttl_cycle()
-    assert ts._task_control == {}
+    assert not only.live
     assert engines == [(engine, 'ttl')]
 
     # The stale entry pops and is dropped without a second stop
@@ -1386,7 +1406,7 @@ async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_control
 
     assert engines == [(engine, 'ttl')]
     assert engine.dormant_reason is None
-    assert ts._task_control == {}
+    assert not only.live and not only.dormant
 
 
 @pytest.mark.asyncio
@@ -1431,7 +1451,6 @@ async def _rail_run(ts, *, trigger: str, ttl: int, source: str = 'prompt_1', wai
         user_id='',
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',
@@ -1617,9 +1636,10 @@ async def test_activity_after_scheduling_reschedules_the_control(catalog, engine
     # Not yet due one second short of it; released at it
     clock.advance(49)
     assert await ts._ttl_cycle() == 0
+    assert control.live
     clock.advance(1)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1648,7 +1668,7 @@ async def test_a_data_request_is_activity_of_its_own_control_only(catalog, engin
 
 @pytest.mark.asyncio
 async def test_pipeline_events_are_activity_of_the_run_whose_request_made_them_only(catalog, engines, clock):
-    """A dev run's events restart its own idle clock: a busy neighbour on the engine keeps no idle run alive."""
+    """A sent run's events restart its own idle clock: a busy neighbour on the engine keeps no idle run alive."""
     ts = _server()
     busy = await _start(ts, _pipeline(), user='user-a', ttl=60)
     idle = await _start(ts, _copy(), user='user-a', ttl=60)
@@ -1764,16 +1784,16 @@ async def test_a_request_on_a_dormant_control_restarts_the_engine_under_the_same
 
 @pytest.mark.asyncio
 async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clock):
-    """A private engine with a custom thread count restarts with the same key and threads."""
+    """An isolated engine with a custom thread count restarts with the same key, threads and arguments."""
     ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', threads=4, ttl=3600)
+    control = await _start(ts, _pipeline(), user='user-a', threads=4, args=['--isolated'], ttl=3600)
     stopped = control.task
     await _idle_out(ts, clock)
 
     engine = await ts.ensure_engine(control)
 
     assert engine.engine_key == stopped.engine_key and not engine.shared
-    assert engine._threads == 4
+    assert engine._threads == 4 and engine._launch_args['args'] == ['--isolated']
     assert stopped.self_driven is False and engine.self_driven is False
 
 
@@ -1879,7 +1899,7 @@ async def test_a_failed_restart_leaves_the_control_dormant(catalog, engines, clo
 
 @pytest.mark.asyncio
 async def test_terminate_on_a_dormant_dev_control_means_gone(catalog, engines, clock):
-    """Stop means gone: a dormant @spec control is removed, its stopped engine is not stopped twice."""
+    """Stop means gone: a dormant sent run's control is removed, its stopped engine is not stopped twice."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     engine = control.task
@@ -2234,7 +2254,7 @@ async def test_an_operator_stop_never_restarts(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_terminate_after_a_crash_still_means_gone(catalog, engines):
-    """Stop means gone: terminate on a crash-dormant @spec control removes it without a second stop."""
+    """Stop means gone: terminate on a crash-dormant sent run's control removes it without a second stop."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     await _crash(control.task)
@@ -2367,7 +2387,6 @@ async def test_a_deployment_revoked_while_its_run_started_is_never_registered(ca
             user_id='',
             team_id='team-1',
             org_id='org-1',
-            run_kind='deploy',
             owner_kind='team',
             rung='team',
             developer_id='acme',
@@ -2385,7 +2404,9 @@ async def test_a_deployment_revoked_while_its_run_started_is_never_registered(ca
 
 
 @pytest.mark.asyncio
-async def test_a_hold_the_release_pass_could_not_drop_is_refused_on_its_next_request(catalog, engines, monkeypatch):
+async def test_a_hold_the_release_pass_could_not_drop_is_refused_on_its_next_request(
+    catalog, engines, members, monkeypatch
+):
     """One failed remove never leaves a disabled deployment serving: the pass goes on, reports, and the resolver refuses."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
@@ -2521,7 +2542,9 @@ async def test_a_restart_refuses_a_foreign_control_id(catalog, engines):
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines, monkeypatch):
+async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(
+    catalog, engines, members, monkeypatch
+):
     """A kill switch that lands during the restart's checks takes the control the way it takes every hold."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
@@ -2529,12 +2552,12 @@ async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_cont
     old_engine = run.task
     resolve = task_server.resolve_credentials
 
-    async def revoked_during_setup(control, told=None, *, record=True):
+    async def revoked_during_setup(control, told=None):
         """Resolve the credentials, the kill switch landing first."""
         # The kill switch lands while the new spec is checked
         await asyncio.sleep(0.05)  # a monotonic tick is 15 ms on Windows
         ts._deployment_revoked[deployment] = time.monotonic()
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', revoked_during_setup)
 
@@ -2597,13 +2620,13 @@ async def test_a_control_stays_registered_and_reachable_while_its_restart_is_che
     seen = {}
     resolve = task_server.resolve_credentials
 
-    async def during_setup(control, told=None, *, record=True):
+    async def during_setup(control, told=None):
         """Resolve the credentials, noting what the registry holds meanwhile."""
         # The new spec is being checked on a copy: the control itself is the
         # registered one of its id, untouched
         seen['registered'] = ts._task_control.get(dev.key) is dev
         seen['checked_on_a_copy'] = control is not dev
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
@@ -2617,17 +2640,22 @@ async def test_a_control_stays_registered_and_reachable_while_its_restart_is_che
 
 
 @pytest.mark.asyncio
-async def test_the_same_configuration_rewired_is_another_control_on_another_engine(catalog, engines):
-    """Reuse means the same configuration ON THE ENGINE OF THIS SHAPE: a wiring change is never served by the old control."""
+async def test_the_same_configuration_rewired_moves_the_control_to_another_engine(catalog, engines):
+    """Reuse means the same configuration ON THE ENGINE OF THIS SHAPE: a wiring change moves the control in place.
+
+    The start then brings the engine of the new shape up: the control holds it when the start answers.
+    """
     ts = _server()
     a = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a')
+    old, old_key, config = a.task, a.spec_engine_key, a.config_hash
     rewired = _pipeline(instructions=['Be brief.'])
     rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
 
     b = await _start(ts, rewired, user='user-a')
 
-    assert b is not a and b.config_hash == a.config_hash and b.task is not a.task
-    assert len(ts._task_control) == 2 and len(ts._engines) == 2
+    assert b is a and a.config_hash == config and not a.moved and a.spec_engine_key != old_key
+    assert a.task is not old and a.task.engine_key == a.spec_engine_key and a.key in a.task.holds
+    assert len(ts._task_control) == 1
     # useExisting stays the explicit path onto the running spec, whatever it runs
     request = {'command': 'execute', 'arguments': {'pipeline': rewired, 'useExisting': True}}
     result = await ts.start_task(
@@ -2639,12 +2667,12 @@ async def test_the_same_configuration_rewired_is_another_control_on_another_engi
         org_id='org-1',
         developer_id='acme',
     )
-    assert result['reused'] is True and result['token'] in (a.control_id, b.control_id)
+    assert result['reused'] is True and result['token'] == a.control_id
 
 
 @pytest.mark.asyncio
 async def test_concurrent_identical_launches_share_one_control(catalog, monkeypatch):
-    """Two identical launches that pass the lookup together are one control: the gate rechecks before registering."""
+    """Two identical launches that pass the lookup together are one control: the second reads it again under the admission."""
     release = asyncio.Event()
 
     async def held_start(self):
@@ -2665,10 +2693,11 @@ async def test_concurrent_identical_launches_share_one_control(catalog, monkeypa
 
     # Another project of the same shape holds the engine's start gate while
     # the two identical launches pass the lookup (no control of theirs exists
-    # yet) and queue behind it; only then is the gate released
+    # yet): the first queues behind it in the gate, the second behind the
+    # first in the pipe's admission; only then is the gate released
     holder = asyncio.ensure_future(_start(ts, _copy(), user='user-a'))
     launches = [asyncio.ensure_future(_start(ts, _pipeline(), user='user-a')) for _ in range(2)]
-    while len(arrivals) < 3:
+    while len(arrivals) < 2 or not any(gate.users >= 2 for gate in ts._engines._control_starts.values()):
         await asyncio.sleep(0)
     release.set()
     other, *controls = await asyncio.gather(holder, *launches)
@@ -3117,20 +3146,20 @@ async def test_a_later_stop_signals_an_engine_left_running_again_and_holds_its_k
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('rung', ['spec', 'public'])
+@pytest.mark.parametrize('rung', ['sent', 'public'])
 async def test_a_door_engine_left_running_does_not_hold_its_key(catalog, unkillable, rung):
     """
     A webhook's requests reach only the engine their control holds: the next
-    start, any org's on a published rung, builds anew.
+    start, a sent pipeline's or any org's on a published rung, builds anew.
     """
     ts = _server()
-    if rung == 'spec':
+    if rung == 'sent':
         first = await _start(ts, _pipeline(), user='user-a')
     else:
         first = await _publish(ts, _pipeline(), user='user-a', org='org-a')
     engine = await _stop_left_running(ts, first)
 
-    if rung == 'spec':
+    if rung == 'sent':
         again = await _start(ts, _pipeline(), user='user-a')
     else:
         again = await _publish(ts, _pipeline(), user='user-b', org='org-b')
@@ -3172,7 +3201,7 @@ async def test_a_dormant_control_stays_dormant_while_the_engine_of_its_key_is_le
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['ttl', 'user'])
 async def test_the_last_stop_after_an_inactivity_stop_gave_up_leaves_no_control_dormant(
-    catalog, unkillable, clock, reason
+    catalog, unkillable, clock, members, reason
 ):
     """A deploy control whose engine's inactivity stop gave up is not left dormant by its own last stop."""
     ts = _server()
@@ -3317,13 +3346,13 @@ def _written(engine, pipeline=None):
 async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engines, monkeypatch, tmp_path):
     """R57: a scan or a listener gets no open for its own work, so its engine's file carries its one control's config.
 
-    Every other engine keeps C.22: a private engine of a request source, and a
+    Every other engine keeps C.22: an isolated engine of a request source, and a
     shared engine, write the shape with empty configs; each binding's open
     carries its control's.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _server()
-    private = await _start(ts, _pipeline(instructions=['dry']), user='user-a')
+    private = await _start(ts, _pipeline(instructions=['dry']), user='user-a', args=['--isolated'])
     shared = await _publish(ts, _pipeline(instructions=['dry']), user='user-b')
     scan = await _start(ts, _pipeline(project_id='scanOne', instructions=['dry']), user='user-a', source='prompt_1')
     assert not private.task.self_driven and not private.task.shared
@@ -3408,22 +3437,27 @@ async def test_a_self_driven_engine_that_cannot_name_its_one_control_refuses_to_
 def test_an_engine_key_names_its_control_only_when_its_source_drives_itself():
     """``key_control`` reads the 32 hex a self-driven source's key carries; every other key names none."""
     listener = engine_content(_pipeline(), 'prompt_1', component_facts)
-    keyed = listener.key(rung='spec', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    keyed = listener.key(owner_id='user-a', control_id='=control/' + 'a' * 32)
     assert key_control(keyed) == 'a' * 32
 
     door = engine_content(_pipeline(), 'webhook_1', component_facts)
-    assert key_control(door.key(rung='spec', owner_id='user-a', control_id='=control/' + 'a' * 32)) == ''
-    assert key_control(door.key(rung='public', owner_id='user-a')) == ''
+    assert key_control(door.key(owner_id='user-a', isolated=True, control_id='=control/' + 'a' * 32)) == ''
+    assert key_control(door.key(owner_id='user-a')) == ''
     assert key_control('') == key_control('hash~' + 'a' * 32) == ''
 
 
 @pytest.mark.asyncio
 async def test_start_task_builds_an_owner_qualified_engine_and_lists_a_requests_env_as_ignored(catalog, engines):
-    """A @spec engine is its owner's (client id, trace level); an ``env`` the call sends fills and refuses nothing."""
+    """An isolated engine is its caller's (client id, trace level); an ``env`` the call sends fills and refuses nothing."""
     ts = _server()
     request = {
         'command': 'execute',
-        'arguments': {'pipeline': _pipeline(), 'pipelineTraceLevel': 'full', 'env': {'ROCKETRIDE_MINE': 'x'}},
+        'arguments': {
+            'pipeline': _pipeline(),
+            'pipelineTraceLevel': 'full',
+            'env': {'ROCKETRIDE_MINE': 'x'},
+            'args': ['--isolated'],
+        },
     }
     result = await ts.start_task(
         request,
@@ -3490,6 +3524,14 @@ class _Deployments:
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
         return None
+
+    async def concurrency_limit(self, org_id):
+        """No plan in memory: no limit on the org's active controls."""
+        return None
+
+    async def is_org_member(self, org_id, user_id):
+        """Every person is a member here: a personal publication's run with no person runs."""
+        return True
 
     def deploy(
         self,
@@ -3601,21 +3643,21 @@ def _caller(
 
 
 @pytest.mark.asyncio
-async def test_play_creates_the_dev_control_and_a_name_call_attaches_to_it(catalog, engines, deployments):
-    """@spec is attach-only: a name finds the caller's Play'd control and starts nothing."""
+async def test_play_creates_the_sent_control_and_a_name_call_attaches_to_it(catalog, engines, deployments):
+    """The caller's sent run is their control on @me: a name finds it and starts nothing, whatever @me publishes."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
 
     resolved = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
 
-    assert resolved is played and resolved.rung == 'spec'
+    assert resolved is played and resolved.rung == 'me' and resolved.deployment is None
     assert list(ts._task_control) == [played.key]
 
 
 @pytest.mark.asyncio
-async def test_a_dead_dev_falls_through_to_me_started_from_the_artifact(catalog, engines, deployments):
-    """Stop means gone: the name falls through to @me, which starts from the artifact with trigger='submit'."""
+async def test_a_dead_sent_run_gives_way_to_me_started_from_the_artifact(catalog, engines, deployments):
+    """Stop means gone: the name gets @me's publication, started from the artifact with trigger='submit'."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3623,7 +3665,7 @@ async def test_a_dead_dev_falls_through_to_me_started_from_the_artifact(catalog,
 
     control = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
 
-    assert control.rung == 'me' and control.index_key == f'me.user-a.{ADDRESS}'
+    assert control is not played and control.rung == 'me' and control.index_key == f'me.user-a.user-a.{ADDRESS}'
     assert (control.run_kind, control.owner_kind, control.owner_id) == ('deploy', 'user', 'user-a')
     assert control.trigger == 'submit'
     assert control.deployment == DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='acme.docBrain')
@@ -3656,7 +3698,7 @@ async def test_without_a_personal_deployment_the_team_answers(catalog, engines, 
 
 @pytest.mark.asyncio
 async def test_a_non_owner_falls_past_the_owners_play_to_the_publication(catalog, engines, deployments):
-    """Nobody can name another user's control: user-b reaches the team publication, not user-a's @spec."""
+    """Nobody can name another user's control: user-b reaches the team publication, not user-a's sent run."""
     ts = _server()
     deployments.deploy('=team/team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3664,8 +3706,8 @@ async def test_a_non_owner_falls_past_the_owners_play_to_the_publication(catalog
     control = await _resolve(ts, ADDRESS, _caller('user-b'), 'task.data')
 
     assert control is not played and control.rung == 'team'
-    # Identical content, another owner (the team): another engine in this PR
-    assert control.task is not played.task
+    # Identical content: another control on the same shared engine
+    assert control.task is played.task and played.task.shared
 
 
 @pytest.mark.asyncio
@@ -3704,8 +3746,8 @@ async def test_public_needs_ready_and_an_enabled_binding(catalog, engines, deplo
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deployments):
-    """A production webhook key never lands on the owner's Play'd run (@spec is skipped)."""
+async def test_a_scoped_key_reaches_its_users_sent_run_on_me(catalog, engines, deployments):
+    """A scoped (machine) key is no exemption: its name call reaches its user's sent run, which @me answers first."""
     ts = _server()
     deployments.deploy('=user/user-a', billing='team-1')
     played = await _start(ts, _pipeline(), user='user-a')
@@ -3713,7 +3755,7 @@ async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deploym
 
     control = await _resolve(ts, ADDRESS, scoped, 'task.data')
 
-    assert control is not played and control.rung == 'me'
+    assert control is played and control.rung == 'me' and control.deployment is None
 
     # Outside its scope the key is refused before anything starts
     with pytest.raises(PermissionError):
@@ -3722,10 +3764,10 @@ async def test_a_scoped_key_skips_dev_and_starts_at_me(catalog, engines, deploym
 
 @pytest.mark.asyncio
 async def test_not_registered_lists_the_rungs_actually_tried(catalog, engines, deployments):
-    """not_found names the rungs walked; a scoped key never tried @spec."""
+    """not_found names the rungs walked, the same ladder for a scoped key."""
     ts = _server()
     for account, rungs in (
-        (_caller('user-a'), ['@spec', '@me', '@team', '@org', '@public']),
+        (_caller('user-a'), ['@me', '@team', '@org', '@public']),
         (_caller('user-a', endpoints=[ADDRESS]), ['@me', '@team', '@org', '@public']),
     ):
         with pytest.raises(TaskError) as err:
@@ -3842,10 +3884,10 @@ async def test_the_environment_is_the_callers_home_team_and_the_ledger_the_servi
 
 @pytest.mark.asyncio
 async def test_a_two_segment_address_with_several_live_sources_needs_a_source(catalog, engines):
-    """Two Play'd ``@spec`` runs: the source index finds both and the caller must name one.
+    """Two sent runs on @me: the source index finds both and the caller must name one.
 
-    ``@spec`` publishes nothing, so no default source is read there (each run's pipeline carries the source
-    it was started on); the default rule of a publishing rung is in ``test_resolve_target``.
+    A sent pipeline is no publication, so no default source is read for it (each run's pipeline carries the
+    source it was started on); the default rule of a publishing rung is in ``test_resolve_target``.
     """
     ts = _server()
     webhook = await _start(ts, _pipeline(), user='user-a')
@@ -3883,7 +3925,14 @@ async def test_a_resolve_touches_constant_entries_however_large_the_registry():
         other.address = f'acme.pipe{n}.webhook_1'
         other.control_id = other.key = f'=control/{n:032x}'
         registry[other.key] = other
-    mine = TaskControl(developer_id='acme', project_id='docBrain', source='webhook_1', userId='user-a', teamId='team-1')
+    mine = TaskControl(
+        developer_id='acme',
+        project_id='docBrain',
+        source='webhook_1',
+        userId='user-a',
+        caller_id='user-a',
+        teamId='team-1',
+    )
     mine.address = ADDRESS
     mine.control_id = mine.key = '=control/' + 'a' * 32
     mine.task = MagicMock()
@@ -3892,14 +3941,14 @@ async def test_a_resolve_touches_constant_entries_however_large_the_registry():
     registry[mine.key] = mine
     teams = tuple(f'team-{n}' for n in range(5))
 
-    # A hit on @spec: one name-index probe
+    # A hit on @me: one name-index probe
     registry.probes = 0
     assert await _attach(ts, ADDRESS, _caller('user-a', teams=teams), 'task.data') is mine
     assert registry.probes == 1
 
     # A miss on every rung, twice (live, then registered). An attach also
-    # probes each team's and the org's run with no caller (plan 8.3 watchers):
-    # spec + me + 2 per team + 2 for the org + public per walk
+    # probes the caller's own, each team's and the org's run with no caller
+    # (plan 8.3 watchers): 2 for me + 2 per team + 2 for the org + public per walk
     registry.probes = 0
     with pytest.raises(TaskError):
         await _attach(ts, 'acme.nowhere.webhook_1', _caller('user-a', teams=teams), 'task.data')
@@ -4004,7 +4053,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
     resolve = task_server.resolve_credentials
     moved = {}
 
-    async def during_setup(control, told=None, *, record=True):
+    async def during_setup(control, told=None):
         """Resolve the credentials, a request restarting the dormant engine first."""
         # An id-based request reaches the dormant control while its restart
         # is checked: ensure_engine starts the key again and the control's
@@ -4012,7 +4061,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
         if not moved:
             moved['engine'] = await ts.ensure_engine(dev)
             assert dev.task is moved['engine'] and moved['engine'] is not stopped
-        return await resolve(control, told, record=record)
+        return await resolve(control, told)
 
     monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
@@ -4178,10 +4227,11 @@ async def test_releasing_one_holder_of_shared_engine_ends_only_its_run_log(catal
     await ts.release_hold(engine, third, 'ttl')
     writer_c.end_run.assert_awaited_once_with('ok', '', reason='ttl')
 
-    # Another holder on the same continuum (even without a _run_logs entry yet) keeps the shared writer open
-    same_continuum = await _start(ts, _pipeline(project_id='proj-a', instructions='v2'), user='user-a')
+    # Another holder on the same continuum (even without a _run_logs entry yet) keeps the shared writer open.
+    # One caller has one control per pipe, so the holder is another pipe whose stream the writer stands for
+    same_continuum = await _start(ts, _pipeline(project_id='proj-d'), user='user-a')
     assert same_continuum.task is engine and same_continuum.key not in engine._run_logs
-    writer_a.key = engine._continuum_key_for(first.key)
+    writer_a.key = engine._continuum_key_for(same_continuum.key)
     await ts.release_hold(engine, first, 'user')
 
     assert first.key not in engine._run_logs

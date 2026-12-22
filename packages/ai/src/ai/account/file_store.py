@@ -62,7 +62,6 @@ from .roots import (
     KIND_NONE,
     KIND_ORG,
     KIND_PUBLIC,
-    KIND_SPEC,
     KIND_TEAM,
     KIND_USER,
     Root,
@@ -236,8 +235,8 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 #   =org/<oid>/<rest>    → orgs/<oid>/files/<rest>          (an org, by id)
 #   =user/<uid>/<rest>   → users/<uid>/files/<rest>         (a user, by id:
 #                          sys.admin and internal subsystems only)
-# '@spec', '@public' and '=control/<id>' are roots of the grammar but no
-# storage places, and are refused. '@' itself is a virtual listing served by
+# '@public' and '=control/<id>' are roots of the grammar but no storage
+# places, and are refused, as the retired '@spec' is by the grammar itself. '@' itself is a virtual listing served by
 # cmd_store (one entry per root the caller can open), never resolved here.
 # Names on the wire, ids on disk; name resolution consults ONLY the caller's
 # own membership. Unknown, foreign, permission-less, and ambiguous references
@@ -879,11 +878,11 @@ def parse_scope(normalized: str) -> Root:
         ValueError: The path is not in the root grammar (bare ``@``, the
             retired ``@/User``, ``@/Team/<ref>`` and ``@/Org`` spellings, an
             unknown ``=`` kind, a first entry starting with ``@`` or ``=``),
-            or its root is no storage place (``@spec``, ``@public``,
-            ``=control/<id>``).
+            or its root is no storage place (``@public``, ``=control/<id>``;
+            the retired ``@spec`` is refused by the grammar).
     """
     root = parse_root(normalized)
-    if root.kind in (KIND_SPEC, KIND_PUBLIC, KIND_CONTROL):
+    if root.kind in (KIND_PUBLIC, KIND_CONTROL):
         raise ValueError(f'{format_root(root.kind, root.ref, root.by_id)} is not a storage place')
     return root
 

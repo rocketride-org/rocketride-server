@@ -103,8 +103,8 @@ async def _drain(ts) -> None:
 async def _live_control_on(ts, ring, row_id: str, project_id: str = 'docBrain'):
     """Start one control and resolve its prompt onto ``row_id``, as a start on that connection would.
 
-    The value is built by hand in the shape a start gives it (the node, the control, the type, the scopes and the
-    connection's id), so the case reads nothing a later version added to it.
+    The value is built by hand in the shape a start gives it (the node, the control, the type and the connection's
+    id), so the case reads nothing a later version added to it.
 
     Args:
         ts: The task server.
@@ -121,7 +121,6 @@ async def _live_control_on(ts, ring, row_id: str, project_id: str = 'docBrain'):
         'node': 'prompt_1',
         'control': control.control_id,
         'type': account.provider,
-        'scopes': [],
         'connection': CONNECTION,
     }
     control.credentials = {'prompt_1': NodeCredential(account, NodeScopes(), value)}
@@ -362,6 +361,32 @@ async def test_a_disable_stops_a_listener_whose_engine_is_still_starting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['delete', 'disable'])
+async def test_a_revocation_ends_an_idle_live_control_on_the_row(
+    catalog, engines, file_keyring, released, monkeypatch, how
+):
+    """No request is under way: the control still goes, and the reply counts it ended.
+
+    Kept, its next request would build an IGlobal whose fetch is refused, and so would every one after it.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    stopped = _recorded_stops(ts, monkeypatch)
+
+    if how == 'delete':
+        body = await _call(conn, 'delete', credentialId=created['id'])
+    else:
+        body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert stopped == [(control.key, 'connection revoked')]
+    assert (body['released'], body['stillHeld'], body['ended']) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
 async def test_a_disable_stops_a_control_whose_engine_could_not_be_told(catalog, engines, file_keyring, monkeypatch):
     """The release frame failed (the engine's data channel): the revoked secret's slots would stay, so the control goes.
 
@@ -450,10 +475,10 @@ async def test_a_disable_of_another_callers_own_connection_releases_the_control_
 
 
 @pytest.mark.asyncio
-async def test_use_after_choosing_a_new_connection_starts_a_new_control_instead_of_reusing_the_old_row(
+async def test_use_after_the_name_finds_another_row_restarts_the_control_on_it_instead_of_reusing_the_old_row(
     catalog, engines, file_keyring, released, monkeypatch
 ):
-    """After a node's chosen connection changes (e.g. deleted + re-chosen), use() starts a control on the new row."""
+    """When a node's connection name now finds another row (one added at a nearer level), use() puts it in place."""
     import ai.modules.task.task_server as ts_mod
 
     ts = _server()
@@ -486,11 +511,9 @@ async def test_use_after_choosing_a_new_connection_starts_a_new_control_instead_
     c1_again = await _start(ts, _pipeline())
     assert c1_again.control_id == c1.control_id
 
-    # Delete first_row, choose second_row -> must start a fresh control on second_row
-    await _call(conn, 'delete', credentialId=first_row['id'])
-    await _drain(ts)
+    # The same name now finds second_row: the caller's control is restarted in place on it, never reused as it was
     chosen['row_id'] = second_row['id']
 
     c2 = await _start(ts, _pipeline())
-    assert c2.control_id != c1.control_id
+    assert c2.control_id == c1.control_id
     assert c2.credentials['prompt_1'].account.row_id == second_row['id']

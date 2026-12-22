@@ -334,7 +334,6 @@ async def test_a_run_of_a_deleted_team_that_started_before_the_release_is_never_
             user_id='user-a',
             team_id='team-1',
             org_id='org-1',
-            run_kind='dev',
             developer_id='acme',
             deployment_epoch=state_epoch,
         )
@@ -725,3 +724,139 @@ async def test_after_a_gap_an_answer_naming_a_scope_not_asked_about_releases_not
 
     assert b._task_control[run.key] is run
     assert not b._scope_revoked
+
+
+# =============================================================================
+# A PUBLISHER WHO LEFT
+# =============================================================================
+
+
+def _members(monkeypatch, members: set) -> set:
+    """``account.is_org_member`` answering from ``members``, ``(org, user)`` pairs the test may change."""
+
+    async def is_org_member(org_id, user_id):
+        return (org_id, user_id) in members
+
+    monkeypatch.setattr(ai.account.account, 'is_org_member', is_org_member, raising=False)
+    return members
+
+
+async def _personal(ts: TaskServer, user: str, project: str = 'docBrain', org: str = 'org-1'):
+    """A personal publication's run with no person (a schedule's), as the trusted dispatch starts one."""
+    request = {'command': 'execute', 'arguments': {'pipeline': _pipeline(project_id=project)}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id=user,
+        user_id=user,
+        team_id='team-1',
+        org_id=org,
+        owner_kind='user',
+        developer_id='acme',
+        deployment=DeploymentRef(org_id=org, team_id=f'=user/{user}', project_id=f'acme.{project}'),
+        rung='me',
+        caller_id='',
+        env_team='team-1',
+    )
+    return ts._task_control[result['token']]
+
+
+async def test_after_a_gap_a_personal_run_whose_publisher_left_meanwhile_is_released(
+    catalog, engines, bus, states, monkeypatch
+):
+    """A publisher who left while the bus was away: their runs with no person go; another publisher's stay, and so
+    does a run the person who left sent themself (a person's run is not a publication's).
+    """
+    members = _members(monkeypatch, {('org-1', 'user-a'), ('org-1', 'user-b')})
+    _scopes_gone(monkeypatch)
+    # Both publications still serve: the deployments' own re-check after the gap keeps them
+    states.update({'acme.docBrain': {'state': 'enabled'}, 'acme.leads': {'state': 'enabled'}})
+    b = await _process()
+    left = await _personal(b, 'user-a')
+    stays = await _personal(b, 'user-b', 'leads')
+    sent = await _start(b, _copy(), user='user-a')
+    members.discard(('org-1', 'user-a'))
+
+    await _gap(bus, b)
+
+    assert left.key not in b._task_control
+    assert b._task_control[stays.key] is stays
+    assert b._task_control[sent.key] is sent
+
+
+async def test_a_publisher_who_left_on_one_process_has_their_personal_runs_ended_on_every_process(
+    catalog, engines, monkeypatch
+):
+    """The account tells the process that removed the member; every process ends the person's runs with no
+    person once the account says they are no longer a member, each run of an organization they are still in kept.
+    """
+    members = _members(monkeypatch, {('org-1', 'user-a'), ('org-2', 'user-a'), ('org-1', 'user-b')})
+    a, b = await _process(), await _process()
+    on_a = await _personal(a, 'user-a')
+    on_b = await _personal(b, 'user-a', 'leads')
+    still_in = await _personal(b, 'user-a', 'other', org='org-2')
+    another = await _personal(b, 'user-b')
+    members.discard(('org-1', 'user-a'))
+
+    await deploy_events.release_publisher_holds(a, 'user-a')
+
+    assert on_a.key not in a._task_control
+    await _settle(a, b)
+    assert on_b.key not in b._task_control
+    assert b._task_control[still_in.key] is still_in
+    assert b._task_control[another.key] is another
+
+
+async def test_a_publisher_who_leaves_while_their_run_starts_has_the_run_refused(catalog, engines, monkeypatch):
+    """The start read the publisher as a member, then they left before the control was registered: the release's
+    walk found no control, and the registration refuses the run.
+    """
+    members = _members(monkeypatch, {('org-1', 'user-a')})
+    b = await _process()
+    limit_of = b._concurrency_limit_of
+
+    async def left_meanwhile(control):
+        members.discard(('org-1', 'user-a'))
+        assert await b.release_publisher_holds('user-a') == 0
+        return await limit_of(control)
+
+    b._concurrency_limit_of = left_meanwhile
+    try:
+        run = await _personal(b, 'user-a')
+    except TaskError as refused:
+        run = refused
+
+    assert isinstance(run, TaskError) and getattr(run, 'reason', None) == 'publisher_left', run
+    assert not b._task_control.values()
+
+
+async def test_a_publisher_who_is_still_a_member_keeps_their_runs(catalog, engines, monkeypatch):
+    """A message for someone still a member (a disable undone, a message heard late) ends nothing."""
+    _members(monkeypatch, {('org-1', 'user-a')})
+    b = await _process()
+    run = await _personal(b, 'user-a')
+
+    released = await b.release_publisher_holds('user-a')
+
+    assert released == 0
+    assert b._task_control[run.key] is run
+
+
+async def test_a_publisher_whose_membership_cannot_be_read_has_their_personal_runs_ended(catalog, engines, monkeypatch):
+    """The account cannot say whether the person is still a member: their runs with no person there end, a release
+    errs toward ending; a run of another publisher stays.
+    """
+    _members(monkeypatch, {('org-1', 'user-a'), ('org-1', 'user-b')})
+    b = await _process()
+    run = await _personal(b, 'user-a')
+    another = await _personal(b, 'user-b', 'leads')
+
+    async def unreadable(org_id, user_id):
+        raise ConnectionError('the account is down')
+
+    monkeypatch.setattr(ai.account.account, 'is_org_member', unreadable, raising=False)
+    released = await b.release_publisher_holds('user-a')
+
+    assert released == 1
+    assert run.key not in b._task_control
+    assert b._task_control[another.key] is another
