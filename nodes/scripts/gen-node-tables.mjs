@@ -367,7 +367,10 @@ function modelService(dir) {
 	return null;
 }
 
-/** The connection's standard name: the credentials label with characters outside A-Za-z0-9 space - _ . turned to spaces. */
+/**
+ * The connection's standard name: the credentials label with characters outside
+ * A-Za-z0-9 space - _ . turned to spaces.
+ */
 function connectionName(data) {
 	const label = data.credentials && data.credentials.label;
 	return label ? String(label).replace(/[^A-Za-z0-9 _.-]/g, ' ') : '';
@@ -395,7 +398,9 @@ function changeModelBlock(dir) {
 	if (tokens === null) return '';
 	// A listed text model other than the default, not deprecated (image models such as Nano Banana are skipped)
 	const isImage = (body) => /image|nano banana/i.test(String((body && body.title) || ''));
-	const listed = Object.entries(selector.enum).filter(([key, body]) => key !== 'custom' && !(body && body.deprecated) && !isImage(body));
+	const listed = Object.entries(selector.enum).filter(
+		([key, body]) => key !== 'custom' && !(body && body.deprecated) && !isImage(body),
+	);
 	const pick = listed.find(([key]) => key !== selector.default) || listed[0];
 	if (!pick) return '';
 	const connectionPair = connection ? `"connection": ${JSON.stringify(connection)}, ` : '';
@@ -403,13 +408,16 @@ function changeModelBlock(dir) {
 	return [
 		'### Change the model',
 		'',
-		"To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:",
+		"To switch models, set `model` in the node's `config` to a model id from the Models table below. " +
+			"The model's token limits come with it, so nothing else changes:",
 		'',
 		'```json',
-		`{ "id": "llm_1", "provider": "${provider}", "config": { ${connectionPair}"model": ${JSON.stringify(pick[0])} } }`,
+		`{ "id": "llm_1", "provider": "${provider}", ` +
+			`"config": { ${connectionPair}"model": ${JSON.stringify(pick[0])} } }`,
 		'```',
 		'',
-		'For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:',
+		'For a model that is not listed, set `model` to `custom` and give the model id ' +
+			'and its context limit under `custom`:',
 		'',
 		'```json',
 		'{',
@@ -422,7 +430,9 @@ function changeModelBlock(dir) {
 		'}',
 		'```',
 		'',
-		"Write `customModel` exactly as the provider names the model, and set `modelTotalTokens` to that model's real context limit. `custom.modelOutputTokens` is optional; it cannot exceed `modelTotalTokens`.",
+		"Write `customModel` exactly as the provider names the model, and set `modelTotalTokens` " +
+			"to that model's real context limit. `custom.modelOutputTokens` is optional; " +
+			'it cannot exceed `modelTotalTokens`.',
 	].join('\n');
 }
 
