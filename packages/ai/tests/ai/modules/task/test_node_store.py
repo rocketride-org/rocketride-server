@@ -424,6 +424,19 @@ async def test_a_run_is_handed_its_nodes_rail_versions_files_by_folder_on_a_serv
 
 
 @pytest.mark.asyncio
+async def test_a_version_whose_package_is_lost_refuses_the_run_naming_the_node_not_the_store_path(store, monkeypatch):
+    from ai.modules.task.types import TaskError
+
+    _packages(monkeypatch, {})
+
+    with pytest.raises(TaskError) as refused:
+        await node_store.run_requirements(CHROMA_PIPELINE, [_uploaded()])
+
+    assert refused.value.code == TaskError.ENGINE_START_FAILED
+    assert 'node acme.echo v' in str(refused.value) and 'package' not in str(refused.value)
+
+
+@pytest.mark.asyncio
 async def test_a_node_the_sources_define_is_handed_the_sources_files_not_its_rail_versions(
     store, monkeypatch, tmp_path
 ):
