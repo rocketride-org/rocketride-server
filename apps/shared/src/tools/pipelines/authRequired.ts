@@ -4,105 +4,53 @@
 // =============================================================================
 
 /**
- * What a run refused with `TASK_AUTH_REQUIRED` offers.
+ * What a run refused with `TASK_AUTH_REQUIRED` is, and what a host with no
+ * dialog says about it.
  *
- * A Play (or a validation) of a pipeline whose nodes have no connection they
- * may use is refused by the server with the code `TASK_AUTH_REQUIRED`, and
- * the refusal lists every such node in `missing` (`{node, type, reason,
- * scopes}`, `credentialId` when the server names the connection to this
- * person, and `text`, the node's sentence as the message words it, from a
- * current server: the SDK exception's field), names the agent in `pipelineKey` and, on the
- * cloud, the page where its connections are chosen in `authUrl`. Instead of
- * an error alone, every host offers one action, "Choose connections", which
- * opens Settings at that agent's Agent Connections page: Rocket Builder in
- * the shell's ConfirmDialog, the nodes listed beneath (AuthRequiredMessage),
- * VS Code in its native message (authOfferText). The words and the section
- * live here once.
+ * A Play of a pipeline whose nodes cannot run on the connection they name is
+ * refused by the server with the code `TASK_AUTH_REQUIRED`, every such node
+ * listed in `missing` (`{ node, type, label, name?, reason, level?,
+ * credentialId?, scopes?, text, title? }`). The refusal may be the SDK's exception or
+ * the same fields as plain data (it crossed a bridge). A host with a dialog
+ * shows "Connections required" (`components/AuthRequiredDialog`, its lines
+ * from `requiredLines.ts`). A host with no dialog (VS Code's toast, the
+ * sidebar's Run) shows {@link authRequiredText} with {@link OPEN_PIPELINE}.
+ *
+ * The same refusal may name uses that wait for their connection owner's
+ * answer (`consent_needed`, `admin_consent_needed`) and carry the question
+ * (`consent`). {@link refusalDialogOf} decides, for every host, whether a
+ * refusal gets "Connections required" or the shell's consent dialog.
+ *
+ * This module imports nothing from the shell, directly or through another
+ * module: the VS Code extension host loads it, and may not load the shell.
  *
  * Pure, so the rules are tested under node:test without a server.
  */
 
-import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
+import type { ConsentQuestion, ConsentUse, CredentialBindingReason, MissingCredential } from 'rocketride';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
 
-/** The server's code for a run refused because nodes have no connection to use. */
+/** One node a refusal names, with the node's title when the server gives one. */
+export type MissingEntry = MissingCredential & { title?: string };
+
+/** The server's code for a run refused because nodes cannot run on the connection they name. */
 export const TASK_AUTH_REQUIRED = 'TASK_AUTH_REQUIRED';
 
-/** The label of the one action: open Settings where the connections are chosen. */
-export const CHOOSE_CONNECTIONS = 'Choose connections';
-
-/** The heading a host puts above the nodes that cannot run. */
-export const NODES_WITHOUT_CONNECTION = 'Nodes without a connection';
-
-/** The framework page the action opens (`host.openPage`). */
-export const SETTINGS_PAGE = 'settings';
-
-// =============================================================================
-// TYPES
-// =============================================================================
-
-/** One node the refusal names, as the host shows it. */
-export interface IMissingNode {
-	/** The node's component id. */
-	node: string;
-	/** The credential type it declares. */
-	type: string;
-	/** Why it cannot run, in the server's words. */
-	reason: string;
-	/**
-	 * What it needs, as the server lists it: what its connection lacks when
-	 * the entry names the connection (`credentialId`), else everything the
-	 * node needs. Absent when the server listed none.
-	 */
-	scopes?: string[];
-	/** The connection the server names, only to a person whose own list shows it. */
-	credentialId?: string;
-	/**
-	 * The node's whole sentence, as the refusal's message words it (its id,
-	 * its type and what it lacks). Absent from an older server.
-	 */
-	text?: string;
-}
-
-/** The mark the server lists for a per-call node's "any target its connection lists": never a name to show. */
-export const PER_CALL_SCOPE = '/per-call';
-
-/** The offer a host shows in place of the refusal. */
-export interface IAuthOffer {
-	/** The dialog's title. */
-	title: string;
-	/** What happened and what the action does, in plain sentences. */
-	message: string;
-	/** The nodes that cannot run, in the server's order; empty when the server listed none. */
-	nodes: IMissingNode[];
-	/** The server's own words, carried only when it listed no nodes; '' otherwise. */
-	detail: string;
-	/** The Settings section the action opens: the agent's Agent Connections page, else the group's Agents page. */
-	section: string;
-	/** The action's label. */
-	confirmLabel: string;
-	/** The choice that closes the offer. */
-	cancelLabel: string;
-}
-
-/** The part of the realm's bus the action needs (the shell's ConnectionManager satisfies it). */
-export interface IOpEmitter {
-	/** Fires an addressed op at its handler, wherever it is served. */
-	emitOp(op: string, params: unknown): void;
-}
+/** The action of a host with no dialog: open the pipeline, whose editor shows the dialog. */
+export const OPEN_PIPELINE = 'Open pipeline';
 
 // =============================================================================
 // RULES
 // =============================================================================
 
 /**
- * Whether an error is a run the server refused because nodes have no
- * connection to use. The CODE decides, never the message.
+ * Whether an error is a run the server refused because nodes cannot run on
+ * the connection they name. The CODE decides, never the message.
  *
- * @param err - What the failed call threw.
+ * @param err - What the failed call threw, or the refusal as plain data.
  * @returns True for a `TASK_AUTH_REQUIRED` refusal.
  */
 export function isAuthRequiredRefusal(err: unknown): boolean {
@@ -113,155 +61,222 @@ export function isAuthRequiredRefusal(err: unknown): boolean {
 	return (err as { code?: unknown }).code === TASK_AUTH_REQUIRED;
 }
 
+/** Which dialog a refused run gets: "Connections required", or the consent dialog. */
+export type RefusalDialog = 'connections' | 'consent';
+
+/** The reasons that ask a connection's owner for an answer, where every other reason asks for a fix. */
+const CONSENT_REASONS: ReadonlySet<string> = new Set(['consent_needed', 'admin_consent_needed']);
+
 /**
- * The well-formed node entries of a value that should be the refusal's list.
+ * Whether a reason asks for a connection owner's answer rather than a fix.
  *
- * @param value - The value an error carries where its nodes belong.
- * @returns The entries with a string node, type and reason, in order, each
- *   with its scopes (the strings of a list), connection id and sentence when
- *   it carries them.
+ * @param reason - A refusal entry's reason.
+ * @returns True for `consent_needed` and `admin_consent_needed`.
  */
-function nodesIn(value: unknown): IMissingNode[] {
-	// Only a list lists nodes; an entry without its three strings is no node
-	if (!Array.isArray(value)) return [];
-	const nodes: IMissingNode[] = [];
-	for (const raw of value) {
-		if (typeof raw !== 'object' || raw === null) continue;
-		const { node, type, reason, scopes, credentialId, text } = raw as Record<string, unknown>;
-		if (typeof node !== 'string' || !node || typeof type !== 'string' || typeof reason !== 'string') continue;
-		const entry: IMissingNode = { node, type, reason };
-		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
-		if (typeof credentialId === 'string' && credentialId) entry.credentialId = credentialId;
-		if (typeof text === 'string' && text) entry.text = text;
-		nodes.push(entry);
-	}
-	return nodes;
+export function isConsentReason(reason: string): boolean {
+	return CONSENT_REASONS.has(reason);
 }
 
 /**
- * The nodes a `TASK_AUTH_REQUIRED` refusal names, read from the error rather
- * than from its message.
+ * The fields of a server object that hold a value: a null is a field the
+ * server left empty, the same as one it did not send.
  *
- * The SDK exception carries them in `missing` (an own field, so it survives
- * the shell bus); an SDK that predates the field still holds the server's
- * packet in `dapResult`, whose `missing` is the same list.
- *
- * @param err - What the failed call threw.
- * @returns The nodes, in the server's order; empty when the error lists none.
+ * @param raw - The object.
+ * @returns A copy without its null fields.
  */
-export function missingNodesOf(err: unknown): IMissingNode[] {
+function filledFields(raw: object): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== null && value !== undefined));
+}
+
+/**
+ * The question a refusal carries beside its consent entries: what the
+ * consent dialog asks. Read from the SDK's field, else the server's packet
+ * the SDK keeps, else the same field as plain data (it crossed a bridge).
+ * The subject and each use are kept whole, as the server sent them (an
+ * earlier grant's settings, `grantedSettings`, and a request that waits,
+ * `requested`, among them), with the fields an answer sends back checked.
+ * A use without those fields is left out.
+ *
+ * @param err - What the failed call threw, or the refusal as plain data.
+ * @returns The question, or null when the refusal carries none (or none that is well formed).
+ */
+export function consentQuestionOf(err: unknown): ConsentQuestion | null {
+	// Step 1: only an object carries the question
+	if (typeof err !== 'object' || err === null) return null;
+	const carrier = err as { consent?: unknown; dapResult?: { consent?: unknown } };
+	const raw = carrier.consent ?? carrier.dapResult?.consent;
+	if (typeof raw !== 'object' || raw === null) return null;
+
+	// Step 2: the subject, whole, or no question
+	const { subject, uses } = raw as { subject?: unknown; uses?: unknown };
+	if (typeof subject !== 'object' || subject === null || !Array.isArray(uses)) return null;
+	const { kind, publisherOrgId, publisher, name, version } = subject as Record<string, unknown>;
+	if ((kind !== 'pipeline' && kind !== 'app') || typeof publisherOrgId !== 'string' || typeof publisher !== 'string' || typeof name !== 'string') return null;
+
+	// Step 3: each use, whole, when it has what an answer sends back
+	const kept: ConsentUse[] = [];
+	for (const entry of uses) {
+		if (typeof entry !== 'object' || entry === null) continue;
+		const { node, type, name: useName, level, connectionId, settings, platformNode, answerable, granted, ...rest } = filledFields(entry);
+		if (typeof node !== 'string' || typeof type !== 'string' || typeof useName !== 'string' || typeof connectionId !== 'string' || !connectionId) continue;
+		if ((level !== 'user' && level !== 'team' && level !== 'org') || typeof answerable !== 'boolean' || typeof granted !== 'boolean') continue;
+		kept.push({
+			...rest,
+			node,
+			type,
+			name: useName,
+			level,
+			connectionId,
+			settings: typeof settings === 'object' && settings !== null && !Array.isArray(settings) ? { ...(settings as Record<string, unknown>) } : {},
+			platformNode: platformNode !== false,
+			answerable,
+			granted,
+		});
+	}
+	return { subject: { ...filledFields(subject), kind, publisherOrgId, publisher, name, version: typeof version === 'number' ? version : null }, uses: kept };
+}
+
+/**
+ * Which dialog a refused run gets. Every host asks this one function. A
+ * refusal that names a connection problem (no name, not found, disabled,
+ * not allowed) gets "Connections required", whatever else it names: those
+ * are fixed first, and the start that follows asks for consent if it still
+ * needs it. Only a refusal whose entries are all consent reasons, and that
+ * carries the question with a use not yet allowed, gets the consent dialog.
+ * Consent entries with no question (the refusal of another person's run)
+ * cannot be answered here: "Connections required" shows the server's words.
+ *
+ * @param err - What the failed call threw, or the refusal as plain data.
+ * @returns The dialog, or null when the failure is not a `TASK_AUTH_REQUIRED` refusal.
+ */
+export function refusalDialogOf(err: unknown): RefusalDialog | null {
+	// Step 1: any other failure is the host's usual error
+	if (!isAuthRequiredRefusal(err)) return null;
+
+	// Step 2: a connection problem is fixed first
+	if (missingNodesOf(err).some((entry) => !isConsentReason(entry.reason))) return 'connections';
+
+	// Step 3: consent alone remains, and the question says what to answer
+	const question = consentQuestionOf(err);
+	return question && question.uses.some((use) => !use.granted) ? 'consent' : 'connections';
+}
+
+/**
+ * The nodes a `TASK_AUTH_REQUIRED` refusal names.
+ *
+ * @param err - What the failed call threw, or the refusal as plain data.
+ * @returns The well-formed entries, in the server's order; none when the error lists none.
+ */
+export function missingNodesOf(err: unknown): MissingEntry[] {
 	// Step 1: only an object can carry the list
 	if (typeof err !== 'object' || err === null) return [];
 
-	// Step 2: the SDK's typed field first, else the server's packet the SDK keeps
+	// Step 2: the SDK's field first, else the server's packet the SDK keeps
 	const carrier = err as { missing?: unknown; dapResult?: { missing?: unknown } };
-	const typed = nodesIn(carrier.missing);
-	return typed.length > 0 ? typed : nodesIn(carrier.dapResult?.missing);
+	const typed = entriesIn(carrier.missing);
+	return typed.length > 0 ? typed : entriesIn(carrier.dapResult?.missing);
 }
 
 /**
- * The agent a refusal is about: its key as its connections are kept.
+ * The well-formed entries of a value that should be a refusal's list: each
+ * with a string node, type, label, reason and text, kept whole as the server
+ * sent it (an app's pipeline file, `pipe`, among its fields), its title,
+ * level, connection and scopes kept when they have their type.
  *
- * @param err - What the failed call threw.
- * @returns The `pipelineKey` the error (or its packet) carries, or ''.
+ * @param value - The list (any value).
+ * @returns The entries, in order.
  */
-export function pipelineKeyOf(err: unknown): string {
+function entriesIn(value: unknown): MissingEntry[] {
+	if (!Array.isArray(value)) return [];
+	const entries: MissingEntry[] = [];
+	for (const raw of value) {
+		if (typeof raw !== 'object' || raw === null) continue;
+		const { node, type, label, reason, level, credentialId, scopes, text, title, ...rest } = filledFields(raw);
+		if (typeof node !== 'string' || !node || typeof type !== 'string' || typeof label !== 'string' || typeof reason !== 'string' || typeof text !== 'string') continue;
+		const entry: MissingEntry = { ...rest, node, type, label, reason: reason as CredentialBindingReason, text };
+		if (typeof title === 'string' && title.trim()) entry.title = title.trim();
+		if (level === 'user' || level === 'team' || level === 'org') entry.level = level;
+		if (typeof credentialId === 'string' && credentialId) entry.credentialId = credentialId;
+		if (Array.isArray(scopes)) entry.scopes = scopes.flatMap((scope) => (typeof scope === 'object' && scope !== null && typeof (scope as { field?: unknown }).field === 'string' ? [{ field: (scope as { field: string }).field, value: (scope as { value?: unknown }).value ?? null }] : []));
+		entries.push(entry);
+	}
+	return entries;
+}
+
+/**
+ * The server's own words on a refusal: the exception's message, or the
+ * `message` of the refusal as plain data.
+ *
+ * @param err - The refusal.
+ * @returns The words, or ''.
+ */
+export function refusalMessageOf(err: unknown): string {
 	if (typeof err !== 'object' || err === null) return '';
-	const carrier = err as { pipelineKey?: unknown; dapResult?: { pipelineKey?: unknown } };
-	const key = typeof carrier.pipelineKey === 'string' ? carrier.pipelineKey : carrier.dapResult?.pipelineKey;
-	return typeof key === 'string' ? key : '';
+	const message = (err as { message?: unknown }).message;
+	return typeof message === 'string' ? message.trim() : '';
 }
 
 /**
- * The Settings section where an agent's connections are chosen: its own
- * Agent Connections page, or the group's Connections landing without a key.
+ * A sentence of the server's words as a line of its own: a capital first
+ * letter and a full stop.
  *
- * @param pipelineKey - The agent's key ('' when the refusal named none).
- * @returns The section id.
+ * @param text - The words.
+ * @returns The sentence.
  */
-export function connectionsSectionOf(pipelineKey: string): string {
-	return pipelineKey ? agentConnectionsSection(pipelineKey) : CONNECTIONS_LANDING_SECTION;
+export function sentenceOf(text: string): string {
+	const trimmed = text.trim();
+	if (!trimmed) return '';
+	const capital = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+	return /[.!?]$/.test(capital) ? capital : `${capital}.`;
 }
 
 /**
- * The offer a host shows for a refused run, or null when the refusal is not
- * about connections (the host shows its usual error then).
+ * The pipeline as people read its name: quoted, or "This pipeline".
  *
- * @param err - What the failed `use()` or `validate()` threw.
- * @param pipelineName - The pipeline's display name ('' when unknown).
- * @returns The offer, or null.
+ * @param pipelineName - The pipeline's name ('' when unknown).
+ * @returns The words.
  */
-export function authOfferOf(err: unknown, pipelineName: string): IAuthOffer | null {
+function pipelineWords(pipelineName: string): string {
+	const name = pipelineName.trim();
+	return name ? `"${name}"` : 'This pipeline';
+}
+
+/**
+ * The dialog's title.
+ *
+ * @param pipelineName - The pipeline's name ('' when unknown).
+ * @returns `"<name>" cannot start`.
+ */
+export function authRequiredTitle(pipelineName: string): string {
+	return `${pipelineWords(pipelineName)} cannot start`;
+}
+
+/**
+ * The words a host with no dialog shows for a refused run, beside
+ * {@link OPEN_PIPELINE}.
+ *
+ * @param err - What the failed run threw, or the refusal as plain data.
+ * @param pipelineName - The pipeline's name ('' when unknown).
+ * @returns `"<name>" cannot start: N nodes have no connection they may use.`;
+ *   with no connection problem, `"<name>" cannot start until N connections
+ *   are allowed for it.` when uses wait for their owner's answer; or null
+ *   when the refusal is not about connections.
+ */
+export function authRequiredText(err: unknown, pipelineName: string): string | null {
 	// Step 1: any other refusal is the host's usual error
 	if (!isAuthRequiredRefusal(err)) return null;
 
-	// Step 2: the nodes the server lists, which the host shows as a list
-	const nodes = missingNodesOf(err);
+	// Step 2: how many nodes have a connection problem; with none, how many uses wait for their owner's answer
+	const entries = missingNodesOf(err);
+	const count = entries.filter((entry) => !isConsentReason(entry.reason)).length;
+	const title = authRequiredTitle(pipelineName);
+	const asked = entries.length - count;
+	if (count === 0 && asked > 0) return `${title} until ${asked === 1 ? '1 connection is' : `${asked} connections are`} allowed for it.`;
 
-	// Step 3: a server that lists none names them only in its message, which
-	// rides as the detail; with the list, the sentence would say it twice
-	const raw = err instanceof Error ? err.message : (err as { message?: unknown }).message;
-	const detail = nodes.length === 0 && typeof raw === 'string' ? raw.trim() : '';
-
-	// Step 4: what happened and where it is fixed, naming the agent (the
-	// word people read for a pipeline)
-	const name = pipelineName.trim() || 'This agent';
-	const what = nodes.length === 1 ? 'one node has no connection it may use. Choose its connection' : 'some nodes have no connection they may use. Choose their connections';
-	return {
-		title: 'Connections required',
-		message: `${name} cannot start: ${what} in Settings › Agent Connections, then run it again.`,
-		nodes,
-		detail,
-		section: connectionsSectionOf(pipelineKeyOf(err)),
-		confirmLabel: CHOOSE_CONNECTIONS,
-		cancelLabel: 'Close',
-	};
-}
-
-/**
- * The offer as one plain text, for a host that shows text only (VS Code's
- * native message): the message, then each node and why after their heading,
- * or the server's own words when it listed none.
- *
- * @param offer - The offer (authOfferOf).
- * @returns The text to show.
- */
-export function authOfferText(offer: IAuthOffer): string {
-	// Step 1: the listed nodes, each with its reason, after their heading
-	if (offer.nodes.length > 0) return `${offer.message} ${NODES_WITHOUT_CONNECTION}: ${offer.nodes.map(nodeLine).join('; ')}.`;
-
-	// Step 2: otherwise the server's sentence, when it sent one
-	return offer.detail ? `${offer.message} ${offer.detail}` : offer.message;
-}
-
-/**
- * One node as a line. The server's sentence (`text`) when it sent one: that
- * already names the node and its type and says what is lacking, so it is the
- * whole line. Without it (an older server): its id, its credential type and
- * why, then what its connection lacks when the server named the connection
- * (`credentialId`). An entry without one lists the node's whole needs, which
- * say nothing of a connection, so they are not shown as if they were what it
- * lacks.
- *
- * @param node - The node.
- * @returns The server's `text`; else `<node> (<type>): <reason>`, and
- *   `: <scopes>` for a named connection.
- */
-export function nodeLine(node: IMissingNode): string {
-	if (node.text) return node.text;
-	const line = `${node.node} (${node.type}): ${node.reason}`;
-	const lacks = node.credentialId ? (node.scopes ?? []).filter((scope) => scope !== PER_CALL_SCOPE) : [];
-	return lacks.length > 0 ? `${line}: ${lacks.join(', ')}` : line;
-}
-
-/**
- * Opens Settings at a section, from any realm of either host: the
- * `host.openPage` op, whose first arg names the section (the cloud opens its
- * Settings overlay there, VS Code its Settings tab).
- *
- * @param bus - The realm's bus.
- * @param section - The section id (an offer's `section`).
- */
-export function openSettingsAt(bus: IOpEmitter, section: string): void {
-	bus.emitOp('host.openPage', { page: SETTINGS_PAGE, args: [section] });
+	// Step 3: the server's own words when it named none
+	if (count === 0) {
+		const message = refusalMessageOf(err);
+		return message ? `${title}: ${sentenceOf(message)}` : `${title}.`;
+	}
+	return count === 1 ? `${title}: 1 node has no connection it may use.` : `${title}: ${count} nodes have no connection they may use.`;
 }

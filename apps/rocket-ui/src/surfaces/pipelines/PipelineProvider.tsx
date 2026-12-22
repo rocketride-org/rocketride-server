@@ -37,6 +37,9 @@
 //     client.use/terminate/restart verbs. Rocket Builder has no subscription
 //     of its own: a run needs only tokens, and the server refuses a run when
 //     the org has none (that refusal lands in the error dialog below);
+//   - a Play refused for its nodes' connections: the "Connections required"
+//     dialog and the connection pane it opens over the canvas (the shared
+//     pipelines tool's playRefused.ts);
 //   - publish (client.deploy.add of the saved snapshot) and export.
 // =============================================================================
 
@@ -51,11 +54,15 @@ import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import { restartSource } from 'shared/tools/pipelines/restartSource';
-import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
-import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
-import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
+import { isAuthRequiredRefusal } from 'shared/tools/pipelines/authRequired';
+import { withNodeConnection } from 'shared/tools/pipelines/requiredLines';
+import { AuthRequiredDialog } from 'shared/tools/pipelines/components/AuthRequiredDialog';
+import { refusedPlayStep } from 'shared/tools/pipelines/playRefused';
+import { PaneOverDialog } from 'shared/components/pane-over-dialog/PaneOverDialog';
+import type { IRefusedPlay, RefusedPlayEvent } from 'shared/tools/pipelines/playRefused';
 import { openToolDocKey, openToolDocument, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { play } from 'shared/tools/pipelines/playClient';
+import { playOptions, playSaveOf } from '../playOptions';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
@@ -66,7 +73,6 @@ import { packPipe } from './packBundle';
 import { ensurePipeReadme, scaffoldPipe } from './scaffoldPipe';
 import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { defaultStoreBlock } from 'rocketride';
-import type { PipelineTraceLevel } from 'rocketride';
 import { besidePath, imageDataUri, isImageName } from 'shared/components/assets/assetsModel';
 import { MAX_README_IMAGE_BYTES } from 'shared/tools/appdev';
 import { ensureWorkspaceParents, getWorkspaceVfs, readWorkspaceBytes, writeWorkspaceBytes } from '../workspace/vfs/workspace';
@@ -84,6 +90,8 @@ const styles = {
 	container: {
 		...commonStyles.columnFill,
 		flex: 1,
+		// The connection pane is a contained panel: it covers the canvas
+		position: 'relative',
 		backgroundColor: 'var(--rr-bg-default)',
 	} as CSSProperties,
 };
@@ -185,15 +193,6 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 
 	// --- Unified settings (effective values incl. manifest defaults) ----------
 
-	// Default trace level for pipelines with no per-editor override
-	const settingTraceLevel = (String(settings['rocketride.pipeBuilder.pipelineTraceLevel'] ?? '') || 'full') as PipelineTraceLevel;
-	// Default idle-timeout in seconds; NaN when unset (then the engine default applies)
-	const settingTtl = Number(settings['rocketride.pipeBuilder.pipelineTTL'] ?? NaN);
-	// Extra command-line arguments for each task, kept as one raw string — the
-	// engine splits it with shell parsing rules so quoted paths survive
-	const settingTaskArguments = String(settings['rocketride.pipeBuilder.taskArguments'] ?? '').trim();
-	// Full task debug output; adds --trace=debugOut to the task args when enabled
-	const settingDebugOutput = settings['rocketride.pipeBuilder.pipelineDebugOutput'] === true;
 	// Workspace-relative directory preselected when saving an untitled pipeline;
 	// SaveFileDialog renders it even before it exists and mkdirs it on confirm
 	const settingDefaultDir = String(settings['rocketride.pipeBuilder.defaultPipelinePath'] ?? '').replace(/^\/+|\/+$/g, '') || 'pipelines';
@@ -201,20 +200,28 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// read as VS Code reads it (the Pipelines pane's new entries go there too)
 	const newPipelineDir = defaultPipelineDir(settings['rocketride.pipeBuilder.defaultPipelinePath']);
 
-	const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-	const [pendingRun, setPendingRun] = useState<{ action: string; source?: string } | null>(null);
-	// Ref preserves the run intent across save-as for new files (state is
-	// cleared to dismiss the ConfirmDialog, but the ref survives)
+	// The Save As dialog: closed, a plain Save As, or a Play's "Save and run"
+	const [saveDialogOpen, setSaveDialogOpen] = useState<false | 'save' | 'saveAndRun'>(false);
+	// The run a "Save and run" waits to start once the pipeline is saved where the person chose
 	const deferredRunRef = useRef<{ action: string; source?: string } | null>(null);
-	// The answer owed to a run that waits on a prompt (the save confirm, the
-	// save-as dialog): whether it started (runAction's promise)
+	// The answer owed to a run that waits on the "Save and run" dialog: whether it started (runAction's promise)
 	const runSettleRef = useRef<((started: boolean) => void) | null>(null);
+	// The answer owed to a Play the server refused for its connections: held while the
+	// "Connections required" dialog is up, then whether the run its fix started did start
+	// (false for Cancel). The canvas's Open in Playground waits on it, so a fixed Play still
+	// opens the place to ask.
+	const refusalSettleRef = useRef<((started: boolean) => void) | null>(null);
 	const [pipelineError, setPipelineError] = useState<string | null>(null);
 	// True when pipelineError is a save refused because the file changed outside this editor.
 	const [staleSave, setStaleSave] = useState(false);
-	// A Play the server refused because nodes have no connection they may
-	// use: the offer to choose them in Settings › Agent Connections
-	const [authOffer, setAuthOffer] = useState<IAuthOffer | null>(null);
+	// A Play the server refused because nodes cannot run on the connection
+	// they name: its "Connections required" dialog, or the connection pane a
+	// line opened over the canvas (shared playRefused.ts). The ref is the current
+	// value a step reads, so a step never acts on a stale render's copy.
+	const [refusedPlay, setRefusedPlay] = useState<IRefusedPlay | null>(null);
+	const refusedPlayRef = useRef<IRefusedPlay | null>(null);
+	// Run in the dialog goes through the run choreography, defined further down
+	const runActionRef = useRef<(action: 'run', source?: string) => Promise<boolean>>(async () => false);
 
 	/** Answers the run waiting on a prompt, once: true when it started, false when it did not. */
 	const settleRun = useCallback((started: boolean) => {
@@ -223,8 +230,21 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		settle?.(started);
 	}, []);
 
-	// A run still waiting on a prompt when the editor closes never started
-	useEffect(() => () => settleRun(false), [settleRun]);
+	/** Answers the refused Play, once: true when the run its fix started did start, false when none did. */
+	const settleRefusal = useCallback((started: boolean) => {
+		const settle = refusalSettleRef.current;
+		refusalSettleRef.current = null;
+		settle?.(started);
+	}, []);
+
+	// A run still waiting on a prompt or a refusal's dialog when the editor closes never started
+	useEffect(
+		() => () => {
+			settleRun(false);
+			settleRefusal(false);
+		},
+		[settleRun, settleRefusal]
+	);
 
 	const projectId = pipeline?.project_id ?? '';
 	const filename = uri;
@@ -360,6 +380,31 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// The document saves through the newest canvas, which shows a failure.
 	saveRef.current = () => performSave(filename, pipelineRef.current, { rethrow: true });
 
+	// --- A Play refused for its nodes' connections -----------------------------
+
+	/**
+	 * Applies one step of the refused Play: the dialog or the pane, the name a
+	 * saved pane writes into its node, and the run Run (or a pane's fix) starts.
+	 * Once the dialog is done, the refused Play is answered: by whether that run
+	 * started, or false when none was started.
+	 */
+	const applyRefusal = useCallback(
+		(event: RefusedPlayEvent) => {
+			const held = refusedPlayRef.current;
+			const step = refusedPlayStep(held, event);
+			refusedPlayRef.current = step.state;
+			setRefusedPlay(step.state);
+			if (step.write) onContentChanged(withNodeConnection(pipelineRef.current, step.write.nodeId, step.write.name));
+			if (!held || step.state) return;
+			// step: the dialog is done; the refused Play's answer is the run it starts, if any
+			const settle = refusalSettleRef.current;
+			refusalSettleRef.current = null;
+			if (step.run) void runActionRef.current('run', step.run.source).then((started) => settle?.(started));
+			else settle?.(false);
+		},
+		[onContentChanged]
+	);
+
 	// The view hears each dirty flip: the agent reads the overlay.
 	useEffect(() => {
 		if (tracked) getWorkspaceVfs().notify();
@@ -388,37 +433,34 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				return false;
 			};
 
-			/** A refused Play: the connections offer when nodes have no
-			 *  connection to use, else the error dialog. The run did not start
-			 *  either way. */
-			const refusedRun = (err: unknown): boolean => {
-				// Step 1: nodes with no connection to use, told apart by its code,
-				// offer Settings where the connections are chosen
-				const auth = authOfferOf(err, pipeName);
-				if (auth) {
-					setAuthOffer(auth);
-					return false;
+			/** A refused Play: the "Connections required" dialog when nodes
+			 *  cannot run on the connection they name, answered once the dialog
+			 *  is done (applyRefusal); else the error dialog, and it did not start. */
+			const refusedRun = (err: unknown): boolean | Promise<boolean> => {
+				// Step 1: nodes that cannot run on their connection, told apart by its code
+				if (isAuthRequiredRefusal(err)) {
+					// An earlier refused Play still held never started
+					settleRefusal(false);
+					return new Promise<boolean>((resolve) => {
+						refusalSettleRef.current = resolve;
+						applyRefusal({ kind: 'refused', refusal: err, source });
+					});
 				}
 				// Step 2: any other refusal is the error dialog
 				return refused(err);
 			};
 
 			if (action === 'run') {
-				// Trace level, TTL, task arguments, and debug output all come from
-				// the effective pipeline-builder settings. ttl:0 = no timeout;
-				// omitting ttl lets the engine apply its own default.
-				const traceLevel = settingTraceLevel;
-				const ttl = Number.isFinite(settingTtl) ? settingTtl : undefined;
-				const taskArgs: string[] = [];
-				if (settingTaskArguments) taskArgs.push(settingTaskArguments);
-				if (settingDebugOutput && !settingTaskArguments.includes('--trace=')) taskArgs.push('--trace=debugOut');
+				// Trace level, ttl, task arguments and debug output come from the effective pipeline-builder
+				// settings, as every Play in the builder reads them (playOptions).
 				// The developer's own pipeline, run as VS Code runs it: through
 				// the shared client, which stamps no appId, so the server names
 				// it with the account's developer id (acme.<pipe>.<source>), not
 				// the Builder's (an app's client would stamp rocketride.pipeBuilder).
 				// An organization with no developer id has no name to run under:
 				// Play starts nothing there and the error dialog says where the
-				// id is registered (play)
+				// id is registered (play). Play asks for an isolated run, so the
+				// task arguments apply on an engine of the developer's own
 				const shared = getClient();
 				const account = developerStateOf((shared ?? client).getAccountInfo());
 				return play({
@@ -430,9 +472,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 							pipeline: target,
 							source,
 							name: pipeName,
-							pipelineTraceLevel: traceLevel,
-							...(taskArgs.length > 0 ? { args: taskArgs } : {}),
-							...(ttl !== undefined ? { ttl } : {}),
+							...playOptions(settings),
 						}),
 				}).then(() => true, refusedRun);
 			} else if (action === 'stop') {
@@ -447,7 +487,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			}
 			return Promise.resolve(false);
 		},
-		[client, isConnected, pipeline, filename, pipeName, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
+		[client, isConnected, pipeline, filename, pipeName, settings, applyRefusal, settleRefusal]
 	);
 
 	/** Initiates save — the save dialog for new documents, else direct. */
@@ -457,7 +497,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// step: a pipeline with no id yet shows the New Pipeline form, whose Create makes it; a Save As
 			// would write it without a project_id, which nothing repairs and no run accepts
 			if (typeof pipeline.project_id !== 'string' || pipeline.project_id === '') return;
-			setSaveDialogOpen(true);
+			setSaveDialogOpen('save');
 			return;
 		}
 		performSave(filename, pipeline);
@@ -533,54 +573,40 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	);
 
 	/**
-	 * Pipeline action with the dirty-save prompt choreography. Resolves
-	 * whether it went through; a run that waits on the save prompts answers
-	 * once they settle (runSettleRef).
+	 * Pipeline action, saving first for a run (playSaveOf): unsaved changes
+	 * are saved and run, asking nothing; a pipeline never saved opens "Save
+	 * and run", whose confirm saves where the person chose and runs. Resolves
+	 * whether it went through; a run that waits on that dialog answers once
+	 * it settles (runSettleRef).
 	 */
 	const runAction = useCallback(
 		(action: 'run' | 'stop' | 'restart', source?: string): Promise<boolean> => {
 			if (action !== 'run') return executePipelineAction(action, source);
-			if (isDirty) {
-				// An earlier run still waiting on the prompt never started
-				settleRun(false);
-				return new Promise<boolean>((resolve) => {
-					runSettleRef.current = resolve;
-					// exactOptionalPropertyTypes: omit `source` entirely when absent.
-					setPendingRun(source !== undefined ? { action, source } : { action });
-				});
+			const first = playSaveOf(isDirty, isNew);
+			if (first === 'run') return executePipelineAction(action, source);
+			// An earlier run still waiting on "Save and run" never started
+			settleRun(false);
+			if (!pipeline || !client || !isConnected) return Promise.resolve(false);
+			if (first === 'save') {
+				// step: performSave shows its own failure; the run only follows a save that landed, so a save the
+				// user dropped meanwhile (it rejects with SaveDroppedError) runs nothing
+				return performSave(filename, pipeline, { rethrow: true }).then(
+					() => executePipelineAction(action, source),
+					() => false
+				);
 			}
-			return executePipelineAction(action, source);
+			// step: a pipeline with no id yet is the New Pipeline form's to create; nothing runs it
+			if (typeof pipeline.project_id !== 'string' || pipeline.project_id === '') return Promise.resolve(false);
+			return new Promise<boolean>((resolve) => {
+				runSettleRef.current = resolve;
+				// exactOptionalPropertyTypes: omit `source` entirely when absent.
+				deferredRunRef.current = source !== undefined ? { action, source } : { action };
+				setSaveDialogOpen('saveAndRun');
+			});
 		},
-		[isDirty, executePipelineAction, settleRun]
+		[isDirty, isNew, pipeline, client, isConnected, filename, performSave, executePipelineAction, settleRun]
 	);
-
-	/** Saves the pipeline then runs the pending action. */
-	const handleSaveAndRun = useCallback(() => {
-		if (!pendingRun || !pipeline) {
-			setPendingRun(null);
-			settleRun(false);
-			return;
-		}
-		if (isNew) {
-			// Stash the run intent so handleSaveDialogConfirm can trigger it
-			// after save-as. Clear state to dismiss the ConfirmDialog.
-			deferredRunRef.current = pendingRun;
-			setPendingRun(null);
-			setSaveDialogOpen(true);
-			return;
-		}
-		const run = pendingRun;
-		setPendingRun(null);
-		if (!client || !isConnected) {
-			settleRun(false);
-			return;
-		}
-		// step: performSave shows its own failure; the run only follows a save that landed, so a save the
-		// user dropped meanwhile (it rejects with SaveDroppedError) runs nothing
-		performSave(filename, pipeline, { rethrow: true })
-			.then(() => executePipelineAction(run.action, run.source))
-			.then(settleRun, () => settleRun(false));
-	}, [pendingRun, isNew, filename, pipeline, client, isConnected, executePipelineAction, performSave, settleRun]);
+	runActionRef.current = runAction;
 
 	// --- Publish (client.deploy.add of the saved snapshot) --------------------
 
@@ -791,23 +817,25 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			{/* Preselect the document's own folder/name (an untitled doc has no
 			    folder, so it opens at the workspace's default pipeline directory
 			    with its "Untitled-N" placeholder). */}
-			{saveDialogOpen && <SaveFileDialog title="Save Pipeline As" vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); settleRun(false); }} />}
-			{pendingRun && <ConfirmDialog title="Unsaved Changes" message="The pipeline has unsaved changes. Save before running?" confirmLabel="Save & Run" cancelLabel="Cancel" onConfirm={handleSaveAndRun} onCancel={() => { setPendingRun(null); settleRun(false); }} />}
-			{/* A Play refused because nodes have no connection they may use:
-			    the nodes and why, and the one action that opens Settings at
-			    the agent's Agent Connections page. */}
-			{authOffer && (
-				<ConfirmDialog
-					title={authOffer.title}
-					message={<AuthRequiredMessage offer={authOffer} />}
-					confirmLabel={authOffer.confirmLabel}
-					cancelLabel={authOffer.cancelLabel}
-					onConfirm={() => {
-						setAuthOffer(null);
-						openSettingsAt(ConnectionManager.getInstance(), authOffer.section);
-					}}
-					onCancel={() => setAuthOffer(null)}
-				/>
+			{saveDialogOpen && <SaveFileDialog title={saveDialogOpen === 'saveAndRun' ? 'Save and run' : 'Save Pipeline As'} vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); settleRun(false); }} />}
+			{/* A Play refused because nodes cannot run on the connection they
+			    name: each node and why, with the one button that opens the
+			    connection pane over the canvas in the dialog's place, a pick of
+			    another connection, and Run once none is left. */}
+			{refusedPlay && (
+				<PaneOverDialog pane={refusedPlay.pane?.request ?? null} onPaneClosed={() => applyRefusal({ kind: 'paneClosed' })} onPaneSaved={(connection) => applyRefusal({ kind: 'paneSaved', connection })}>
+					<AuthRequiredDialog
+						refusal={refusedPlay.refusal}
+						pipelineName={pipeName}
+						pipeline={pipeline}
+						services={ConnectionManager.getInstance().getCachedServices()?.services as Record<string, unknown> | undefined}
+						onOpenPane={(request, nodeId) => applyRefusal({ kind: 'openPane', request, nodeId })}
+						onChoose={(nodeId, name) => applyRefusal({ kind: 'choose', nodeId, name })}
+						onRun={() => applyRefusal({ kind: 'run' })}
+						onClear={() => applyRefusal({ kind: 'clear' })}
+						onClose={() => applyRefusal({ kind: 'close' })}
+					/>
+				</PaneOverDialog>
 			)}
 			{pipelineError && !staleSave && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
 			{pipelineError && staleSave && (

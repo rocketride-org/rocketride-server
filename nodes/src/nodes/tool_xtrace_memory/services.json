@@ -76,6 +76,7 @@
 			"default": ""
 		},
 		"xtrace_memory.agent_id": {
+			"advanced": true,
 			"type": "string",
 			"optional": true,
 			"title": "Agent id",
@@ -83,6 +84,7 @@
 			"default": ""
 		},
 		"xtrace_memory.app_id": {
+			"advanced": true,
 			"type": "string",
 			"optional": true,
 			"title": "App id",
@@ -90,6 +92,7 @@
 			"default": ""
 		},
 		"xtrace_memory.wait": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "boolean",
@@ -102,6 +105,7 @@
 			]
 		},
 		"xtrace_memory.ingest_timeout": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "integer",
@@ -112,6 +116,7 @@
 			"maximum": 120
 		},
 		"xtrace_memory.extract_artifacts": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Extract artifacts",
@@ -123,6 +128,7 @@
 			]
 		},
 		"xtrace_memory.search_mode": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Recall mode",
@@ -134,6 +140,7 @@
 			]
 		},
 		"xtrace_memory.search_limit": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Recall limit",

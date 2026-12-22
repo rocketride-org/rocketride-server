@@ -645,18 +645,17 @@ class TestEngineBlock:
 
 
 class TestEngineWorkAndEngineEnd:
-    """CPU of engine work kept off a request step; every tree delivered when the engine ends."""
+    """Engine work detached from a request step; every tree delivered when the engine ends."""
 
-    def test_excluded_cpu_is_taken_once_per_thread(self, m):
-        m._exclude_thread_cpu(10.0)
-        m._exclude_thread_cpu(5.0)
-        seen = []
-        worker = threading.Thread(target=lambda: seen.append(m._take_excluded_thread_cpu()))
-        worker.start()
-        worker.join()
-        assert seen == [0.0], "another thread's engine work is not this one's"
-        assert m._take_excluded_thread_cpu() == 15.0
-        assert m._take_excluded_thread_cpu() == 0.0
+    def test_engine_work_detaches_the_step_and_restores_it(self, m):
+        """No request current inside engine work, the step's mark included; both come back after."""
+        step = m._begin_step(4)
+        token = m._detach()
+        assert m._current() is None
+        assert m._restore(token) is True
+        assert m._current() == 4
+        m._end_step(step)
+        assert not hasattr(m, '_exclude_thread_cpu') and not hasattr(m, '_take_excluded_thread_cpu')
 
     def test_close_all_traces_delivers_held_and_open_trees(self, m):
         m._add_time_to(1, {'cpu_child': 3.0})

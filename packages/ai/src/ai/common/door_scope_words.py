@@ -57,7 +57,7 @@ SCOPE_NAME_MAX_LENGTH = 64
 #: @<team name>, any case, a team by its id (=team/<tid>, the kind in any case), and '', which an
 #: old pipe may still store and which is read as @org. A team name is read trimmed, as
 #: account.roots.check_team_name reads it: it is not empty, . or .., never starts with @ or =, never holds /, a
-#: backslash or a control character, and is never a root word, so @spec, @public and the retired @user are refused
+#: backslash or a control character, and is never a root word, so @public and the retired @spec and @user are refused
 #: here as the server refuses them. A team id is one segment as account.roots.check_id holds it (not empty; no /,
 #: backslash or control character; not starting with @, = or .); =user/, =org/ and every other identity are
 #: refused (C16). The same text as the setting's services.json pattern (ECMA), written without inline flags so

@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A component that connects to OpenAI's vision-capable models for image analysis, ", "OCR, visual understanding, and scene description. Supports GPT-4.1 and GPT-4o model families ", "with multimodal capabilities. Features robust error handling, automatic image processing, ", "and flexible prompt configuration for a wide range of vision use cases."],
+	"description": ["A component that connects to OpenAI's vision-capable models for image analysis, ", "OCR, visual understanding, and scene description. Supports the GPT-6 Astra, Sol, Terra and Luna models ","with multimodal capabilities. Features robust error handling, automatic image processing, ", "and flexible prompt configuration for a wide range of vision use cases."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -140,26 +140,59 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Select the OpenAI vision model to use",
-			"default": "gpt-4.1",
+			"default": "gpt-6.1-terra",
 			"enum": {
+				"gpt-6.3-astra": {
+					"title": "GPT-6.3 Astra",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"gpt-6.2-sol": {
+					"title": "GPT-6.2 Sol",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"gpt-6.1-terra": {
+					"title": "GPT-6.1 Terra",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"gpt-6-luna": {
+					"title": "GPT-6 Luna",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+					]
+				},
 				"gpt-4.1": {
 					"title": "GPT-4.1",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-mini": {
-					"title": "GPT-4.1-mini",
+					"title": "GPT-4.1 mini",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
 				},
 				"gpt-4.1-nano": {
-					"title": "GPT-4.1-nano",
+					"title": "GPT-4.1 nano",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 }]
+				},
+				"gpt-4o-mini": {
+					"title": "GPT-4o mini",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"gpt-4o": {
 					"title": "GPT-4o",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
-				},
-				"gpt-4o-mini": {
-					"title": "GPT-4o-mini",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"custom": {
@@ -182,7 +215,8 @@
 		"type": "openai",
 		"label": "OpenAI",
 		"description": "The OpenAI API, with an API key.",
-		"properties": ["llm_vision_openai.apikey"]
+		"properties": ["llm_vision_openai.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -191,8 +225,8 @@
 	//		dummy key, since the mocked SDK sends nothing.
 	//
 	"test": {
-		"profiles": ["gpt-4.1"],
-		"connection": { "secretFields": { "apikey": "openai-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"profiles": ["gpt-6.1-terra"],
+		"connection": { "secretFields": { "apikey": "openai-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [

@@ -25,18 +25,19 @@
 /**
  * Credentials API namespace for the RocketRide TypeScript SDK.
  *
- * The signed-in person's keyring, as the Agent Connections screens use it. A
- * connection is a keyring credential owned by one level: the person, a team or
- * the workspace (the org). Each level chooses, per node of an agent (a
- * pipeline), one of its own connections; a run resolves a node for its person
- * by the ladder: their own choice, else their home team's, else the
- * workspace's. Every method sends one subcommand of the `rrext_credentials`
- * command and acts for the connection's own person, org and teams; none
- * returns a secret.
+ * The signed-in person's connections, as the Agent Connections screens use
+ * them. A connection is a keyring credential of one type, owned by one level
+ * (the person, a team or the organization), with a name. A node names its
+ * connection in its config (`"connection": "<name>"`); a run finds that name
+ * of the node's type as the caller's own, else their home team's, else the
+ * organization's. A connection of that name that is disabled, or does not
+ * allow what the node asks for, refuses the run. Every method sends one
+ * subcommand of the `rrext_credentials` command, for the caller; none returns
+ * a secret.
  */
 
 import type { RocketRideClient } from './client.js';
-import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, UpdateCredentialParams } from './types/credentials.js';
+import type { ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, UpdateCredentialParams } from './types/credentials.js';
 
 // =============================================================================
 // CREDENTIALS API CLASS
@@ -69,7 +70,7 @@ export class CredentialsApi {
 	/**
 	 * Lists the credential types a connection can be of.
 	 *
-	 * @returns Each type with its label, description and resolved fields, by label.
+	 * @returns Each type with its label, standard name, description and resolved fields, by label.
 	 */
 	async types(): Promise<CredentialTypeInfo[]> {
 		const body = await this.client.call<{ types?: CredentialTypeInfo[] }>('rrext_credentials', { subcommand: 'types' });
@@ -77,62 +78,15 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Lists the agents (pipelines) with a node that needs a connection: every
-	 * published agent of the org, and the person's own dev pipelines (never
-	 * another person's).
-	 *
-	 * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
-	 */
-	async agents(): Promise<AgentConnections[]> {
-		const body = await this.client.call<{ agents?: AgentConnections[] }>('rrext_credentials', { subcommand: 'agents' });
-		return body.agents ?? [];
-	}
-
-	// =========================================================================
-	// CHOOSING
-	// =========================================================================
-
-	/**
-	 * Sets or clears the choices of one node of one agent, one change per level.
-	 * Each level takes only its own connections. The person changes their own
-	 * level, a team's as its team admin, the workspace's as an org admin; the
-	 * server refuses any other.
-	 *
-	 * @param agentKey - The agent's key, from {@link agents}.
-	 * @param nodeId - The node's component id in the pipeline.
-	 * @param changes - One change per level; `connectionId: null` clears the level's choice.
-	 * @returns The node's choices as they now are.
-	 */
-	async choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices> {
-		const body = await this.client.call<{ choices?: NodeChoices }>('rrext_credentials', { subcommand: 'choose', agentKey, nodeId, changes });
-		return body.choices ?? { teams: {} };
-	}
-
-	/**
-	 * Adds scopes or targets (a collection's name) to what a connection allows.
-	 * What a refused run names as needing additional access is what this takes.
-	 * The same roles as {@link update}.
-	 *
-	 * @param credentialId - The connection's id, from {@link list}.
-	 * @param scopes - The names and targets to add, at least one.
-	 * @returns The connection as it now is; it never carries a secret.
-	 */
-	async allow(credentialId: string, scopes: string[]): Promise<CredentialRecord> {
-		return this.client.call<CredentialRecord>('rrext_credentials', { subcommand: 'allow', credentialId, scopes });
-	}
-
-	/**
-	 * Asks for a credential's test. The current server answers that testing is
-	 * not available (`available` false) for every type: a node reaches its
+	 * Asks for a credential's test. The server answers that testing is not
+	 * available (`available` false) for every type: a node reaches its
 	 * provider itself, with its connection's fields.
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.
-	 * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
-	 * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
-	 * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
+	 * @returns `ok` and `available` false and a message that testing is not available, with no provider verdict.
 	 */
-	async test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult> {
-		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId, ...(scopes ? { scopes } : {}), ...(node ? { node } : {}) });
+	async test(credentialId: string): Promise<CredentialTestResult> {
+		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId });
 	}
 
 	// =========================================================================
@@ -144,11 +98,15 @@ export class CredentialsApi {
 	 * team connection needs `team.admin` on that team, an org connection an org admin.
 	 * Its origin is its type's: the server takes none from the call.
 	 *
-	 * @param params - The type, scope (and team), name, non-secret fields and secret fields.
+	 * A team's or the organization's connection is shared with every member of
+	 * that level, in any pipeline they run that names it. One of the person's
+	 * own with the name of a team's or the organization's overrides it for them.
+	 *
+	 * @param params - The type, scope (and team), name, non-secret fields, secret fields and what it allows.
 	 * @returns The new credential's summary; it never carries a secret.
 	 */
 	async create(params: CreateCredentialParams): Promise<CredentialSummary> {
-		const { type, scope, teamId, name, fields, secretFields } = params;
+		const { type, scope, teamId, name, fields, secretFields, scopes } = params;
 		return this.client.call<CredentialSummary>('rrext_credentials', {
 			subcommand: 'create',
 			type,
@@ -157,13 +115,15 @@ export class CredentialsApi {
 			fields: fields ?? {},
 			secretFields,
 			...(teamId !== undefined && { teamId }),
+			...(scopes !== undefined && { scopes }),
 		});
 	}
 
 	/**
 	 * Lists every connection the person can see, whatever its status: their own,
 	 * their home team's, those of the teams they administer and the org's, with
-	 * whether they may change each and how many node choices name it.
+	 * whether they may change each (`canEdit`) and whether it is the one its
+	 * name finds for them (`used`).
 	 *
 	 * @param filter - Only this type, scope or status; each optional.
 	 * @returns Their own first, then each team's, then the org's; none carries a secret.
@@ -195,16 +155,16 @@ export class CredentialsApi {
 
 	/**
 	 * Changes a credential: renames it, seals new secret fields, changes its
-	 * fields, or enables or disables it. Their own needs no role,
-	 * a team's `team.admin` on it, the org's an org admin; the server refuses
-	 * any other with one message.
+	 * fields or what it allows, or enables or disables it. Their own needs no
+	 * role, a team's `team.admin` on it, the org's an org admin; the server
+	 * refuses any other with one message.
 	 *
 	 * @param credentialId - The credential's id, from {@link list}.
 	 * @param changes - What changes; at least one.
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, clearSecretFields, destination, status, scopesLoaded } = changes;
+		const { name, fields, secretFields, clearSecretFields, destination, status, scopes, revision } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
@@ -214,12 +174,15 @@ export class CredentialsApi {
 			...(clearSecretFields !== undefined && { clearSecretFields: [...clearSecretFields] }),
 			...(destination !== undefined && { destination }),
 			...(status !== undefined && { status }),
-			...(scopesLoaded !== undefined && { scopesLoaded: [...scopesLoaded] }),
+			...(scopes !== undefined && { scopes }),
+			...(revision !== undefined && { revision }),
 		});
 	}
 
 	/**
-	 * Deletes a credential and every choice of it. The same roles as {@link update}.
+	 * Deletes a credential. A node's config that names it then finds the next
+	 * one of that name: the home team's after the person's own, then the
+	 * organization's. The same roles as {@link update}.
 	 *
 	 * @param credentialId - The credential's id, from {@link list}.
 	 */

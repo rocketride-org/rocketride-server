@@ -85,12 +85,12 @@ export function describeSources(sources: SourceMap | undefined): AgentSource[] {
 }
 
 /**
- * The source a connection talks to: the one the address names, else the
+ * The source an agent talks to: the one the address names, else the
  * pipe's default source, else the first source that takes data requests,
  * else the first source (whose page then says it works on its own).
  *
  * @param sources - The agent's sources.
- * @param address - The address the connection was opened with.
+ * @param address - The address the agent was opened with.
  * @param defaultSource - The listing's default source id, if known.
  * @returns The source, or null for an agent with none.
  */
@@ -108,7 +108,7 @@ export function pickSource(sources: AgentSource[], address: string, defaultSourc
  * The other sources a caller can send to, for "use it another way".
  *
  * @param sources - The agent's sources.
- * @param current - The connection's source.
+ * @param current - The agent's source.
  * @returns The request sources entered by data, other than `current`.
  */
 export function otherWaysIn(sources: AgentSource[], current: AgentSource | null): AgentSource[] {
@@ -127,11 +127,11 @@ export function waysIn(sources: AgentSource[]): AgentSource[] {
 }
 
 /**
- * The name of the way in a connection uses, when the agent has more than
+ * The name of the way in an agent uses, when the agent has more than
  * one (the tree names it under the agent's name, W6); undefined otherwise.
  *
  * @param sources - The agent's sources.
- * @param current - The connection's source.
+ * @param current - The agent's source.
  * @returns The source's name, or undefined.
  */
 export function wayName(sources: AgentSource[], current: AgentSource | null): string | undefined {
@@ -140,16 +140,16 @@ export function wayName(sources: AgentSource[], current: AgentSource | null): st
 }
 
 /**
- * The key a connection is kept under: its source's full address, so a pipe
+ * The key an agent is kept under: its source's full address, so a pipe
  * opened from the picker, a source's canvas button and a link all land on
- * one connection. An agent with no source keeps the address it was opened
+ * one agent. An agent with no source keeps the address it was opened
  * with.
  *
- * @param current - The connection's source.
- * @param openedWith - The address the connection was opened with.
- * @returns The connection's key.
+ * @param current - The agent's source.
+ * @param openedWith - The address the agent was opened with.
+ * @returns The agent's key.
  */
-export function connectionKey(current: AgentSource | null, openedWith: string): string {
+export function agentKey(current: AgentSource | null, openedWith: string): string {
 	return current?.address ?? openedWith;
 }
 
