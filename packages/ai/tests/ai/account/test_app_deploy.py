@@ -3130,6 +3130,36 @@ async def test_public_pages_gate_fails_closed_on_storage_errors(registry, quiet_
 
 
 @pytest.mark.asyncio
+async def test_public_publishes_check_claims_one_at_a_time(registry, quiet_push, no_published_pages, monkeypatch):
+    # The claim check sees only written bindings: two publishes at once must not both check before either binds.
+    import asyncio
+
+    import ai.modules.shell.public_pages as pp
+
+    bound_at_check = []
+
+    async def load_published(acct=None, strict=False, exclude=''):
+        bound_at_check.append(len(registry.set_calls))
+        await asyncio.sleep(0)
+        return []
+
+    monkeypatch.setattr(pp, 'load_published', load_published)
+    monkeypatch.setenv('RR_PUBLIC_ROOT_APPS', 'rocketride.home')
+    manifest = {'name': 'Home', 'publicPages': [{'path': '/', 'title': 'Home'}]}
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='ready', manifest=manifest)
+    await asyncio.gather(
+        *(
+            handle_deploy_app(
+                _FakeConn(teams=_TEAMS, developer_id='rocketride'),
+                _platform_request('publish', version=1, target='@public'),
+            )
+            for _ in range(2)
+        )
+    )
+    assert bound_at_check == [0, 1]
+
+
+@pytest.mark.asyncio
 async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry, quiet_push, no_published_pages):
     # An empty artifactPath would map the version to the store's root dist/.
     registry.add_version(1, '1.0.0', publisher_id='u1', state='ready', manifest={'name': 'Home'})

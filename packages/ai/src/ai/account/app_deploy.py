@@ -63,6 +63,7 @@ Shared platform infrastructure: works on the OSS local engine (single implicit
 org/user 'local') and SaaS alike — no marketplace dependency.
 """
 
+import contextlib
 import hashlib
 import time
 from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
@@ -1616,30 +1617,39 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         # refuses the publish on a storage error or a missing artifact path
         # even when the app declares no pages. A third-party app is never
         # read: its metadata.manifest alone decides.
+        # The claim check sees only bindings already written, so a public publish
+        # holds the claim lock until its own is: two apps publishing one path at
+        # once are checked in turn, and the second is refused (first claim wins).
+        claim: Any = contextlib.nullcontext()
         if audience['type'] == 'public':
-            from ai.modules.shell.public_pages import gate_errors
+            from ai.modules.shell.public_pages import claim_lock
 
-            manifest = manifest_of(entry)
-            # No artifact path, no build output: an empty path would name the store's root dist/.
-            artifact_path = str(entry.get('artifactPath') or '')
-            dist_dir = ''
-            if artifact_path:
-                dist_dir = dist_dir_of(artifact_path)
-            try:
-                page_errors = await gate_errors(app_id, manifest, dist_dir)
-            except Exception as exc:
-                return conn.build_error(request, f'Could not verify the publicPages claims of {app_id}: {exc}')
-            if page_errors:
-                return conn.build_error(
-                    request, f'Version {version} of {app_id} cannot go public: ' + '; '.join(page_errors)
-                )
+            claim = claim_lock()
+        async with claim:
+            if audience['type'] == 'public':
+                from ai.modules.shell.public_pages import gate_errors
 
-        # The gates awaited: another principal holding the connection now binds nothing
-        if conn.changed():
-            return conn.refused(request)
-        row = await account.publish_set(
-            home, 'app', app_id, audience, version, manifest_snapshot(entry, artifact), _actor_of(conn)
-        )
+                manifest = manifest_of(entry)
+                # No artifact path, no build output: an empty path would name the store's root dist/.
+                artifact_path = str(entry.get('artifactPath') or '')
+                dist_dir = ''
+                if artifact_path:
+                    dist_dir = dist_dir_of(artifact_path)
+                try:
+                    page_errors = await gate_errors(app_id, manifest, dist_dir)
+                except Exception as exc:
+                    return conn.build_error(request, f'Could not verify the publicPages claims of {app_id}: {exc}')
+                if page_errors:
+                    return conn.build_error(
+                        request, f'Version {version} of {app_id} cannot go public: ' + '; '.join(page_errors)
+                    )
+
+            # The gates awaited: another principal holding the connection now binds nothing
+            if conn.changed():
+                return conn.refused(request)
+            row = await account.publish_set(
+                home, 'app', app_id, audience, version, manifest_snapshot(entry, artifact), _actor_of(conn)
+            )
         conn.made = True
         await _binding_changed(conn, home, app_id, 'publish')
 
