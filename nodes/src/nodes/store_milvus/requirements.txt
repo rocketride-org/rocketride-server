@@ -5,5 +5,8 @@ milvus-lite; platform_system != "Windows"
 pandas
 protobuf
 ujson
-pymilvus
+# Pinned: store_milvus passes the connection's CA as this version's server_pem_path,
+# which it reads whenever it builds its channel. A newer pymilvus is taken on
+# purpose, with that checked.
+pymilvus==3.0.4
 numpy

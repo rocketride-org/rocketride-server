@@ -26,21 +26,16 @@
 """
 Bright Data tool node - global (shared) state.
 
-Reads the Bright Data API key, the two zone names and the guardrail settings
-from the node config. Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP session and the key of the node's Bright Data
+connection, with the zone names and guardrail settings from the node config.
+Tool logic lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
-
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-BRIGHTDATA_API_KEY_ENV = 'ROCKETRIDE_BRIGHTDATA_API_KEY'
+from rocketlib import IGlobalBase
 
 DEFAULT_MAX_RESULTS = 10
 DEFAULT_MAX_CONTENT_BYTES = 200000
@@ -64,9 +59,10 @@ def _as_bool(value: Any) -> bool:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_brightdata."""
+    """Global state for tool_brightdata: the zones, the guardrails and the client on the connection's key."""
 
     apikey: str = ''
+    session: Any = None
     unlocker_zone: str = ''
     serp_zone: str = ''
     default_country: str = ''
@@ -76,19 +72,13 @@ class IGlobal(IGlobalBase):
     allow_render: bool = False
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Bright Data connection, open the control's HTTP session and read the settings."""
+        # deferred: an engine-path import; the session keeps no cookies and reads nothing from the environment
+        from ai.common.utils import no_cookie_session
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        cfg = self.config
+        creds = self.server.credentials('brightdata')
 
-        apikey = str(cfg.get('apikey') or '').strip() or os.environ.get(BRIGHTDATA_API_KEY_ENV, '').strip()
-        if not apikey:
-            error(
-                f'tool_brightdata: apikey is required — set it in node config or the {BRIGHTDATA_API_KEY_ENV} env var'
-            )
-            raise ValueError('tool_brightdata: apikey is required')
-
-        self.apikey = apikey
         self.unlocker_zone = str(cfg.get('unlockerZone') or '').strip()
         self.serp_zone = str(cfg.get('serpZone') or '').strip()
         self.default_country = str(cfg.get('defaultCountry') or '').strip().lower()
@@ -97,16 +87,12 @@ class IGlobal(IGlobalBase):
         self.allowed_domains = str(cfg.get('allowedDomains') or '').strip()
         self.allow_render = _as_bool(cfg.get('allowRender'))
 
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or '').strip() or os.environ.get(BRIGHTDATA_API_KEY_ENV, '').strip()
-            if not apikey:
-                warning('apikey is required')
-            if not str(cfg.get('unlockerZone') or '').strip() and not str(cfg.get('serpZone') or '').strip():
-                warning('set unlockerZone, serpZone or both: each tool needs its own zone')
-        except Exception as e:
-            warning(str(e))
+        self.apikey = str(creds.fields['apikey']).strip()
+        self.session = no_cookie_session()
 
     def endGlobal(self) -> None:
+        """Close the control's HTTP session and forget the key."""
+        session, self.session = self.session, None
         self.apikey = ''
+        if session is not None:
+            session.close()

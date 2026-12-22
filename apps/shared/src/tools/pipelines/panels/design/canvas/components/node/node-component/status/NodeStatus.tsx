@@ -13,11 +13,24 @@
  *   - Completed (success): "✓ X done · Ys" + green accent bar — persists
  *   - Completed (errors): counts + orange accent bar + persists
  *   - Startup error: "✕ Failed to start" + error message inline + red accent bar
+ *   - Waiting for its next request (a restart moved the control; nothing of
+ *     it has run yet): "Stopped" + what starts it
+ *
+ * A **request source** that is not live (stopped, completed, failed) shows its
+ * start button (W1): Open in Playground, which presses Play and opens the
+ * Playground once the source is ready; while that run starts, the status line
+ * reads the start button's wait message instead of the run's own.
  *
  * For **non-source nodes**, shows a "Pipes X/Y" progress bar during execution.
  */
 
 import React, { ReactElement } from 'react';
+import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
+import type { IOpenToolNote } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import type { IStartToolButton } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import { isAwaitingNextRequest } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import type { ICallExampleParam } from 'shared/tools/pipelines/panels/params/callExamples';
 
 import { ITaskStatus, ITaskState } from '../../../../types';
 import { PipelineActions } from 'shared/tools/pipelines/components/pipeline-actions';
@@ -67,27 +80,69 @@ interface INodeStatusProps {
 	totalPipes?: number;
 	/** Callback to open the status page for this source node. */
 	onOpenStatus?: (nodeId: string) => void;
-	/** Callback to open a URL externally (for pipeline action buttons). */
+	/** Callback to open a docs URL in the browser (the endpoint modal's links). */
 	onOpenLink?: (url: string, displayName?: string) => void;
+	/** Opens the node's front end for its `open-tool` note (plan 3.6). */
+	onOpenTool?: OpenToolHandler;
+	/** This node's front-end buttons, resolved across every running source's status (a database node has no status of its own). */
+	openTools?: IOpenToolNote[];
 	/** Server host URL for replacing {host} placeholders in endpoint URLs. */
 	serverHost?: string;
-	/** Display name for the source node (used as the tab title when opening links). */
+	/** Mints the owner's scoped key for one endpoint address (the endpoint modal's Create API key; plan 2.4). */
+	onCreateEndpointKey?: EndpointKeyMinter;
+	/** Display name for the source node (the endpoint modal's title). */
 	displayName?: string;
+	/** The pipeline's public parameters with their example values, for the source's endpoint modal. */
+	params?: ICallExampleParam[];
+	/** The lanes the source accepts, which decide the endpoint modal's HTTP example body. */
+	lanes?: readonly string[];
+	/** A request source's button while its run is not live (W1); null or absent = none. */
+	startTool?: IStartToolButton | null;
+	/** Presses Play for {@link startTool} and records that its front end is wanted. */
+	onStartTool?: () => void;
+	/** The start button's press is out (its run request has not answered): the button is drawn disabled. */
+	startToolBusy?: boolean;
+	/** The status line while a wanted open waits for its run ("The Playground opens when it is ready"); null = the run's own. */
+	waitText?: string | null;
 }
 
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, serverHost, displayName }: INodeStatusProps): ReactElement | null {
+/**
+ * The status footer of one canvas node: a source's run dashboard and action
+ * strip (a request source that is not live shows its start button instead),
+ * or another node's pipe progress and front-end button.
+ *
+ * @param props - {@link INodeStatusProps}.
+ * @returns The footer, or null when there is nothing to show.
+ */
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, lanes, startTool, onStartTool, startToolBusy = false, waitText }: INodeStatusProps): ReactElement | null {
+	// A request source that is not live: its start button, drawn alone, disabled while its press is out
+	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} disabled={startToolBusy} displayName={displayName} /> : null;
+
+	// ========================================================================
+	// Source node, never run: the start button alone
+	// ========================================================================
+	if (isSourceNode && !taskStatus) {
+		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
+	}
+
 	// ========================================================================
 	// Source node: persistent mini dashboard
 	// ========================================================================
 	if (isSourceNode && taskStatus) {
+		// The status line: the wanted open's wait message while it waits, else the run's own
+		const statusText = waitText ?? taskStatus.status;
+
+		// Where the run is: starting or running, or over (completed or cancelled)
 		const runningStates = [ITaskState.STARTING, ITaskState.INITIALIZING, ITaskState.RUNNING];
 		const isRunning = runningStates.includes(taskStatus.state) && !taskStatus.completed;
 		const isCompleted = taskStatus.completed || taskStatus.state === ITaskState.COMPLETED || taskStatus.state === ITaskState.CANCELLED;
 
+		// The counts the footer reads, and whether anything failed
 		const completedCount = taskStatus.completedCount || 0;
 		const failedCount = taskStatus.failedCount || 0;
 		const hasErrors = failedCount > 0 || (taskStatus.errors && taskStatus.errors.length > 0);
 
+		// The time since the run started, in whole seconds
 		const currentTimeSeconds = Math.floor(Date.now() / 1000);
 		const elapsed = taskStatus.startTime > 0 ? Math.max(0, currentTimeSeconds - taskStatus.startTime) : 0;
 
@@ -103,7 +158,8 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 			</a>
 		) : null;
 
-		const pipelineActions = <PipelineActions notes={taskStatus.notes} host={serverHost} onOpenLink={onOpenLink} displayName={displayName} />;
+		// The source's action strip; its endpoint modal shows the pipeline's parameters and the body the source accepts
+		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} lanes={lanes} />;
 
 		// ── Starting / Initializing ──────────────────────────────────────
 		if (isRunning && (taskStatus.state === ITaskState.STARTING || taskStatus.state === ITaskState.INITIALIZING)) {
@@ -113,9 +169,9 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						<span style={{ ...styles.footerText, color: 'var(--rr-text-disabled)' }}>Initializing...</span>
 						{statusLink}
 					</div>
-					{taskStatus.status && (
-						<span style={styles.statusMessage} title={taskStatus.status}>
-							{taskStatus.status}
+					{statusText && (
+						<span style={styles.statusMessage} title={statusText}>
+							{statusText}
 						</span>
 					)}
 					{pipelineActions}
@@ -143,12 +199,32 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 						{statusLink}
 					</div>
-					{taskStatus.status && (
-						<span style={styles.statusMessage} title={taskStatus.status}>
-							{taskStatus.status}
+					{statusText && (
+						<span style={styles.statusMessage} title={statusText}>
+							{statusText}
 						</span>
 					)}
 					{pipelineActions}
+				</div>
+			);
+		}
+
+		// ── Stopped, waiting for its next request ────────────────────────
+		// A restart moved the control to another engine: nothing of it has
+		// run yet, so its status is not a completed run with zero counts; it
+		// reads stopped and says what starts it
+		if (isAwaitingNextRequest(taskStatus)) {
+			const waitingText = waitText ?? 'Restarted. The next request or Play starts it.';
+			return (
+				<div style={styles.footer}>
+					<div style={styles.sourceFooterMain}>
+						<span style={styles.footerText}>{taskStatus.status || 'Stopped'}</span>
+						{statusLink}
+					</div>
+					<span style={styles.statusMessage} title={waitingText}>
+						{waitingText}
+					</span>
+					{startActions ?? pipelineActions}
 				</div>
 			);
 		}
@@ -177,6 +253,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 								{parsed.message}
 							</span>
 						)}
+						{startActions}
 						<div style={styles.accentBarError} />
 					</div>
 				);
@@ -198,37 +275,43 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 						{statusLink}
 					</div>
-					{pipelineActions}
+					{startActions ?? pipelineActions}
 				</div>
 			);
 		}
 
-		// No status to show (NONE state, no data yet)
-		return null;
+		// No status to show (NONE state, no data yet, stopping): the start button alone, if any
+		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
 	}
 
 	// ========================================================================
-	// Non-source node: Pipes progress bar
+	// Non-source node: Pipes progress bar + the node's front-end button
 	// ========================================================================
-	if (!componentPipeCounts || !(componentProvider in componentPipeCounts)) return null;
-	const pipesInComponent = componentPipeCounts[componentProvider];
-	if (!totalPipes || totalPipes === 0) return null;
-
-	const progressPercentage = totalPipes > 0 ? (pipesInComponent / totalPipes) * 100 : 0;
+	// A node a front end talks to (a database node's Explore) has no status
+	// of its own: its button comes from the `open-tool` note the running
+	// engine published, looked up by node id across the sources' statuses.
+	const tools = openTools ?? [];
+	const hasPipes = !!componentPipeCounts && componentProvider in componentPipeCounts && !!totalPipes && totalPipes > 0;
+	if (!hasPipes && tools.length === 0) return null;
+	const pipesInComponent = hasPipes ? componentPipeCounts![componentProvider] : 0;
+	const progressPercentage = hasPipes ? (pipesInComponent / totalPipes!) * 100 : 0;
 
 	return (
 		<div style={styles.footer}>
-			<div style={styles.pipesFooter}>
-				<span style={styles.pipesLabel}>Pipes</span>
-				<div style={styles.progressBarContainer}>
-					<div style={{ height: 3, borderRadius: 2, marginTop: 5, backgroundColor: 'var(--rr-border)', overflow: 'hidden' }}>
-						<div style={{ width: `${progressPercentage}%`, height: '100%', backgroundColor: 'var(--rr-success)', borderRadius: 2, transition: 'width 0.1s ease-in-out' }} />
+			{hasPipes && (
+				<div style={styles.pipesFooter}>
+					<span style={styles.pipesLabel}>Pipes</span>
+					<div style={styles.progressBarContainer}>
+						<div style={{ height: 3, borderRadius: 2, marginTop: 5, backgroundColor: 'var(--rr-border)', overflow: 'hidden' }}>
+							<div style={{ width: `${progressPercentage}%`, height: '100%', backgroundColor: 'var(--rr-success)', borderRadius: 2, transition: 'width 0.1s ease-in-out' }} />
+						</div>
 					</div>
+					<span style={styles.pipesCount}>
+						{pipesInComponent}/{totalPipes}
+					</span>
 				</div>
-				<span style={styles.pipesCount}>
-					{pipesInComponent}/{totalPipes}
-				</span>
-			</div>
+			)}
+			{tools.length > 0 && <PipelineActions tools={tools} onOpenTool={onOpenTool} displayName={displayName} />}
 		</div>
 	);
 }

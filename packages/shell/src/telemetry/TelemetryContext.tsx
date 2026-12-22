@@ -75,6 +75,23 @@ export function useReport(): Reporter {
 	return useContext(TelemetryContext);
 }
 
+/**
+ * `node` carrying `reporter`, for nodes the shell renders OUTSIDE the app's
+ * subtree (AppLayout's sidebar and status bar), so a component there reports
+ * as the app does. A bare context provider, deliberately NOT a
+ * TelemetryProvider: the page-active flag stays the app outlet's own, and a
+ * second provider would mark the page inactive whenever the sidebar node
+ * unmounted. The no-op reporter (outside an app) is not carried.
+ *
+ * @param node - The node to carry the reporter.
+ * @param reporter - The reporter from {@link useReport}.
+ * @returns The node, wrapped when there is a reporter to carry.
+ */
+export function withReporter(node: React.ReactNode, reporter: Reporter): React.ReactNode {
+	if (node == null || reporter === NOOP_REPORTER) return node;
+	return <TelemetryContext.Provider value={reporter}>{node}</TelemetryContext.Provider>;
+}
+
 /** What useConsent returns: the device's consent state and the way to change it. */
 export type ConsentApi = {
 	/** The device's consent record: 'undecided' | 'accepted' | 'rejected'. */

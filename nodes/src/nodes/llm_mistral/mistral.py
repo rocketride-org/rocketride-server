@@ -26,12 +26,14 @@ Mistral AI binding for the ChatLLM.
 
 This node provides access to Mistral AI's advanced language models,
 supporting a wide range of models from large (128K context) to small (32K context).
+
+The node's IGlobal fetches its ``mistral`` connection when the pipeline starts
+and hands the key to this chat, which talks to Mistral AI with the Mistral SDK.
 """
 
 import os
 import time
 from depends import depends  # type: ignore
-from rocketlib import debug
 
 # Load the requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -40,21 +42,24 @@ depends(requirements)
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from rocketlib import warning
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client, no_cookies
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.validation import validate_prompt
 
-try:
-    from mistralai.client import Mistral  # 2.x layout
-except ImportError:
-    from mistralai import Mistral  # 1.x layout
+import httpx2
+from mistralai.client import Mistral
+
+#: The Mistral API, named by the node as the other nodes name their provider's API
+MISTRAL_API = 'https://api.mistral.ai'
 
 
-def _report_mistral_usage(response: Any, model: str) -> None:
+def _report_mistral_usage(response: Any, model: str, provider: str = 'mistral') -> None:
     """Report a ``chat.complete`` response's usage on the token counters.
 
     This node overrides ``chat()`` and calls the Mistral SDK directly, so it never
-    reaches ``LangChainAdapter`` — without this the provider bills zero. ``UsageInfo``
+    reaches ``LangChainAdapter`` — without this its tokens go uncounted. ``UsageInfo``
     carries no cache detail, so both cache counters stay at zero.
     """
     usage = getattr(response, 'usage', None)
@@ -62,7 +67,12 @@ def _report_mistral_usage(response: Any, model: str) -> None:
         return
     # Passed through raw: report_llm_tokens coerces inside its own best-effort try, so a
     # non-numeric count is swallowed there rather than costing this turn its answer.
-    report_llm_tokens(getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None), model=model)
+    report_llm_tokens(
+        getattr(usage, 'prompt_tokens', None),
+        getattr(usage, 'completion_tokens', None),
+        model=model,
+        provider=provider,
+    )
 
 
 class Chat(ChatBase):
@@ -70,55 +80,81 @@ class Chat(ChatBase):
     Create a Mistral AI chat bot.
     """
 
-    _model: str = ''
     _client: Mistral
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Mistral AI chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            apikey: The key of the node's Mistral connection, fetched by the IGlobal.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # The chat's own HTTP clients, sync and async, which read no proxy, CA or .netrc from the
+        # environment (the SDK's own would, and it builds its async one even when given a sync one);
+        # the SDK leaves a client it was given open, so close() closes both.
+        # mistralai 3 is built on httpx2: its clients are httpx2 ones
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import httpx_kwargs
 
-        # Get the model
-        self._model = config.get('model')
-
-        # Get the API key, don't save it
-        api_key = config.get('apikey')
-
-        # API key validation with specific error messages
-        if not api_key:
-            raise ValueError('Missing Mistral AI API key. Please check your configuration.')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using an OpenAI API key. Please provide a Mistral AI API key.'
-            )
-        if api_key.startswith('AI'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using a Google AI/Gemini API key. Please provide a Mistral AI API key.'
-            )
+        self._http_client = httpx2.Client(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
+        self._http_async_client = httpx2.AsyncClient(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
 
         # Initialize the client with error handling
         try:
-            self._client = Mistral(api_key=api_key)
+            self._client = Mistral(
+                api_key=apikey,
+                server_url=MISTRAL_API,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
+            # Telemetry is the node's to decide, not the environment's: left alone, the SDK reads MISTRAL_SDK_TELEMETRY on
+            # the first request and can send the key to the host MISTRAL_OTLP_TRACES_ENDPOINT names. False here is
+            # read by mistralai/extra/observability/telemetry.py (getattr(sdk_config, "telemetry")) before the environment
+            self._client.sdk_configuration.telemetry = False
         except Exception as e:
-            raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
+            self._close_http_clients()
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(
+                f'Failed to initialize Mistral AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
-        # Get model-specific token limit
-        self._modelTotalTokens = self._getModelTokens(config.get('modelTotalTokens', None))
+    def close(self) -> None:
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through; never raises."""
+        # A client close that fails is logged by its type alone and the HTTP clients are still closed, as in
+        # the other chats: the error that ended a failed start is the one that goes up
+        try:
+            client = getattr(self, '_client', None)
+            if client is not None:
+                client.__exit__(None, None, None)
+        except Exception as e:
+            warning(f'Closing the Mistral client failed: {type(e).__name__}')
+        finally:
+            self._close_http_clients()
 
-        # Save our chat class into the bag
-        bag['chat'] = self
-
-        # Output some debug information
-        debug(f'    Chat model        : {self._model}')
-        debug(f'    Chat total tokens : {self._modelTotalTokens}')
+    def _close_http_clients(self) -> None:
+        """Close the chat's own sync and async HTTP clients; never raises."""
+        # A sync close that fails is logged by its type alone and the async client is still
+        # closed: the error that ended a failed start is the one that goes up
+        try:
+            self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def _getModelTokens(self, configured_tokens: int | None) -> int:
-        """Get the maximum token count for the specified model."""
+        """Get the maximum token count for this call's model."""
         model_tokens = {
             # Premier Models - Latest and Most Capable
             'mistral-large-2411': 131072,  # 128K context
@@ -146,7 +182,7 @@ class Chat(ChatBase):
             return configured_tokens
 
         # Otherwise use model-specific default, falling back to 32K if model unknown
-        return model_tokens.get(self._model, 32768)
+        return model_tokens.get(self.call.model, 32768)
 
     def _getModelTimeout(self, model: str) -> int:
         """
@@ -163,7 +199,7 @@ class Chat(ChatBase):
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
-        return self._modelTotalTokens
+        return self._getModelTokens(self.call.settings.get('modelTotalTokens'))
 
     def getTokens(self, value: str) -> int:
         """
@@ -206,7 +242,7 @@ class Chat(ChatBase):
 
         # Authentication errors
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Mistral AI API key.'
+            return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
 
         # Rate limiting
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
@@ -222,7 +258,7 @@ class Chat(ChatBase):
 
         # Model availability
         if any(phrase in error_lower for phrase in ['model not found', 'unavailable']):
-            return f"The model '{self._model}' is currently unavailable. Please try a different model."
+            return f"The model '{self.call.model}' is currently unavailable. Please try a different model."
 
         # Server errors
         if any(phrase in error_lower for phrase in ['internal server error', '500', 'service unavailable']):
@@ -234,14 +270,15 @@ class Chat(ChatBase):
 
         # Timeout errors
         if any(phrase in error_lower for phrase in ['timeout', 'timed out']):
-            return f'Request timed out. The {self._model} model may need more time - please try again.'
+            return f'Request timed out. The {self.call.model} model may need more time - please try again.'
 
         # Network errors
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
 
         # Generic fallback
-        return f'Mistral AI API error: {error_msg}'
+        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
+        return f'Mistral AI API error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -275,8 +312,8 @@ class Chat(ChatBase):
 
     def chat(self, question: Question) -> Answer:
         """Send a chat message to Mistral AI and get the response."""
-        prompt = validate_prompt(question.getPrompt(), self._modelTotalTokens, self.getTokens)
-        max_retries, base_delay = self._getRetryConfig(self._model)
+        prompt = validate_prompt(question.getPrompt(), self.getTotalTokens(), self.getTokens)
+        max_retries, base_delay = self._getRetryConfig(self.call.model)
         last_error = None
 
         for attempt in range(max_retries + 1):
@@ -286,14 +323,14 @@ class Chat(ChatBase):
 
                 # Make the API call
                 chat_response = self._client.chat.complete(
-                    model=self._model,
+                    model=self.call.model,
                     messages=messages,
                     temperature=0.0,  # Using 0 for more deterministic responses
                     max_tokens=None,  # Let model decide based on content
                     random_seed=None,  # No fixed seed for variety
                 )
 
-                _report_mistral_usage(chat_response, self._model)
+                _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

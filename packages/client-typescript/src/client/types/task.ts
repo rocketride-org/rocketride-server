@@ -302,6 +302,14 @@ export interface TASK_STATUS {
 	/** Current processing rate in items per second (instantaneous) */
 	rateCount: number;
 
+	// Requests In Flight
+
+	/**
+	 * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+	 * Absent in a status from a server that does not report it.
+	 */
+	requestsInFlight?: number;
+
 	// Service Health and Operational State
 
 	/** Service operational status - true when ready to process requests */
@@ -330,6 +338,16 @@ export interface TASK_STATUS {
 	/** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
 	tokens: TASK_TOKENS;
 
+	/**
+	 * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
+	 * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+	 * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+	 * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+	 * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+	 * older server.
+	 */
+	advisoryUsage?: Record<string, number>;
+
 	// Run analytics (server-accumulated from trace events while tracing is
 	// enabled; empty when pipelineTraceLevel is 'none'). Computed at the
 	// supervisor where every event is born, so status-at-position reads are
@@ -353,6 +371,17 @@ export interface TASK_STATUS {
 	/** Epoch when the longest unused stretch began (0 while none is recorded). */
 	idleLongestAt?: number;
 
+	// Restart Signal
+
+	/**
+	 * True when a restart moved this control off its engine and no request has
+	 * started or joined the engine of its new pipeline yet: the status reads
+	 * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+	 * time) because nothing of the new pipeline has run, not because a run
+	 * ended. The control's next request (or Play) starts it. Absent from every
+	 * other status, so a server that predates the field never sends it.
+	 */
+	awaitingRequestAfterRestart?: boolean;
 }
 
 /**
@@ -432,8 +461,17 @@ export interface TASK_METRICS {
 	/** Current CPU memory (RAM) usage in megabytes (per-process) */
 	cpu_memory_mb: number;
 
-	/** Current GPU memory (VRAM) usage in megabytes (per-process) */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	gpu_memory_mb: number;
+
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
+	gpu_percent?: number | null;
 
 	// Peak values
 	/** Peak CPU utilization percentage during task execution */
@@ -442,16 +480,28 @@ export interface TASK_METRICS {
 	/** Peak CPU memory usage in megabytes during task execution */
 	peak_cpu_memory_mb: number;
 
-	/** Peak GPU memory usage in megabytes during task execution */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	peak_gpu_memory_mb: number;
 
 	// Average values
-	/** Average CPU utilization percentage over task lifetime */
+	/**
+	 * Not computed by the server (always 0): status bodies carry counts and bytes only,
+	 * never server-side averages or rates; derive from samples client-side.
+	 */
 	avg_cpu_percent: number;
 
-	/** Average CPU memory usage in megabytes over task lifetime */
+	/**
+	 * Not computed by the server (always 0): status bodies carry counts and bytes only,
+	 * never server-side averages or rates; derive from samples client-side.
+	 */
 	avg_cpu_memory_mb: number;
 
-	/** Average GPU memory usage in megabytes over task lifetime */
+	/**
+	 * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+	 * billed from the model timers, not from this field.
+	 */
 	avg_gpu_memory_mb: number;
 }

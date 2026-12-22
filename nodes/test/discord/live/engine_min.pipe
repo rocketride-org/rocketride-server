@@ -2,32 +2,30 @@
   "components": [
     {
       "id": "discord_1",
-      "provider": "discord",
+      "provider": "rocketride.discord",
       "name": "Discord Bot",
       "config": {
-        "hideForm": true,
-        "mode": "Source",
-        "type": "discord",
+        "connection": "Discord",
+        "type": "rocketride.discord",
         "parameters": {
-          "botToken": "${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}",
           "guildIds": [
-            "${ROCKETRIDE_DISCORD_GUILD_ID}"
+            "your-guild-id"
           ],
           "channelIds": [
-            "${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"
+            "your-support-channel-id"
           ],
-          "replyMode": "reply",
           "threadName": "{content}",
-          "threadNameMaxLength": 90,
           "threadAutoArchiveMinutes": 1440,
-          "requireMentionChannelIds": [],
           "allowedMentionRoleIds": [
-            "${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
+            "your-team-role-id"
           ],
-          "allowedBotIds": [],
           "emitNoReply": true,
           "emitOutbound": true,
-          "showTyping": true
+          "allowedBotIds": [],
+          "replyMode": "reply",
+          "requireMentionChannelIds": [],
+          "showTyping": true,
+          "threadNameMaxLength": 90
         }
       },
       "ui": {
@@ -45,14 +43,13 @@
     },
     {
       "id": "prompt_1",
-      "provider": "prompt",
+      "provider": "rocketride.prompt",
       "name": "Prompt",
       "config": {
         "instructions": [
           "You are a helpful assistant answering questions in a Discord channel.",
           "Answer briefly, in two or three sentences where you can. Do not invent facts you are unsure of."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -75,15 +72,9 @@
     },
     {
       "id": "llm_openai_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "name": "OpenAI",
-      "config": {
-        "profile": "openai-5-2",
-        "openai-5-2": {
-          "apikey": "${ROCKETRIDE_OPENAI_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"connection": "OpenAI", "model": "gpt-5.5"},
       "input": [
         {
           "lane": "questions",
@@ -105,7 +96,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -136,5 +127,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

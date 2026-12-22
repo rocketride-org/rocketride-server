@@ -27,9 +27,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from rocketlib import IInstanceBase, tool_function
+from rocketlib import IInstanceBase, debug, tool_function
 
-from .IGlobal import IGlobal
+from nodes.core.google_errors import sentence
+from .IGlobal import IGlobal, NOT_FOUND, TITLE
 
 
 def _as_dict(args: Any) -> dict:
@@ -80,7 +81,8 @@ class IInstance(IInstanceBase):
 
         Returns:
             A list of ``{id, distance}`` dicts, or a one-item list with
-            ``error`` when the endpoint is disconnected or the search fails.
+            ``error`` when the endpoint is disconnected or the search fails
+            (one sentence naming the cause, never the SDK's text).
         """
         args = _as_dict(args)
         query_vector = args.get('query_vector') or []
@@ -111,4 +113,7 @@ class IInstance(IInstanceBase):
                     results.append({'id': neighbor.id, 'distance': neighbor.distance})
             return results
         except Exception as e:
-            return [{'error': f'Failed to search Vertex AI: {e}'}]
+            # One sentence naming the cause and the field to fix; the SDK's text goes to the debug log only
+            debug(f'tool_vertex_search: search failed: {type(e).__name__}: {e}')
+            auth_type = getattr(self.IGlobal, 'auth_type', 'service_account')
+            return [{'error': f'Failed to search Vertex AI: {sentence(TITLE, e, NOT_FOUND, auth_type)}'}]

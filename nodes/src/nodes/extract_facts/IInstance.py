@@ -22,12 +22,33 @@
 # =============================================================================
 
 import json
-from typing import Any, Dict, List
-from rocketlib import IInstanceBase, Entry
+from typing import Any, Dict, List, Optional
+from rocketlib import IInstanceBase, Entry, warning
 from rocketlib.types import IInvokeLLM
 from ai.common.schema import Doc, DocMetadata, Question, QuestionType, Answer
 from ai.common.util import normalize
 from .IGlobal import IGlobal
+
+
+def well_formed_fields(fields) -> List[dict]:
+    """
+    The field definitions that name both a column and a type; the rest are skipped with a warning.
+
+    Args:
+        fields: The call's ``fields`` setting.
+
+    Returns:
+        The well-formed definitions, in order.
+    """
+    kept = []
+    for field in fields or []:
+        field_name = field.get('column', '')
+        field_type = field.get('type', '')
+        if not field_name or not field_type:
+            warning(f'Skipping incorrectly defined field with name "{field_name}" and type "{field_type}"')
+            continue
+        kept.append(field)
+    return kept
 
 
 class IInstance(IInstanceBase):
@@ -44,21 +65,36 @@ class IInstance(IInstanceBase):
                             re-reads the source, reconciles disagreements, and
                             returns corrected, fully-qualified facts.
 
-    Facts are emitted on closing() to the answers and/or documents lanes.
+    Facts are emitted on flush() to the answers and/or documents lanes.
     """
 
     # Reference to a global instance providing shared functionality.
     IGlobal: IGlobal
 
-    # Accumulated per-object context.
+    # Context accumulated since the last flush.
     doc_text: str = ''
     table_text: str = ''
     table_id: int = 0
 
-    # Final reconciled facts, populated in closing().
-    facts: List[Dict[str, Any]] = []
+    # The next fact document's chunk id: it runs on across the flushes of one object.
+    chunk_id: int = 0
+
+    # Final reconciled facts, populated in flush().
+    facts: List[Dict[str, Any]]
 
     # -- lifecycle ------------------------------------------------------------
+
+    def beginInstance(self):
+        """Start this binding with its own empty accumulator."""
+        self.facts = []
+        self._fields = None
+
+    def _field_definitions(self) -> List[dict]:
+        """This call's well-formed field definitions, read from its settings once per binding."""
+        fields = self.__dict__.get('_fields')
+        if fields is None:
+            fields = self.__dict__['_fields'] = well_formed_fields(self.settings.fields)
+        return fields
 
     def open(self, obj: Entry):
         """
@@ -68,17 +104,21 @@ class IInstance(IInstanceBase):
         Args:
             obj (Entry): The object to initialize processing for.
         """
+        # Drop the previous object's context and facts
         self.doc_text = ''
         self.table_text = ''
-        self.table_id = 0
         self.facts = []
+
+        # Table and chunk ids number this object's tables and fact documents from zero
+        self.table_id = 0
+        self.chunk_id = 0
 
     # -- input lanes (buffered, not forwarded) --------------------------------
 
     def writeText(self, text: str):
         """
         Accumulate free-text document context. The text is buffered rather than
-        forwarded; the node re-emits derived facts in closing().
+        forwarded; the node re-emits derived facts in flush().
 
         Args:
             text (str): The input text to process.
@@ -117,7 +157,12 @@ class IInstance(IInstanceBase):
         """
         for doc in documents:
             content = doc.page_content or ''
-            metadata = doc.metadata if isinstance(doc.metadata, dict) else {}
+            metadata = doc.metadata
+            # Pipeline docs carry a pydantic DocMetadata; page is one of its extra fields.
+            if hasattr(metadata, 'model_dump'):
+                metadata = metadata.model_dump()
+            elif not isinstance(metadata, dict):
+                metadata = {}
 
             page = metadata.get('page')
             page_tag = f'[Page {page}]\n' if page is not None else ''
@@ -142,7 +187,7 @@ class IInstance(IInstanceBase):
     def _fieldSpec(self) -> str:
         """Render the user-configured target fields into prompt text."""
         fields: List[str] = []
-        for field in self.IGlobal.fields:
+        for field in self._field_definitions():
             field_name = field.get('column', '').ljust(32)
             field_type = field.get('type', '').ljust(16)
             field_defval = field.get('defval', '')
@@ -318,22 +363,25 @@ class IInstance(IInstanceBase):
 
     # -- extraction pipeline --------------------------------------------------
 
-    def _normalizeFacts(self, raw: Any) -> List[Dict[str, Any]]:
-        """Coerce an LLM result into a clean list of fact dicts."""
+    def _normalizeFacts(self, raw: Any) -> Optional[List[Dict[str, Any]]]:
+        """Coerce an LLM result into a clean list of fact dicts, or None when it is not one.
+
+        An empty list is a valid answer (no facts); None means the reply was unusable.
+        """
         if not isinstance(raw, list):
-            return []
+            return None
 
         facts: List[Dict[str, Any]] = []
         for item in raw:
             if isinstance(item, dict):
                 facts.append(item)
-        return facts
+        return facts if facts or not raw else None
 
     def _runExtraction(self) -> List[Dict[str, Any]]:
         """First LLM pass: extract candidate facts with provenance."""
         question = self._buildExtractionQuestion()
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
-        return self._normalizeFacts(result.getJson())
+        return self._normalizeFacts(result.getJson()) or []
 
     def _runValidator(self, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
@@ -345,15 +393,15 @@ class IInstance(IInstanceBase):
             return []
 
         # Validator toggle (services.json facts.validate).
-        if not self.IGlobal.validate:
+        if not self.settings.validate:
             return candidates
 
         question = self._buildValidatorQuestion(candidates)
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
         reconciled = self._normalizeFacts(result.getJson())
 
-        if not reconciled:
-            # Validator failed / returned garbage: keep first-pass facts as-is.
+        if reconciled is None:
+            # Validator returned garbage: keep first-pass facts as-is.
             return candidates
 
         # Defensive fallback: if the validator omitted _validation, stamp it. We
@@ -366,7 +414,9 @@ class IInstance(IInstanceBase):
                 continue
             if same_shape:
                 original = candidates[idx]
-                changed = any(fact.get(f.get('column')) != original.get(f.get('column')) for f in self.IGlobal.fields)
+                changed = any(
+                    fact.get(f.get('column')) != original.get(f.get('column')) for f in self._field_definitions()
+                )
                 reason = 'validator did not annotate; diffed against first pass'
             else:
                 changed = None
@@ -381,7 +431,7 @@ class IInstance(IInstanceBase):
 
     def _stripProvenance(self, facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Remove _provenance when the include_provenance toggle is off."""
-        if self.IGlobal.include_provenance:
+        if self.settings.include_provenance:
             return facts
         cleaned: List[Dict[str, Any]] = []
         for fact in facts:
@@ -390,17 +440,29 @@ class IInstance(IInstanceBase):
 
     # -- emit -----------------------------------------------------------------
 
-    def closing(self):
+    def flush(self):
         """
-        Run the two-pass extraction over the accumulated context and emit the
-        reconciled facts to whichever output lanes have listeners.
+        Run the two-pass extraction over the context accumulated since the last
+        flush and emit the reconciled facts to whichever output lanes have listeners.
+
+        A flush may run more than once per object: each one extracts from its own
+        context only, and one with no new context emits nothing. Table ids and
+        the documents' chunk ids run on across the flushes of an object, so a
+        later flush never reuses an id an earlier one emitted.
         """
         # Nothing to work with.
         if not self.doc_text and not self.table_text:
             return
 
-        candidates = self._runExtraction()
-        self.facts = self._stripProvenance(self._runValidator(candidates))
+        try:
+            # Two passes against the same LLM lane: extract, then reconcile
+            candidates = self._runExtraction()
+            self.facts = self._stripProvenance(self._runValidator(candidates))
+        finally:
+            # The context is answered, or failed with the object: either way the
+            # next flush starts from what arrives after this one
+            self.doc_text = ''
+            self.table_text = ''
 
         if self.instance.hasListener('answers'):
             answer = Answer(expectJson=True)
@@ -410,17 +472,19 @@ class IInstance(IInstanceBase):
         if self.instance.hasListener('documents'):
             documents: List[Doc] = []
 
-            for index, fact in enumerate(self.facts):
+            # One document per fact, numbered after those earlier flushes emitted
+            for fact in self.facts:
                 provenance = fact.get('_provenance', {}) or {}
                 fact_table_id = provenance.get('table_id')
 
                 metadata = DocMetadata(
                     self,
-                    chunkId=index,
+                    chunkId=self.chunk_id,
                     isTable=fact_table_id is not None,
                     tableId=fact_table_id if fact_table_id is not None else 0,
                     isDeleted=False,
                 )
+                self.chunk_id += 1
 
                 doc = Doc(page_content=json.dumps(fact), type='Document', metadata=metadata)
                 documents.append(doc)

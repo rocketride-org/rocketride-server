@@ -44,11 +44,14 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_outlook_mail_1",
-  "provider": "tool_outlook_mail",
-  "config": { "type": "tool_outlook_mail" },
+  "provider": "rocketride.tool_outlook_mail",
+  "config": { "connection": "Microsoft 365", "outlookMailAccess": "modify" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
+
+Outlook Mail (app) is the provider `rocketride.tool_outlook_mail_app`, with
+`"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "outlookMailAccess": "modify" }`.
 
 The agent discovers the `outlook_mail_*` tools and calls them per its instructions.
 
@@ -56,24 +59,27 @@ The agent discovers the `outlook_mail_*` tools and calls them per its instructio
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | for `service` | Entra app registration credentials. |
-| `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
-| `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
-| `outlook_mail.access` | no | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` access spec — scopes are never hand-entered. |
-| `outlook_mail.allowHardDelete` | no | Off by default; gates `outlook_mail_permanently_delete`. |
+| `connection` | yes | Outlook Mail: a Microsoft 365 connection. Outlook Mail (app): a Microsoft 365 users (app) connection. |
+| `userPrincipalName` | Outlook Mail (app) | The Acting User's UPN; app-only calls target `/users/{upn}`. The connection must allow it. |
+| `outlookMailAccess` | no | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` access spec; scopes are never hand-entered. For Outlook Mail, the connection must allow the level. |
+| `allowHardDelete` | no | Off by default; gates `outlook_mail_permanently_delete`. |
 
 ## Where to get your credentials
 
-Register an app in the **Entra admin center** (`entra.microsoft.com` → App
-registrations), grant it the Graph `Mail.Read`, `Mail.Send`, and/or
-`Mail.ReadWrite` application permission (or delegated, for user OAuth)
-matching the configured tier, with admin consent. See `microsoft-oauth.md`
-for the full setup shared by every Microsoft 365 tool service (excel, word,
-onedrive, outlook mail, outlook calendar).
+**Outlook Mail:** add a Microsoft 365 connection on the connection screen
+(Settings > Agent Connections), allow the `outlookMailAccess` levels the
+pipeline needs, and sign in with Microsoft. The sign-in asks for the delegated
+`Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite` scopes of those levels.
 
-Never commit credentials; use node config (encrypted) or Entra app secret
-rotation.
+**Outlook Mail (app):** register an app in the **Entra admin center**
+(`entra.microsoft.com` > App registrations), grant it the Graph `Mail.Read`,
+`Mail.Send`, and/or `Mail.ReadWrite` application permission matching the
+configured level, with admin consent, and add a Microsoft 365 users (app)
+connection with its tenant ID, client ID, client secret, and the users it
+allows.
+
+Never commit credentials: they live in the connection, never in the node's
+config.
 
 ## Reference
 

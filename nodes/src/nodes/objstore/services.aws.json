@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "AWS S3",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "aws://",
+	"protocol": "rocketride.aws://",
 	//
 	// Required:
 	//		The physical type - "cpp" makes this a C++ node. The engine loads
@@ -29,28 +30,43 @@
 	// Required:
 	//		Class type of the node - what it does
 	//
-	"classType": [
-		"source"
-	],
+	"classType": ["source"],
+	//
+	// Required for a source:
+	//		How work reaches this source: "request" (every unit of work
+	//		arrives as a caller's request), "listener" (it listens on an
+	//		outside channel for as long as it runs) or "scan" (it reads a
+	//		store on its own). A source that declares none is a "scan".
+	//
+	"sourceKind": "scan",
 	//
 	// Required:
 	//		Capabilities are flags that change the behavior of the underlying
 	//		engine
 	//
-	"capabilities": [
-		"internal",
-		"network"
-	],
+	"capabilities": ["internal", "network"],
+	//
+	// The identity of the node's stored scan state (services-schema.md, stateKeyRule): how an endpoint
+	// key pin in its stateKey setting is made from its settings, and which store it belongs to. The
+	// key is the one the node keyed by before it keyed by its connection, byte for byte (base.cpp:173-181
+	// @ ae8ec0dd78: the parameters group's url as written, "/", the access key; a target adds
+	// "/<storePath>" in the node). The access key was a secret of the pipe, so the server fills it from
+	// the run's S3 connection, whose accessKeyId is a plain field. The key named every object URL and
+	// the delta state, so a pin the rule makes holds while the run's connection is for that store (an
+	// unset url was AWS). A pin with no store takes the store the rule makes from its key, which must
+	// still be exactly the rule's
+	//
+	"stateKeyRule": {
+		"key": "{parameters.url}/{=accessKeyId}",
+		"store": "{parameters.url}",
+		"storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"]
+	},
 	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
 	//
-	"actions": [
-		"export",
-		"delete",
-		"download"
-	],
+	"actions": ["export", "delete", "download"],
 	//
 	// Required:
 	//		The prefix map when added/removed when convertting URLs <=> paths
@@ -60,13 +76,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": [
-		"A source component that reads data from Amazon S3 buckets. It enables ",
-		"ingestion of files and documents stored in S3 for further processing within ",
-		"the pipeline. Configurable with AWS credentials and bucket settings, the ",
-		"component supports secure and scalable access to cloud-hosted data across ",
-		"various formats."
-	],
+	"description": ["A source component that reads data from Amazon S3 buckets. It enables ", "ingestion of files and documents stored in S3 for further processing within ", "the pipeline, through an S3 connection in Settings > Agent Connections. The ", "component supports secure and scalable access to cloud-hosted data across ", "various formats."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -83,9 +93,7 @@
 	//		and what it produces
 	//
 	"lanes": {
-		"_source": [
-			"tags"
-		]
+		"_source": ["tags"]
 	},
 	"input": [
 		{
@@ -100,104 +108,98 @@
 	],
 	//
 	// Optional:
-	//		Local fields defintions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The store's endpoint, its region and
+	//		its keys are the node's S3 connection's (see "credentials"), not
+	//		the node's. The node lists the buckets it reads: its credential
+	//		scope, which the connection must grant.
 	//
-	"fields": {
-		"include": {
-			"description": "This path defines the paths included for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/* or BucketName/*"
+	"propertyDefinitions": {
+		"s3.endpoint": {
+			"type": "string",
+			"title": "Endpoint",
+			"description": "Where the store's S3 API answers: https://s3.<region>.amazonaws.com on AWS (the region your buckets are in, such as https://s3.us-east-1.amazonaws.com), or an S3-compatible store's URL, such as http://127.0.0.1:9000 for MinIO. The service's root only: not a bucket's own host, and no path after it, or the buckets listed would be read as key prefixes.",
+			"format": "url",
+			"required": true
 		},
-		"include.path": {
-			"description": "This path defines the paths included for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/* or BucketName/*"
+		"s3.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "The region requests are signed for: the buckets' own region on AWS; most S3-compatible stores take us-east-1.",
+			"default": "us-east-1",
+			"required": true
 		},
-		"exclude": {
-			"description": "This path defines the paths excluded for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/*"
+		"s3.accessKeyId": {
+			"type": "string",
+			"title": "Access key ID",
+			"description": "The access key's ID.",
+			"required": true
 		},
-		"exclude.path": {
-			"description": "This path defines the paths excluded for Scan, File Signature, Index, Classify, and OCR.\nExample Path for AWS S3: BucketName/FolderName/*"
+		"s3.secretAccessKey": {
+			"type": "string",
+			"title": "Secret access key",
+			"description": "The access key's secret. It signs each request and is never sent.",
+			"secret": true,
+			"required": true
 		},
-		"aws.source.parameters": {
-			"section": "parameters",
-			"title": "Parameters",
-			"properties": [
-				"aws.accessKey",
-				"aws.secretKey",
-				"aws.region"
-			]
+		"s3.sessionToken": {
+			"type": "string",
+			"title": "Session token",
+			"description": "For temporary credentials from AWS STS only: the session token issued with them.",
+			"secret": true
 		},
-		"aws.target.parameters": {
-			"object": "parameters",
-			"properties": [
-				"storePath",
-				"aws.accessKey",
-				"aws.secretKey",
-				"aws.region"
-			]
+		"s3.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the store's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
-		"Pipe.include": {
-			"description": "Example path: [bucket_name]/[folder_name]/* or [bucket_name]/*"
+		"objstore.buckets": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this node reads. Each include path starts with one of them, and the node's S3 connection must allow each one.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" }
 		},
-		"Pipe.exclude": {
-			"description": "Example path: [bucket_name]/[folder_name]/* or [bucket_name]/*"
-		},
-		"Pipe.aws.source.parameters": {
-			"object": "parameters",
-			"properties": [
-				"aws.accessKey",
-				"aws.secretKey",
-				"aws.region"
-			]
+		// The endpoint key a converted node keeps (O14/A9): written by the conversion
+		// (legacy.stateKey below), never by a person, and kept by every later save
+		"objstore.stateKey": {
+			"hidden": true,
+			"type": "object"
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
+	"properties": [
+		"type",
+		"actions",
+		"source.mode",
+		"objstore.buckets",
+		"objstore.stateKey",
 		{
-			"section": "Source",
-			"title": "AWS S3",
-			"properties": [
-				"type",
-				"actions",
-				"source.mode",
-				"aws.source.parameters",
-				"include",
-				"exclude",
-				"estimation"
-			]
+			"name": "include",
+			"type": "array",
+			"description": "Example path: [bucket_name]/[folder_name]/* or [bucket_name]/*",
+			"item": "Pipe.include.path"
 		},
 		{
-			"section": "Pipe",
-			"title": "AWS S3",
-			"properties": [
-				"type",
-				"actions",
-				"source.mode",
-				"Pipe.aws.source.parameters",
-				"Pipe.include",
-				"Pipe.exclude"
-			]
-		},
-		{
-			"section": "Target",
-			"title": "AWS S3",
-			"properties": [
-				"type",
-				"target.mode",
-				"aws.target.parameters"
-			]
-		},
-		{
-			"section": "Export",
-			"title": "AWS S3",
-			"properties": [
-				"type",
-				"target.mode",
-				"aws.target.parameters"
-			]
+			"name": "exclude",
+			"type": "array",
+			"description": "Example path: [bucket_name]/[folder_name]/* or [bucket_name]/*",
+			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//     The fields of this node's own s3 connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('s3')
+	//
+	"credentials": {
+		"type": "s3",
+		"label": "S3",
+		"description": "Amazon S3 or an S3-compatible store (MinIO ...): its endpoint, region and access key, and the buckets the connection may reach. Each request is signed with the key (AWS Signature Version 4); the key itself is never sent.",
+		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate"],
+		"scopes": [{ "field": "buckets", "segment": true }]
+	}
 }

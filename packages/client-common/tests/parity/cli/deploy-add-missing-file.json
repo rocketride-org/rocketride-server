@@ -1,0 +1,9 @@
+[
+	{
+		"name": "deploy-add-missing-file-before-connecting",
+		"why": "deploy add with a missing file fails before connecting: one error, nothing sent, not even the sign-in.",
+		"argv": ["deploy", "add", "nope.pipe", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stderr": "Error: Artifact path not found: nope.pipe\n", "sent": [] }
+	}
+]

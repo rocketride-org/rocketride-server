@@ -4,11 +4,11 @@ A RocketRide audio node with OpenAI, ElevenLabs, and Rime registrations that con
 
 ## About OpenAI, ElevenLabs, and Rime
 
-OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests from the engine host over HTTPS.
+OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests over HTTPS.
 
 ## What it does
 
-Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and credential settings are separate. Unlike a local TTS node, this node makes an HTTPS request directly from the engine host and needs vendor credentials before it can start.
+Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and connection are separate. Unlike a local TTS node, this node makes an HTTPS request to the vendor and needs a connection of the vendor's type before it can start.
 
 ## Lanes
 
@@ -22,36 +22,42 @@ Accepts content on any of four lanes, turns the resulting text into speech throu
 ## Profiles
 
 The directory registers three providers and each keeps its own default: the
-OpenAI service defaults to **GPT-4o mini TTS - Fast, steerable, multilingual**
-(`gpt-4o-mini-tts`), the ElevenLabs service to **Multilingual v2 - High
-quality, 29 languages** (`eleven_multilingual_v2`), and the Rime service to
-**Coda - Flagship, best quality** (`coda`). All three are marked below;
-which one applies depends on the service you added to the pipeline.
+OpenAI service defaults to **GPT-4o mini TTS**
+(`gpt-4o-mini-tts`), the ElevenLabs service to **Eleven Multilingual v2**
+(`eleven_multilingual_v2`), and the Rime service to **Coda** (`coda`). All
+three are marked below; which one applies depends on the service you added to
+the pipeline.
 
 | Profile | Vendor model | Default voice |
 | --- | --- | --- |
-| GPT-4o mini TTS - Fast, steerable, multilingual **(default)** | `gpt-4o-mini-tts` | `alloy` |
-| TTS-1 - Low latency, standard quality | `tts-1` | `alloy` |
-| TTS-1 HD - Higher quality, slower | `tts-1-hd` | `alloy` |
-| Multilingual v2 - High quality, 29 languages **(default)** | `eleven_multilingual_v2` | `EXAVITQu4vr4xnSDxMaL` |
-| Turbo v2.5 - Low latency, 32 languages | `eleven_turbo_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
-| Flash v2.5 - Lowest latency | `eleven_flash_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
-| Eleven v3 - Most expressive | `eleven_v3` | `EXAVITQu4vr4xnSDxMaL` |
-| Coda - Flagship, best quality **(default)** | `coda` | `astra` |
-| Arcana - Expressive, multilingual | `arcana` | `astra` |
-| Mist v3 - Lowest latency | `mistv3` | `astra` |
-| Mist v2 - Pronunciation control | `mistv2` | `astra` |
+| GPT-4o mini TTS **(default)** | `gpt-4o-mini-tts` | `alloy` |
+| TTS-1 | `tts-1` | `alloy` |
+| TTS-1 HD | `tts-1-hd` | `alloy` |
+| Eleven v3 | `eleven_v3` | `EXAVITQu4vr4xnSDxMaL` |
+| Eleven Flash v2.5 | `eleven_flash_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
+| Eleven Multilingual v2 **(default)** | `eleven_multilingual_v2` | `EXAVITQu4vr4xnSDxMaL` |
+| Turbo v2.5 | `eleven_turbo_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
+| Coda **(default)** | `coda` | `astra` |
+| Mist v3 | `mistv3` | `astra` |
+| Arcana | `arcana` | `astra` |
+| Mist v2 | `mistv2` | `astra` |
 
+Deprecated models: `tts-1`, `tts-1-hd`, `eleven_turbo_v2_5`, `arcana` and
+`mistv2`. The settings form does not offer them for a new choice. A pipeline
+that already uses one keeps it, and the form shows it marked deprecated. Move
+such pipelines to a current model, for example `gpt-4o-mini-tts` in place of
+`tts-1`, `eleven_flash_v2_5` in place of `eleven_turbo_v2_5`, `coda` in place
+of `arcana`, or `mistv3` in place of `mistv2`.
 
 ## Configuration
 
-Select the registration first, then choose a model profile and a compatible voice for that vendor. The shared engine reads `model`, `voice`, and `apikey` from the selected configuration and falls back to its vendor-specific default model and voice only when those values are blank.
+Select the registration first, then choose a model profile and a compatible voice for that vendor. The shared engine reads `model` and `voice` from the selected configuration and falls back to its vendor-specific default model and voice only when those values are blank.
 
-| Registration | Node | Endpoint | Key env |
+| Registration | Node | Endpoint | Connection type |
 | --- | --- | --- | --- |
-| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | `OPENAI_API_KEY` |
-| `services.tts_elevenlabs.json` | ElevenLabs TTS | `api.elevenlabs.io/v1/text-to-speech/{voice}` | `ELEVENLABS_API_KEY` |
-| `services.tts_rime.json` | Rime TTS | `users.rime.ai/v1/rime-tts` | `RIME_API_KEY` |
+| `services.tts_openai.json` | OpenAI TTS | `api.openai.com/v1/audio/speech` | `openai` |
+| `services.tts_elevenlabs.json` | ElevenLabs TTS | `api.elevenlabs.io/v1/text-to-speech/{voice}` | `elevenlabs` |
+| `services.tts_rime.json` | Rime TTS | `users.rime.ai/v1/rime-tts` | `rime` |
 
 The per-vendor HTTPS call lives in `openai_tts.py`, `elevenlabs_tts.py`, and `rime_tts.py`; each returns MP3 bytes.
 
@@ -61,15 +67,23 @@ The OpenAI registration offers the `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` pr
 
 ### ElevenLabs model and voice
 
-The ElevenLabs registration offers the `eleven_multilingual_v2`, `eleven_turbo_v2_5`, `eleven_flash_v2_5`, and `eleven_v3` profiles, defaulting to `eleven_multilingual_v2` with the `EXAVITQu4vr4xnSDxMaL` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed premade voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
+The ElevenLabs registration offers the `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2` and `eleven_turbo_v2_5` profiles, defaulting to `eleven_multilingual_v2` with the `EXAVITQu4vr4xnSDxMaL` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed premade voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
 
 ### Rime model and Speaker
 
-The Rime registration offers the `coda`, `arcana`, `mistv3`, and `mistv2` profiles, defaulting to `coda` with the `astra` speaker. Rime speakers are model-specific, so each Rime profile carries its own `tts_rime.<model>.voice` enum and all of them merge under `voice` for the shared engine. Select a profile to change the `model` sent to Rime, then pick a speaker from that profile's own list; `astra` is valid across all four shipped models.
+The Rime registration offers the `coda`, `mistv3`, `arcana`, and `mistv2` profiles, defaulting to `coda` with the `astra` speaker. Rime speakers are model-specific, so each Rime profile carries its own `tts_rime.<model>.voice` enum and all of them merge under `voice` for the shared engine. Select a profile to change the `model` sent to Rime, then pick a speaker from that profile's own list; `astra` is valid across all four shipped models.
 
 ## Authentication
 
-All three registrations require an API key at startup. Put it in the node configuration as `apikey`, or leave that value blank and set `OPENAI_API_KEY` for the OpenAI registration, `ELEVENLABS_API_KEY` for the ElevenLabs registration, or `RIME_API_KEY` for the Rime registration on the engine host. A missing key prevents startup; the requests use a bearer authorization header for OpenAI and Rime and the `xi-api-key` header for ElevenLabs.
+The node has no `apikey` field and holds no key. Each registration's service declares
+its vendor's credential (`openai`, `elevenlabs` or `rime`), so the key is the one held by
+an **Agent Connections** connection of that type: add one in Settings → Agent Connections
+with the vendor's API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
+
+The built-in live test cases run only when `ROCKETRIDE_TTS_OPENAI_KEY`,
+`ROCKETRIDE_TTS_ELEVENLABS_KEY` or `ROCKETRIDE_TTS_RIME_KEY` is set: each test's
+connection is the one it adds to the keyring and chooses for the node, with that key.
 
 ## Notes
 
@@ -79,11 +93,25 @@ Whitespace-only input produces no audio request. Documents are converted by join
 
 ### Per-request input caps
 
-Each record is sent to the vendor in a single request, so the vendor's per-request input cap applies to the whole record: OpenAI roughly 4096 characters, ElevenLabs roughly 5000, and Rime 1,000 for `coda`, `mistv2`, and `mistv3` with no cap for `arcana`. Split long inputs upstream with a chunker node before this node; one record over the cap fails that record. The node checks the cap itself and fails the record with the character count, the limit, and what to do about it, because the vendor would otherwise return a bare `400` that never mentions length. Rime's cap is four to five times lower than the others, so a pipeline that worked on OpenAI can hit it simply by switching vendor.
+Each record is sent to the vendor in a single request, so the vendor's per-request input cap applies to the whole record: OpenAI roughly 4096 characters, ElevenLabs roughly 5000, and Rime 1,000 for every model, `arcana` included (Rime serves `arcana` requests with Coda since it retired Arcana). Split long inputs upstream with a chunker node before this node; one record over the cap fails that record. The node checks the cap itself and fails the record with the character count, the limit, and what to do about it, because the vendor would otherwise return a bare `400` that never mentions length. Rime's cap is four to five times lower than the others, so a pipeline that worked on OpenAI can hit it simply by switching vendor.
 
 ### Request failures
 
-Each vendor request has a 120-second HTTP timeout and raises for a non-success HTTP status. The lane handler logs a `Cloud TTS synthesis failed` warning and re-raises the exception, so a failed request does not emit a partial audio clip.
+Each vendor request has a 120-second HTTP timeout and raises for a non-success HTTP status. The whole MP3 clip is read from the response before it is written; the node does not stream audio. The lane handler logs a `Cloud TTS synthesis failed` warning and re-raises the exception, so a failed request does not emit a partial audio clip.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `audio` lane, for each clip the provider returns:
+
+- `source_mime` — the emitted stream's own mime type
+- `size` — the stream's byte length; always known: the clip is complete before it is sent
+- `format` — container or codec short name; the part of the mime after its slash, e.g. `mpeg`. A mime with no slash gives the whole of it, and only an empty mime, or one ending in the slash, leaves the key out
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; one text pass speaks ONE clip, so a number above 0 means this node was asked to speak more than once for the same object
 
 ## Upstream docs
 
@@ -100,29 +128,29 @@ Each vendor request has a 120-second HTTP timeout and raises for a non-success H
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_elevenlabs.profile` | `string` | **Model**<br/>ElevenLabs model | `"eleven_multilingual_v2"` |
-| `tts_elevenlabs.voice` | `string` | **Voice**<br/>Premade ElevenLabs voice (voice_id). | `"EXAVITQu4vr4xnSDxMaL"` |
+| `model` | `string (selector)` | **Model**<br/>ElevenLabs model<br/>One of: `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_turbo_v2_5` | `"eleven_multilingual_v2"` |
+| `voice` | `string` | **Voice**<br/>Premade ElevenLabs voice (voice_id). | `"EXAVITQu4vr4xnSDxMaL"` |
 
 ### Text To Speech (OpenAI) (`services.tts_openai.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_openai.profile` | `string` | **Model**<br/>OpenAI TTS model | `"gpt-4o-mini-tts"` |
-| `tts_openai.voice` | `string` | **Voice**<br/>OpenAI TTS voice. The newer voices (marin, cedar) require a GPT-4o TTS model. | `"alloy"` |
+| `model` | `string (selector)` | **Model**<br/>OpenAI TTS model<br/>One of: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd` | `"gpt-4o-mini-tts"` |
+| `voice` | `string` | **Voice**<br/>OpenAI TTS voice. The newer voices (marin, cedar) require a GPT-4o TTS model. | `"alloy"` |
 
 ### Text To Speech (Rime) (`services.tts_rime.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_rime.arcana.voice` | `string` | **Speaker**<br/>Rime voice for the Arcana model. | `"astra"` |
-| `tts_rime.coda.voice` | `string` | **Speaker**<br/>Rime voice for the Coda model. | `"astra"` |
-| `tts_rime.mistv2.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v2 model. | `"astra"` |
-| `tts_rime.mistv3.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v3 model. | `"astra"` |
-| `tts_rime.profile` | `string` | **Model**<br/>Rime TTS model | `"coda"` |
+| `model` | `string (selector)` | **Model**<br/>Rime TTS model<br/>One of: `coda`, `mistv3`, `arcana`, `mistv2` | `"coda"` |
+| `coda.voice` | `string` | **Speaker**<br/>Rime voice for the Coda model. | `"astra"` |
+| `mistv3.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v3 model. | `"astra"` |
+| `arcana.voice` | `string` | **Speaker**<br/>Rime voice for the Arcana model. | `"astra"` |
+| `mistv2.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v2 model. | `"astra"` |
 
 ## Dependencies
 
-- `requests` `>=2.34.2`
+- `httpx`
 
 ## Source
 

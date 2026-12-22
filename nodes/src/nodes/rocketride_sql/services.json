@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "RocketRide SQL",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rocketride_sql://",
+	"protocol": "rocketride.rocketride_sql://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -47,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A RocketRide-managed relational database. Stores structured table data ", "in your own provisioned RocketRide cloud database with zero setup — no host, ", "user, or password to enter. The connection is resolved automatically from ", "your signed-in RocketRide identity. Supports the same natural-language query, ", "schema reflection, and direct-execute surface as the generic PostgreSQL node."],
+	"description": ["A RocketRide-managed relational database. Stores structured table data ", "in your own provisioned RocketRide cloud database with zero setup — no host, ", "user, or password to enter. The server reaches the database for the scope ", "you choose (your organization's by default). Supports the same natural-language query, ", "schema reflection, and direct-execute surface as the generic PostgreSQL node."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -75,40 +76,25 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The node reaches its database through
+	//		the database door, which names only a scope (the server decides
+	//		which database that is for the run), so every property is stored
+	//		flat: no host, user, password or DSN.
 	//
-	"fields": {
-		"rocketridesql.table": {
-			"type": "string",
-			"title": "Table name",
-			"default": "table",
-			"description": "Name of the table to read from or write to in your RocketRide cloud database"
-		},
+	"propertyDefinitions": {
 		"rocketridesql.db_description": {
 			"type": "string",
 			"title": "Database description",
 			"default": "",
 			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"format": "textarea"
+		},
+		"rocketridesql.table": {
+			"type": "string",
+			"title": "Table name",
+			"default": "table",
+			"description": "Name of the table to read from or write to in your RocketRide cloud database"
 		},
 		"rocketridesql.max_attempts": {
 			"type": "integer",
@@ -124,52 +110,33 @@
 			"default": false,
 			"description": "Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly."
 		},
+		"rocketridesql.max_execute_rows": {
+			"type": "integer",
+			"title": "Max execute rows",
+			"default": 25000,
+			"minimum": 1,
+			"maximum": 25000,
+			"description": "Upper cap on rows one execute call returns. A result over the cap fails rather than being cut; outside a transaction its statement is rolled back, so nothing of it is saved."
+		},
 		"rocketridesql.scope": {
 			"type": "string",
 			"title": "Database",
-			"default": "org",
-			"enum": [["org", "Organization"], ["team", "Team"], ["user", "Personal"]],
-			"description": "Organization (default): shared by everyone in the organization. Team: the run's team (your current dev team, or the team a deploy is billed to). Personal: your own, for runs you start yourself. Each is a separate database: switching doesn't move data, and a new one starts empty."
-		},
-		"rocketridesql.target": {
-			"hidden": true,
-			"type": "string",
-			"title": "Team or user",
-			"default": "",
-			"description": "Another team's or user's database (admins only). Leave empty to use your own team's or your own"
-		},
-		"rocketridesql.default": {
-			"object": "default",
-			"properties": ["rocketridesql.db_description", "rocketridesql.table", "rocketridesql.max_attempts", "rocketridesql.allow_execute", "rocketridesql.scope", "rocketridesql.target"]
-		},
-		"rocketridesql.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["rocketridesql.default"]
-				}
-			]
+			"default": "@org",
+			"patternDescription": "must be @org (the default), @team, @me, @<team name> or =team/<team id>; an empty scope is read as @org",
+			"pattern": "^(|@(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(?![\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*\\.\\.?[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)[\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000@=/\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*(?:[\\x09-\\x0d\\x1c-\\x1f][\\x09-\\x0d\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)?|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
+			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		may be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "RocketRide SQL",
-			"properties": ["rocketridesql.profile"],
-			"ui": {
-				"ui:options": {
-					"compactDescriptions": true
-				}
-			}
-		}
+	"properties": [
+		"rocketridesql.db_description",
+		"rocketridesql.table",
+		"rocketridesql.max_attempts",
+		"rocketridesql.allow_execute",
+		"rocketridesql.max_execute_rows",
+		"rocketridesql.scope"
 	]
 }

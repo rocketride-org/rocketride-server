@@ -59,37 +59,6 @@ def service() -> google_client.GoogleService:
     )
 
 
-def test_resolve_token_uri_accepts_google_endpoints_and_rejects_untrusted_values(service):
-    assert google_client.resolve_token_uri(service, None) == 'https://oauth2.googleapis.com/token'
-    assert google_client.resolve_token_uri(service, 'https://accounts.google.com/o/oauth2/token') == (
-        'https://accounts.google.com/o/oauth2/token'
-    )
-
-    for value in ('http://oauth2.googleapis.com/token', 'https://attacker.example/token', 123):
-        with pytest.raises(ValueError, match='Test token_uri'):
-            google_client.resolve_token_uri(service, value)
-
-
-def test_resolve_refresh_url_accepts_broker_hosts_and_rejects_untrusted_values(service):
-    assert google_client.resolve_refresh_url(service, 'https://oauth2.rocketride.ai/refresh') == (
-        'https://oauth2.rocketride.ai/refresh'
-    )
-    assert google_client.resolve_refresh_url(service, 'https://oauth.rocketride.ai/refresh') == (
-        'https://oauth.rocketride.ai/refresh'
-    )
-    assert google_client.resolve_refresh_url(service, None) is None
-
-    for value in ('http://oauth2.rocketride.ai/refresh', 'https://attacker.example/refresh', 123):
-        with pytest.raises(ValueError):
-            google_client.resolve_refresh_url(service, value)
-
-
-def test_resolve_refresh_url_accepts_schemeless_env_broker(monkeypatch, service):
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'broker.example.com')
-    url = 'https://broker.example.com/refresh'
-    assert google_client.resolve_refresh_url(service, url) == url
-
-
 def test_is_rate_limit_403_prefers_structured_error_body():
     rate = types.SimpleNamespace(
         resp=types.SimpleNamespace(status=403),
@@ -206,174 +175,6 @@ def test_error_reason_code_returns_none_for_malformed_or_empty_bodies():
     assert google_client._error_reason_code(types.SimpleNamespace()) is None
 
 
-def _broker_credentials(monkeypatch, service, urlopen, *, token_extra=None):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import googleapiclient.discovery
-    import urllib.request
-
-    monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
-    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, credentials, **kwargs: credentials)
-    token = {
-        'access_token': 'old-access',
-        'refresh_token': 'refresh-token',
-        'oauth_server_url': 'https://oauth.rocketride.ai/refresh',
-    }
-    token.update(token_extra or {})
-    return google_client.build_service(
-        service,
-        'user',
-        {'userToken': json.dumps(token)},
-        ['https://www.googleapis.com/auth/spreadsheets'],
-    )
-
-
-def test_broker_refresh_wraps_malformed_response(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'not-json'
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='malformed response'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_http_rejection_reports_status(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import urllib.error
-    from google.auth.exceptions import RefreshError
-
-    def _raise(*_args, **_kwargs):
-        raise urllib.error.HTTPError('https://oauth.rocketride.ai/refresh', 401, 'Unauthorized', None, None)
-
-    creds = _broker_credentials(monkeypatch, service, _raise)
-    with pytest.raises(RefreshError, match=r'rejected by the broker \(HTTP 401\)'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_missing_access_token_raises_refresh_error(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"expiry_date": 1900000000000}'
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='no access token'):
-        creds.refresh(None)
-    assert creds.token == 'old-access'
-
-
-def test_broker_refresh_without_expiry_clears_stale_expiry(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"access_token": "fresh-token"}'
-
-    creds = _broker_credentials(
-        monkeypatch,
-        service,
-        lambda *_args, **_kwargs: _Response(),
-        token_extra={'expiry_date': 1000},
-    )
-    assert creds.expiry is not None
-    creds.refresh(None)
-    assert creds.token == 'fresh-token'
-    assert creds.expiry is None
-
-
-def test_broker_refresh_read_timeout_raises_refresh_error(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import socket
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            raise socket.timeout('read timed out')
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='connection error'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_invalid_expiry_raises_and_keeps_credentials_unchanged(service, monkeypatch):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return b'{"access_token": "fresh", "expiry_date": "not-a-number"}'
-
-    monkeypatch.setattr('urllib.request.urlopen', lambda *a, **k: _Response())
-    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['credentials'])
-    creds = google_client.build_service(
-        service,
-        'user',
-        {
-            'userToken': json.dumps(
-                {
-                    'access_token': 'stale',
-                    'refresh_token': 'refresh',
-                    'oauth_server_url': 'https://oauth.rocketride.ai/token',
-                }
-            )
-        },
-        ['https://www.googleapis.com/auth/spreadsheets'],
-    )
-    with pytest.raises(RefreshError, match='invalid expiry_date'):
-        creds.refresh(None)
-    # the half-update is the bug: neither token nor expiry may have changed
-    assert creds.token == 'stale'
-
-
 def _scripted_request(method, outcomes):
     """Request double whose execute() pops scripted outcomes in order."""
     calls = {'count': 0, 'http_seen': []}
@@ -428,12 +229,16 @@ def test_execute_uses_a_distinct_transport_per_thread(monkeypatch, service):
             self.http = http
 
     fake_google_auth = types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp)
-    fake_httplib2 = types.SimpleNamespace(Http=lambda timeout=None: object())
+    fake_httplib2 = types.SimpleNamespace(Http=lambda **kwargs: object())
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', fake_google_auth)
     monkeypatch.setitem(sys.modules, 'httplib2', fake_httplib2)
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
 
     credentials = object()
+    shared = (
+        google_client.ThreadTransports()
+        .adopt(types.SimpleNamespace(_http=types.SimpleNamespace(credentials=credentials)))
+        ._http
+    )
     per_thread = {}
 
     def run(name):
@@ -441,7 +246,7 @@ def test_execute_uses_a_distinct_transport_per_thread(monkeypatch, service):
         for _ in range(2):
             request = types.SimpleNamespace(
                 method='GET',
-                http=types.SimpleNamespace(credentials=credentials),
+                http=shared,
                 execute=lambda http=None: seen.append(http) or {},
             )
             google_client.execute(service, request)
@@ -496,12 +301,10 @@ def test_execute_does_not_retry_status_less_programming_errors(monkeypatch, serv
 
 
 def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
-    import threading
-
     closed = []
 
     class FakeHttp:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, **kwargs):
             self.timeout = timeout
 
         def close(self):
@@ -514,16 +317,17 @@ def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
 
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp))
     monkeypatch.setitem(sys.modules, 'httplib2', types.SimpleNamespace(Http=FakeHttp))
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
+    transports = google_client.ThreadTransports()
 
     def transport_for(creds):
-        return google_client._request_http(types.SimpleNamespace(http=types.SimpleNamespace(credentials=creds)))
+        shared = transports.adopt(types.SimpleNamespace(_http=types.SimpleNamespace(credentials=creds)))._http
+        return google_client._request_http(types.SimpleNamespace(http=shared))
 
     bound = google_client._TRANSPORT_CACHE_MAX
     credentials = [object() for _ in range(bound)]  # held, so ids stay distinct
     for creds in credentials:
         transport_for(creds)
-    assert len(google_client._thread_transport.by_creds) == bound
+    assert len(transports._local.by_creds) == bound
     assert closed == []
 
     # Touch the oldest so recency, not insertion order, decides what goes: a
@@ -532,7 +336,7 @@ def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
     overflow = object()
     transport_for(overflow)
 
-    cache = google_client._thread_transport.by_creds
+    cache = transports._local.by_creds
     assert len(cache) == bound, 'the per-thread cache must stay bounded'
     assert len(closed) == 1, 'the evicted transport must have its sockets closed'
     assert id(credentials[1]) not in cache, 'the least recently used entry goes first'
@@ -560,10 +364,9 @@ def test_transport_error_types_picks_up_optional_dependencies_lazily(monkeypatch
 
 def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
     """A rebuilt transport must not fall back to httplib2's indefinite default."""
-    import threading
 
     class FakeHttp:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, **kwargs):
             self.timeout = timeout
 
     class FakeAuthorizedHttp:
@@ -573,10 +376,11 @@ def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
 
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp))
     monkeypatch.setitem(sys.modules, 'httplib2', types.SimpleNamespace(Http=FakeHttp))
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
+    transports = google_client.ThreadTransports()
 
     def rebuilt(inner_timeout):
         shared = types.SimpleNamespace(credentials=object(), http=FakeHttp(timeout=inner_timeout))
+        transports.adopt(types.SimpleNamespace(_http=shared))
         return google_client._request_http(types.SimpleNamespace(http=shared))
 
     # googleapiclient's build_http() sets 60s by default; a global socket timeout
@@ -585,3 +389,55 @@ def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
     assert rebuilt(12.5).http.timeout == 12.5
     # No inner transport to read from: fall back rather than block forever.
     assert rebuilt(None).http.timeout == google_client._DEFAULT_HTTP_TIMEOUT_SEC
+
+
+def _outbound_setting(monkeypatch, **setting):
+    """The server's outbound setting for this test, where google_client's deferred imports find it."""
+    from .._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(**setting) if setting else None)
+    return outbound
+
+
+def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_https_proxy_goes_direct(monkeypatch):
+    from .._operator_ca import private_ca
+
+    _outbound_setting(monkeypatch)
+    http = google_client._new_http(5)
+    assert http.proxy_info is None and http.ca_certs == google_client._ca_certs()
+
+    import types as _types
+
+    import httplib2
+
+    # httplib2 reaches a proxy through PySocks; its constant stands in where PySocks is not installed
+    monkeypatch.setattr(httplib2, 'socks', _types.SimpleNamespace(PROXY_TYPE_HTTP=3), raising=False)
+    pem = private_ca('Workspace test operator CA')
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:p%40ss', ca_pem=pem)
+    http = google_client._new_http(5)
+    assert (http.proxy_info.proxy_host, http.proxy_info.proxy_port) == ('proxy.corp.example', 3128)
+    assert (http.proxy_info.proxy_user, http.proxy_info.proxy_pass) == (b'ops', b'p@ss') or (
+        http.proxy_info.proxy_user,
+        http.proxy_info.proxy_pass,
+    ) == ('ops', 'p@ss')
+    assert pem.strip() in Path(http.ca_certs).read_text(encoding='ascii')
+
+    warned = []
+    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
+    google_client._warn_once.cache_clear()
+    _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443')
+    assert google_client._new_http(5).proxy_info is None
+    assert len(warned) == 1 and 'https://' in warned[-1]
+    # Once per process: another transport (another thread, another credential) says nothing more
+    assert google_client._new_http(5).proxy_info is None
+    assert len(warned) == 1
+
+    # Without PySocks, an http proxy cannot be applied either: no proxy, and it says so
+    monkeypatch.setattr(httplib2, 'socks', None, raising=False)
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    assert google_client._new_http(5).proxy_info is None
+    assert 'PySocks' in warned[-1]

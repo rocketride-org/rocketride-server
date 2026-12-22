@@ -12,12 +12,16 @@
 
 services:
   # ── RocketRide Engine ────────────────────────────────────────────────────
+  # Build-only: the engine image is built FROM it (additional_contexts below), and
+  # it never runs a container. Not under a profile: a service a command's profiles
+  # leave out is unknown to that command, and the engine's reference to it then
+  # fails every command (up, ps, logs, config) run without the profile.
   engine-base:
     image: rocketride/engine-base:local
     build:
       context: ..
       dockerfile: docker/Dockerfile.engine-base
-    profiles: [build]
+    scale: 0
 
   engine:
     build:
@@ -27,10 +31,14 @@ services:
         ENGINE_BASE: engine-base
       additional_contexts:
         engine-base: service:engine-base
+    # Published on loopback only by default. Set ENGINE_BIND=0.0.0.0 to reach it
+    # from other machines, and only behind TLS.
     ports:
-      - '${ENGINE_PORT:-5565}:5565'
+      - '${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-5565}:5565'
     environment:
-      - ROCKETRIDE_LOG_LEVEL=${ROCKETRIDE_LOG_LEVEL:-info}
+      # Required: the engine binds 0.0.0.0 inside the container and refuses to
+      # start without a key. Clients send the same value as ROCKETRIDE_APIKEY.
+      - RR_APIKEY=${RR_APIKEY:-}
       - POSTGRES_URL=postgresql://${POSTGRES_USER:-rocketride}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-rocketride}
       - MILVUS_HOST=milvus
       - MILVUS_PORT=19530
@@ -47,8 +55,9 @@ services:
         # service_started: Chroma is optional — engine must handle connection retries.
         # Use service_healthy if your deployment always requires ChromaDB.
         condition: service_started
+    # /version is public; /ping is not registered on the server and answers 401
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:5565/ping']
+      test: ['CMD', 'curl', '-f', 'http://localhost:5565/version']
       interval: 30s
       timeout: 5s
       start_period: 10s
@@ -72,8 +81,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rocketride}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       POSTGRES_DB: ${POSTGRES_DB:-rocketride}
+    # Loopback only by default, like every port of this stack: POSTGRES_BIND=0.0.0.0 exposes it
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -119,8 +129,8 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-changeme}
     command: minio server /data --console-address ":9001"
     ports:
-      - '${MINIO_API_PORT:-9000}:9000'
-      - '${MINIO_CONSOLE_PORT:-9001}:9001'
+      - '${MINIO_BIND:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000'
+      - '${MINIO_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001'
     volumes:
       - miniodata:/data
     healthcheck:
@@ -143,8 +153,8 @@ services:
       MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-changeme}
     command: ['milvus', 'run', 'standalone']
     ports:
-      - '${MILVUS_PORT:-19530}:19530'
-      - '${MILVUS_GRPC_PORT:-9091}:9091'
+      - '${MILVUS_BIND:-127.0.0.1}:${MILVUS_PORT:-19530}:19530'
+      - '${MILVUS_BIND:-127.0.0.1}:${MILVUS_GRPC_PORT:-9091}:9091'
     volumes:
       - milvusdata:/var/lib/milvus
     depends_on:
@@ -169,7 +179,7 @@ services:
       IS_PERSISTENT: 'TRUE'
       ANONYMIZED_TELEMETRY: 'FALSE'
     ports:
-      - '${CHROMA_PORT:-8000}:8000'
+      - '${CHROMA_BIND:-127.0.0.1}:${CHROMA_PORT:-8000}:8000'
     volumes:
       - chromadata:/chroma/chroma
     healthcheck:

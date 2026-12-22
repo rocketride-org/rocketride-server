@@ -25,25 +25,67 @@
 
 """Neo4J graph node — global (shared) connection state.
 
-Thin driver over ``GraphGlobalBase``: it owns the Bolt driver and the Neo4J
-schema procedures, and inherits the lifecycle, config parsing, schema caching
-and LLM query loop from the base class.
+Thin driver over ``GraphGlobalBase``: it owns the Bolt driver, the Neo4J
+schema procedures and the execute gate (the node's setting), and inherits the
+lifecycle, config parsing, schema caching and LLM query loop from the base
+class. The node signs in with its Neo4j connection's URI and login, held on
+the instance; the database is its own.
 """
 
 from __future__ import annotations
 
+import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from depends import depends
+
+# neo4j is imported at module scope, so the requirements are installed before
+# that happens. This module is only imported on the run path (config mode
+# imports the validator alone), so the install never runs while a user is merely
+# opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
 
-from ai.common.graph import GraphGlobalBase, is_cypher_safe, strip_cypher_literals
+from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
+from ai.common.utils import parse_bool, refuse_login
+from ai.common.utils.outbound import connection_context, roots_pem
 
-DEFAULT_URI = 'neo4j://localhost:7687'
 DEFAULT_DATABASE = 'neo4j'
+DEFAULT_USER = 'neo4j'
+
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'neo4j'
+
+#: The verifying schemes (system trust, host name checked) and the plain scheme each is with encryption on
+_SECURE_SCHEMES = {'neo4j+s': 'neo4j', 'bolt+s': 'bolt'}
+
+
+def _with_operator_ca(uri: str) -> Tuple[str, Dict[str, Any]]:
+    """
+    The URI and driver settings that trust the operator's CA (RR_OUTBOUND_CA_FILE) beside the system's roots.
+
+    The driver takes no context on a ``+s`` scheme, so with an operator CA such a URI goes as its plain scheme
+    with encryption on and a context that verifies the certificate and its host name against the system's
+    store and the operator's CA: what ``+s`` does, with that CA beside the roots. Without one, or on any other
+    scheme (``+ssc`` verifies nothing), the URI is used as given.
+
+    Args:
+        uri: The connection's URI.
+
+    Returns:
+        ``(uri, settings)`` for ``neo4j.GraphDatabase.driver``.
+    """
+    scheme, sep, rest = uri.partition('://')
+    plain = _SECURE_SCHEMES.get(scheme.lower())
+    if not sep or plain is None or not roots_pem(public=False).strip():
+        return uri, {}
+    return f'{plain}://{rest}', {'encrypted': True, 'ssl_context': connection_context('', base='system')}
+
 
 # Statements Neo4j runs only in an auto-commit transaction: batched subqueries
 # (``CALL { ... } IN [n] [CONCURRENT] TRANSACTIONS``) and Neo4j 4's
@@ -52,6 +94,12 @@ _AUTO_COMMIT_ONLY = re.compile(
     r'\}\s*IN\s+(?:(?:\S+\s+)?CONCURRENT\s+)?TRANSACTIONS\b|\bUSING\s+PERIODIC\s+COMMIT\b',
     re.IGNORECASE,
 )
+
+
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure by its type and Neo4j's status code (``Neo.ClientError...``), never by its text."""
+    code = getattr(e, 'code', None) if isinstance(e, Neo4jError) else None
+    return f'{type(e).__name__} ({code})' if code else type(e).__name__
 
 
 class IGlobal(GraphGlobalBase):
@@ -66,60 +114,140 @@ class IGlobal(GraphGlobalBase):
     uri: str = ''
     database: str = DEFAULT_DATABASE
 
+    #: Whether raw Cypher may run (the execute tool and QuestionType.EXECUTE): the node's setting,
+    #: which a call cannot turn on
+    allow_execute: bool = False
+
+    #: The connection's URI and login (``uri``, ``auth_method``, and the user and password, the token, or none),
+    #: held on the instance from the start to endGlobal; None before and after
+    connection: Optional[Dict[str, str]] = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def beginGlobal(self) -> None:
+        """Read the execute gate from the control's config, then open the driver and cache the schema.
+
+        The gate is the node's setting, not a param: a call cannot turn it on.
+        Fail safe: only an explicit true turns it on; an absent or None value
+        (a config the schema's default did not fill) keeps raw Cypher off.
+
+        A start that fails at any step closes the driver it opened before the
+        error goes up: the driver's connection pool holds the credentials, and
+        the engine calls no endGlobal after a failed beginGlobal.
+
+        The URI and the login are the node's Neo4j connection's, fetched once
+        here, before the base opens the driver, and held on this instance; the
+        database is the node's.
+
+        Raises:
+            ValueError: No connection could be had (the server's words), or it
+                holds no URI or a login in its URI, or a login that does not
+                fit its No authentication switch (``_fetch_connection``).
+        """
+        self.allow_execute = self.config.get('allow_execute') is True
+        try:
+            self.connection = self._fetch_connection()
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal after a failed start: close the driver and its pool here
+            self.endGlobal()
+            raise
+
+    def endGlobal(self) -> None:
+        """Close the driver as the base does, and let the connection's login go."""
+        try:
+            super().endGlobal()
+        finally:
+            self.connection = None
+
+    def _fetch_connection(self) -> Dict[str, str]:
+        """
+        The node's Neo4j connection, fetched from the server for this control: its URI and its login.
+
+        The connection holds one of a password and a token, or neither with its No authentication switch on, for a
+        server with authentication off. The login is returned the way ``_build_auth`` reads it.
+
+        Returns:
+            ``{'uri', 'auth_method': 'token', 'token'}``, ``{'uri', 'auth_method': 'userpass', 'user',
+            'password'}`` or ``{'uri', 'auth_method': 'none'}``.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or it holds no URI, or a
+                login in its URI, or both a password and a token, or neither without No authentication, or one of
+                them with No authentication on. Never quotes a password, a token or the URI.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'Neo4j signs in with a Neo4j connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        uri = str(fields.get('uri') or '').strip()
+        if not uri:
+            raise ValueError("Neo4j: the Neo4j connection's URI is empty")
+        # The driver refuses a login in a URI in words that quote the whole URI; and the URI is a plain field
+        refuse_login(uri, "Neo4j: the Neo4j connection's URI")
+        # A password is kept exactly as given: its whitespace is its own
+        password = str(fields.get('password') or '')
+        token = str(fields.get('token') or '').strip()
+        no_login = parse_bool(fields.get('noLogin'))
+        if password and token:
+            raise ValueError('Neo4j: the Neo4j connection holds both a password and a token: it holds one of them')
+        if no_login and (password or token):
+            raise ValueError(
+                'Neo4j: the Neo4j connection holds a password or a token, but No authentication is on: clear them, '
+                'or turn No authentication off'
+            )
+        if not (password or token or no_login):
+            raise ValueError(
+                'Neo4j: the Neo4j connection holds neither a password nor a token: set one, or turn on No '
+                'authentication for a server with authentication off'
+            )
+        if no_login:
+            return {'uri': uri, 'auth_method': 'none'}
+        if token:
+            return {'uri': uri, 'auth_method': 'token', 'token': token}
+        user = str(fields.get('user') or '').strip() or DEFAULT_USER
+        return {'uri': uri, 'auth_method': 'userpass', 'user': user, 'password': password}
+
     # ------------------------------------------------------------------
     # Driver hooks
     # ------------------------------------------------------------------
 
     def _open_driver(self, config: Dict[str, Any]) -> None:
-        """Open the Bolt driver and verify both the DBMS and the target database."""
-        self.uri = str(config.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
+        """Open the Bolt driver and verify both the DBMS and the target database.
+
+        The URI and the login are the connection's (fetched in beginGlobal); the database is the node's.
+        """
+        self.uri = self.connection['uri']
         self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
 
         try:
-            self.driver = neo4j.GraphDatabase.driver(self.uri, auth=self._build_auth(config))
+            uri, trust = _with_operator_ca(self.uri)
+            self.driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(self.connection), **trust)
             self.driver.verify_connectivity()
             # verify_connectivity() only checks the home database — probe the
             # configured one so a wrong name or missing permission fails fast.
             with self.driver.session(database=self.database) as session:
                 session.run('RETURN 1').consume()
         except (ServiceUnavailable, Neo4jError) as e:
-            error(f'Neo4J connection failed: {e}')
+            error(f'Neo4J connection failed: {type(e).__name__}')
             raise
 
     def _close_driver(self) -> None:
+        """Close the driver if one is open; ``driver`` is None afterwards even when the close raises."""
         if self.driver is not None:
             try:
                 self.driver.close()
             finally:
                 self.driver = None
 
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """Save-time probe: connect and run RETURN 1, reporting failures as warnings."""
-        uri = str(config.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
-        database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
-
-        tmp_driver = None
-        try:
-            tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5)
-            tmp_driver.verify_connectivity()
-            with tmp_driver.session(database=database) as session:
-                session.run('RETURN 1').consume()
-        except neo4j.exceptions.AuthError as e:
-            warning(f'Authentication failed: {e}')
-        except ServiceUnavailable as e:
-            warning(f'Could not connect to Neo4J at {uri}: {e}')
-        except Neo4jError as e:
-            warning(str(e.message or e))
-        except Exception as e:
-            warning(str(e))
-        finally:
-            if tmp_driver is not None:
-                try:
-                    tmp_driver.close()
-                except Exception:
-                    pass
-
-    def _run_query(self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None) -> List[Dict]:
+    def _run_query(
+        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+    ) -> List[Dict]:
         """Execute a read-only Cypher query and return rows as plain dicts.
 
         Unlike FalkorDB's GRAPH.RO_QUERY, Bolt has no server-side read-only
@@ -129,12 +257,14 @@ class IGlobal(GraphGlobalBase):
 
         With ``limit`` set the caller wants truncation detection, so return one
         row past it (still bounded by ``read_row_cap``); with no limit (the lane
-        path) fall back to the ``read_row_cap`` ceiling.
+        path) fall back to the ``read_row_cap`` ceiling. The ceiling is the
+        call's: ``settings`` is the calling instance's ``self.settings``.
         """
         if not is_cypher_safe(query):
             raise ValueError('Refusing to execute unsafe (write/admin) Cypher statement')
 
-        cap = self.read_row_cap if limit is None else min(int(limit), self.read_row_cap) + 1
+        row_cap = self.read_row_cap(settings)
+        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
         with self.driver.session(
             database=self.database,
             default_access_mode=neo4j.READ_ACCESS,
@@ -142,29 +272,42 @@ class IGlobal(GraphGlobalBase):
             result = session.run(neo4j.Query(query, timeout=self.QUERY_TIMEOUT), params or {})
             return [_record_to_dict(record) for _, record in zip(range(cap), result)]
 
-    def _run_query_raw(self, query: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _run_query_raw(
+        self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping
+    ) -> Dict[str, Any]:
         """Execute a raw statement with no safety gate (the EXECUTE path).
 
         The statement runs in an explicit transaction that commits only after
         the row cap is checked, so a result over ``max_execute_rows`` is rolled
-        back and a retry cannot duplicate the write. Batched statements run in
+        back and a retry cannot duplicate the write. The session and its
+        transaction end before this returns: one transaction per call, nothing
+        left open for a later call. Batched statements run in
         auto-commit, the only mode Neo4j allows for them; each batch commits on
         its own, so the cap cannot undo them.
 
-        ``params`` binds ``$name`` values as Bolt parameters.
+        ``params`` binds ``$name`` values as Bolt parameters. ``settings`` is the
+        calling instance's ``self.settings``, which carries the call's row cap.
+
+        Raises:
+            ValueError: The node's config does not allow execute; nothing reaches the database.
         """
+        # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
+        if not self.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+        max_rows = max_execute_rows(settings)
         with self.driver.session(database=self.database) as session:
             if _needs_auto_commit(query):
                 return self._read_execute_result(
-                    session.run(neo4j.Query(query, timeout=self.QUERY_TIMEOUT), params or {})
+                    session.run(neo4j.Query(query, timeout=self.QUERY_TIMEOUT), params or {}), max_rows
                 )
             # Leaving the block commits; an exception inside it, the row cap's included, rolls back.
             with session.begin_transaction(timeout=self.QUERY_TIMEOUT) as tx:
-                return self._read_execute_result(tx.run(query, params or {}))
+                return self._read_execute_result(tx.run(query, params or {}), max_rows)
 
-    def _read_execute_result(self, result: neo4j.Result) -> Dict[str, Any]:
-        """Collect an EXECUTE result as ``{'rows', 'affected_rows'}``; raise past ``max_execute_rows``."""
-        max_rows = self.max_execute_rows
+    @staticmethod
+    def _read_execute_result(result: neo4j.Result, max_rows: int) -> Dict[str, Any]:
+        """Collect an EXECUTE result as ``{'rows', 'affected_rows'}``; raise past ``max_rows``."""
         rows = [_record_to_dict(record) for _, record in zip(range(max_rows + 1), result)]
         if len(rows) > max_rows:
             raise ValueError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
@@ -184,7 +327,7 @@ class IGlobal(GraphGlobalBase):
         )
         return {'rows': rows, 'affected_rows': affected}
 
-    def _validate_query(self, query: str) -> Tuple[bool, str]:
+    def _validate_query(self, query: str, *, settings: Mapping) -> Tuple[bool, str]:
         """Run EXPLAIN to check syntax without executing the query."""
         try:
             with self.driver.session(database=self.database) as session:
@@ -195,8 +338,8 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self) -> Dict[str, Any]:
-        """Reflect node labels, their properties, and relationship types."""
+    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+        """Reflect node labels, their properties, and relationship types of the control's database."""
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
 
         try:
@@ -204,7 +347,7 @@ class IGlobal(GraphGlobalBase):
                 schema['nodes'] = self._reflect_nodes(session)
                 schema['relationships'] = self._reflect_relationships(session)
         except Exception as e:
-            warning(f'Neo4J schema reflection failed: {e}')
+            warning(f'Neo4J schema reflection failed: {_failure_kind(e)}')
 
         return schema
 
@@ -267,13 +410,13 @@ class IGlobal(GraphGlobalBase):
                 return []
 
     @staticmethod
-    def _build_auth(config: Dict[str, Any]) -> Any:
-        """Build a bearer token or (user, password) tuple from the auth_method field."""
-        auth_method = str(config.get('auth_method') or 'userpass').strip()
-        if auth_method == 'token':
-            return neo4j.bearer_auth(config.get('token', ''))
-        user = str(config.get('user') or 'neo4j').strip() or 'neo4j'
-        return (user, config.get('password', ''))
+    def _build_auth(login: Dict[str, str]) -> Any:
+        """Build a bearer token, a (user, password) tuple, or None (no login), from what ``_fetch_connection`` returns."""
+        if login['auth_method'] == 'none':
+            return None
+        if login['auth_method'] == 'token':
+            return neo4j.bearer_auth(login['token'])
+        return (login['user'], login['password'])
 
 
 # ---------------------------------------------------------------------------

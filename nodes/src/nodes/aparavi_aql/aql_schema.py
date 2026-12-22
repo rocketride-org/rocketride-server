@@ -25,7 +25,7 @@
 Fixed schema for the Aparavi STORE table.
 
 Derived from:
-  C:/Projects/aparavi/app/server/server/services/parse/public/columns.ts
+  the Aparavi server's services/parse/public/columns.ts
 
 Provides two representations:
   - get_schema_dict()       Structured dict for the get_schema tool response

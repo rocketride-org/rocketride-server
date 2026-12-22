@@ -33,6 +33,12 @@ set(Python3_Interpreter_FOUND TRUE)
 # for the development end
 find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
 target_link_libraries(engLib PUBLIC Python3::Python)
+# On Linux the python3 port is built with ThinLTO (see cmake/ports/python3):
+# libpython holds LLVM bitcode, which GNU ld cannot read. separate-code keeps
+# GNU ld's layout, in which no page of code also maps data
+if(ROCKETRIDE_PLAT_LIN)
+    target_link_options(engLib INTERFACE "-fuse-ld=lld" "-Wl,-z,separate-code")
+endif()
 
 # Find pybind11 module with CMake
 find_package(pybind11 REQUIRED)
@@ -93,6 +99,12 @@ elseif(ROCKETRIDE_PLAT_MAC)
     # On OSX, we link to libjli.dylib instead of the JDK dylib
     target_link_libraries(engLib PUBLIC "${ROCKETRIDE_JDK_DIR}/lib/libjli.dylib")
 endif()
+
+# The content hash of the engine headers, compiled into the layout stamp node
+# modules are checked against at load; every node module computes the
+# same one (rocketride_add_node)
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/engine-abi.cmake)
+rocketride_engine_abi(engLib PUBLIC)
 
 if(NOT TARGET engLib.lib)
     # Process its precompiled headers (only if engLib is not prebuilt)

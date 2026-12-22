@@ -1,6 +1,7 @@
 {
 	"title": "Outlook Calendar",
-	"protocol": "tool_outlook_calendar://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_outlook_calendar://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,29 +10,19 @@
 	"prefix": "outlook_calendar",
 	"icon": "outlook_calendar.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_calendar",
-	"description": ["Exposes Microsoft Outlook Calendar operations as agent tools.", "List and read events (including calendarView expansion of recurrences), create/update/delete events, respond to invitations, find meeting times, get free/busy schedules, list and create calendars, and delta-sync a calendar view, on the acting user's calendar via the Microsoft Graph calendar API.", "Authenticates via an Entra app (client credentials) or user OAuth."],
-	"tile": ["Outlook Calendar (${parameters.outlook_calendar.access})"],
+	"description": ["Exposes Microsoft Outlook Calendar operations as agent tools.", "List and read events (including calendarView expansion of recurrences), create/update/delete events, respond to invitations, find meeting times, get free/busy schedules, list and create calendars, and delta-sync a calendar view, on the acting user's calendar via the Microsoft Graph calendar API.", "Signs in with a Microsoft 365 connection."],
+	"tile": ["Outlook Calendar (${parameters.outlook_calendar.outlookCalendarAccess})"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Outlook Calendar",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "write"
-			}
-		}
-	},
-	"fields": {
-		"outlook_calendar.access": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
+	//
+	"propertyDefinitions": {
+		"outlook_calendar.outlookCalendarAccess": {
 			"type": "string",
 			"title": "Access level",
-			"description": "Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default) — create/update/delete events, respond to invitations, and create calendars.",
+			"description": "Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default): create/update/delete events, respond to invitations, and create calendars.",
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
@@ -39,11 +30,21 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Outlook Calendar",
-			"properties": ["type", "microsoft.authType", "outlook_calendar.access"]
-		}
-	]
+	"properties": ["type", "outlook_calendar.outlookCalendarAccess"],
+	//
+	// Required:
+	//		The node's Microsoft 365 sign-in connection: the grant the person
+	//		signed in with and the accesses it allows
+	//		(core/services.common.microsoft.json). beginGlobal reads its token
+	//		with self.server.credentials('microsoft'). What the connection allows
+	//		of outlookCalendarAccess is held by the connection; a node whose level it does not
+	//		allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["microsoft.grant"],
+		"scopes": [{ "field": "outlookCalendarAccess" }]
+	}
 }

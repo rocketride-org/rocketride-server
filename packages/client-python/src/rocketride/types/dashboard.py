@@ -82,7 +82,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     projectId: str  # Project identifier
     source: str  # Source component identifier
     provider: str  # Provider name
-    launchType: str  # 'launch' or 'execute'
+    launchType: str  # 'execute': every task starts by execute
     startTime: float  # Unix timestamp when task was created
     elapsedTime: float  # Runtime duration in seconds
     completed: bool  # Whether the task has finished
@@ -174,6 +174,7 @@ class DASHBOARD_EVENT_CONNECTION_ADDED(_DASHBOARD_EVENT_BASE):
     connectionId: int
     clientName: Optional[str]
     clientVersion: Optional[str]
+    protocol: Optional[int]  # Wire protocol the login negotiated: 2, or 1 for a 1.x client that named none
     clientId: Optional[str]
 
 

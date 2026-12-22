@@ -23,14 +23,19 @@
 
 import json
 
+from typing import Callable
+
 from rocketlib import AVI_ACTION, Entry, IInstanceBase, error
 
 
 from ai.common.avi.descriptor import (
+    current_object_path,
     derived_name,
-    descriptor_from_payload,
+    description_from_payload,
     forward_enriched_image,
-    image_begin_payload,
+    description_to_payload,
+    nested_source,
+    next_stream_index,
 )
 
 from .IGlobal import IGlobal
@@ -44,11 +49,15 @@ class IInstance(IInstanceBase):
     Per-object plumbing: accumulate an image stream, split it, emit one stream per photo.
 
     Deliberately free of cv2 and numpy — every pixel touched by this node is touched behind
-    ``IGlobal.split_scan``. That keeps this class unit-testable in an environment with no
-    imaging libraries, and confines the 143 MP array to one stack frame.
+    ``split_scan``, which ``beginInstance`` binds to this call's settings. That keeps this class
+    unit-testable in an environment with no imaging libraries, and confines the 143 MP array to
+    one stack frame.
     """
 
     IGlobal: IGlobal
+
+    # split_scan(image_bytes, want_images) -> (crops, regions) | None, bound to this call's settings
+    split_scan: Callable = None
 
     # Raw bytes of the inbound image, accumulated across WRITE chunks.
     image_data: bytearray = None
@@ -62,6 +71,21 @@ class IInstance(IInstanceBase):
     # and derived_name() builds every stem from the source object, so restarting at 0 for each
     # stream would emit the same filename twice.
     _crop_index: int = 0
+
+    def beginInstance(self):
+        """
+        Bind this call's tunables (the scan type's detection values, deskew, quality) into ``split_scan``.
+
+        Imported here, not at module scope: ``process`` imports cv2, which the IGlobal installed.
+        """
+        from .process import build_split_scan
+
+        # The call's settings: defaults applied, the selected scan type's values flat
+        self.split_scan = build_split_scan(self.settings)
+
+    def endInstance(self):
+        """Release the bound callable."""
+        self.split_scan = None
 
     def open(self, obj: Entry):
         """
@@ -87,7 +111,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor, not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         elif action == AVI_ACTION.WRITE:
@@ -118,7 +142,8 @@ class IInstance(IInstanceBase):
         if not wants_image and not wants_text:
             return
 
-        result = self.IGlobal.split_scan(source, wants_image)
+        result = self.split_scan(source, wants_image)
+
         if result is None:
             error('scan_cropper: could not decode the image; forwarding it unchanged')
             self._emit_original(source, mimeType, wants_image)
@@ -147,10 +172,26 @@ class IInstance(IInstanceBase):
             crop: One entry from ``split_scan``'s crops list.
             regions: The regions list, mutated in place to record the name.
         """
-        name = derived_name(self._source_descriptor, index=self._crop_index, marker='crop', ext='jpg')
-        payload = image_begin_payload(
+        # The stem comes from the scan's own name when it has one, else from the object
+        # this node is reading, which is where `parent` came from before the engine
+        # stopped describing streams
+        name = derived_name(
             self._source_descriptor,
+            index=self._crop_index,
+            marker='crop',
+            ext='jpg',
+            fallback_path=current_object_path(self),
+        )
+        payload = description_to_payload(
             size=len(crop['data']),
+            source_mime=_OUTPUT_MIME,
+            origin='extracted',
+            # The scan this crop came from, nested: the chain goes as deep as the pipeline
+            source=nested_source(self._source_descriptor) or None,
+            # The LANE's count, not the crop's: this node also forwards the untouched
+            # scan on this same lane (_emit_original), so a crop ordinal would number
+            # two different streams the same
+            stream_index=next_stream_index(self, 'image'),
             width=crop['width'],
             height=crop['height'],
             name=name,
@@ -175,7 +216,13 @@ class IInstance(IInstanceBase):
         """
         if not wants_image or not source:
             return
-        forward_enriched_image(self.instance, self._source_descriptor, mimeType, source)
+        forward_enriched_image(
+            self.instance,
+            self._source_descriptor,
+            mimeType,
+            source,
+            stream_index=next_stream_index(self, 'image'),
+        )
 
     def _emit_report(self, decoded: bool, regions: list, wants_text: bool) -> None:
         """

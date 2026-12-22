@@ -79,13 +79,15 @@ export interface DashboardTask {
 	id: string;
 	/** Display name (pipeline filename, config name, or source ID). */
 	name: string;
+	/** The control's address (`developerId.pipelineId.source`) — what `tool()` and `interfaces()` take. */
+	address?: string;
 	/** Project identifier. */
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
 	/** Provider name. */
 	provider: string;
-	/** 'launch' or 'execute'. */
+	/** 'execute': every task starts by execute. */
 	launchType: string;
 	/** Unix timestamp when task was created. */
 	startTime: number;
@@ -117,6 +119,8 @@ export interface DashboardTask {
 	rateCount: number;
 	/** Current processing rate (bytes/sec). */
 	rateSize: number;
+	/** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+	requestsInFlight?: number;
 }
 
 /** Complete response from the rrext_dashboard command. */
@@ -191,6 +195,8 @@ interface DashboardConnectionAdded extends DashboardEventBase {
 	clientName?: string | null;
 	/** Client version from auth handshake. */
 	clientVersion?: string | null;
+	/** Wire protocol the login negotiated: 2, or 1 for a 1.x client that named none. */
+	protocol?: number | null;
 	/** Account identifier. */
 	clientId?: string | null;
 }

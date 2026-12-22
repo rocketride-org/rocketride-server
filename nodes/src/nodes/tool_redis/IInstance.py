@@ -1,15 +1,23 @@
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 
-"""Agent-facing Redis string tools, using RocketRide's standard dispatcher."""
+"""Agent-facing Redis string tools, using RocketRide's standard dispatcher.
+
+Each call builds its store from the control's client, namespace and write gate
+and the call's own settings: the default TTL and the value cap are parameters
+of the call, which a pipeline can expose and an agent cannot set. The key
+prefix and the write gate are the node's settings, so a call cannot widen them.
+"""
 
 import json
+from dataclasses import replace
 
 from ai.common.utils import normalize_tool_input
 from rocketlib import IInstanceBase, tool_function
 
 from .IGlobal import IGlobal
-from .redis_client import MAX_TTL_SECONDS, MAX_VALUE_BYTES, RedisNodeError, bounded_result
+from .IValidator import CALL_KEYS, redis_settings
+from .redis_client import MAX_TTL_SECONDS, MAX_VALUE_BYTES, RedisNodeError, RedisStore, bounded_result
 
 _KEY = {
     'type': 'string',
@@ -58,6 +66,23 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal
 
+    def _store(self) -> RedisStore:
+        """This call's store: the control's client, namespace and write gate, limited by the call's settings.
+
+        Returns:
+            A store over the control's client with the control's namespace and write gate and the call's limits.
+        Raises:
+            RedisNodeError: If the control has no client, or a call setting fails the node's checks.
+        """
+        client = self.IGlobal.client
+        if client is None:
+            raise RedisNodeError('not_initialized', 'Redis node is not initialized.')
+        # The namespace and the write gate are the control's, never the call's settings
+        limits = redis_settings(self.settings, CALL_KEYS)
+        return RedisStore(
+            client, replace(limits, key_prefix=self.IGlobal.key_prefix, allow_writes=self.IGlobal.allow_writes)
+        )
+
     def _run(self, operation, raw, allowed, required):
         try:
             # The shared normalizer deliberately returns {} on invalid input.
@@ -68,9 +93,7 @@ class IInstance(IInstanceBase):
                 raise RedisNodeError('invalid_input', 'Missing required arguments or unsupported argument names.')
             # Some agents send JSON null for omitted optional arguments.
             args = {name: value for name, value in args.items() if value is not None}
-            store = self.IGlobal.store
-            if store is None:
-                raise RedisNodeError('not_initialized', 'Redis node is not initialized.')
+            store = self._store()
             return bounded_result({'success': True, **getattr(store, operation)(**args)})
         except RedisNodeError as exc:
             return {'success': False, 'error_code': exc.code, 'error': str(exc), 'outcome': exc.outcome}

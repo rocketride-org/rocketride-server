@@ -45,13 +45,16 @@ const styles = {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments).
+ *   input (reserved for future attachments); `controlsRow` makes the composer
+ *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
+ *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body.
  * @returns The chat view element.
  */
-export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot }) => (
+export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot, controlsRow, turn, onCardAction, renderBody }) => (
 	<div style={styles.root}>
-		<MessageList messages={messages} isTyping={isTyping} emptyTitle={emptyTitle} emptyDescription={emptyDescription} emptySlot={emptySlot} />
-		<ChatInputField onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} />
+		<MessageList messages={messages} isTyping={isTyping} emptyTitle={emptyTitle} emptyDescription={emptyDescription} emptySlot={emptySlot} turn={turn} onCardAction={onCardAction} renderBody={renderBody} />
+		<ChatInputField onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} controlsRow={controlsRow} turn={turn} />
 	</div>
 );
 

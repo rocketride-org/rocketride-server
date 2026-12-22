@@ -32,44 +32,46 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from hosting import bundled_ffmpeg, media_ffmpeg, media_ffmpeg_timeout
+
 SLICE_RATE = 48000  # a delivery slice keeps the band
 
 SAR_EPSILON = 1e-6  # below this a pixel aspect ratio is square
 
 
 def ffmpeg_exe() -> str:
-    """Return the configured or bundled FFmpeg executable."""
-    exe = os.environ.get('MEDIA_TOOLKIT_FFMPEG')
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
+    """
+    Return the FFmpeg executable: the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``), else the bundled one, else ``ffmpeg``.
 
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:  # noqa: BLE001
-        return 'ffmpeg'
+    ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
+    bundled binary the bare name is resolved on PATH when the process starts, as before.
+    """
+    return media_ffmpeg() or bundled_ffmpeg() or 'ffmpeg'
 
 
 def ffmpeg_timeout() -> float:
-    """Bound each encode, with a host-configurable positive finite timeout."""
+    """Bound each encode, with the server's positive finite RR_MEDIA_FFMPEG_TIMEOUT (``--media-ffmpeg-timeout``)."""
     import math
 
-    raw = os.environ.get('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '3600')
+    raw = media_ffmpeg_timeout() or '3600'
     try:
         timeout = float(raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be a positive finite number') from exc
     if not math.isfinite(timeout) or timeout <= 0 or timeout > 86400:
-        raise ValueError('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
+        raise ValueError('RR_MEDIA_FFMPEG_TIMEOUT must be greater than 0 and at most 86400 seconds')
     return timeout
 
 
 def _run_process(
-    cmd: list[str], *, check: bool, text: bool = True, timeout: float | None = None
+    cmd: list[str], *, process, check: bool, text: bool = True, timeout: float | None = None
 ) -> subprocess.CompletedProcess:
+    """Run ``cmd`` through ``process`` (the calling node's ``self.process``), bounded by the FFmpeg timeout."""
     timeout = min(timeout, ffmpeg_timeout()) if timeout is not None else ffmpeg_timeout()
     try:
-        return subprocess.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
+        # ffmpeg prints the file's tags: decode them as UTF-8, replacing bad bytes, not by the engine's locale
+        codec = {'encoding': 'utf-8', 'errors': 'replace'} if text else {}
+        return process.run(cmd, check=check, capture_output=True, text=text, timeout=timeout, **codec)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f'ffmpeg timed out after {timeout:g} seconds\ncommand: {shlex.join(cmd)}') from exc
     except subprocess.CalledProcessError as exc:
@@ -78,9 +80,9 @@ def _run_process(
         raise RuntimeError(f'ffmpeg failed ({exc.returncode}): {" ".join(tail)}\ncommand: {shlex.join(cmd)}') from exc
 
 
-def run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
+def run_ffmpeg(args: list[str], *, process) -> subprocess.CompletedProcess:
     """Execute FFmpeg with a bounded timeout and explicit failure reporting."""
-    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], check=True)
+    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], process=process, check=True)
 
 
 def stream_sar(stream) -> float:
@@ -255,15 +257,38 @@ def _colour_triple(parts: list[str]) -> list[str]:
     return ['', '', '']
 
 
-def _probe_ffmpeg(path: str | Path) -> dict:
+def _probe_ffmpeg(path: str | Path, *, process) -> dict:
     """
     The same metadata read from `ffmpeg -i` output. Only used where PyAV is not
     installed (the engine always has it — it is in requirements.txt); it keeps
     the node runnable, and testable, on a bare toolchain.
+
+    Args:
+        path: The recording to read.
+        process: The calling node's ``self.process``, which runs ffmpeg.
+
+    Returns:
+        dict: The same keys `probe` returns.
+
+    Raises:
+        RuntimeError: ffmpeg could not open the input (no ``Input #0`` header),
+            with the last lines it printed; or it timed out.
     """
+    # `ffmpeg -i` with no output always exits nonzero, so the exit code says nothing;
+    # what it printed about the input is the answer
     text = (
-        _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], check=False, timeout=60).stderr or ''
+        _run_process(
+            [ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], process=process, check=False, timeout=60
+        ).stderr
+        or ''
     )
+
+    # No `Input #0` header: ffmpeg could not open the input at all. That is a
+    # failure with ffmpeg's reason, not a recording with no streams and no length
+    fmt = _FORMAT_RE.search(text)
+    if not fmt:
+        tail = ' '.join(text.strip().splitlines()[-6:])
+        raise RuntimeError(f'ffmpeg could not read {Path(path).name}: {tail or "no output"}')
     duration_ms = 0
     match = _DURATION_RE.search(text)
     if match:
@@ -275,7 +300,6 @@ def _probe_ffmpeg(path: str | Path) -> dict:
         rate = _FPS_RE.search(line)
         fps = float(rate.group(1)) if rate else 0.0
     audio = _AUDIO_RE.search(text)
-    fmt = _FORMAT_RE.search(text)
     sar = 1.0
     coded_w = int(video.group(2)) if video else 0
     coded_h = int(video.group(3)) if video else 0
@@ -308,7 +332,7 @@ def _probe_ffmpeg(path: str | Path) -> dict:
         'audio_codec': audio.group(1) if audio else None,
         'audio_channels': _CHANNEL_NAMES.get(audio.group(3), 2) if audio else 0,
         'audio_sample_rate': int(audio.group(2)) if audio else 0,
-        'container': fmt.group(1) if fmt else '',
+        'container': fmt.group(1),
         'size_bytes': os.path.getsize(path),
         'pix_fmt': pix_fmt,
         'color_range': {'mpeg': 'tv', 'limited': 'tv', 'jpeg': 'pc', 'full': 'pc'}.get(ranges[0], ranges[0])
@@ -320,7 +344,7 @@ def _probe_ffmpeg(path: str | Path) -> dict:
     }
 
 
-def probe(path: str | Path) -> dict:
+def probe(path: str | Path, *, process) -> dict:
     """
     Normalized media metadata via PyAV (no ffprobe in the engine).
 
@@ -333,9 +357,9 @@ def probe(path: str | Path) -> dict:
     try:
         import av
     except ImportError:
-        return _probe_ffmpeg(path)
+        return _probe_ffmpeg(path, process=process)
 
-    with av.open(str(path)) as container:
+    with av.open(str(path), metadata_errors='replace') as container:
         duration_ms = int(container.duration / 1000) if container.duration else 0
         video, fps = None, 0.0
         for stream in container.streams.video:

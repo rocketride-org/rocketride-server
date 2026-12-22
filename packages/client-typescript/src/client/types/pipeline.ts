@@ -22,6 +22,9 @@
  * SOFTWARE.
  */
 
+import type { PipeStoreBlock } from '../pipe-store.js';
+import type { NodeConnection } from './credentials.js';
+
 /**
  * Data flow connection between pipeline components.
  */
@@ -55,7 +58,7 @@ export interface PipelineComponent {
 	/** Unique identifier for this component within the pipeline */
 	id: string;
 
-	/** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+	/** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
 	provider: string;
 
 	/** Human-readable component name */
@@ -78,6 +81,12 @@ export interface PipelineComponent {
 }
 
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export const PIPELINE_FORMAT_SCHEMA = 2;
+
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -92,6 +101,9 @@ export interface PipelineConfig {
 	/** Pipeline description */
 	description?: string;
 
+	/** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+	schema?: number;
+
 	/** Pipeline version number */
 	version?: number;
 
@@ -103,6 +115,23 @@ export interface PipelineConfig {
 
 	/** Project identifier for organization and permissions */
 	project_id?: string;
+
+	/** The store listing (tagline, categories, tags, icon, readme, links,
+	    mode, billing). A pipeline carries one when it is deployed: the
+	    packers and the deploy door add the default block to a pipe that has
+	    none (a version stored by an earlier release can lack it). The engine
+	    never sees it. */
+	store?: PipeStoreBlock;
+
+	/** Per-call params: public name -> `nodeId.configKey` */
+	parameters?: Record<string, string>;
+
+	/** The storage roots beyond its run's anchor this pipeline's nodes reach
+	    through `self.files` (`'@Development/kb'`, `'=team/<tid>/kb'`,
+	    `'@org/shared'`). Resolved through the run's owner when it starts: a
+	    root the owner cannot reach refuses the start. A pipeline that
+	    declares roots cannot be published to `@public`. */
+	roots?: string[];
 
 	/** UI viewport settings for visual editors */
 	viewport?: { x: number; y: number; zoom: number };
@@ -121,4 +150,189 @@ export interface PipelineConfig {
 
 	/** Active editor mode (e.g. 'design', 'status', 'flow') */
 	editorMode?: string;
+}
+
+/**
+ * How much of a request's flow the engine records and sends as FLOW events,
+ * from nothing to every node's input and output: `use()` and `submit()` take
+ * it, and so does a DataPipe for its own transaction.
+ */
+export type PipelineTraceLevel = 'none' | 'metadata' | 'summary' | 'full';
+
+/**
+ * An app's OWN pipe, named by reference: `use({ app })`, `submit({ app })`
+ * and `validate({ app })` take it in place of a pipeline.
+ *
+ * The server loads the pipe itself, from a version of the app it serves
+ * the caller, and runs it only when it is one of the `.pipe` files that
+ * version shipped, unchanged since deploy. The run is then verifiably the
+ * app's, and a body-sent run never shares its control. Each of its nodes
+ * uses the connection its config names, found as the caller's own, else
+ * their home team's, else the organization's. A version deployed before apps recorded their pipes is
+ * refused until it is redeployed.
+ *
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
+ */
+export interface AppPipeRef {
+	/** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
+	appId?: string;
+
+	/** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
+	pipe: string;
+
+	/** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
+	version?: number;
+}
+
+/**
+ * What `submit()` returns: the pipe `close` body plus the resolution stamps.
+ *
+ * The close body's own fields (`result_types`, `objects` ...) ride beside these.
+ */
+export interface SUBMIT_RESULT {
+	/**
+	 * The control id that answered: an opaque transient handle, valid for the
+	 * life of the control, that every data and control verb takes. Never
+	 * persist it: it dies with the control. A restart in place keeps it.
+	 */
+	token: string;
+
+	/** The address that answered: `developerId.pipelineId.source` (the stable identity, beside the id) */
+	address?: string;
+
+	/** The rung that answered (`'@org'` is the org rung, plan 3.2). A pipeline you sent answers on `'@me'`. */
+	resolved: '@me' | '@team' | '@org' | '@public';
+
+	/** On `@team`: the answering team */
+	team?: string;
+
+	/** The artifact version that answered (absent when no publication answered: a pipeline you sent) */
+	version?: number;
+
+	/** The engine the request ran on (its shape key; owner-qualified only for an engine of its own) */
+	engineKey: string;
+
+	/** `'none'` when a run of yours that already served the pipe answered (as it was, or restarted in place with the pipeline you sent), `'started'` when this call started one */
+	converged: 'none' | 'started';
+
+	/**
+	 * Arguments the server did not apply: the server-controlled ones a name call
+	 * passed (ttl, appId), the `threads` and `args` of a run on a
+	 * shared engine, `pipeline` when a run of yours answered without the pipeline
+	 * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
+	 * on any start that carried one
+	 */
+	ignored: string[];
+
+	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
+	appId?: string;
+
+	/** The connection each node of the run uses, by node id: the one its config names, found for the caller (on a run of the caller's own) */
+	credentials?: Record<string, NodeConnection>;
+
+	/** The close body's fields */
+	[key: string]: unknown;
+}
+
+// ============================================================================
+// INTERFACES — what a published pipe offers a front end (plan 3.6)
+// ============================================================================
+
+/** One callable node of an interface: the id to call and a name to show. */
+export interface PipeInterfaceNode {
+	/** The component id — what `tool()` takes as `nodeId`. */
+	nodeId: string;
+	/** The author's display name, else the node id; always present. */
+	name: string;
+}
+
+/**
+ * The interface map: address → catalog classType → nodes.
+ *
+ * A source component sits under its own address (`acme.docBrain.chat`) with
+ * its classTypes (`source`, `chat`); every other component sits under the
+ * PIPE address (`acme.docBrain`, the default source) under each classType it
+ * carries (`database`, `tool`, `llm`, ...).
+ */
+export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
+
+/**
+ * One source of a pipeline, as its service declares it.
+ *
+ * The classType words cannot tell sources apart (a Telegram bot and the local
+ * file system both carry `source` alone); this is what the source IS.
+ */
+export interface PipeSource {
+	/** The component id. */
+	nodeId: string;
+	/** The author's display name, else the node id. */
+	name: string;
+	/** The service's title (`Chat`, `Telegram Bot`), else the display name. */
+	title: string;
+	/**
+	 * How work reaches it, as its service declares `sourceKind`: every unit
+	 * arrives as a caller's `request`, it is a `listener` on an outside
+	 * channel, or it is a `scan` that reads a store on its own (a service
+	 * that declares none, or a node the catalog does not know).
+	 */
+	kind: 'request' | 'listener' | 'scan';
+	/** How a request reaches it: by `tool` call (it hosts tools, or is one), else as `data`. */
+	entry: 'data' | 'tool';
+	/** The lanes its service declares on `_source`, in its order. */
+	lanes: string[];
+}
+
+/** What each source is, by the source's own address (the address the interface map gives it). */
+export type PipeSourceMap = Record<string, PipeSource>;
+
+/**
+ * One per-call parameter of a pipeline, as a caller sees it: the public name
+ * a call sets in `params`, what the value must be, and what a call gets when
+ * it omits it. The node and field behind the name are not told.
+ */
+export interface PipeParameter {
+	/** The public name (the key of `params`). */
+	name: string;
+	/** The value a call gets when it omits the parameter: the publisher's configured value, else the node's default. */
+	default: unknown;
+	/** The value's type (`string`, `integer`, `number`, `boolean`, ...). */
+	type?: string;
+	/** Display title. */
+	title?: string;
+	/** Description. */
+	description?: string;
+	/** Allowed values, when the parameter is an enum. */
+	enum?: unknown[];
+	/** Lower bound, when one is declared. */
+	minimum?: number;
+	/** Upper bound, when one is declared. */
+	maximum?: number;
+	/** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+	items?: { type: string };
+}
+
+/** The `interfaces()` answer: which publication would answer, and what it offers. */
+export interface PipeInterfaces {
+	/** The pipe address (`developerId.pipelineId`). */
+	address: string;
+	/** The rung that answers you: `me`, `team`, `org` or `public`. A live run of a pipeline you sent answers on `me`. */
+	rung: 'me' | 'team' | 'org' | 'public';
+	/** The registry version that publication points at; null when your live run of a pipeline you sent answered (it has none). */
+	version: number | null;
+	/** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+	name?: string;
+	/** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
+	teamId?: string;
+	/** The map. */
+	interfaces: PipeInterfaceMap;
+	/** What each source is, by its address; absent on a server that predates it. */
+	sources?: PipeSourceMap;
+	/** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
+	parameters?: PipeParameter[];
 }

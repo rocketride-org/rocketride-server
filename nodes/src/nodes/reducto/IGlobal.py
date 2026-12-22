@@ -22,93 +22,60 @@
 # =============================================================================
 
 import os
+
+import httpx
 from rocketlib import IGlobalBase, debug
-from ai.common.config import Config
 
 
 class IGlobal(IGlobalBase):
-    """Global configuration for the Reducto node."""
+    """
+    Global configuration for the Reducto node.
+
+    The node fetches its key when the pipeline starts.
+    """
 
     def __init__(self):
         """Declare instance attributes; heavy initialization happens in beginGlobal."""
         super().__init__()
         self.parser = None
+        self._http_client = None
 
     def beginGlobal(self):
-        """Initialize the global configuration."""
+        """
+        Install the dependencies, fetch the node's Reducto connection and create the parser from its key.
+
+        The parser goes to the connection's custom endpoint when it names one, else to Reducto's public API. A
+        custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import connection_httpx_kwargs
+
         debug('Reducto Global: Starting global initialization')
 
         self.ensureDependencies()
 
         # Import what we need
         debug('Reducto Global: Importing parser module')
-        from .parser import Parser
+        from .parser import REDUCTO_API_BASE, Parser
 
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
         debug('Reducto Global: Retrieved endpoint bag')
 
-        # Get this node's config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        creds = self.server.credentials('reducto')
+        custom = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/')
+        base_url = custom or REDUCTO_API_BASE
+        # A custom endpoint's own CA; Reducto's public API holds a public certificate, so with none it is not used
+        ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
 
-        # Check if config has nested structure
-        if 'default' in config:
-            config = config.get('default', {})
+        # One httpx client, shared by every parse's Reducto client: certifi's roots, which httpx verified with
+        # before, with the server's outbound CA and the connection's own beside them
+        self._http_client = httpx.Client(**connection_httpx_kwargs(ca, base='certifi'), cookies=no_cookies())
 
-        # Initialize the parser with the full configuration
+        # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.glb.logicalType, self.glb.connConfig, bag)
-
-    def validateConfig(self):
-        """Validate the Reducto node configuration."""
-        import ast
-
-        self.ensureDependencies()
-        # Get the configuration parameters
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        # Handle nested config structure (default profile)
-        if 'default' in config:
-            config = config.get('default', {})
-
-        # Validate API key by performing a minimal upload
-        try:
-            from reducto import Reducto
-
-            api_key = config.get('api_key')
-            reducto = Reducto(api_key=api_key)
-            # Minimal in-memory text; upload only (no parsing) to validate credentials
-            _ = reducto.upload(file=('ping.txt', b'ping'))
-            debug('Reducto Global: API key validation succeeded')
-
-        except Exception as e:
-            raise RuntimeError(f'Reducto API key validation failed: {str(e)}')
-
-        # Advanced mode Python dict validation
-        if config.get('parse_mode'):
-            dict_fields = ['options', 'advanced_options', 'experimental_options']
-
-            for field_name in dict_fields:
-                field_value = config.get(field_name)
-
-                # Skip empty/None values (they're optional)
-                if not field_value or not field_value.strip():
-                    continue
-
-                # Validate Python dict syntax
-                try:
-                    parsed_dict = ast.literal_eval(field_value)
-
-                    # Ensure it's actually a dictionary
-                    if not isinstance(parsed_dict, dict):
-                        raise ValueError(
-                            f'Reducto {field_name} must be a Python dictionary, got {type(parsed_dict).__name__}'
-                        )
-
-                except (ValueError, SyntaxError) as e:
-                    raise ValueError(f'Reducto {field_name} contains invalid Python dictionary syntax: {str(e)}')
-
-        debug('Reducto config validation completed successfully')
+        self.parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""
@@ -120,8 +87,9 @@ class IGlobal(IGlobalBase):
     def endGlobal(self):
         """Clean up resources when global configuration is being destroyed."""
         debug('Reducto Global: Starting global cleanup')
-        # Clean up resources and keep bag in sync
-        if hasattr(self.IEndpoint.endpoint, 'bag') and 'reducto' in self.IEndpoint.endpoint.bag:
-            del self.IEndpoint.endpoint.bag['reducto']
+        # Release this control's parser and close the client its parses sent through
         self.parser = None
+        http_client, self._http_client = self._http_client, None
+        if http_client is not None:
+            http_client.close()
         debug('Reducto Global: Cleanup completed')

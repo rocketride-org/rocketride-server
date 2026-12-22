@@ -50,6 +50,13 @@ import os
 import json
 from typing import Dict, Any
 
+from ..._json_numbers import (
+    parse_finite_float,
+    refuse_nonfinite,
+    refuse_underflowing_literals,
+    reject_json_constant,
+)
+
 try:
     import json5
 except ImportError:
@@ -104,14 +111,25 @@ def load_pipeline_config(pipeline_file: str) -> Dict[str, Any]:
 
             if json5:
                 try:
-                    return json5.loads(content)
+                    # json5 reads NaN and Infinity as its own syntax and takes no parse hooks, so
+                    # the numbers are judged after the parse: refuse_nonfinite on the document for
+                    # the non-finite ones, and the file's own TEXT for an underflow, which the
+                    # document cannot show (1e-400 is 0.0 by then, and so is a plain 0).
+                    parsed = json5.loads(content)
+                    refuse_nonfinite(parsed)
+                    refuse_underflowing_literals(content)
+                    return parsed
                 except ValueError as e:
                     raise ValueError(f'Invalid JSON5 format in {pipeline_file}: {e}') from e
             else:
                 try:
-                    return json.loads(content)
+                    # The same policy every other reader of a .pipe takes, at the parse.
+                    return json.loads(content, parse_float=parse_finite_float, parse_constant=reject_json_constant)
                 except json.JSONDecodeError as e:
                     raise ValueError(f'Invalid JSON format in {pipeline_file}: {e}')
+                except ValueError as e:
+                    # A number the policy refuses: the file is the subject, as above.
+                    raise ValueError(f'Invalid JSON format in {pipeline_file}: {e}') from e
 
     except Exception as e:
         if isinstance(e, (FileNotFoundError, ValueError)):

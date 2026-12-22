@@ -120,7 +120,21 @@ struct PermissionSet {
             for (auto &v : *value) {
                 Permission perm;
                 perm.principalId = v["principalId"].asString();
-                perm.rights = _fs<Rights>(v["rights"].asString());
+
+                // THE CHECKED FORM. This reads STORED data rather than a
+                // node's - the permissions a scan wrote, read back through
+                // the checked `_fjc` (filter.source.cpp) - so no caller can
+                // reach it with a bad value today. `_fs` would still abort
+                // the whole engine on a store that had been corrupted or
+                // edited, where this function's own contract is to return an
+                // error, so it costs three lines to keep that promise
+                const auto given = v["rights"].asString();
+                auto parsed = _fsc<Rights>(given);
+                if (parsed.hasCcode())
+                    return APERR(Ec::InvalidJson, "rights", given,
+                                 "is not a rights value in PermissionSet");
+                perm.rights = *parsed;
+
                 permissionSet.perms.insert(perm);
             }
         } else {

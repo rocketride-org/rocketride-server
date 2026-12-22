@@ -15,11 +15,12 @@ run-name: check-externals ${{ github.event_name == 'schedule' && '(nightly)' || 
 # only. The auto-issue-creation step is included but COMMENTED OUT — enable it
 # in a later phase once the lane has proven stable.
 #
-# ENGINE BUILD: server:download (packages/server/scripts/tasks.js) compares
-# contentHash(packages/server/) to the release manifest. The hash covers EVERY
-# file under that tree — including Python under engine-lib/ — so a pure-Python
-# edit there forces a full vcpkg compile. The vcpkg + nuget steps below READ
-# the binary cache that _build.yaml populates; this lane does not write to it.
+# ENGINE BUILD: engine:fetch (packages/server/scripts/tasks.js) compares the
+# engine signature, a hash of the C++ sources only, to the engine cache's
+# manifest. Python is no part of it (rocketlib lives in packages/rocketlib), so
+# a pure-Python edit downloads the same engine; a C++ edit not built before
+# forces a full vcpkg compile. The vcpkg + nuget steps below READ the binary
+# cache that _build.yaml populates; this lane does not write to it.
 #
 # The prebuilt still links libc++/libgomp at runtime; _build.yaml gets those
 # from its compile toolchain, so this lane installs them explicitly (see the

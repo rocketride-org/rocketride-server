@@ -32,19 +32,16 @@ import requests
 
 _DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_brightdata'
 
-# What the stubbed Config.getNodeConfig returns; tests set it before building IGlobal.
-_CFG: dict = {}
-
 
 def _load_modules():
     """Import tool_brightdata's submodules standalone, stubbing engine-only deps."""
-    _core = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+    _core = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
     _saved = {name: sys.modules.get(name) for name in _core}
 
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = type('IGlobalBase', (), {})
     rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
+    rocketlib.IValidatorBase = type('IValidatorBase', (), {})
 
     def _tool_function(*args, **kwargs):
         def decorator(fn):
@@ -55,7 +52,6 @@ def _load_modules():
 
     rocketlib.tool_function = _tool_function
     rocketlib.warning = Mock()
-    rocketlib.error = Mock()
     sys.modules['rocketlib'] = rocketlib
 
     sys.modules['ai'] = types.ModuleType('ai')
@@ -63,19 +59,16 @@ def _load_modules():
     sys.modules['ai.common'] = types.ModuleType('ai.common')
     sys.modules['ai.common'].__path__ = []
 
-    ai_cfg = types.ModuleType('ai.common.config')
-    ai_cfg.Config = type('Config', (), {'getNodeConfig': staticmethod(lambda *a, **k: dict(_CFG))})
-    sys.modules['ai.common.config'] = ai_cfg
-
     ai_utils = types.ModuleType('ai.common.utils')
 
     def normalize_tool_input(value, **kwargs):
         return value if isinstance(value, dict) else {}
 
     ai_utils.normalize_tool_input = normalize_tool_input
+    ai_utils.no_cookie_session = Mock(name='no_cookie_session')
     sys.modules['ai.common.utils'] = ai_utils
 
-    names = ('brightdata_client', 'IGlobal', 'IInstance')
+    names = ('brightdata_client', 'IGlobal', 'IInstance', 'IValidator')
     pkg = types.ModuleType('tool_brightdata')
     pkg.__path__ = [str(_DIR)]
     sys.modules['tool_brightdata'] = pkg
@@ -85,7 +78,7 @@ def _load_modules():
             module = importlib.util.module_from_spec(spec)
             sys.modules[f'tool_brightdata.{name}'] = module
             spec.loader.exec_module(module)
-        return tuple(sys.modules[f'tool_brightdata.{name}'] for name in names), rocketlib
+        return tuple(sys.modules[f'tool_brightdata.{name}'] for name in names), rocketlib, ai_utils
     finally:
         sys.modules.pop('tool_brightdata', None)
         for name in names:
@@ -97,7 +90,7 @@ def _load_modules():
                 sys.modules[name] = mod
 
 
-(_bd, _ig, _ii), _rocketlib = _load_modules()
+(_bd, _ig, _ii, _iv), _rocketlib, _ai_utils = _load_modules()
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +121,8 @@ def _glob(**overrides):
     """An IGlobal-shaped object with the node's defaults."""
     glob = Mock()
     glob.apikey = 'test-key'
+    # The fake `requests` when the test uses one, so a tool call's post is recorded there
+    glob.session = sys.modules['requests']
     glob.unlocker_zone = 'unlocker_zone'
     glob.serp_zone = 'serp_zone'
     glob.default_country = ''
@@ -397,7 +392,7 @@ class TestClipContent:
 class TestRequest:
     def test_posts_the_documented_body_and_bearer_header(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='page')
-        resp = _bd.request(api_key='k', zone='z', url='https://example.com/')
+        resp = _bd.request(session=mock_requests, api_key='k', zone='z', url='https://example.com/')
         assert resp.text == 'page'
         call = mock_requests.post.call_args
         assert call.args == ('https://api.brightdata.com/request',)
@@ -407,12 +402,14 @@ class TestRequest:
 
     def test_the_response_format_can_be_json(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='{}')
-        _bd.request(api_key='k', zone='z', url='u', response_format='json', data_format='parsed')
+        _bd.request(session=mock_requests, api_key='k', zone='z', url='u', response_format='json', data_format='parsed')
         assert (_body(mock_requests)['format'], _body(mock_requests)['data_format']) == ('json', 'parsed')
 
     def test_optional_fields_are_sent_only_when_set(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='page')
-        _bd.request(api_key='k', zone='z', url='u', data_format='markdown', country='us', render=True)
+        _bd.request(
+            session=mock_requests, api_key='k', zone='z', url='u', data_format='markdown', country='us', render=True
+        )
         assert _body(mock_requests) == {
             'zone': 'z',
             'url': 'u',
@@ -425,67 +422,67 @@ class TestRequest:
     def test_a_401_names_the_api_key(self, mock_requests):
         mock_requests.post.return_value = _resp(401, text='unauthorized')
         with pytest.raises(_bd.BrightDataAPIError, match='API key') as info:
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert info.value.status_code == 401
         assert mock_requests.post.call_count == 1
 
     def test_a_400_returns_the_error_header_verbatim(self, mock_requests):
         mock_requests.post.return_value = _resp(400, text='body', headers={'x-brd-err-msg': 'zone not found'})
         with pytest.raises(_bd.BrightDataAPIError) as info:
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert str(info.value) == 'Bright Data 400: zone not found'
         assert info.value.status_code == 400
 
     def test_a_400_falls_back_to_the_body(self, mock_requests):
         mock_requests.post.return_value = _resp(400, text='bad url')
         with pytest.raises(_bd.BrightDataAPIError, match='bad url'):
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
 
     def test_a_long_error_is_cut(self, mock_requests):
         mock_requests.post.return_value = _resp(402, text='x' * 5000)
         with pytest.raises(_bd.BrightDataAPIError) as info:
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert len(str(info.value)) < 600
 
     def test_a_4xx_is_never_retried(self, mock_requests):
         mock_requests.post.return_value = _resp(403, text='forbidden')
         with pytest.raises(_bd.BrightDataAPIError):
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert mock_requests.post.call_count == 1
 
     def test_a_returned_page_is_never_retried(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='page')
-        _bd.request(api_key='k', zone='z', url='u')
+        _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert mock_requests.post.call_count == 1
 
     def test_a_5xx_is_retried_once_then_succeeds(self, mock_requests):
         mock_requests.post.side_effect = [_resp(502, text='bad gateway'), _resp(200, text='page')]
-        assert _bd.request(api_key='k', zone='z', url='u').text == 'page'
+        assert _bd.request(session=mock_requests, api_key='k', zone='z', url='u').text == 'page'
         assert mock_requests.post.call_count == 2
 
     def test_two_5xx_in_a_row_raise_after_exactly_two_attempts(self, mock_requests):
         mock_requests.post.return_value = _resp(503, text='down')
         with pytest.raises(_bd.BrightDataAPIError, match='503') as info:
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert info.value.status_code == 503
         assert mock_requests.post.call_count == 2
 
     def test_a_timeout_is_retried_once_then_succeeds(self, mock_requests):
         mock_requests.post.side_effect = [requests.exceptions.Timeout('slow'), _resp(200, text='page')]
-        assert _bd.request(api_key='k', zone='z', url='u').text == 'page'
+        assert _bd.request(session=mock_requests, api_key='k', zone='z', url='u').text == 'page'
         assert mock_requests.post.call_count == 2
 
     def test_two_timeouts_raise_an_error_naming_the_url(self, mock_requests):
         mock_requests.post.side_effect = requests.exceptions.Timeout('slow')
         with pytest.raises(_bd.BrightDataAPIError, match='https://example.com/slow') as info:
-            _bd.request(api_key='k', zone='z', url='https://example.com/slow')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='https://example.com/slow')
         assert 'timed out after 60 s' in str(info.value)
         assert mock_requests.post.call_count == 2
 
     def test_a_connection_error_is_not_retried_and_is_normalised(self, mock_requests):
         mock_requests.post.side_effect = requests.exceptions.ConnectionError('boom')
         with pytest.raises(_bd.BrightDataAPIError, match='ConnectionError') as info:
-            _bd.request(api_key='k', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='k', zone='z', url='u')
         assert info.value.status_code == 0
         assert isinstance(info.value.__cause__, requests.exceptions.ConnectionError)
         assert mock_requests.post.call_count == 1
@@ -493,7 +490,7 @@ class TestRequest:
     def test_the_api_key_never_appears_in_an_error(self, mock_requests):
         mock_requests.post.return_value = _resp(400, text='bad request')
         with pytest.raises(_bd.BrightDataAPIError) as info:
-            _bd.request(api_key='SECRET-KEY-123', zone='z', url='u')
+            _bd.request(session=mock_requests, api_key='SECRET-KEY-123', zone='z', url='u')
         assert 'SECRET-KEY-123' not in str(info.value)
 
 
@@ -502,30 +499,46 @@ class TestRequest:
 # ---------------------------------------------------------------------------
 
 
-def _global_instance(cfg, open_mode='run'):
-    _CFG.clear()
-    _CFG.update(cfg)
-    glob = _ig.IGlobal.__new__(_ig.IGlobal)
-    glob.IEndpoint = Mock()
-    glob.IEndpoint.endpoint.openMode = open_mode
-    glob.glb = Mock()
-    return glob
+class _Server:
+    """Stands in for ``self.server``: the node's Bright Data connection, or its refusal."""
+
+    def __init__(self, key='k', refusal=None):
+        self.key = key
+        self.refusal = refusal
+        self.fetches = []
+
+    def credentials(self, type):  # noqa: A002 - the engine's own word
+        self.fetches.append(type)
+        if self.refusal:
+            raise RuntimeError(self.refusal)
+        return types.SimpleNamespace(fields={'apikey': self.key})
 
 
 @pytest.fixture(autouse=True)
-def _clean_env_and_cfg(monkeypatch):
-    monkeypatch.delenv(_ig.BRIGHTDATA_API_KEY_ENV, raising=False)
+def _session_helper(monkeypatch):
+    """``beginGlobal`` imports ``ai.common.utils`` when it runs, so the stub goes back for each test."""
+    monkeypatch.setitem(sys.modules, 'ai.common.utils', _ai_utils)
+    _ai_utils.no_cookie_session.reset_mock()
     _rocketlib.warning.reset_mock()
-    _rocketlib.error.reset_mock()
-    yield
-    _CFG.clear()
+
+
+def _global_instance(cfg, server=None):
+    glob = _ig.IGlobal.__new__(_ig.IGlobal)
+    glob.config = dict(cfg)
+    glob.server = server or _Server()
+    return glob
+
+
+def _validator(cfg):
+    validator = _iv.IValidator.__new__(_iv.IValidator)
+    validator.config = dict(cfg)
+    return validator
 
 
 class TestIGlobal:
     def test_defaults(self):
-        glob = _global_instance({'apikey': 'k'})
+        glob = _global_instance({})
         glob.beginGlobal()
-        assert glob.apikey == 'k'
         assert glob.unlocker_zone == ''
         assert glob.serp_zone == ''
         assert glob.default_country == ''
@@ -537,7 +550,6 @@ class TestIGlobal:
     def test_every_setting_is_read(self):
         glob = _global_instance(
             {
-                'apikey': ' k ',
                 'unlockerZone': ' unlock ',
                 'serpZone': 'serp',
                 'defaultCountry': 'US',
@@ -548,20 +560,20 @@ class TestIGlobal:
             }
         )
         glob.beginGlobal()
-        assert (glob.apikey, glob.unlocker_zone, glob.serp_zone, glob.default_country) == ('k', 'unlock', 'serp', 'us')
+        assert (glob.unlocker_zone, glob.serp_zone, glob.default_country) == ('unlock', 'serp', 'us')
         assert (glob.max_results, glob.max_content_bytes) == (4, 1000)
         assert glob.allowed_domains == 'example.com'
         assert glob.allow_render is True
 
     @pytest.mark.parametrize('raw,expected', [(0, 1), (99, 20), ('7', 7), ('x', 10), (None, 10), (True, 10)])
     def test_max_results_is_clamped_to_1_to_20(self, raw, expected):
-        glob = _global_instance({'apikey': 'k', 'maxResults': raw})
+        glob = _global_instance({'maxResults': raw})
         glob.beginGlobal()
         assert glob.max_results == expected
 
     @pytest.mark.parametrize('raw,expected', [(-5, 1), ('x', 200000), (None, 200000), (5000, 5000)])
     def test_max_content_bytes_is_at_least_one(self, raw, expected):
-        glob = _global_instance({'apikey': 'k', 'maxContentBytes': raw})
+        glob = _global_instance({'maxContentBytes': raw})
         glob.beginGlobal()
         assert glob.max_content_bytes == expected
 
@@ -569,51 +581,42 @@ class TestIGlobal:
         'raw,expected', [(True, True), ('true', True), ('TRUE', True), ('false', False), ('', False), (False, False)]
     )
     def test_allow_render_reads_bools_and_strings(self, raw, expected):
-        glob = _global_instance({'apikey': 'k', 'allowRender': raw})
+        glob = _global_instance({'allowRender': raw})
         glob.beginGlobal()
         assert glob.allow_render is expected
 
-    def test_the_env_var_is_the_fallback_key(self, monkeypatch):
-        monkeypatch.setenv(_ig.BRIGHTDATA_API_KEY_ENV, 'env-key')
-        glob = _global_instance({})
+    def test_the_key_comes_from_the_bright_data_connection(self):
+        server = _Server(key=' connection-key ')
+        glob = _global_instance({}, server)
         glob.beginGlobal()
-        assert glob.apikey == 'env-key'
+        assert server.fetches == ['brightdata']
+        assert glob.apikey == 'connection-key'
+        assert glob.session is _ai_utils.no_cookie_session.return_value
 
-    def test_the_config_key_wins_over_the_env_var(self, monkeypatch):
-        monkeypatch.setenv(_ig.BRIGHTDATA_API_KEY_ENV, 'env-key')
-        glob = _global_instance({'apikey': 'cfg-key'})
-        glob.beginGlobal()
-        assert glob.apikey == 'cfg-key'
-
-    def test_no_key_anywhere_stops_the_pipeline(self):
-        glob = _global_instance({})
-        with pytest.raises(ValueError, match='apikey is required'):
+    def test_a_refused_connection_stops_the_start_before_a_session_is_opened(self):
+        glob = _global_instance({}, _Server(refusal='No connection is chosen'))
+        with pytest.raises(RuntimeError, match='No connection is chosen'):
             glob.beginGlobal()
-        _rocketlib.error.assert_called_once()
+        assert glob.session is None
+        _ai_utils.no_cookie_session.assert_not_called()
 
-    def test_config_mode_reads_nothing(self):
-        glob = _global_instance({}, open_mode='config')
+    def test_end_global_closes_the_session_and_clears_the_key(self):
+        glob = _global_instance({})
         glob.beginGlobal()
-        assert glob.apikey == ''
+        session = glob.session
+        glob.endGlobal()
+        session.close.assert_called_once()
+        assert glob.apikey == '' and glob.session is None
 
-    def test_validate_config_warns_without_a_key(self):
-        _global_instance({}).validateConfig()
-        messages = [call.args[0] for call in _rocketlib.warning.call_args_list]
-        assert 'apikey is required' in messages
 
-    def test_validate_config_warns_when_no_zone_is_set(self):
-        _global_instance({'apikey': 'k'}).validateConfig()
+class TestIValidator:
+    def test_warns_when_no_zone_is_set(self):
+        _validator({}).validateConfig()
         assert any('zone' in call.args[0] for call in _rocketlib.warning.call_args_list)
 
-    def test_validate_config_is_quiet_when_ready(self):
-        _global_instance({'apikey': 'k', 'serpZone': 'z'}).validateConfig()
+    def test_is_quiet_with_one_zone(self):
+        _validator({'serpZone': 'z'}).validateConfig()
         _rocketlib.warning.assert_not_called()
-
-    def test_end_global_clears_the_key(self):
-        glob = _global_instance({'apikey': 'k'})
-        glob.beginGlobal()
-        glob.endGlobal()
-        assert glob.apikey == ''
 
 
 # ---------------------------------------------------------------------------

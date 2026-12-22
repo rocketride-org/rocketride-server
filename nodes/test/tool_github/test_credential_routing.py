@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Credentials through the tools: each call uses the credential for its repository.
+"""Credentials through the tools: each call uses the connection's credential, for its repository.
 
 The node's real IGlobal and IInstance run with only HTTP faked, and the tools run
 through the published tool map, as the engine runs them. The sentinel tests make the
@@ -18,23 +18,15 @@ import threading
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node, response
+from ._fake_github import FakeGitHub, app_config, claims, dispatch, install, real_node, response
 
 SENTINEL_PAT = 'ghp_sentinel_node_pat_2592pr3'
-SENTINEL_MAP_PAT = 'ghp_sentinel_map_pat_2592pr3'
-SENTINEL_OTHER = 'ghp_sentinel_other_entry_2592pr3'
-NO_REQUEST_FAILURE = {
-    'status': None,
-    'documentation_url': None,
-    'rate_limit': {'remaining': None, 'limit': None, 'reset': None, 'resource': None},
-    'next_page': None,
-}
 
 
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
@@ -124,71 +116,22 @@ def test_every_request_of_a_large_file_read_and_a_tree_walk_uses_the_repository_
     assert len(github.requests_to('/repos/beta/web/installation')) == 1
 
 
-def test_the_map_routes_each_tool_to_its_credential(github):
-    credential_map = {'acme/payments': 'tok-exact', 'acme/*': 'tok-owner', '*': 'tok-default'}
+def test_every_tool_sends_the_connections_token(github):
     github.routes[('GET', '/repos/acme/payments/labels')] = response([])
     github.routes[('GET', '/repos/Acme/Web/pulls/3')] = response({'number': 3})
     github.routes[('GET', '/repos/other/x')] = response({'full_name': 'other/x'})
     github.routes[('GET', '/orgs/acme/repos')] = response([])
     github.routes[('GET', '/search/issues')] = response({'items': [_issue(None).json()]})
     github.routes[('GET', '/user/repos')] = response([])
-    with real_node({'credentialMap': credential_map}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         dispatch(inst, 'label_list', {'repo': 'acme/payments'})
         dispatch(inst, 'pr_get', {'repo': 'Acme/Web', 'pr_number': 3})
         dispatch(inst, 'repo_get', {'repo': 'other/x'})
         dispatch(inst, 'org_list_repos', {'org': 'acme'})
         dispatch(inst, 'search_issues', {'query': 'crash'})
         dispatch(inst, 'user_get_repos', {})
-    assert github.bearer_for('/repos/acme/payments/labels') == 'tok-exact'
-    assert github.bearer_for('/repos/Acme/Web/pulls/3') == 'tok-owner'
-    assert github.bearer_for('/repos/other/x') == 'tok-default'
-    assert github.bearer_for('/orgs/acme/repos') == 'tok-owner'
-    assert github.bearer_for('/search/issues') == 'tok-default'
-    assert github.bearer_for('/user/repos') == 'tok-default'
-
-
-@pytest.mark.parametrize(
-    ('tool', 'args'),
-    [
-        ('label_list', {'repo': 'other/x'}),
-        ('repo_tree', {'repo': 'other/x'}),
-        ('graphql', {'query': 'query { viewer { login } }', 'repo': 'other/x'}),
-        ('user_get', {'repo': 'other/x'}),
-        ('installation_repos', {'repo': 'other/x'}),
-        ('issue_add_labels', {'repo': 'other/x', 'issue_number': 1, 'labels': ['bug']}),
-    ],
-)
-def test_no_match_is_a_result_on_the_envelope_tools(github, tool, args):
-    with real_node({'credentialMap': {'acme/*': SENTINEL_MAP_PAT}}) as inst:
-        result = dispatch(inst, tool, args)
-    assert result == {
-        **NO_REQUEST_FAILURE,
-        'message': (
-            'No credentialMap entry matches other/x: the map has no entry for other/x, none for the owner other, '
-            'and no default entry.'
-        ),
-    }
-    assert github.calls == []
-
-
-@pytest.mark.parametrize(
-    ('tool', 'args', 'named'),
-    [
-        ('issue_get', {'repo': 'other/x', 'issue_number': 1}, 'other/x'),
-        ('file_get', {'repo': 'other/x', 'path': 'README.md'}, 'other/x'),
-        ('org_list_repos', {'org': 'zeta'}, 'the owner zeta'),
-    ],
-)
-def test_no_match_is_raised_by_the_legacy_tools_naming_the_repository(github, tool, args, named):
-    with real_node({'credentialMap': {'acme/*': SENTINEL_MAP_PAT}}) as inst:
-        from tool_github.github_client import CredentialError
-
-        with pytest.raises(CredentialError) as error:
-            dispatch(inst, tool, args)
-    assert f'No credentialMap entry matches {named}' in str(error.value)
-    assert 'acme' not in str(error.value)
-    assert SENTINEL_MAP_PAT not in str(error.value)
-    assert github.calls == []
+    assert {call.bearer for call in github.calls} == {SENTINEL_PAT}
+    assert len(github.calls) == 6
 
 
 def test_app_not_installed_is_a_result_naming_the_repository(github, rsa_private_key_pem):
@@ -203,18 +146,6 @@ def test_app_not_installed_is_a_result_naming_the_repository(github, rsa_private
     assert {call.path for call in github.calls} == {'/repos/gamma/tool/installation'}
 
 
-def test_user_get_identifies_the_credential_that_serves_the_repository(github, rsa_private_key_pem):
-    github.routes[('GET', '/user')] = response({'login': 'acme-bot', 'type': 'User'})
-    github.routes[('GET', '/app')] = response({'slug': 'beta-app'})
-    credential_map = {'acme/*': 'tok-acme', 'beta/*': app(rsa_private_key_pem, '222', '5')}
-    with real_node({'credentialMap': credential_map}) as inst:
-        assert dispatch(inst, 'user_get', {'repo': 'acme/x'})['data'] == {'login': 'acme-bot', 'type': 'User'}
-        assert dispatch(inst, 'user_get', {'repo': 'beta/y'})['data'] == {'login': 'beta-app', 'type': 'App'}
-    assert github.bearer_for('/user') == 'tok-acme'
-    assert claims(github.bearer_for('/app'), rsa_private_key_pem)['iss'] == '222'
-    assert not github.requests_to('/app/installations/')
-
-
 def test_user_get_needs_no_repository_or_installation_under_the_node_app(github, rsa_private_key_pem):
     # GET /app takes the App JWT, not an installation token: no defaultRepo and no lookup needed.
     github.routes[('GET', '/app')] = response({'slug': 'node-app'})
@@ -223,16 +154,6 @@ def test_user_get_needs_no_repository_or_installation_under_the_node_app(github,
     assert claims(github.bearer_for('/app'), rsa_private_key_pem)['iss'] == '111'
     assert not github.requests_to('/repos/')
     assert not github.requests_to('/app/installations/')
-
-
-def test_repositories_the_map_does_not_match_use_the_node_credential(github):
-    github.routes[('GET', '/repos/other/x/labels')] = response([])
-    github.routes[('GET', '/repos/acme/x/issues/1')] = _issue
-    with real_node({'token': SENTINEL_PAT, 'credentialMap': {'acme/*': SENTINEL_MAP_PAT}}) as inst:
-        dispatch(inst, 'label_list', {'repo': 'other/x'})
-        dispatch(inst, 'issue_get', {'repo': 'acme/x', 'issue_number': 1})
-    assert github.bearer_for('/repos/other/x/labels') == SENTINEL_PAT
-    assert github.bearer_for('/repos/acme/x/issues/1') == SENTINEL_MAP_PAT
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +181,7 @@ REFUSED_PATHS = {
 
 @pytest.mark.parametrize('path', REFUSED_PATHS.values(), ids=REFUSED_PATHS.keys())
 def test_dot_segments_in_a_legacy_path_are_refused_before_sending(github, path):
-    with real_node({'credentialMap': {'acme/*': 'tok-acme'}}) as inst:
+    with real_node({'pat': 'tok-acme'}) as inst:
         from tool_github.github_client import UnsafePathError
 
         with pytest.raises(UnsafePathError, match='"." or ".." segment or an empty one'):
@@ -270,7 +191,7 @@ def test_dot_segments_in_a_legacy_path_are_refused_before_sending(github, path):
 
 def test_an_encoded_slash_in_a_ref_cannot_hide_dot_segments(github):
     # repo_tree encodes the ref as one segment, x%2F..%2F..%2F..%2F..%2Fevil%2Fx: the shape CodeRabbit found.
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'pat': 'ghp_node'}) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'x/../../../../evil/x'})
     assert result['status'] is None
     assert '"." or ".." segment or an empty one' in result['message']
@@ -278,7 +199,7 @@ def test_an_encoded_slash_in_a_ref_cannot_hide_dot_segments(github):
 
 
 def test_dot_segments_on_the_envelope_path_are_a_result(github):
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'pat': 'ghp_node'}) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': '..'})
     assert result['status'] is None
     assert '"." or ".." segment' in result['message']
@@ -287,18 +208,19 @@ def test_dot_segments_on_the_envelope_path_are_a_result(github):
 
 @pytest.mark.parametrize('name', ['a..b.md', '..foo', 'a.b', '...', 'x%2Fy', 'dir/'])
 def test_names_that_are_not_dot_segments_are_sent_as_given(github, name):
-    # Dots inside a name are not a segment; x%2Fy is sent as given, and GitHub reads it as x/y.
+    # Dots inside a name are not a segment; x%2Fy is sent as given to GitHub, which reads it as x/y.
     path = f'/repos/acme/app/contents/docs/{name}'
     github.routes[('GET', path)] = response({'content': '', 'path': name})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'pat': 'ghp_node'}) as inst:
         assert dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': f'docs/{name}'})['found'] is True
     assert [call.path for call in github.calls] == [path]
 
 
 def test_a_ref_with_a_slash_is_sent_encoded_and_allowed(github):
+    # Sent to GitHub with the ref encoded as one segment
     path = '/repos/acme/app/git/trees/release%2Fnext'
     github.routes[('GET', path)] = response({'sha': 'abc', 'truncated': False, 'tree': []})
-    with real_node({'token': 'ghp_node'}) as inst:
+    with real_node({'pat': 'ghp_node'}) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'ref': 'release/next'})
     assert result['status'] == 200
     assert [call.path for call in github.calls] == [path]
@@ -325,29 +247,24 @@ def _upload(pem: str) -> str:
     return 'data:application/x-pem-file;base64,' + base64.b64encode(pem.encode()).decode()
 
 
+def _other_installation(inst, github):
+    """Mint a token for another repository's installation first: it must come out of this call's answer too."""
+    github.installations.update({'acme/api': 11, 'beta/web': 22})
+    inst.IGlobal.get_token('beta/web')
+
+
 def _kinds(pem):
     """(config, preparation, secrets the fake echoes) per credential kind; ``bearer`` is echoed too."""
-    other_app = app(pem, '999', '77')
     return {
-        'node-pat': ({'token': SENTINEL_PAT}, None, [SENTINEL_PAT]),
-        'map-pat': (
-            {'credentialMap': {'acme/*': SENTINEL_MAP_PAT, 'beta/*': SENTINEL_OTHER}},
-            None,
-            [SENTINEL_MAP_PAT, SENTINEL_OTHER],
-        ),
-        'node-app-key': (app_config(pem, installationId='456'), None, [pem.strip()]),
-        'map-app-key': ({'credentialMap': {'acme/*': app(_upload(pem), '111', '5')}}, None, [pem, _upload(pem)]),
+        'pat': ({'pat': SENTINEL_PAT}, None, [SENTINEL_PAT]),
+        'app-key': (app_config(pem, installationId='456'), None, [pem.strip()]),
+        'app-key-upload': (app_config(_upload(pem), installationId='5'), None, [pem, _upload(pem)]),
         'installation-token': (app_config(pem, installationId='456'), None, ['ghs_fake_456_1']),
-        'map-installation-token': (
-            # The token minted for the other entry first must come out of this call's answer too.
-            {'credentialMap': {'acme/*': app(pem, '111', '5'), 'beta/*': other_app}},
-            lambda inst: inst.IGlobal.get_token('beta/web'),
-            ['ghs_fake_5_1', 'ghs_fake_77_1'],
-        ),
+        'other-installation-token': (app_config(pem), _other_installation, ['ghs_fake_11_1', 'ghs_fake_22_1']),
     }
 
 
-KINDS = ['node-pat', 'map-pat', 'node-app-key', 'map-app-key', 'installation-token', 'map-installation-token']
+KINDS = ['pat', 'app-key', 'app-key-upload', 'installation-token', 'other-installation-token']
 
 
 def _echo(secrets, status=422):
@@ -378,7 +295,7 @@ def test_sentinel_credentials_never_reach_an_envelope_result(github, rsa_private
         from rocketlib import warning
 
         if prepare:
-            prepare(inst)
+            prepare(inst, github)
         result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
         bearer = github.bearer_for('/repos/acme/api/languages')
         logged = ' '.join(str(call) for call in warning.call_args_list)
@@ -395,7 +312,7 @@ def test_sentinel_credentials_never_reach_a_legacy_tool_error(github, rsa_privat
     github.routes[('GET', '/repos/acme/api/issues/1')] = _echo(secrets)
     with real_node(cfg) as inst:
         if prepare:
-            prepare(inst)
+            prepare(inst, github)
         with pytest.raises(ValueError) as error:
             dispatch(inst, 'issue_get', {'repo': 'acme/api', 'issue_number': 1})
         bearer = github.bearer_for('/repos/acme/api/issues/1')
@@ -436,7 +353,7 @@ def test_the_app_jwt_never_reaches_a_legacy_tool_error(github, rsa_private_key_p
 
 def test_an_error_without_a_secret_is_raised_unchanged(github):
     github.routes[('GET', '/repos/acme/api/issues/9')] = response({'message': 'Not Found'}, 404, headers={})
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         from tool_github.github_client import GitHubAPIError
 
         with pytest.raises(GitHubAPIError) as error:
@@ -447,7 +364,7 @@ def test_an_error_without_a_secret_is_raised_unchanged(github):
 
 def test_a_secret_only_in_a_chained_error_is_redacted(github):
     """The chain is walked: a clean message over a cause that holds the token is replaced, unchained."""
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         error = ValueError('request failed')
         error.__cause__ = RuntimeError(f'token endpoint said Bearer {SENTINEL_PAT}')
         safe = inst._safe_error(error)
@@ -460,7 +377,7 @@ def test_a_secret_only_in_a_chained_error_is_redacted(github):
 def test_the_app_jwt_the_call_used_is_redacted_from_a_raised_error(github):
     """The App JWT is never a stored secret; it reaches the redaction only through the call's own tokens."""
     jwt_token = 'eyJhbGciOiJSUzI1NiJ9.fake-app-jwt-only-in-this-call.sig'
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         safe = inst._safe_error(ValueError(f'GET /app refused {jwt_token}'), used=[(None, None, jwt_token)])
     assert jwt_token not in str(safe)
     assert '[REDACTED]' in str(safe)
@@ -468,7 +385,7 @@ def test_the_app_jwt_the_call_used_is_redacted_from_a_raised_error(github):
 
 def test_a_github_error_is_rebuilt_without_its_headers_and_body(github):
     """A clean message is not enough: the body and headers GitHub sent can hold the token too."""
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         from tool_github.github_client import GitHubAPIError
 
         raised = GitHubAPIError(
@@ -507,14 +424,12 @@ def _straddling(secret: str) -> str:
 
 
 @pytest.mark.parametrize('tool', ['read', 'write'])
-@pytest.mark.parametrize('which', ['call-token', 'other-entry'])
-def test_a_credential_across_the_message_cap_leaves_no_prefix(github, tool, which):
-    secret = SENTINEL_MAP_PAT if which == 'call-token' else SENTINEL_OTHER
+def test_a_credential_across_the_message_cap_leaves_no_prefix(github, tool):
+    secret = SENTINEL_PAT
     path = '/repos/acme/api/languages' if tool == 'read' else '/repos/acme/api/issues/7/labels'
     method = 'GET' if tool == 'read' else 'POST'
     github.routes[(method, path)] = response({'message': _straddling(secret)}, 422)
-    cfg = {'credentialMap': {'acme/*': SENTINEL_MAP_PAT, 'beta/*': SENTINEL_OTHER}}
-    with real_node(cfg) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         if tool == 'read':
             result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
         else:
@@ -528,40 +443,38 @@ def test_a_credential_across_the_message_cap_leaves_no_prefix(github, tool, whic
 # The seams the merged walk and the large-file read added: their own messages and data
 # ---------------------------------------------------------------------------
 
-SEAM_ACME = 'ghp_sentinel_seam_acme_2592pr3'
-SEAM_BETA = 'ghp_sentinel_seam_beta_2592pr3'
-SEAM_MAP = {'credentialMap': {'acme/*': SEAM_ACME, 'beta/*': SEAM_BETA}}
+SEAM_PAT = 'ghp_sentinel_seam_pat_2592pr3'
+SEAM = {'pat': SEAM_PAT}
 
 
-@pytest.mark.parametrize('secret', [SEAM_ACME, SEAM_BETA], ids=['call-token', 'other-entry'])
-def test_a_walk_stopped_by_a_failure_that_echoes_a_credential_across_the_cap(github, secret):
+def test_a_walk_stopped_by_a_failure_that_echoes_a_credential_across_the_cap(github):
+    secret = SEAM_PAT
     github.routes[('GET', '/repos/acme/app/git/trees/HEAD')] = response(
         {'sha': 'root', 'tree': [{'path': 'keep.txt', 'type': 'blob'}], 'truncated': True}
     )
     # The walk's own stop message wraps GitHub's, whose cut at 2,000 falls inside the credential.
     github.routes[('GET', '/repos/acme/app/git/trees/root')] = response({'message': 'x' * 1990 + secret}, 422)
-    with real_node(SEAM_MAP) as inst:
+    with real_node(SEAM) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'walk': True})
     assert result['status'] == 422
     assert result['data']['complete'] is False
     assert [entry['path'] for entry in result['data']['tree']] == ['keep.txt']
     assert result['message'].endswith('x[REDACTED]; data is partial.')
     dumped = json.dumps(result)
-    for leaked in (SEAM_ACME, SEAM_BETA, secret[:10]):
+    for leaked in (SEAM_PAT, secret[:10]):
         assert leaked not in dumped
 
 
 def test_a_credential_in_a_partial_walk_entry_is_redacted(github):
     github.routes[('GET', '/repos/acme/app/git/trees/HEAD')] = response(
-        {'sha': 'root', 'tree': [{'path': f'leak-{SEAM_BETA}', 'type': 'blob'}], 'truncated': True}
+        {'sha': 'root', 'tree': [{'path': f'leak-{SEAM_PAT}', 'type': 'blob'}], 'truncated': True}
     )
     github.routes[('GET', '/repos/acme/app/git/trees/root')] = response({'message': 'boom'}, 500)
-    with real_node(SEAM_MAP) as inst:
+    with real_node(SEAM) as inst:
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/app', 'walk': True})
     assert result['data']['tree'][0]['path'] == 'leak-[REDACTED]'
     dumped = json.dumps(result)
-    assert SEAM_ACME not in dumped
-    assert SEAM_BETA not in dumped
+    assert SEAM_PAT not in dumped
 
 
 def test_a_failed_blob_read_that_echoes_credentials_is_a_result_without_them(github):
@@ -577,15 +490,14 @@ def test_a_failed_blob_read_that_echoes_credentials_is_a_result_without_them(git
         }
     )
     github.routes[('GET', '/repos/acme/app/git/blobs/b1')] = lambda call: response(
-        {'message': f'nope {call.bearer} {SEAM_BETA}'}, 403
+        {'message': f'nope {call.bearer} {SEAM_PAT}'}, 403
     )
-    with real_node(SEAM_MAP) as inst:
+    with real_node(SEAM) as inst:
         result = dispatch(inst, 'file_get', {'repo': 'acme/app', 'path': 'big.bin', 'max_bytes': 8 * 1024 * 1024})
     assert result['content'] is None
     assert 'Git blob read failed (GitHub API 403: nope [REDACTED] [REDACTED]' in result['message']
     dumped = json.dumps(result)
-    assert SEAM_ACME not in dumped
-    assert SEAM_BETA not in dumped
+    assert SEAM_PAT not in dumped
 
 
 # ---------------------------------------------------------------------------
@@ -663,7 +575,7 @@ def test_blob_401_with_a_pat_keeps_metadata_without_retrying(github):
         {'path': 'big.txt', 'sha': 'b1', 'size': 1_048_577, 'encoding': 'none'}
     )
     github.routes[('GET', '/repos/acme/api/git/blobs/b1')] = response({'message': 'Bad credentials'}, 401)
-    with real_node({'token': SENTINEL_PAT, 'readOnly': True}) as inst:
+    with real_node({'pat': SENTINEL_PAT, 'readOnly': True}) as inst:
         result = dispatch(inst, 'file_get', {'repo': 'acme/api', 'path': 'big.txt', 'max_bytes': 8 * 1024 * 1024})
     assert result['found'] is True
     assert result['content'] is None
@@ -692,6 +604,7 @@ def test_after_a_reinstall_the_401_leads_to_the_404_rule(github, rsa_private_key
     assert github.bearer_for('/repos/acme/api/languages') == 'ghs_fake_12_1'
 
 
+@pytest.mark.full
 def test_two_calls_in_flight_with_the_same_revoked_token_are_both_retried(github, rsa_private_key_pem):
     github.installations = {'acme/app': 11}
     barrier = threading.Barrier(2)
@@ -754,7 +667,7 @@ def test_the_retry_after_a_401_continues_the_calls_rate_limit_budget(github, rsa
     with real_node(app_config(rsa_private_key_pem, rateLimitBudgetSeconds=5)) as inst:
         from tool_github import github_client
 
-        inst.IGlobal.retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
+        inst._options().retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
         result = dispatch(inst, 'repo_tree', {'repo': 'acme/api', 'walk': True})
     # The second 4 s wait does not fit the 1 s the first left: the call stops there.
     assert slept == [4.0]
@@ -785,7 +698,7 @@ def test_separate_tool_calls_get_separate_budgets(github, rsa_private_key_pem):
     with real_node(app_config(rsa_private_key_pem)) as inst:
         from tool_github import github_client
 
-        inst.IGlobal.retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
+        inst._options().retry_policy = github_client.RetryPolicy(budget_seconds=5, sleep=slept.append)
         first = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
         second = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
     # Each call waits its own 4 s of a 5 s budget.
@@ -820,7 +733,7 @@ def test_a_second_401_is_returned_as_github_sent_it(github, rsa_private_key_pem)
 
 def test_a_401_with_a_token_the_node_cannot_replace_is_not_retried(github):
     github.routes[LANGUAGES] = _revoked(SENTINEL_PAT)
-    with real_node({'token': SENTINEL_PAT}) as inst:
+    with real_node({'pat': SENTINEL_PAT}) as inst:
         result = dispatch(inst, 'repo_languages', {'repo': 'acme/api'})
     assert result['status'] == 401
     assert _sequence(github, 0) == [LANGUAGES]
@@ -834,7 +747,7 @@ def test_a_drop_no_credential_serves_leaves_the_401_as_github_sent_it(github, rs
         from tool_github.github_client import CredentialError
 
         def unserved(token, repo=None, *, owner=None):
-            raise CredentialError('No credentialMap entry matches the repository.')
+            raise CredentialError('The GitHub App is not installed on the repository.')
 
         inst.IGlobal.get_token('acme/api')
         since = len(github.calls)
@@ -876,25 +789,12 @@ def test_a_401_to_a_configured_installation_is_retried_with_a_fresh_token(github
 
 
 # ---------------------------------------------------------------------------
-# Repository shape, defaultRepo and installation_repos (review nits)
+# Repository shape, defaultRepo and installation_repos
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('repo', ['acme/payments/', '/evil/x', 'acme//payments'])
-def test_a_malformed_repository_never_picks_a_less_specific_entry(github, repo):
-    credential_map = {'acme/payments': 'tok-exact', 'acme/*': 'tok-owner', 'evil/*': 'tok-evil', '*': 'tok-default'}
-    with real_node({'credentialMap': credential_map}) as inst:
-        from tool_github.credentials import BAD_REPOSITORY
-        from tool_github.github_client import CredentialError
-
-        with pytest.raises(CredentialError) as error:
-            dispatch(inst, 'issue_get', {'repo': repo, 'issue_number': 1})
-        assert str(error.value) == BAD_REPOSITORY
-    assert github.calls == []
-
-
-def test_a_malformed_organization_is_refused_before_matching(github):
-    with real_node({'credentialMap': {'acme/*': 'tok-owner', '*': 'tok-default'}}) as inst:
+def test_a_malformed_organization_is_refused_before_the_installation_lookup(github, rsa_private_key_pem):
+    with real_node(app_config(rsa_private_key_pem)) as inst:
         from tool_github.credentials import BAD_OWNER
         from tool_github.github_client import CredentialError
 
@@ -907,15 +807,16 @@ def test_a_malformed_organization_is_refused_before_matching(github):
 def test_an_empty_default_repo_does_not_break_a_pat(github):
     github.routes[('GET', '/user')] = response({'login': 'me', 'type': 'User'})
     github.routes[('POST', '/graphql')] = response({'data': {'viewer': {'login': 'me'}}})
-    with real_node({'token': SENTINEL_PAT, 'defaultRepo': ''}) as inst:
+    with real_node({'pat': SENTINEL_PAT, 'defaultRepo': ''}) as inst:
         assert dispatch(inst, 'user_get', {})['data'] == {'login': 'me', 'type': 'User'}
         assert dispatch(inst, 'graphql', {'query': 'query { viewer { login } }'})['status'] == 200
 
 
 def test_a_malformed_default_repo_is_refused_before_it_can_pick_a_credential(github):
-    with pytest.raises(ValueError, match='defaultRepo must be a repository in owner/repo form'):
-        with real_node({'credentialMap': {'acme/*': 'tok-owner'}, 'defaultRepo': 'acme'}):
-            pytest.fail('pipeline started with an invalid credential-routing default')
+    """The defaultRepo's pattern refuses it while the config resolves: no node is built and no tool runs."""
+    with pytest.raises(ValueError, match='"defaultRepo" must be a repository in owner/repo form'):
+        with real_node({'pat': 'tok-owner', 'defaultRepo': 'acme'}) as inst:
+            dispatch(inst, 'repo_get', {})
     assert github.calls == []
 
 
@@ -944,7 +845,7 @@ def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatc
     def prepare(method, url, headers=None, **kwargs):
         return requests.Request(method, url, headers=headers).prepare()
 
-    monkeypatch.setattr(requests, 'request', prepare)
+    install(monkeypatch, prepare)
     from ._stubs import scoped_stubs
 
     with scoped_stubs():
@@ -1055,8 +956,110 @@ def test_many_secrets_over_many_strings_are_redacted_as_before():
         dumped = json.dumps(redacted)
         assert all(secret not in dumped for secret in secrets if secret)
         assert dumped.count('[REDACTED]') > 4000
-        # The pattern is compiled once per secret set, not once per call.
-        before = github_client._secret_pattern.cache_info()
-        github_client.redact_result({'again': text(1)}, tuple(reversed(secrets)))
-        assert github_client._secret_pattern.cache_info().hits == before.hits + 1
         assert github_client.redact_result(result, ()) is result
+
+
+def test_a_callers_patterns_are_its_own_and_are_compiled_once_per_secret_set(monkeypatch):
+    """What a cache is for, without a cache anyone else can reach.
+
+    A caller's secret set grows over a run, and an alternation of 150 secrets is worth
+    compiling once per set rather than once per call. The store that holds them belongs to
+    ONE control: another control's store shares nothing with it, and a control that ends
+    takes its own with it and leaves every other one alone.
+
+    Compiles are counted rather than compared: Python's ``re`` keeps a cache of its own by
+    pattern text, so two stores compiling the same set are handed the same object and
+    identity says nothing about who compiled it.
+    """
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        secrets = frozenset(f'ghs_{n:064x}' for n in range(150))
+        compiled = []
+        build_one = github_client._secret_pattern
+        monkeypatch.setattr(github_client, '_secret_pattern', lambda sets: compiled.append(sets) or build_one(sets))
+
+        mine = github_client.Redactor()
+        mine.pattern(secrets)
+        mine.pattern(frozenset(sorted(secrets, reverse=True)))
+
+        # One compile for one set, whatever order it was listed in, and one entry for it
+        assert len(compiled) == 1
+        assert len(mine) == 1
+
+        # Another caller's store compiles for itself and holds its own entry
+        theirs = github_client.Redactor()
+        theirs.pattern(secrets)
+        assert len(compiled) == 2
+        assert len(theirs) == 1 and len(mine) == 1
+
+        # Past its bound a store forgets the oldest set, not every set
+        for n in range(github_client.Redactor.BOUND + 2):
+            mine.pattern(frozenset({f'token-{n}'}))
+        assert len(mine) == github_client.Redactor.BOUND
+
+        # The end of one caller empties its own store and leaves every other one alone
+        mine.clear()
+        assert len(mine) == 0
+        assert len(theirs) == 1
+
+
+def test_a_redaction_without_a_store_holds_nothing_anywhere():
+    """A call that hands no store compiles for itself: nothing of the caller's is kept."""
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        assert github_client.redact_result({'m': 'ghs_secret'}, ('ghs_secret',)) == {'m': '[REDACTED]'}
+        assert not hasattr(github_client._secret_pattern, 'cache_info'), 'no cache in module scope'
+
+        # Nor in the regular expression library's own: re.compile keeps what it compiled, keyed by
+        # the pattern's text, which for an alternation of secrets IS the secrets. A call with no
+        # store compiles nothing, so there is nothing of the caller's for that cache to hold.
+        import re
+
+        re.purge()
+        github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
+        held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
+        assert 'ghs_another_secret' not in held
+
+
+def test_a_store_releases_its_own_patterns_and_not_the_librarys_copy():
+    """What a store's end does and does not reach, asserted as it is rather than as wanted.
+
+    The store is the caller's own and ``clear()`` empties it. The text of every pattern
+    compiled through it stays in the regular expression library's cache, which is the
+    process's and which no node can empty, and that text is the secrets. The docstrings on
+    ``Redactor`` and ``_secret_pattern`` say so; this holds them to it, and will fail -- to
+    be rewritten, not deleted -- the day a matcher that compiles no secret replaces this.
+    """
+    import re
+
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        if not isinstance(getattr(re, '_cache', None), dict):
+            pytest.skip('this build of the library keeps no readable cache to assert about')
+
+        re.purge()
+        store = github_client.Redactor()
+        assert github_client.redact_result({'m': 'ghs_through_a_store'}, ('ghs_through_a_store',), store) == {
+            'm': '[REDACTED]'
+        }
+        assert len(store) == 1
+
+        store.clear()
+        assert len(store) == 0, "the caller's own patterns are gone"
+
+        held = ' '.join(str(key) for key in re._cache)
+        assert 'ghs_through_a_store' in held, 'the library still holds the text, and clear() cannot reach it'
+
+        # Only re.purge() reaches it, which is why no node calls it: it would discard every
+        # compiled pattern in the engine, not just this node's.
+        re.purge()
+        assert 'ghs_through_a_store' not in ' '.join(str(key) for key in re._cache)

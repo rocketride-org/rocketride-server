@@ -24,74 +24,46 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-from ai.common.config import Config
 import os
+
+from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
+    """
+    The control's Cohere rerank client.
+
+    The node fetches its key when the pipeline starts.
+    """
+
     _reranker = None
 
     def _ensure_dependencies(self):
-        """Install the real SDK unless the test runner has injected mocks."""
-        if os.environ.get('ROCKETRIDE_MOCK'):
-            return
-
+        """Install the SDK this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-    def validateConfig(self):
-        """
-        Validate the configuration for the Cohere Rerank node.
-
-        Only checks presence and format of required fields.  Does NOT make
-        a live API call — a Cohere outage or rate-limit at config time would
-        otherwise surface a misleading error to the user.
-        """
-        try:
-            self._ensure_dependencies()
-
-            # Get config
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = config.get('apikey')
-            model = config.get('model', 'rerank-english-v3.0')
-
-            if not isinstance(apikey, str) or not apikey.strip():
-                warning('Cohere API key is required')
-                return
-
-            if not isinstance(model, str) or not model.strip():
-                warning('Cohere model name must not be empty')
-                return
-
-        except Exception as e:
-            warning(str(e))
-            return
-
     def beginGlobal(self):
-        # Are we in config mode or some other mode?
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            # We are going to get a call to configureService but
-            # we don't actually need to load the driver for that
-            pass
-        else:
-            self._ensure_dependencies()
+        """
+        Fetch the node's Cohere connection and build the rerank client from its key.
 
-            # Import the rerank client
-            from .rerank_client import RerankClient
+        The model (pinned by a named entry, or the custom one's name), the
+        result count and the score threshold are each call's settings.
+        """
+        self._ensure_dependencies()
 
-            # Get our bag
-            bag = self.IEndpoint.endpoint.bag
+        # Import the rerank client
+        from .rerank_client import RerankClient
 
-            # Get the passed configuration
-            config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            try:
-                self._reranker = RerankClient(self.glb.logicalType, config, bag)
-            except ValueError as e:
-                warning(f'Cohere Rerank configuration error for {self.glb.logicalType}: {e}')
-                self._reranker = None
+        bag = self.IEndpoint.endpoint.bag
+        creds = self.server.credentials('cohere')
+        # The client keeps the connection: every call's model is checked against what it allows
+        self._reranker = RerankClient(self.config.node.provider, bag, creds)
 
     def endGlobal(self):
-        self._reranker = None
+        """Close the rerank client's HTTP client and let it go."""
+        reranker, self._reranker = self._reranker, None
+        if reranker is not None:
+            reranker.close()

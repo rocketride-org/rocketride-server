@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Bright Data",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "tool_brightdata://",
+	"protocol": "rocketride.tool_brightdata://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -54,46 +55,24 @@
 	//
 	"description": [
 		"Gives an agent Bright Data search results and unblocked page fetches as tools.",
-		"Search Google or Bing and get parsed results, or fetch a page that blocks plain requests as markdown or HTML, through one Bright Data API key and two zones."
+		"Search Google or Bing and get parsed results, or fetch a page that blocks plain requests as markdown or HTML, through one Bright Data API key and two zones.",
+		"The API key is the node's Bright Data connection's (Agent Connections): the node fetches its key when the pipeline starts."
 	],
 	"tile": [],
 	"lanes": {},
 	//
 	// Optional:
-	//		Profile section - configuration options used by the driver itself.
-	//		The default profile is applied when the node is first added to a pipeline.
+	//		Local property definitions: the zones and the guardrails, the node's
+	//		settings. The key is the node's connection's (see "credentials"),
+	//		never its config's.
 	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Bright Data",
-				"apikey": "",
-				"unlockerZone": "",
-				"serpZone": "",
-				"defaultCountry": "",
-				"maxResults": 10,
-				"maxContentBytes": 200000,
-				"allowedDomains": "",
-				"allowRender": false
-			}
-		}
-	},
-	//
-	// Optional:
-	//		Local field definitions. These define the config fields exposed in the UI.
-	//		"secure: true" fields are encrypted at rest and masked in the UI.
-	//
-	"fields": {
+	"propertyDefinitions": {
 		"tool_brightdata.apikey": {
 			"type": "string",
-			"title": "API Key",
-			"description": "Bright Data API key (from the Bright Data control panel)",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
 		},
 		"tool_brightdata.unlockerZone": {
 			"type": "string",
@@ -141,16 +120,30 @@
 			"default": false
 		}
 	},
+	"properties": ["type", "tool_brightdata.unlockerZone", "tool_brightdata.serpZone", "tool_brightdata.defaultCountry", "tool_brightdata.maxResults", "tool_brightdata.maxContentBytes", "tool_brightdata.allowedDomains", "tool_brightdata.allowRender"],
 	//
-	//	Test configuration for automated node testing.
-	//	Runs keyless under ROCKETRIDE_MOCK: the test framework injects a placeholder
-	//	apikey (see _LLM_MOCK_CREDENTIALS in nodes/test/framework/pipeline.py), so
-	//	beginGlobal() succeeds and the dynamic test builds/starts the node without a
-	//	real key. The tools are invoked through an agent's control channel, so this
-	//	case just smoke-tests that the node builds.
+	// Optional:
+	//		The fields of this node's Bright Data connection: its API key. They
+	//		are this node's own fields, defined above; beginGlobal reads them
+	//		with self.server.credentials('brightdata').
+	//
+	"credentials": {
+		"type": "brightdata",
+		"label": "Bright Data",
+		"description": "The Bright Data API, with an API key.",
+		"properties": ["tool_brightdata.apikey"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node.
+	//		The tools are invoked through an agent's control channel, so this
+	//		case just smoke-tests that the node builds and starts.
 	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no request
+		"connection": { "secretFields": { "apikey": "mock-brightdata-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
@@ -158,26 +151,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	//
-	// Required:
-	//		Defines the fields (shape) shown in the pipeline builder side panel.
-	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Bright Data",
-			"properties": [
-				"type",
-				"tool_brightdata.apikey",
-				"tool_brightdata.unlockerZone",
-				"tool_brightdata.serpZone",
-				"tool_brightdata.defaultCountry",
-				"tool_brightdata.maxResults",
-				"tool_brightdata.maxContentBytes",
-				"tool_brightdata.allowedDomains",
-				"tool_brightdata.allowRender"
-			]
-		}
-	]
+	}
 }

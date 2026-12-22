@@ -41,18 +41,24 @@ def node_modules(monkeypatch: pytest.MonkeyPatch):
     package.__path__ = [str(NODE_DIR)]
     monkeypatch.setitem(sys.modules, package_name, package)
 
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_http_request (rocketlib.filters is never stubbed).
+    from rocketlib.filters import IGlobalBase
+
+    # The hook around IGlobal.beginGlobal imports rocketlib.process when it runs, after
+    # the stub below has replaced the package; loaded now, that import finds it
+    importlib.import_module('rocketlib.process')
+
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IGlobalBase = object
+    rocketlib.IGlobalBase = IGlobalBase
     rocketlib.IInstanceBase = object
-    rocketlib.OPEN_MODE = types.SimpleNamespace(CONFIG='config')
+    rocketlib.engine = importlib.import_module('rocketlib.engine')
+    rocketlib.config = importlib.import_module('rocketlib.config')
     rocketlib.warning = Mock()
     rocketlib.tool_function = lambda **_kwargs: lambda function: function
     monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
 
-    config_module = types.ModuleType('ai.common.config')
-    config_module.Config = Mock()
     utils_module = types.ModuleType('ai.common.utils')
-    utils_module.config_int = Mock(side_effect=lambda _cfg, _key, default, **_kwargs: default)
     url_policy = load_shared_util('url_policy')
     utils_module.url_matches_pattern = url_policy.url_matches_pattern
     utils_module.canonicalize_url = url_policy.canonicalize_url
@@ -61,9 +67,11 @@ def node_modules(monkeypatch: pytest.MonkeyPatch):
     utils_module.HostResolutionError = pinned_http.HostResolutionError
     utils_module.pinned_session = pinned_http.pinned_session
     utils_module.resolve_public_addresses = pinned_http.resolve_public_addresses
+    connection_origin = load_shared_util('connection_origin')
+    utils_module.ConnectionOrigin = connection_origin.ConnectionOrigin
+    utils_module.ConnectionOriginError = connection_origin.ConnectionOriginError
     monkeypatch.setitem(sys.modules, 'ai', types.ModuleType('ai'))
     monkeypatch.setitem(sys.modules, 'ai.common', types.ModuleType('ai.common'))
-    monkeypatch.setitem(sys.modules, 'ai.common.config', config_module)
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils_module)
 
     def load(name: str):

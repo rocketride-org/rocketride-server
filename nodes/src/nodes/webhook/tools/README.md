@@ -21,12 +21,13 @@ integrations driven by your own code rather than by an LLM.
 
 ```json
 {
+	"schema": 2,
 	"source": "tools_1",
 	"components": [
-		{ "id": "tools_1", "provider": "tools", "config": {}, "input": [] },
+		{ "id": "tools_1", "provider": "rocketride.tools", "config": {}, "input": [] },
 		{
 			"id": "toolfs_1",
-			"provider": "tool_filesystem",
+			"provider": "rocketride.tool_filesystem",
 			"config": {},
 			"input": [],
 			"control": [{ "classType": "tool", "from": "tools_1" }]

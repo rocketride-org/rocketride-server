@@ -14,7 +14,7 @@
 // store VFS inside its own realm and serves none of them.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { NewAppIdentity } from '../tools/appdev/types';
 import type { FrameOptions } from '../tools/appdev/templates';
 
@@ -30,12 +30,6 @@ export interface AppDevOpMap extends ShellOpMap {
 	 * success signal; failures reject with the validation message.
 	 */
 	'host.appdev.scaffold': ShellOpSpec<{ appName: string; displayName: string; frame: FrameOptions }, void>;
-	/**
-	 * Claims the org's developer id from the wizard (shown only when the
-	 * identity says canRegisterDeveloper). Resolves with the fresh identity;
-	 * failures reject with the server's message.
-	 */
-	'host.appdev.registerDeveloper': ShellOpSpec<{ developerId: string }, NewAppIdentity>;
 	/** PUSH — the identity changed (connection/account events) while a
 	 *  wizard may be open. */
 	'host.appdev.identityChanged': ShellOpSpec<NewAppIdentity, void>;

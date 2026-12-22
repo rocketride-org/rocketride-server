@@ -34,7 +34,7 @@ Start with `miniLM`; its vector size and maximum token count are read from the l
 
 ### Model
 
-Custom model names are passed to `SentenceTransformer`. Change the model only with a compatible downstream vector index, because the node writes the model’s vectors directly to documents and questions.
+Custom model names are passed to `SentenceTransformer`. Change the model only with a compatible downstream vector index, because the node writes the model’s vectors directly to documents and questions. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
 
 ### Truncate dimensions
 
@@ -62,7 +62,6 @@ The node declares GPU capability. It loads a `SentenceTransformer` through the m
 |---|---|---|---|
 | `embedding.document_prefix` | `string` | **Document prefix**<br/>Prefix prepended to document text before encoding (e.g. 'search_document: ', 'passage: ') |  |
 | `embedding.model` | `string` | **Model name**<br/>Hugging face model to use for embedding |  |
-| `embedding.preprocessor` |  |  | `"preprocessor_langchain"` |
 | `embedding.profile` | `string` | **Model**<br/>Embedding model | `"miniLM"` |
 | `embedding.query_prefix` | `string` | **Query prefix**<br/>Prefix prepended to query text before encoding (e.g. 'search_query: ', 'query: ') |  |
 | `embedding.truncate_dim` | `number` | **Truncate dimensions**<br/>Truncate embeddings to this dimensionality (0 = use model default) |  |

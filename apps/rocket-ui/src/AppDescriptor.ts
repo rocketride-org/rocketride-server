@@ -44,13 +44,13 @@ import IconLight from 'shared/assets/rocketride/rocketride-light.svg';
  * Uses the Documents library for multi-document, multi-editor-group support.
  */
 const ROCKETRIDE_APP: AppDescriptor = {
-	id: 'rocketride.pipeBuilder',
-	name: 'Rocket Builder',
+	id: 'pipeBuilder',
+	name: 'RocketRide',
 	branding: {
-		appName: 'Rocket Builder',
+		appName: 'RocketRide',
 		iconDark: React.createElement(IconDark, { style: { width: '100%', height: '100%' } }),
 		iconLight: React.createElement(IconLight, { style: { width: '100%', height: '100%' } }),
-		welcomeTitle: 'Rocket Builder',
+		welcomeTitle: 'RocketRide',
 		welcomeSubtitle: 'Open a project from the Explorer or create a new one to get started.',
 	},
 	// Two-column app: RocketApp's root AppLayout declares the pipelines

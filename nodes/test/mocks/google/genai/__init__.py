@@ -7,7 +7,7 @@
 Mock google.genai for llm_gemini and accessibility_describe node testing.
 ===========================================================================
 
-When ROCKETRIDE_MOCK is set, this replaces the real google.genai so that
+When RR_MOCK is set, this replaces the real google.genai so that
 llm_gemini and accessibility_describe use stubbed responses instead of
 calling the real Google AI API.
 
@@ -15,9 +15,12 @@ API surface mocked:
     genai.Client(api_key=...)
     client.models.generate_content(model=..., contents=..., config=...)
     response.text  ->  str
+    client.close(), with genai.Client(...) as client, await client.aio.aclose()
 """
 
-MOCK_RESPONSE_TEXT = 'Mock LLM response. This stub is used when ROCKETRIDE_MOCK is set so tests run without API keys or external services.'
+MOCK_RESPONSE_TEXT = (
+    'Mock LLM response. This stub is used when RR_MOCK is set so tests run without API keys or external services.'
+)
 
 
 class _MockResponse:
@@ -69,3 +72,26 @@ class Client:
         self.project = project
         self.location = location
         self.models = _MockModels()
+        self.aio = _MockAsyncClient()
+        self.is_closed = False
+
+    def close(self):
+        """Close the sync side, as the real client does (the async side is closed through ``aio``)."""
+        self.is_closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class _MockAsyncClient:
+    """Mimics genai.Client().aio — the async side, closed on its own with ``await aclose()``."""
+
+    def __init__(self):
+        self.is_closed = False
+
+    async def aclose(self):
+        """Close the async side."""
+        self.is_closed = True

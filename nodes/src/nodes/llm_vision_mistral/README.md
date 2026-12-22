@@ -6,7 +6,7 @@ A RocketRide node that sends images to Mistral AI's vision-capable models and re
 
 Accepts either a single image (via the `image` lane) or a stream of image documents (via the `documents` lane, e.g. from a frame grabber), calls the configured Mistral vision model, and returns the model's response as text or as text documents.
 
-Uses the official **mistralai** Python SDK with a custom `httpx` client (120 s timeout, redirects followed) to handle large image payloads. Token counting uses the **mistral-common** tokenizer, with per-model tokenizers loaded strictly; the v3 tokenizer is used as a fallback when no model-specific tokenizer is available.
+Uses the official **mistralai** Python SDK (3.x, built on httpx2); each request carries the SDK's own timeout (300 s), long enough for large image payloads. Token counting uses the **mistral-common** tokenizer, with per-model tokenizers loaded strictly; the v3 tokenizer is used as a fallback when no model-specific tokenizer is available.
 
 All requests are sent with **temperature 0.0** for deterministic output. Transient failures (timeouts, connection errors, 5xx responses) are retried up to 3 times with exponential backoff. The base delay scales with model size: 2.0 s for `large` models, 1.5 s for `medium`, 1.0 s for all others. API errors are translated into user-friendly messages covering authentication failures, rate limits, quota exhaustion, content-policy violations, and image-processing errors.
 
@@ -17,26 +17,62 @@ All requests are sent with **temperature 0.0** for deterministic output. Transie
 | `image`     | `text`      | Analyze a single image, receive text                                           |
 | `documents` | `documents` | Analyze image documents, return text analysis with original metadata preserved |
 
-## Profiles
-
-Default: **Mistral Large 3 - Premier Vision (256k tokens)** (`mistral-large-3`).
-
-| Profile | Model | Context tokens |
-| ------- | ----- | -------------- |
-| `mistral-large-3` **(default)** | `mistral-large-2512` | 256,000 |
-| `mistral-medium-3.1` | `mistral-medium-2508` | 128,000 |
-| `mistral-small-3.2` | `mistral-small-2506` | 128,000 |
-| `ministral-14b-3` | `ministral-14b-2512` | 256,000 |
-| `ministral-8b-3` | `ministral-8b-2512` | 256,000 |
-| `ministral-3b-3` | `ministral-3b-2512` | 256,000 |
-
 ## Configuration
 
-Choose a profile for the quality, latency, and context window the task needs, then set
-the API key and prompts. The profile supplies the model identifier and token limit.
+Choose a model from the **Model** selector for the quality, latency, and context window
+the task needs, then choose a connection (see Authentication) and set the prompts. Each listed model pins its model id
+and token limit. The default is **Mistral Large 4** (`mistral-large-4-0`).
+
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one client, sends each request on the call's model and counts tokens with that model's tokenizer (built once per model). The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Mistral 5 Flash | `mistral-5-flash` | 1,000,000 | — |
+| Mistral 5 Nano | `mistral-5-nano` | 1,000,000 | — |
+| Mistral Large 4 **(default)** | `mistral-large-4-0` | 1,000,000 | 128,000 |
+| Mistral Small 4 | `mistral-small-2603` | 256,000 | — |
+| Ministral 3 (14B) | `ministral-14b-2512` | 256,000 | — |
+| Ministral 3 (8B) | `ministral-8b-2512` | 256,000 | — |
+| Ministral 3 (3B) | `ministral-3b-2512` | 256,000 | — |
+| Mistral Large 3 | `mistral-large-2512` | 256,000 | — |
+| Mistral Medium 3.1 | `mistral-medium-2508` | 128,000 | — |
+| Mistral Small 3.2 | `mistral-small-2506` | 128,000 | — |
+| Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `mistral-large-2512`, `mistral-medium-2508` and `mistral-small-2506`. The
+settings form does not offer them for a new choice. A pipeline that already uses one keeps it,
+and the form shows it marked deprecated. Move such pipelines to a current model, for example
+`mistral-large-4-0` in place of `mistral-large-2512` or `mistral-small-2603` in place of
+`mistral-small-2506`.
+
+### Custom model
+
+Select **Custom model** to enter a Mistral model id exactly as Mistral names it, its
+total context length in tokens (default 256,000), and optionally its output token limit
+(at least 1,024). Choose a model that accepts image input. The output limit is
+sent to Mistral as each request's output cap; the node lowers it to the context
+limit, requires at least 1,024, and reports it to nodes that ask for the model's
+output length.
+
+Mistral Large 4 reasons before it answers, at "high" effort unless the request names
+one. Its request carries an output cap of 128,000 tokens and `reasoning_effort` "low";
+its answer is the reply's text, without the reasoning trace.
+
+When the output limit is empty (every other listed model), each request carries
+an output cap of 4,096 tokens and a longer reply stops there; choose **Custom model**
+and set a higher output limit when you expect long answers. The output cap and the
+input (the image and the prompt) share the context window: keep the output limit
+below the context length, leaving room for the input, or the provider refuses the
+request. A reasoning model counts its thinking against the same cap, so even a short
+answer can come back cut off or empty: for a reasoning model, set the output limit
+well above the reply you expect.
+
+### Lane behavior
 
 On the `image` lane, incoming image bytes are buffered across chunks, base64-encoded
-with the source MIME type, and sent to the model with the analysis prompt. The answer
+with the source MIME type, and sent to the model with the **Prompt**. The answer
 is written downstream as text.
 
 On the `documents` lane, only documents of type `Image` are processed. Other document
@@ -47,30 +83,29 @@ other fields). A failed chunk is logged and skipped without stopping the batch.
 Documents the node does not convert — the original `Image` documents, skipped
 types, and failed chunks — do not flow downstream.
 
-### System Instructions and Analysis Prompt
+### System prompt and Prompt
 
-Use **System Instructions** to define the model's role and behavior. Use **Analysis
-Prompt** to describe what to extract or explain from every image.
+Use **System prompt** to define the model's role and behavior. Use **Prompt** to
+describe what to extract or explain from every image; it defaults to
+`Describe this image in detail.`
 
 ## Authentication
 
-Provide a Mistral AI API key in the `apikey` field for the selected profile. The node validates the key format at startup: if you supply an OpenAI key (starting with `sk-`) or a Google AI/Gemini key (starting with `AI`), initialization fails immediately with a specific error message pointing to the wrong provider.
+The node has no `apikey` field and holds no key. Its service declares a `mistral`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key,
+then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node
+fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the
+node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
 ### Image input
 
-The node accepts images in the following formats:
-
-- **HTTP(S) URL**: passed to the Mistral API as-is.
-- **Data URI** (`data:image/...` or `data:application/...`): passed as-is.
-- **Local file path**: read from disk, base64-encoded, and sent as a data URI. Files over **10 MB** are rejected. MIME type is inferred from the file extension (`.jpg`/`.jpeg` -> `image/jpeg`, `.png` -> `image/png`, `.gif` -> `image/gif`, `.webp` -> `image/webp`; any unrecognized extension defaults to `image/jpeg`).
-
-### Model sync
-
-Profiles are maintained by the `sync_models` tooling (`llm_vision_mistral` provider, `ROCKETRIDE_MISTRAL_KEY`). Only models Mistral reports as vision-capable (`capabilities.vision`) are added, and each new one is verified with a real image before it appears here.
-
-The sync runs **only** with that key: this node stores Mistral's versioned IDs (`mistral-medium-2508`), which OpenRouter does not list, so a keyless run would mark working profiles deprecated. Without the key the provider is skipped and nothing changes — see [Why some providers need their own key](https://github.com/rocketride-org/rocketride-server/blob/develop/tools/sync_models/README.md#why-some-providers-need-their-own-key).
+Both lanes hand the image to Mistral as a base64 data URI (`data:<mime>;base64,...`),
+passed through as-is. The node only picks up context items that begin with
+`data:image/` or `data:application/`; a request without one fails with an "Invalid
+image input" error. HTTP(S) URLs and local file paths are not accepted on either lane.
 
 ## Upstream docs
 
@@ -85,15 +120,16 @@ The sync runs **only** with that key: this node stores Mistral's versioned IDs (
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_mistral.profile` | `string` | **Vision Model**<br/>Select the Mistral vision model to use | `"mistral-large-3"` |
-| `model` | `string` | **Model**<br/>Mistral Vision model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Mistral vision model to use<br/>One of: `mistral-5-flash`, `mistral-5-nano`, `mistral-large-4-0`, `mistral-small-2603`, `ministral-14b-2512`, `ministral-8b-2512`, `ministral-3b-2512`, `mistral-large-2512`, `mistral-medium-2508`, `mistral-small-2506`, `custom` | `"mistral-large-4-0"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `256000` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
-- `mistralai`
+- `mistralai` `>=3`
 - `mistral-common[sentencepiece]`
 
 ## Source

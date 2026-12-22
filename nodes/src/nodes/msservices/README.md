@@ -1,16 +1,15 @@
 # msservices
 
-RocketRide source endpoints for Microsoft 365: SharePoint document libraries and
-Outlook mailboxes, both reached through the Microsoft Graph API.
+A RocketRide endpoint for Microsoft 365: SharePoint document libraries, reached
+through the Microsoft Graph API.
 
 ## What it does
 
 The node scans a Microsoft 365 tenant and feeds what it finds into the pipeline
-on the `tags` lane. It registers three services over one shared Graph connector:
-`ms-sharepointcpp` for SharePoint drives, and `outlook-enterprise` and
-`outlook-personal` for mailboxes, which differ only in how they authenticate.
-The services are marked internal, so they are not offered on the canvas and are
-reached through task or pipeline configuration.
+on the `tags` lane, or writes to a drive as a target. It registers one service,
+`rocketride.ms_sharepointcpp`, over a Graph connector. The service is marked internal, so
+it is not offered on the canvas and is reached through task or pipeline
+configuration.
 
 ## Lanes
 
@@ -20,31 +19,88 @@ reached through task or pipeline configuration.
 
 ## Configuration
 
-Every service authenticates as a registered Entra ID application, so all of them
-take a `clientId` and a `clientSecret`. Include paths begin with the container:
-a site or drive for SharePoint, a mailbox folder for Outlook.
+The service authenticates as a registered Entra ID application. The app's
+client id and client secret are a SharePoint connection's, never the node's: the
+node names the connection (`"connection": "SharePoint app"` in its config) and
+the endpoint fetches the app registration from it when it first signs in. Include
+paths begin with the container: a site, then a drive.
 
-### ms-sharepointcpp
+### ms_sharepointcpp
 
-Set `tenant` to the directory (tenant) id the application belongs to.
+Set `tenant` (under `parameters`) to the directory (tenant) id the application
+belongs to. The connection must name the same tenant: the app signs in at the
+connection's tenant only, and a connection that names none, or another one, is
+refused rather than followed.
 
-### outlook-enterprise
-
-Set `tenant` as above. The application authenticates on its own behalf, so it
-reaches the mailboxes its Graph permissions allow.
-
-### outlook-personal
-
-Takes a `refreshToken` instead of a tenant, since a personal account
-authenticates as the signed-in user rather than as the directory.
+A next page's link that Graph hands back is followed only on the Graph host the
+node's own requests use (same scheme, host and port), since it is asked for
+with the access token. A link on any other is not followed: the listing stops
+with an error naming the link's host.
 
 ## Notes
 
-### One library, three services
+### What a lasting failure costs
 
-All three services name the same `msservices` library, which the engine loads
-once, on the first lookup of any of them. That load registers the factories of
-all three. Outlook is a source only; configuring it as a target is refused.
+A Graph request is tried up to 10 times, counted in ONE place: the call that
+knows which answers this caller accepts. An ask itself is a single attempt, so
+the tries are not multiplied as they were (10 asks of 10 tries each: about 25
+minutes with no answer, about 90 minutes throttled). What a failure that lasts
+costs now, before the object (or the scan) fails:
+
+One request that keeps failing is **one attempt plus `MS_MAX_RETRIES`
+retries** — eleven attempts and ten waits with the limit at 10, which is what
+the cases assert. A refusal is the exception, and costs nothing:
+
+- **No answer** (the network): each wait is 15 s, so ten waits cost about
+  2.5 minutes per request.
+- **Throttled** (HTTP 429): each wait is what Graph's `Retry-After` says, or
+  60 s when it says nothing, so ten waits cost about 10 minutes per request
+  without a `Retry-After`. A `Retry-After` is always honoured as sent.
+- **A refusal** (any 4xx except 408 and 429): no retries and no waits at all —
+  the request fails on the first answer. Graph read it and said no: a
+  permission the app does not have (403), a URL it will not take (400), an
+  item that is not there (404), a conflict (409). Ten more asks get the same
+  answer, so the waits would only decide how long the object takes to fail.
+  An answer the call ACCEPTS is not a refusal — a delta scan accepts Graph's
+  404 and its 410 Gone, and both come back as the answers they are.
+- **Any other answer the call does not expect** (a 5xx, or a 408 where the
+  service timed the request out itself): the same ten waits, 15 s apart,
+  about 2.5 minutes.
+
+Two paths count their own tries, because they do not go through that call:
+the sign-in (one attempt plus `MS_MAX_TOKEN_RETRIES` retries) and a
+download's parts (up to `SHAREPOINT_MAX_RETRIES`). Both retry a request that
+could not reach Graph, and both wait what a `Retry-After` asks when the
+answer is a 429 — the sign-in would otherwise give up inside the window a
+throttled tenant asked for, which is a tenant that cannot sign in at all.
+Both follow the refusal rule above too: a sign-in the tenant refuses (a 400
+for a secret it will not take, a 401, a 403) fails on that answer instead of
+being asked `MS_MAX_TOKEN_RETRIES` more times, and a part Graph refuses fails
+the object instead of being asked again up to the download's limit. A 408 or a
+429 keeps every retry on both paths, and a 429 still waits what `Retry-After`
+asks.
+
+### SharePoint stat
+
+A SharePoint stat whose lookup fails (no client, or a request that failed or
+ran out of retries) fails that one object, and the task goes on with the
+next. Only Graph's answer reports it deleted: Graph's own "not there" (404),
+or an item Graph finds in another folder than the one it was stored under (it
+was moved), which is reported deleted from the stored path. A file renamed in
+place still reads as present under its old name.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
+<!-- Generated by nodes:docs-generate. Do not edit by hand. -->
+
+## Schema
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `parameters.tenant` | `string` | **Tenant**<br/>Directory (tenant) id. A SharePoint connection for another tenant is refused when the pipeline starts. |  |
+| `include` | `array` | Example path: sitename/drivename/folder/* |  |
+| `exclude` | `array` | Example path: sitename/drivename/folder/* |  |
+
+## Source
+
+[<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-0.15em;margin-right:0.35em"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> View source](https://github.com/rocketride-org/rocketride-server/tree/develop/nodes/src/nodes/msservices)
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

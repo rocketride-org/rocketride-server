@@ -32,6 +32,28 @@ Derived classes must implement one method:
 All pipeline lane handlers (``writeQuestions``, ``writeTable``,
 ``writeAnswers``), query execution, and data insertion are implemented here
 using SQLAlchemy abstractions that work across dialects.
+
+The instance lives one pipe (one binding) and owns that pipe's session with
+the database (``SqlSession``): made by its first database call, closed by
+``endInstance`` when the pipe ends. Every database call goes through it: a
+node on its own connection gets ``EngineSqlSession`` (R10's
+``PipeConnection``), and a node on the database door overrides
+``_openSqlSession`` to serve ``DoorSqlSession`` (rocketride_sql). A
+transaction is plain tool calls on an open pipe: ``begin``, then ``execute`` as often as needed, then ``commit`` or
+``rollback``; the tool calls that name the pipe all reach this one instance,
+so its connection and its transaction carry from one call to the next. A
+standalone tool call has a binding of its own that ends with the call, so it
+runs as one committed unit and cannot ``begin``.
+
+Nothing waits for an open transaction to end. The insert lanes run on the
+pipe's connection inside it and see its uncommitted writes, each batch in a
+savepoint released when the whole batch succeeds and rolled back to when it
+fails, which undoes that batch's writes, and only those, as far as the
+database can roll them back. A generated query, SQL the connected LLM writes
+for ``get_data``, ``get_sql`` or the questions lane, is refused while a
+transaction is open, on every database, before the LLM is asked and before
+any statement is sent: a transaction's statements have a known purpose and
+arrive already written, so they go through ``execute``.
 """
 
 from __future__ import annotations
@@ -43,116 +65,24 @@ from typing import Any, Dict, List
 import json
 import threading
 
-from rocketlib import IInstanceBase, debug, error, warning, tool_function
-from sqlalchemy import MetaData, Table as SQLTable, insert, text
-from sqlalchemy.exc import NoSuchTableError, SQLAlchemyError
+from rocketlib import IInstanceBase, debug, error, monitorUser, warning, tool_function
+from sqlalchemy.exc import NoSuchTableError
 
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import parse_bool
 from rocketlib.types import IInvokeLLM
 
+from .db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    sanitize_row,
+    sanitize_value,
+)
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
+from .logins import write_refused
 from .sql_safety import is_sql_safe
-
-
-def _isDbFailure(exc: BaseException) -> bool:
-    """Return True when ``exc`` is a database failure this node should reformat.
-
-    Two shapes, and the second is why this is a duck-test rather than an
-    isinstance list:
-
-    * a SQLAlchemy exception -- what every DBAPI dialect raises, and what
-      carries the ``[SQL: ...]`` / ``[parameters: ...]`` tail
-      ``_format_db_error`` exists to cut;
-    * a plain ``Exception`` carrying ``.orig``. Not every dialect wraps: the
-      ``clickhouse+native://`` connector the db_clickhouse node uses raises
-      clickhouse-sqlalchemy's own ``DatabaseException``, an ordinary
-      ``Exception`` subclass holding the driver's error in ``.orig``, and
-      SQLAlchemy does not wrap a non-DBAPI exception. Duck-typed rather than
-      imported because this shared base must not depend on any one node's
-      driver, and ``.orig`` IS the shape being handled.
-
-    Everything else is False and its caller re-raises it untouched. The
-    ``max_execute_rows`` overflow above all: it is a bare ``RuntimeError``
-    whose wording and whose rollback callers and tests depend on.
-
-    One predicate for the three sites that used to copy the same test into two
-    ``except`` arms apiece -- ``execute``'s session block, ``_executeRawQuery``
-    and ``_insertData`` (dylan-savage, review 5215826786 nit 2).
-    """
-    return isinstance(exc, SQLAlchemyError) or getattr(exc, 'orig', None) is not None
-
-
-def _generated_primary_keys(table: SQLTable) -> set:
-    """Return the lowercased primary-key columns the DATABASE fills in itself.
-
-    Only reflected metadata is trusted. Binding NULL into a generated key is a
-    not-null violation on Postgres (``id SERIAL NOT NULL``) and overrides a
-    server default elsewhere, so a column this set names is never bound when
-    the row does not carry a value for it.
-
-    * ``table.autoincrement_column`` is SQLAlchemy's own resolution. It honours
-      an ``autoincrement=True`` reflected from MySQL or PostgreSQL, and applies
-      the ``'auto'`` rule -- a lone Integer primary key that is not a foreign
-      key -- which is how SQLite's rowid alias is recognised.
-    * A primary-key column with a ``server_default``, an ``Identity``, or an
-      explicit ``autoincrement=True`` is generated whatever its type, which
-      covers ``code TEXT PRIMARY KEY DEFAULT ...`` and ``GENERATED AS IDENTITY``.
-
-    Everything else -- a composite key, a TEXT key with no default -- is the
-    caller's to supply. A row that does not is NOT refused here: the column is
-    left out of the INSERT and the database answers for it.
-
-    That is deliberate, and it is the narrow reading of this function's own
-    name. Reflection describes columns and not triggers, so "no default" is
-    not the same as "nobody fills it in": a ``CHAR(36)`` / ``uuid`` primary key
-    populated by a ``BEFORE INSERT`` trigger (the standard MySQL UUID idiom
-    before 8.0.13, and the same shape on PostgreSQL) is indistinguishable here
-    from a text key nobody supplies. Refusing the row before the transaction
-    opened meant the trigger never ran, and on the answers lane -- where
-    ``writeAnswers`` reduces any exception to one log line -- the whole batch
-    disappeared silently (dylan-savage, review 5215826786 item 6). Omitting the
-    column instead lets the trigger, or a default the reflection could not see,
-    supply the value; where nothing does, the database refuses the row, its own
-    message comes back through ``_format_db_error``, and the single transaction
-    wrapping the batch rolls every run back, so nothing is half written.
-
-    What this set still decides is what the node must NOT bind: a column in it
-    is left out whether the row omits it or carries an explicit null, because
-    binding NULL into a generated key is a not-null violation on Postgres
-    (``id SERIAL NOT NULL``) and overrides a server default everywhere.
-
-    The set this returns, together with the server-default / identity columns
-    ``_insertData`` reads off the reflected table, also decides how an explicit
-    null reads: on any of those columns ``{'id': None}`` means "no value" and
-    is left to the database, because the insert lane's caller is an upstream
-    node emitting every schema key rather than a person choosing NULL. On a
-    column with nothing behind it a supplied null is bound as given. The same
-    set decides which columns a row may leave out entirely.
-
-    The ``'auto'`` half of that rule is an approximation, and on SQLite it is
-    measurably imperfect: ``id INT PRIMARY KEY``, ``id BIGINT PRIMARY KEY`` and
-    ``id INTEGER PRIMARY KEY DESC`` all reflect as a lone Integer-affinity key
-    and are treated as generated here, yet SQLite aliases none of them to the
-    rowid, so an omitted key lands as NULL; conversely
-    ``id INTEGER PRIMARY KEY REFERENCES parent(id)`` IS a rowid alias but the
-    foreign key excludes it from ``'auto'``. That second case costs nothing now
-    that an unreflected key is simply left out of the INSERT: SQLite still
-    generates the rowid, and all it buys is SQLAlchemy's SAWarning.
-    Both are SQLite-only: PostgreSQL and MySQL reflection set ``autoincrement``
-    explicitly (from ``nextval``/Identity and from ``auto_increment``), so the
-    resolution is exact for the engines the production nodes connect to, and no
-    node in this repo runs on SQLite.
-    """
-    generated = set()
-    autoincrement_column = table.autoincrement_column
-    if autoincrement_column is not None:
-        generated.add(autoincrement_column.name.lower())
-    for column in table.primary_key.columns:
-        if column.server_default is not None or column.identity is not None or column.autoincrement is True:
-            generated.add(column.name.lower())
-    return generated
+from .sql_session import DoorRefusalError, EngineSqlSession, ResultOverflowError, SqlSession, _isDbFailure
 
 
 def _format_table(table_info: dict) -> dict:
@@ -191,6 +121,46 @@ class _QuestionFailed(RuntimeError):
 # What the caller gets for a failure whose text the node did not write; the cause goes to the log only
 _QUESTION_FAILED = 'Failed to answer the question'
 
+# What begin, commit and rollback answer on a binding that ends with the call
+_NEEDS_OPEN_PIPE = (
+    '{tool} needs an open pipe: a transaction lives on the pipe it began on and ends when that pipe closes, and '
+    'this call has no pipe of its own (a standalone tool call), so the transaction would end with the call. Open a '
+    'pipe, send begin, the statements (execute) and commit or rollback as tool calls on that pipe, then close it.'
+)
+
+# What a call carrying the removed session_id argument answers, instead of ignoring it and auto-committing
+_SESSION_ID_REMOVED = (
+    '"session_id" is no longer accepted: a transaction belongs to the pipe it began on, not to a session id. Send '
+    'begin, execute and commit (or rollback) as tool calls on one open pipe; a call without a pipe runs as a unit '
+    'of its own and is committed when it succeeds.'
+)
+
+# begin's transaction modes, where the node's begin takes them (_beginTakesModes: rocketride_sql)
+BEGIN_MODE_PROPERTIES: Dict[str, Dict[str, Any]] = {
+    'isolation': {
+        'type': 'string',
+        'enum': ['read committed', 'repeatable read', 'serializable', 'read uncommitted'],
+        'description': (
+            "The transaction's isolation level; the database's default (read committed) when left out. "
+            'read uncommitted runs as read committed on PostgreSQL; SQLite runs every transaction serializable.'
+        ),
+    },
+    'readOnly': {
+        'type': 'boolean',
+        'description': 'True for a READ ONLY transaction: the database refuses its writes. PostgreSQL only.',
+    },
+    'deferrable': {
+        'type': 'boolean',
+        'description': (
+            'True for DEFERRABLE: a serializable read-only transaction waits for a snapshot that can never fail '
+            'with a serialization error. PostgreSQL only.'
+        ),
+    },
+}
+
+# Serialises the first touch of an instance's SqlSession: two tool calls on one pipe can both be its first
+_SESSION_CREATE = threading.Lock()
+
 
 class DatabaseInstanceBase(IInstanceBase, ABC):
     """Abstract base for the IInstance layer of any relational database node.
@@ -200,6 +170,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     """
 
     IGlobal: DatabaseGlobalBase
+
+    # This pipe's session with the database, made by the first call that needs it (`_sqlSession`) and closed by
+    # `endInstance`. On the instance, never on the IGlobal: the IGlobal may serve many callers' pipes at once.
+    _session: SqlSession | None = None
 
     # ------------------------------------------------------------------
     # Abstract interface
@@ -217,55 +191,234 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         can branch on the underlying engine (dialect-specific SQL, type coercion, etc.).
         """
 
-    def _sessionsAreTransactions(self) -> bool:
-        """Return whether a ``begin`` session is a database transaction on this node.
+    def _databaseFieldNote(self) -> str:
+        """Return what get_schema's and refresh_schema's descriptions add about their ``database`` field.
 
-        db_clickhouse overrides this to False: its ``commit`` and ``rollback`` are
-        no-ops and it has no savepoints, so the session tools must not promise rollback.
+        Empty here: on a node's own connection the field is the database its configuration names. A node whose
+        field is something else says so (rocketride_sql: the scope word, since it never learns the name).
+
+        Returns:
+            A sentence starting with a space, or ''.
+        """
+        return ''
+
+    def _hasTransactions(self) -> bool:
+        """Return whether ``begin`` opens a database transaction on this node.
+
+        db_clickhouse overrides this to False: ClickHouse has no transactions, its
+        driver's ``commit`` and ``rollback`` are no-ops and it has no savepoints, so
+        the transaction tools must not promise rollback.
         """
         return True
 
-    def _unknownSession(self, session_id: Any) -> ValueError:
-        """Return the error for a ``session_id`` the registry does not hold."""
-        kind = 'transaction session' if self._sessionsAreTransactions() else 'session'
-        return ValueError(f'unknown or expired {kind}: {session_id}')
+    def _beginTakesModes(self) -> bool:
+        """Return whether ``begin`` takes the transaction's modes (``isolation``, ``readOnly``, ``deferrable``).
 
-    def _sessionRecoveryPolicy(self) -> str:
-        """Return the ``execute`` description's advice for a session after a failed statement."""
-        if not self._sessionsAreTransactions():
-            return (
-                f'A failed statement inside a session_id leaves the session open. A session on '
-                f'{self._db_display_name()} opens no transaction, so it undoes nothing: every statement is '
-                f'executed when it is sent, rollback discards nothing, and savepoints do not exist.'
+        rocketride_sql overrides this to True, with a begin tool of its own whose input names them
+        (:data:`BEGIN_MODE_PROPERTIES`): its database door sets them in the transaction's opening.
+        Elsewhere begin's input names none, and ``SET TRANSACTION`` sent with execute as the transaction's first
+        statement sets them, as the database itself takes it.
+        """
+        return False
+
+    def _beginModes(self, args: Any) -> Dict[str, Any]:
+        """Return the modes a begin call names, as ``SqlSession.begin`` takes them.
+
+        Args:
+            args: The tool input.
+
+        Returns:
+            ``{isolation, read_only, deferrable}``, each None when not named.
+
+        Raises:
+            ValueError: A mode named on a node whose begin takes none.
+        """
+        named = {key: args.get(key) for key in BEGIN_MODE_PROPERTIES} if isinstance(args, dict) else {}
+        if not self._beginTakesModes() and any(value is not None for value in named.values()):
+            raise ValueError(
+                f'begin on {self._db_display_name()} takes no transaction mode: send SET TRANSACTION ISOLATION '
+                'LEVEL ... (or READ ONLY) with execute as the first statement of the transaction.'
             )
+        return {
+            'isolation': named.get('isolation'),
+            'read_only': named.get('readOnly'),
+            'deferrable': named.get('deferrable'),
+        }
+
+    def _transactionPolicy(self) -> str:
+        """Return the ``execute`` description's account of transactions and of a failed statement inside one."""
+        name = self._db_display_name()
+        # A database without transactions: say plainly that nothing is ever undone
+        if not self._hasTransactions():
+            return (
+                f'{name} has no transactions: every statement is applied when it is sent, also after begin, '
+                f'so rollback discards nothing and savepoints do not exist. A failed statement leaves the pipe '
+                f'open for the next one.'
+            )
+        # A transactional one: outside a transaction each statement commits; inside, a failure leaves it open.
+        # A result over the row cap is refused after the statement ran, so on PostgreSQL it does not abort the
+        # transaction, and a commit keeps what it wrote (the rocketride_sql README says the same)
         return (
-            'A failed statement inside a session_id rolls nothing back and leaves the session open: '
-            'recover with rollback, or rollback to savepoint <name>, before sending more work on that '
-            'session. On PostgreSQL the transaction stays aborted until you do, and commit is refused.'
+            'Outside a transaction (a standalone call, or a pipe without begin) the statement is committed when it '
+            'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. A '
+            'failed statement inside a transaction rolls nothing back and leaves the transaction open: recover '
+            'with rollback, or rollback to savepoint <name>, before sending more work on that pipe. On PostgreSQL '
+            'a statement the database refuses leaves the transaction aborted until you do, and commit is refused. '
+            'A result over the row cap is different: it is refused after the statement ran, so the transaction is '
+            'not aborted and a commit keeps what that statement wrote; send rollback, or rollback to savepoint '
+            '<name>, before the commit to discard it. Closing the pipe without commit rolls the transaction back.'
         )
 
     # ------------------------------------------------------------------
-    # Reflection lock
+    # Lifecycle
     # ------------------------------------------------------------------
 
-    def _reflectLock(self) -> threading.Lock:
-        """Return this node's reflection lock, or name the step that never ran.
+    def beginInstance(self) -> None:
+        """Announce this node's front end once per control (plan 3.6).
 
-        ``DatabaseGlobalBase.reflect_lock`` is ``None`` on the class and a real
-        lock is created in ``beginGlobal``, so a global built without that
-        lifecycle call -- a fixture using ``__new__``, or a subclass that
-        overrides ``beginGlobal`` and forgets to chain up -- cannot silently
-        share one lock across every node in the process. ``with None:`` already
-        fails, but with "'NoneType' object does not support the context manager
-        protocol", which names neither the attribute nor the call that creates
-        it; on the answers lane ``writeAnswers`` reduces any exception to a
-        single log line, which is precisely the quiet failure this PR is
-        removing elsewhere.
+        An instance lives one binding, so the note is published on the
+        control's FIRST binding that can publish it and guarded on the
+        control's IGlobal: the engine merges notes by node, and a second
+        message from the same node would only replace the first.
         """
-        lock = self.IGlobal.reflect_lock
-        if lock is None:
-            raise RuntimeError('reflect_lock is created in beginGlobal; this global never ran it')
-        return lock
+        self._announceOpenTool()
+
+    def _announceOpenTool(self) -> None:
+        """Publish the ``open-tool`` status note that is this node's Explore button.
+
+        The note names the app that talks to a database node (``rocketride.sql``)
+        and this node's component id; ``{address}`` is filled per control by
+        the server. No URL, no credential. Losing the note costs a button,
+        never a query, so any failure is logged and swallowed; the marker is
+        set only once the note went out, so a binding that could not publish
+        (no identity yet, the monitor refused) leaves the next one to try.
+        """
+        glb = self.IGlobal
+        if glb is None or getattr(glb, 'open_tool_announced', False):
+            return
+        try:
+            node_id = glb.config.node.id
+            if not node_id:
+                return
+            note = {
+                'button-text': 'Explore',
+                'open-tool': 'rocketride.sql',
+                'nodeId': node_id,
+                'address': '{address}',
+            }
+            monitorUser([note])
+        except Exception as e:
+            debug(f'Could not publish the open-tool note: {e}')
+            return
+        glb.open_tool_announced = True
+
+    def endInstance(self) -> None:
+        """Close this pipe's database session: the pipe has ended.
+
+        The engine runs this for every instance a binding built when the binding is put back (putPipe), and that
+        is how every pipe ends: the client's close (after a failed write or a cancel too), the idle reap of a pipe
+        whose client vanished, the connection's disconnect, a failed open, and the end of a standalone tool call's
+        own binding. A transaction still open is rolled back with the close; no explicit rollback is sent first.
+        Never raises: an error here would become the put's error.
+        """
+        # Step 1: the instance lets go of the session first, so nothing can reach it once the close begins
+        session, self._session = self._session, None
+        # Step 2: close it; a session's close waits for a statement in flight and swallows a failing close
+        if session is not None:
+            session.close()
+        super().endInstance()
+
+    # ------------------------------------------------------------------
+    # The pipe's session
+    # ------------------------------------------------------------------
+
+    def _sqlSession(self) -> SqlSession:
+        """Return this pipe's session with the database, made by the first call that needs it.
+
+        Lazy rather than in ``beginInstance``: the engine builds an instance on any touch of the binding, which
+        includes a broadcast tool call probing every node for a tool another node owns, and ``dialect`` needs no
+        database. A session connects only when a call does, so a pipe that never reaches the database holds no
+        connection, and a binding whose ``beginInstance`` failed has none to leak.
+
+        Returns:
+            The session.
+        """
+        # Step 1: the common case, after the first call
+        session = self._session
+        if session is not None:
+            return session
+        # Step 2: the first call; two tool calls on one pipe may race here, and only one session may be made
+        with _SESSION_CREATE:
+            if self._session is None:
+                self._session = self._openSqlSession()
+            return self._session
+
+    def _openSqlSession(self) -> SqlSession:
+        """Make this pipe's session: the node's own connection (``EngineSqlSession``) unless a node overrides it.
+
+        A node on the database door returns a ``DoorSqlSession`` over its scoped door instead (rocketride_sql).
+
+        Returns:
+            A new session; nothing is connected yet.
+        """
+        # A database without transactions takes no savepoint for the work that joins a begin
+        return EngineSqlSession(self.IGlobal, transactional=self._hasTransactions())
+
+    def _onOpenPipe(self) -> bool:
+        """Return whether this binding is a pipe its caller opened and will close, not one call's own binding.
+
+        A pipe the caller opened has an object open on it from its open until its close: the head of the chain
+        holds it (``pipe.currentObject``) whichever node is asked, including one that only an agent's tool lane
+        reaches. A standalone tool call borrows a pipe, invokes the tool and puts the pipe back without opening
+        any object, so the head holds none.
+
+        Returns:
+            True on a pipe that outlives this call.
+        """
+        # The engine sets `instance`; a fixture without one has no pipe at all
+        instance = self.instance
+        pipe = getattr(instance, 'pipe', None) if instance is not None else None
+        return pipe is not None and pipe.currentObject is not None
+
+    def _requireExecute(self) -> None:
+        """Refuse a raw-SQL tool call when the node's owner has not enabled ``allow_execute``.
+
+        Raises:
+            ValueError: The gate is off.
+        """
+        if not self.IGlobal.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
+    @staticmethod
+    def _refuseSessionId(args: Any) -> None:
+        """Refuse the removed ``session_id`` argument rather than ignore it.
+
+        The tool dispatch passes unknown arguments through, so an ignored ``session_id`` would run the statement
+        as a committed unit of its own while its caller believed it inside a transaction.
+
+        Args:
+            args: The tool input.
+
+        Raises:
+            ValueError: The input carries ``session_id``.
+        """
+        if isinstance(args, dict) and 'session_id' in args:
+            raise ValueError(_SESSION_ID_REMOVED)
+
+    def _refuseGeneratedQueryInTransaction(self) -> None:
+        """Refuse a generated query while a transaction is open on this pipe, before the LLM is asked.
+
+        Read off the pipe's session without making one: a pipe that has none has no transaction. The statement
+        paths check again under the session's lock (``SqlSession.read`` and ``explain``), so a ``begin`` that lands
+        between this check and the query still keeps the query out of the transaction.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe.
+        """
+        # A transaction's statements arrive already written, so a model writes none of them
+        session = self._session
+        if session is not None and session.in_transaction:
+            raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
 
     # ------------------------------------------------------------------
     # Tool methods — dispatched by IInstanceBase.invoke() via @tool_function
@@ -296,6 +449,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 },
                 'sql': {'type': 'string', 'description': 'The generated SQL SELECT statement that was executed.'},
                 'row_limit': {'type': 'integer', 'description': 'The row cap applied to this query.'},
+                'truncated': {'type': 'boolean', 'description': 'True if rows were cut at the row limit.'},
                 'valid': {'type': 'boolean', 'description': 'Whether a valid SQL query was generated.'},
                 'error': {'type': 'string', 'description': 'Error message if query generation or execution failed.'},
                 'answer': {
@@ -325,7 +479,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         raw_limit = args.get('limit')
         try:
             limit = max(1, min(int(raw_limit), DEFAULT_MAX_EXECUTE_ROWS)) if raw_limit is not None else 250
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # Not a number, or one no integer holds (inf, 1e999): the default
             limit = 250
 
         sql_result = self.get_sql({'question': question, 'limit': limit})
@@ -333,12 +488,17 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             return sql_result
 
         sql_query = sql_result['sql']
-        result = self._executeSQLQuery(sql_query)
+        try:
+            # One row past the limit, and no more, tells a cut result; the query's own LIMIT may be larger
+            result = self._executeSQLQuery(sql_query, max_rows=limit + 1)
+        except ResultOverflowError as e:
+            # A result the door could not page (one row over its cap) is a failed query, in the gateway's words
+            return {'valid': False, 'error': str(e), 'sql': sql_query, 'rows': []}
         if result is None:
             return {'valid': False, 'error': _QUERY_EXECUTION_FAILED, 'sql': sql_query, 'rows': []}
 
-        rows = [self._sanitize_row(row) for row in result]
-        return {'valid': True, 'rows': rows, 'sql': sql_query, 'row_limit': limit}
+        rows = [self._sanitize_row(row) for row in result[:limit]]
+        return {'valid': True, 'rows': rows, 'sql': sql_query, 'row_limit': limit, 'truncated': len(result) > limit}
 
     @tool_function(
         input_schema={
@@ -363,15 +523,17 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             f'and foreign key relationships. Pass a table name to get the schema for a single table, '
             f'or omit it to get the full database schema. '
             f'Do NOT call this preemptively -- only use when get_data fails or returns unexpected results.'
+            f'{self._databaseFieldNote()}'
         ),
     )
     def get_schema(self, args):
-        """Return the reflected database schema.
+        """Return the database schema the session holds.
 
-        Serves ``IGlobal.db_schema``, reflected in ``beginGlobal`` and replaced
-        by each ``refresh_schema`` call. DDL run since the last reflection
-        (through ``execute``) is NOT visible here — use ``refresh_schema``
-        after changing the schema.
+        Serves the session's snapshot: on a node's own connection
+        ``IGlobal.db_schema``, reflected in ``beginGlobal`` and replaced by
+        each ``refresh_schema`` call; through the door, the gateway's cache.
+        DDL run since the last reflection (through ``execute``) may not be
+        visible here — use ``refresh_schema`` after changing the schema.
         """
         if args is not None and not isinstance(args, dict):
             raise ValueError('Tool input must be a JSON object or empty')
@@ -379,16 +541,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             args = {}
 
         table_filter = args.get('table')
+        session = self._sqlSession()
+        db_schema = session.schema()
 
         if table_filter:
-            table_info = self.IGlobal.db_schema.get(table_filter)
+            table_info = db_schema.get(table_filter)
             if table_info is None:
-                return {'error': f'Table "{table_filter}" not found', 'database': self.IGlobal.database}
-            return {'database': self.IGlobal.database, 'tables': {table_filter: _format_table(table_info)}}
+                return {'error': f'Table "{table_filter}" not found', 'database': session.database}
+            return {'database': session.database, 'tables': {table_filter: _format_table(table_info)}}
 
         return {
-            'database': self.IGlobal.database,
-            'tables': {name: _format_table(info) for name, info in self.IGlobal.db_schema.items()},
+            'database': session.database,
+            'tables': {name: _format_table(info) for name, info in db_schema.items()},
         }
 
     @tool_function(
@@ -445,7 +609,6 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             'required': ['sql'],
             'properties': {
                 'sql': {'type': 'string', 'description': 'Raw SQL statement to execute.'},
-                'session_id': {'type': 'string', 'description': 'Optional session id from begin.'},
                 'params': {'type': 'array', 'description': 'Optional positional bind values for $1..$n.'},
                 'row_mode': {
                     'type': 'string',
@@ -463,68 +626,33 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         },
         description=lambda self: (
             f'Execute a raw SQL statement against this {self._db_display_name()} database. '
-            f'Bypasses LLM translation and SQL safety checks. {self._sessionRecoveryPolicy()}'
+            f'Bypasses LLM translation and SQL safety checks. {self._transactionPolicy()}'
         ),
     )
     def execute(self, args):
-        """Execute a raw SQL statement against this database."""
+        """Execute a raw SQL statement on this pipe's connection: in its open transaction, or as a unit of its own."""
+        # Step 1: the statement, and the owner's gate on raw SQL
         if not isinstance(args, dict):
             raise ValueError('Tool input must be a JSON object')
         sql = args.get('sql')
         if not sql or not isinstance(sql, str) or not sql.strip():
             raise ValueError('"sql" is required and must be a non-empty string')
+        self._requireExecute()
+        # A connection that may not write: anything but one read-shaped statement is refused before it is sent,
+        # since with no read-only user the node holds the main login, which the database would let write
+        if not self.IGlobal.may_write and not is_sql_safe(sql):
+            raise write_refused(self.IGlobal.connection)
 
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
-
-        session_id = args.get('session_id')
+        # Step 2: the arguments, checked before anything is sent; a removed session_id is refused, not ignored
+        self._refuseSessionId(args)
         params = args.get('params')
         self._validateExecuteParams(params)
         row_mode = args.get('row_mode', 'object')
         if row_mode not in ('object', 'array'):
             raise ValueError("\"row_mode\" must be 'object' or 'array'")
-        if session_id:
-            try:
-                result = self.IGlobal.tx_registry.execute(session_id, sql.strip(), params, row_mode)
-            except KeyError:
-                raise self._unknownSession(session_id)
-            except Exception as e:
-                # The statement itself failed. `tx_registry` has no IGlobal and
-                # is shared with other callers, so the formatting the sessionless
-                # branch gets from `_executeRawQuery` has to be applied here:
-                # otherwise the same tool, behind the same allow_execute gate,
-                # returns the raw exception -- `[SQL: ...]` / `[parameters: ...]`
-                # tail included -- purely because a session_id was passed.
-                # `_isDbFailure` covers both shapes, the dialect-wrapped one and
-                # the ClickHouse connector's unwrapped `DatabaseException`, so
-                # the session half cannot report a failure differently from the
-                # sessionless half. Anything else -- the max_rows RuntimeError
-                # above all, whose wording and rollback callers depend on -- is
-                # re-raised exactly as the registry threw it.
-                #
-                # A failed statement leaves the session OPEN: Postgres marks the
-                # transaction aborted, MySQL leaves it usable. The client owns
-                # recovery — `rollback`, or `rollback to savepoint` for nested
-                # transactions — and the idle reaper is the backstop for abandoned
-                # sessions. Committing an aborted transaction would degrade to a
-                # silent ROLLBACK, so the registry refuses it and raises instead.
-                #
-                # That policy is NOT appended to this message. The two execute
-                # paths report a driver failure with the same bytes -- the
-                # contract `test_both_execute_paths_report_a_driver_failure_identically`
-                # pins -- and a session-only suffix would break it. It is stated
-                # in the `execute` tool description above instead, which every
-                # agent reads before calling, and in the node READMEs;
-                # `test_the_execute_tool_description_states_the_session_recovery_policy`
-                # is what stops that sentence drifting from this code.
-                if not _isDbFailure(e):
-                    raise
-                error(f'Error executing raw SQL in session {session_id}: {e}')
-                # `from None` keeps the driver traceback out of the tool response.
-                raise RuntimeError(f'SQL execution failed: {self.IGlobal._format_db_error(e)}') from None
-        else:
-            result = self._executeRawQuery(sql.strip(), params, row_mode)
 
+        # Step 3: one path whether or not a transaction is open, so a failure reads the same either way
+        result = self._executeRawQuery(sql.strip(), params, row_mode)
         rows = [self._sanitize_row(row) for row in result['rows']]
         return {'rows': rows, 'affected_rows': result['affected_rows']}
 
@@ -532,20 +660,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _validateExecuteParams(params: Any) -> None:
         """Reject a ``params`` argument that is not an array before anything is dispatched.
 
-        ``to_sqlalchemy_text`` rewrites ``$n`` into a bind by indexing
-        ``params[n - 1]``, so a JSON object raised ``KeyError: 0`` from inside
-        the rewriter -- which told the caller nothing, and on the session path
-        was indistinguishable from an unknown session id: ``execute`` reported
-        "unknown or expired transaction session" for a session that was still
-        open and still usable.
+        The binding (``db_connection._execute_bound``) reads ``$n`` as
+        ``params[n - 1]``, so a JSON object would fail from inside it with an
+        error that tells the caller nothing.
 
-        The placeholder range check is ``to_sqlalchemy_text``'s own and applies
-        when ``params`` is non-empty. It is quote-aware -- a ``$n`` inside a
-        string literal, a quoted identifier, a dollar-quoted body or a comment
-        is not a placeholder -- and an index past ``len(params)`` raises
+        The placeholder range check is the binding's own and applies when
+        ``params`` is non-empty. Only a ``$n`` that is code by the dialect's
+        lexical rules is a placeholder -- one inside a string literal, a quoted
+        identifier, a dollar-quoted body or heredoc, or a comment is not -- and
+        an index past ``len(params)`` raises
         ``ValueError('placeholder $n out of range for k param(s)')``. ``None``
-        and an empty list mean "no binds": the rewrite is skipped entirely, so a
-        literal ``$1`` reaches the driver unchanged and the driver's own
+        and an empty list mean "no binds": the statement is sent exactly as
+        written, so a literal ``$1`` reaches the database unchanged and its own
         complaint is what the caller gets back.
         """
         if params is None:
@@ -555,64 +681,112 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
     @tool_function(
         input_schema={'type': 'object', 'properties': {}},
-        output_schema={'type': 'object', 'properties': {'session_id': {'type': 'string'}}},
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'ok': {'type': 'boolean'},
+                'nodeId': {
+                    'type': 'string',
+                    'description': 'The node holding the transaction: send its statements, commit and rollback to it.',
+                },
+            },
+        },
         description=lambda self: (
-            f'Begin a transaction on this {self._db_display_name()} database; returns a session_id.'
-            if self._sessionsAreTransactions()
-            else f'Reserve a connection on this {self._db_display_name()} database; returns a session_id. '
-            f'It opens no transaction: statements sent with the session_id are executed when they are sent.'
+            f"Begin a transaction on this pipe's connection to the {self._db_display_name()} database. Needs an "
+            f'open pipe: send begin, the statements (execute) and commit or rollback as tool calls on that pipe, '
+            f'then close it. The transaction lasts until commit or rollback; a pipe that is closed, cancelled or '
+            f'reaped idle without a commit has it rolled back. One transaction per pipe at a time. The answer '
+            f'names the node that holds it (nodeId): target every later call of the transaction at that node.'
+            + (
+                ' Name isolation (read committed, repeatable read, serializable), readOnly or deferrable to set the '
+                "transaction's mode; SET TRANSACTION ... sent with execute as its first statement does the same. A "
+                'serializable transaction may fail with SQLSTATE 40001 (could not serialize access): roll it back '
+                'and run it again.'
+                if self._beginTakesModes()
+                else ''
+            )
+            if self._hasTransactions()
+            else f'{self._db_display_name()} has no transactions: begin opens none. Every statement sent with '
+            f'execute is applied when it is sent, and commit and rollback undo nothing. Needs an open pipe, as on '
+            f'a transactional database.'
         ),
     )
     def begin(self, args):
-        """Open a session and return its session_id; a transaction unless ``_sessionsAreTransactions`` is False."""
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
-        return {'session_id': self.IGlobal.tx_registry.begin()}
+        """Begin a transaction on this pipe; refused on a binding that ends with the call.
+
+        The answer names this node (``nodeId``) when the engine gave it one, so a caller that sent ``begin`` to no
+        node in particular sends the transaction's statements here too, never to another node that also has an
+        ``execute`` tool and would run them outside the transaction.
+        """
+        # Step 1: the owner's gate, the removed session_id refused rather than ignored, and the modes named
+        self._requireExecute()
+        self._refuseSessionId(args)
+        modes = self._beginModes(args)
+        # Step 2: a standalone call's binding ends with the call, and the transaction would end with it
+        if not self._onOpenPipe():
+            raise ValueError(_NEEDS_OPEN_PIPE.format(tool='begin'))
+        # Step 3: the transaction opens on this pipe's session, in its modes, and lasts until commit, rollback or
+        # the pipe's end
+        named = {key: value for key, value in modes.items() if value is not None}
+        self._sqlSession().begin(**named)
+        # Step 4: the node's id as the engine's tool dispatch matches it, so the caller can pin the transaction here
+        node_id = getattr(getattr(self.instance, 'pipeType', None), 'id', '')
+        return {'ok': True, 'nodeId': node_id} if isinstance(node_id, str) and node_id else {'ok': True}
 
     @tool_function(
-        input_schema={
-            'type': 'object',
-            'required': ['session_id'],
-            'properties': {'session_id': {'type': 'string'}},
-        },
+        input_schema={'type': 'object', 'properties': {}},
         output_schema={'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},
         description=lambda self: (
-            'Commit an open transaction session.'
-            if self._sessionsAreTransactions()
-            else 'Close a session. Its statements were already executed when they were sent.'
+            'Commit the transaction begin opened on this pipe. The pipe stays open for more work.'
+            if self._hasTransactions()
+            else f'End what begin started on this pipe. It commits nothing: {self._db_display_name()} applied '
+            f'every statement when it was sent.'
         ),
     )
     def commit(self, args):
-        """Commit and close a session; where sessions are not transactions it only closes it."""
+        """Commit this pipe's transaction; where the database has none it only ends what begin started."""
         return self._finishTx(args, commit=True)
 
     @tool_function(
-        input_schema={
-            'type': 'object',
-            'required': ['session_id'],
-            'properties': {'session_id': {'type': 'string'}},
-        },
+        input_schema={'type': 'object', 'properties': {}},
         output_schema={'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},
         description=lambda self: (
-            'Roll back an open transaction session.'
-            if self._sessionsAreTransactions()
-            else 'Close a session. This undoes nothing: its statements were already executed when they were sent.'
+            'Roll back the transaction begin opened on this pipe. The pipe stays open for more work.'
+            if self._hasTransactions()
+            else f'End what begin started on this pipe. This undoes nothing: {self._db_display_name()} applied '
+            f'every statement when it was sent.'
         ),
     )
     def rollback(self, args):
-        """Roll back and close a session; where sessions are not transactions it only closes it."""
+        """Roll back this pipe's transaction; where the database has none it only ends what begin started."""
         return self._finishTx(args, commit=False)
 
     def _finishTx(self, args, *, commit: bool):
-        """Shared commit/rollback implementation enforcing the allow_execute gate."""
-        if not isinstance(args, dict) or not args.get('session_id'):
-            raise ValueError('"session_id" is required')
-        if not self.IGlobal.allow_execute:
-            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+        """Shared commit/rollback: the gate, the pipe, then the transaction on this pipe's connection.
+
+        A commit refused before COMMIT reached the database (``SqlSession.finish``) raises with the
+        ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. The same
+        refusal of a transaction in which anything was written (a statement sent through execute, an insert lane's
+        batch) carries no code, since some of it may be in the database already, and neither does a failure of the
+        COMMIT itself, the database's own: whether it was applied is not known.
+        """
+        # Step 1: the owner's gate, and the removed session_id refused rather than ignored
+        self._requireExecute()
+        self._refuseSessionId(args)
+        # Step 2: a standalone call cannot reach a transaction: it lives on the pipe it began on
+        tool = 'commit' if commit else 'rollback'
+        if not self._onOpenPipe():
+            raise ValueError(_NEEDS_OPEN_PIPE.format(tool=tool))
+        # Step 3: finish it. A refusal before COMMIT passes through with its code, when it has one; a database
+        # failure is reported like execute's, without the statement echo, and with no code
+        session = self._sqlSession()
         try:
-            (self.IGlobal.tx_registry.commit if commit else self.IGlobal.tx_registry.rollback)(args['session_id'])
-        except KeyError:
-            raise self._unknownSession(args['session_id'])
+            session.finish(commit=commit)
+        except Exception as e:
+            if not _isDbFailure(e):
+                raise
+            error(f'Error during {tool} on this pipe: {e}')
+            raise RuntimeError(f'{tool} failed: {session.format_error(e)}') from None
         return {'ok': True}
 
     @tool_function(
@@ -648,138 +822,61 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             f'currently holds -- the start-up reflection until a refresh_schema call replaces it -- so '
             f'tables and columns created or altered since the last reflection are invisible to it. '
             f'Call this after running DDL.'
+            f'{self._databaseFieldNote()}'
         ),
     )
     def refresh_schema(self, args):
-        """Re-reflect the database schema, replace the cache, and return it.
+        """Re-read the database schema, replace the snapshot the session holds, and return it.
 
-        ``IGlobal.db_schema`` is the same dict the natural-language path
+        The schema the session holds is the one the natural-language path
         describes to the LLM (``_buildSQLQueryOnce`` -> ``describe_schema``),
         so refreshing it also stops ``get_data`` / ``get_sql`` writing queries
-        against a table shape that no longer exists. ``IGlobal.schema`` -- the
-        configured table's column map that the answers lane inserts against --
-        is rebuilt from the same walk at the same time, so the node is current
-        on both paths, not just the one this tool returns, and the next insert
-        does not reflect the configured table a second time.
+        against a table shape that no longer exists. On a node's own
+        connection the session republishes the IGlobal's two caches under the
+        node's reflection lock, all or nothing (``EngineSqlSession.schema``);
+        through the door the gateway drops its cache and reads the target
+        again. Declares no input; anything passed is ignored.
 
-        Reflection and publication run under this node's ``reflect_lock`` so
-        concurrent callers neither repeat the full table walk nor race on the
-        cache. The lock is per-IGlobal, not process-wide: the walk is
-        unbounded network I/O (the engine sets no statement timeout), and the
-        only state it guards is this node's own two caches, so a second DB node
-        in the same pipeline process has nothing to wait for. Declares no
-        input; anything passed is ignored.
-
-        Publication is all-or-nothing. ``_getDatabaseSchema`` walks every table
-        with no per-table guard, so one ``get_columns`` the database refuses --
-        a revoked grant, a lock timeout, a table dropped mid-walk -- ends the
-        whole walk. The dropped-table case is reported in its own words because
-        SQLAlchemy raises ``NoSuchTableError`` for it, whose only argument is
-        the table name: formatted like any other driver error it would read
-        ``Schema refresh failed: <name>``. Neither cache is touched in either
-        case: the node keeps serving the schema it had and says the refresh
-        failed, rather than publishing a half-walked database or, worse,
-        rewriting ``IGlobal.schema`` from a half-walked result (or emptying it,
-        which re-arms the insert lane's lazy rebuild against a database that
-        just refused to be reflected) while ``db_schema`` still held the old
-        value. Skipping the offending table and
-        continuing, the way ``_getTableSchema`` warns and returns None for a
-        single table, was the other option; it is rejected here because the LLM
-        path cannot tell a table that vanished from one that could not be read,
-        and would write queries as if it were gone.
+        A walk that fails publishes nothing: the node keeps serving the schema
+        it had and says the refresh failed. The dropped-table case is reported
+        in its own words because SQLAlchemy raises ``NoSuchTableError`` for it,
+        whose only argument is the table name: formatted like any other driver
+        error it would read ``Schema refresh failed: <name>``.
         """
-        with self._reflectLock():
-            try:
-                refreshed = self.IGlobal._getDatabaseSchema()
-            except NoSuchTableError as e:
-                # The "dropped mid-walk" case above raises this, and it is the
-                # one reflection failure with no driver sentence behind it:
-                # SQLAlchemy builds it from the table name alone, so `args[0]`
-                # IS the name and the generic formatter would answer
-                # "Schema refresh failed: ghost" -- a bare noun the caller
-                # cannot tell from a database message. Name what happened.
-                missing = e.args[0] if e.args else str(e)
-                error(
-                    f'Failed to refresh the schema of database "{self.IGlobal.database}": '
-                    f'table "{missing}" disappeared between the table list and its reflection'
-                )
-                raise RuntimeError(
-                    f'Schema refresh failed: table "{missing}" disappeared while it was being reflected'
-                ) from None
-            except Exception as e:
-                # The full exception -- statement echo and all -- goes to the
-                # server log; the caller gets the driver's own sentence. This
-                # tool is not behind the `allow_execute` gate, so `str(e)` here
-                # would hand the reflection statement to a caller who was never
-                # granted raw SQL.
-                error(f'Failed to refresh the schema of database "{self.IGlobal.database}": {e}')
-                # `from None` keeps the driver traceback out of the tool response.
-                raise RuntimeError(f'Schema refresh failed: {self.IGlobal._format_db_error(e)}') from None
-
-            self.IGlobal.db_schema = refreshed
-            # `db_schema` is not the only start-up snapshot: `IGlobal.schema`
-            # holds the configured table's column map, and `_insertData`
-            # iterates it to build every answers-lane INSERT. Leaving it alone
-            # would make "refreshed" true for the LLM path and false for the
-            # insert path -- a column added by the DDL that prompted this call
-            # would still be skipped.
-            #
-            # It is REBUILT here rather than emptied. The walk above has already
-            # read the configured table's columns, and emptying re-armed the
-            # lazy rebuild at the top of `_insertData`, which reflected the same
-            # table a second time on the next batch (dylan-savage, review
-            # 5215826786 nit 4). The value shape is exactly what
-            # `_getTableSchema` publishes and `_insertData` consumes --
-            # `{name: (type, comment)}` -- with the comment slot empty, because
-            # `_getDatabaseSchema` does not collect comments and `_insertData`
-            # only ever reads this map by key. A configured table the refresh
-            # did not find (dropped, renamed, or never set) still publishes an
-            # empty map, which is both what task start leaves behind and what
-            # re-arms the lazy rebuild for a table that comes back.
-            #
-            # The rebind is atomic and happens under the same `reflect_lock`
-            # `_insertData` takes across its check, its rebuild and the snapshot
-            # it builds the batch from, so a concurrent insert reads either the
-            # old map or this one, never a half-built one.
-            #
-            # The rebuilt map is a plain reflection, so it carries columns the
-            # map `_createTableFromData` curates for an auto-created table
-            # deliberately does not: the primary key, and anything DDL has
-            # added since. Changing what the INSERT carries is the POINT of the
-            # invalidation -- a column added by the DDL that prompted this call
-            # is exactly what the next insert should start populating.
-            #
-            # The guarantee that does hold is narrower: the database still
-            # fills in what it owns either way. `_insertData` leaves out any
-            # generated primary-key, server-default or identity column the rows
-            # do NOT supply (and any other primary key they do not carry), so a
-            # column present only in the reflected map is
-            # either left to the database or bound the NULL it would have
-            # stored anyway, whichever of the two maps a given call is holding.
-            #
-            # For a column a row DOES supply, the two maps differ and the
-            # refresh is what changes the INSERT: on an auto-created table the
-            # curated map has no `id`, so a row carrying one has it silently
-            # dropped and the database generates a different value; after a
-            # refresh the reflected map binds it and the row's own `id` is kept.
-            # The post-refresh behaviour is the better of the two, but it is a
-            # change, and honouring a supplied key on an auto-created table
-            # before any refresh would mean curating the PK into that map --
-            # a separate decision, not this one.
-            table_info = refreshed.get(self.IGlobal.table)
-            self.IGlobal.schema = (
-                {name: (col_type, '') for name, col_type in table_info['columns']} if table_info else {}
+        session = self._sqlSession()
+        try:
+            refreshed = session.schema(refresh=True)
+        except NoSuchTableError as e:
+            # The "dropped mid-walk" case raises this, and it is the one
+            # reflection failure with no driver sentence behind it:
+            # SQLAlchemy builds it from the table name alone, so `args[0]`
+            # IS the name and the generic formatter would answer
+            # "Schema refresh failed: ghost" -- a bare noun the caller
+            # cannot tell from a database message. Name what happened.
+            missing = e.args[0] if e.args else str(e)
+            error(
+                f'Failed to refresh the schema of database "{session.database}": '
+                f'table "{missing}" disappeared between the table list and its reflection'
             )
-            refreshed_at = datetime.now(timezone.utc).isoformat()
+            raise RuntimeError(
+                f'Schema refresh failed: table "{missing}" disappeared while it was being reflected'
+            ) from None
+        except Exception as e:
+            # The full exception -- statement echo and all -- goes to the
+            # server log; the caller gets the driver's own sentence. This
+            # tool is not behind the `allow_execute` gate, so `str(e)` here
+            # would hand the reflection statement to a caller who was never
+            # granted raw SQL.
+            error(f'Failed to refresh the schema of database "{session.database}": {e}')
+            # `from None` keeps the driver traceback out of the tool response.
+            raise RuntimeError(f'Schema refresh failed: {session.format_error(e)}') from None
+        refreshed_at = datetime.now(timezone.utc).isoformat()
 
-        # Rendering is pure formatting over `refreshed`, so it runs after the
-        # lock is dropped; holding a lock across it only widened the window in
-        # which this node's own inserts wait. `refreshed` rather than
-        # `IGlobal.db_schema` deliberately: a refresh that overtook this one
-        # between the release and here has already published its own map, and
-        # this call still owes its caller the schema IT reflected.
+        # Rendering is pure formatting over `refreshed`, the schema THIS call
+        # read: a refresh that overtook this one has published its own map,
+        # and this call still owes its caller the schema it reflected.
         tables = {name: _format_table(info) for name, info in refreshed.items()}
-        return {'database': self.IGlobal.database, 'tables': tables, 'refreshed_at': refreshed_at}
+        return {'database': session.database, 'tables': tables, 'refreshed_at': refreshed_at}
 
     # ------------------------------------------------------------------
     # Sanitization helpers
@@ -787,30 +884,13 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
     @staticmethod
     def _sanitize_value(val):
-        """Convert a single database value to a JSON-serializable type."""
-        if val is None or isinstance(val, (str, int, float, bool)):
-            return val
-        if isinstance(val, (dict, list, tuple)):
-            # psycopg2 parses json/jsonb into dict/list (and composites into
-            # tuples); repr() is not JSON and silently corrupts ORM clients
-            # that JSON.parse driver values.
-            return json.dumps(val, default=str)
-        if hasattr(val, '__float__'):
-            return float(val)
-        if hasattr(val, 'isoformat'):
-            return val.isoformat()
-        if isinstance(val, bytes):
-            return val.decode('utf-8', errors='replace')
-        return str(val)
+        """Convert a single database value to a JSON-serializable type (``db_connection.sanitize_value``)."""
+        return sanitize_value(val)
 
-    @classmethod
-    def _sanitize_row(cls, row):
-        """Ensure every value in a result row is JSON-serializable."""
-        if isinstance(row, dict):
-            return {k: cls._sanitize_value(v) for k, v in row.items()}
-        if isinstance(row, (list, tuple)):
-            return [cls._sanitize_value(v) for v in row]
-        return cls._sanitize_value(row)
+    @staticmethod
+    def _sanitize_row(row):
+        """Ensure every value in a result row is JSON-serializable (``db_connection.sanitize_row``)."""
+        return sanitize_row(row)
 
     # ------------------------------------------------------------------
     # SQL query helpers
@@ -828,13 +908,25 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         puts in its own reply becomes ``_QUESTION_FAILED`` (its text goes to the
         log), so ``error`` in the result is always text the node wrote.
 
+        This is where every generated-query path (``get_sql``, ``get_data``
+        through it, and the questions lane) first reaches the LLM, so a
+        transaction open on the pipe refuses the question here, before the LLM
+        is asked.
+
         Args:
             question_text: The natural-language question.
             limit: The row limit the generated query must apply.
 
         Returns:
             The LLM's reply as a dict with ``isValid`` and ``query``, plus ``error`` when the question failed.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; the LLM was not asked.
         """
+        # Step 1: no generated query inside the caller's transaction, refused before the LLM costs anything
+        self._refuseGeneratedQueryInTransaction()
+
+        # Step 2: the retry loop's memory of what the LLM wrote last and what the database said about it
         previous_sql: str | None = None
         last_error: str | None = None
         result: dict = {}
@@ -854,8 +946,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             if not is_valid or not sql_query or not is_sql_safe(sql_query):
                 return result
 
-            # Validate the generated SQL against the live database.
-            ok, explain_error = self.IGlobal._validateQuery(sql_query)
+            # Validate the generated SQL against the live database, on this pipe's connection.
+            ok, explain_error = self._explain(sql_query)
             if ok:
                 return result
 
@@ -875,6 +967,32 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         result['isValid'] = False
         result['error'] = last_error or 'SQL validation failed'
         return result
+
+    def _explain(self, query: str) -> tuple[bool, str]:
+        """Ask the database to plan ``query`` on this pipe's session, read-only and outside any transaction.
+
+        Args:
+            query: The generated SQL.
+
+        Returns:
+            ``(True, '')`` when the database plans it, else ``(False, message)``.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction opened on this pipe since the question was taken;
+                nothing is sent.
+        """
+        session = self._sqlSession()
+        try:
+            # The pipe's own session, the one its generated query will run on; refused under its lock when a
+            # transaction is open on it, so the plan never runs inside the caller's transaction
+            return session.explain(query)
+        except Exception as e:
+            # Connecting failed before EXPLAIN could run: reported like a refused plan, in the driver's own words
+            # without the statement echo, as it was when the EXPLAIN opened its own connection
+            if not _isDbFailure(e):
+                raise
+            warning(f'EXPLAIN validation could not reach the database: {e}')
+            return False, session.format_error(e)
 
     def _buildSQLQueryOnce(
         self, question_text: str, *, limit: int = 250, previous_sql: str | None = None, error: str | None = None
@@ -926,7 +1044,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 lines.append('')
             return '\n'.join(lines).strip()
 
-        db_schema_description = describe_schema(self.IGlobal.db_schema)
+        db_schema_description = describe_schema(self._sqlSession().schema())
 
         question: Question = Question(type=QuestionType.QUESTION, role='You are a technical assistant.')
         question.addQuestion(question_text)
@@ -991,25 +1109,32 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         return result.answer
 
-    def _executeSQLQuery(self, query: str) -> list[dict] | None:
-        """Execute a generated SELECT on a read-only, time-limited connection and return rows as a list of dicts.
+    def _executeSQLQuery(self, query: str, max_rows: int | None = None) -> list[dict] | None:
+        """Execute a generated SELECT on this pipe's session, read-only and time-limited, and return its rows.
+
+        It never runs inside the caller's transaction: with one open on the pipe it is refused before anything is
+        sent (``SqlSession.read``).
+
+        A query that the database's own parse refuses (``_generated_sql_refusal``) does not run.
 
         Args:
             query: The generated SQL.
+            max_rows: Read no more than this many rows; None reads the whole result.
 
         Returns:
             One dict per row, or None when the database refused or failed the query.
 
         Raises:
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; nothing is sent.
+            ResultOverflowError: Through the door, a page of the result over the gateway's cap (a single row over
+                64 MiB); a node's own connection never raises it.
             Exception: Any error that is not a database failure, such as the RuntimeError of a dialect without a
                 read-only mode.
         """
         try:
-            with self.IGlobal.read_only_connection() as conn:
-                result = conn.execute(text(query))
-                rows = result.fetchall()
-                column_names = result.keys()
-                return [dict(zip(column_names, row)) for row in rows]
+            # The pipe's session, refused under its lock while a transaction is open on it, read-only and
+            # time-limited for this one statement
+            return self._sqlSession().read(query, max_rows=max_rows)
 
         except Exception as e:
             # Not only SQLAlchemyError: the clickhouse+native:// connector raises its own DatabaseException,
@@ -1017,39 +1142,39 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             if not _isDbFailure(e):
                 raise
             error(f'Error executing SQL query: {e}')
+            # The door's overflow keeps its own sentence: get_data answers {valid: false} with it, and the
+            # questions lane writes it, instead of the bare "Query execution failed"
+            if isinstance(e, ResultOverflowError):
+                raise
             return None
 
     def _executeRawQuery(self, query: str, params: list | None = None, row_mode: str = 'object') -> dict:
-        """Execute a raw SQL statement (read or write) without LLM or safety gating.
+        """Execute a raw SQL statement (read or write) without LLM or safety gating, on this pipe's session.
 
-        Uses ``engine.begin()`` so writes auto-commit. Returns
+        With no transaction open on the pipe the statement is a unit of its
+        own: committed when it succeeds, rolled back when it fails. After
+        ``begin`` it runs in that transaction, and a failure leaves the
+        transaction open for the caller to roll back. Returns
         ``{'rows': [...], 'affected_rows': N}``; there is no failure return
-        value, every failure raises. A SQLAlchemy error
+        value, every failure raises, and it reads the same inside a
+        transaction and outside one. A SQLAlchemy error
         is logged via ``error()`` and re-raised as ``RuntimeError`` carrying
         the DRIVER's own message: the caller wrote the statement, so the caller
         is who needs to read "no such column: foo" — collapsing every failure
         into one opaque string made a typo, a missing table, and a permission
         error indistinguishable. A ``max_execute_rows``
-        overflow raises ``RuntimeError`` from *inside* the transaction so
-        ``engine.begin()`` rolls back — otherwise a write (e.g. ``INSERT ...
-        RETURNING``) would commit even though ``execute()`` reports failure.
+        overflow raises ``RuntimeError`` from *inside* the unit so it rolls
+        back — otherwise a write (e.g. ``INSERT ... RETURNING``) would commit
+        even though ``execute()`` reports failure; inside the caller's
+        transaction it stays pending there until the caller rolls back.
 
         SELECT results are bounded by ``IGlobal.max_execute_rows`` to keep a
         large query from exhausting worker memory.
         """
-        from ai.common.database.tx_registry import shape_execute_result, to_sqlalchemy_text
-
+        session = self._sqlSession()
         try:
-            with self.IGlobal.engine.begin() as conn:
-                clause, binds = to_sqlalchemy_text(query, params)
-                result = conn.execute(clause, binds)
-                shaped = shape_execute_result(result, self.IGlobal.max_execute_rows, row_mode)
-                if shaped is None:
-                    # Raise inside the transaction so it rolls back; returning
-                    # None here would let an overflowing write commit anyway.
-                    error(f'EXECUTE query exceeded max_execute_rows={self.IGlobal.max_execute_rows}')
-                    raise RuntimeError(f'EXECUTE query exceeded max_execute_rows={self.IGlobal.max_execute_rows}')
-                return shaped
+            # The pipe's session decides: the open transaction, or a unit of the statement's own
+            return session.execute(query, params, row_mode, self.IGlobal.max_execute_rows)
 
         except Exception as e:
             # Both driver shapes, and nothing else. `_isDbFailure` carries the
@@ -1058,14 +1183,20 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # raises, whose raw text (server stack trace and the statement
             # fragment at the error position included) used to go straight to
             # the caller. Anything else is re-raised untouched -- the
-            # max_execute_rows `RuntimeError` raised above most of all, whose
-            # wording and rollback callers depend on.
+            # max_execute_rows `RuntimeError` above all, whose wording and
+            # rollback callers depend on.
+            #
+            # The recovery policy after a failure inside a transaction is NOT
+            # appended to this message, so a failure reads with the same bytes
+            # inside a transaction and outside one. It is stated in the
+            # `execute` tool description instead (`_transactionPolicy`), which
+            # every agent reads before calling, and in the node READMEs.
             if not _isDbFailure(e):
                 raise
             error(f'Error executing raw SQL query: {e}')
             # `from None` keeps the driver traceback out of the tool response;
             # the formatted message already carries what the caller needs.
-            raise RuntimeError(f'SQL execution failed: {self.IGlobal._format_db_error(e)}') from None
+            raise RuntimeError(f'SQL execution failed: {session.format_error(e)}') from None
 
     def _formatResultAsMarkdown(self, result: Any) -> str:
         """Convert a query result to a markdown table string."""
@@ -1094,17 +1225,23 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Handle an incoming question: translate to SQL, execute, and emit results."""
-        question_text = question.questions[0].text if question.questions else None
+        """Handle an incoming question: translate to SQL, execute, and emit results.
 
+        Refused while a transaction is open on this pipe (``_buildSQLQuery``): the refusal reaches the text and
+        answers lanes, or fails the question when neither is wired, like any message the node writes.
+        """
+        # Step 1: a question with no text has nothing to translate
+        question_text = question.questions[0].text if question.questions else None
         if not question_text:
             warning('No question text provided.')
             return
 
+        # Step 2: the lanes decide where a result, or a failure, is written
         lanes = self.instance.getListeners()
 
         try:
-            # Ask the LLM to translate the natural-language question into SQL.
+            # Ask the LLM to translate the natural-language question into SQL; refused first while a transaction
+            # is open on this pipe
             query_json = self._buildSQLQuery(question_text)
             sql_query = query_json.get('query')
             is_valid_query = parse_bool(query_json.get('isValid', False))
@@ -1136,7 +1273,16 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # written here reach the caller either way; any other exception text can
             # carry the LLM's reply or a provider's internals, so it stays in the log.
             error(f'Error handling question: {e}')
-            written_here = isinstance(e, (_QuestionFailed, MissingLlmError))
+            written_here = isinstance(
+                e,
+                (
+                    _QuestionFailed,
+                    MissingLlmError,
+                    GeneratedQueryInTransactionError,
+                    DoorRefusalError,
+                    ResultOverflowError,
+                ),
+            )
             if 'text' not in lanes and 'answers' not in lanes:
                 if written_here:
                     raise
@@ -1223,263 +1369,29 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def _insertData(self, items: List[Dict[str, Any]]) -> None:
-        """Insert rows into the database table, auto-creating it if needed."""
+        """Insert rows into the node's table on this pipe's session, auto-creating the table if needed.
+
+        Outside a transaction the batch is a unit of its own, committed when every row of it is in. Inside the
+        pipe's open transaction it joins it, in a savepoint, so a row the database refuses undoes the batch alone
+        and the caller's earlier writes stay. Nothing else on the pipe runs between the batch's table check, its
+        CREATE and its INSERT (``SqlSession.insert_rows``).
+
+        Args:
+            items: The rows.
+
+        Raises:
+            CredentialRefused: The node's connection does not let it write (code ``not_allowed``).
+            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+            RuntimeError: The table could not be created, or the database refused the batch.
+        """
+        # Step 1: nothing to insert, nothing to connect
         if not items:
             debug('No items to insert.')
             return
 
-        # Auto-create the table from the incoming data shape if it doesn't exist.
-        if not self.IGlobal._tableExists(self.IGlobal.table):
-            debug(f'Table "{self.IGlobal.table}" does not exist. Creating it from data structure...')
-            if not self.IGlobal._createTableFromData(self.IGlobal.table, items):
-                error(
-                    f'Failed to create table "{self.IGlobal.table}". Please create it manually before running the pipeline.'
-                )
-                raise RuntimeError(
-                    f'Table "{self.IGlobal.table}" does not exist and could not be created automatically.'
-                )
-            debug(f'Successfully created table "{self.IGlobal.table}" from data structure.')
+        # Step 1b: a node whose connection handed it no write login writes nothing, and sends nothing
+        if not self.IGlobal.may_write:
+            raise write_refused(self.IGlobal.connection)
 
-        # Fetch the schema if it wasn't populated at startup (e.g. the table
-        # was just created above, or beginGlobal found no table), then take a
-        # private snapshot to build this batch from.
-        #
-        # The check, the rebuild and the snapshot are one critical section.
-        # The map is empty at task start, after `beginGlobal` found no table,
-        # and after a `refresh_schema` whose walk did not find the configured
-        # table, so at runtime a second insert can arrive while the first is
-        # reflecting, and the state it would observe is wrong: a map still
-        # being built silently drops the columns not yet added.
-        #
-        # What the snapshot buys is one map for the whole batch. Both parts of
-        # that matter and they are different: binding it to a local is what
-        # stops a `refresh_schema` arriving mid-batch from swapping the map the
-        # per-row loop below is walking (every publisher REBINDS
-        # `IGlobal.schema` -- `_getTableSchema` and `_createTableFromData` both
-        # assign a map they finished building, so nothing mutates the live one
-        # in place today), and copying it is what keeps that true if a future
-        # publisher ever fills a map in place again, which is exactly the bug
-        # both publishers were fixed for. The copy is a handful of tuples.
-        #
-        # Every batch takes the lock, even the common case where the map is
-        # already built and the body is one falsy test. The trade-off is
-        # deliberate: an uncontended acquire is a few hundred nanoseconds
-        # against an insert that is about to do network I/O, and the two
-        # cheaper shapes both cost correctness. A check-then-lock fast path has
-        # to read `IGlobal.schema` once into a local and snapshot THAT -- read
-        # it twice and a `refresh_schema` landing between the two hands this
-        # batch an empty map -- which is a second code path pinned by no test.
-        # What made the unconditional acquire expensive was that the lock was
-        # process-wide: the waiting was on OTHER nodes' reflections. `reflect_lock`
-        # is per-IGlobal, so the only thing this batch can queue behind is this
-        # node's own refresh or rebuild, which it genuinely must not read past.
-        #
-        # The lock is released before the Table reflection and before the
-        # INSERT. Neither reads `IGlobal.schema` and both are slow.
-        with self._reflectLock():
-            if not self.IGlobal.schema:
-                # `_getTableSchema` publishes the map it builds, in one
-                # assignment once the walk is complete, and returns the same
-                # columns as pairs. Rebuilding `IGlobal.schema` from those
-                # pairs here produced the identical key set with the reflected
-                # column comment blanked to '' -- a second publisher for no
-                # gain, since this map is only ever read by key. `refresh_schema`
-                # does publish exactly that comment-less shape, out of its own
-                # walk, which is fine for a map read by key; what this block
-                # avoids is a THIRD publisher, running on every batch.
-                if not self.IGlobal._getTableSchema(self.IGlobal.table):
-                    error(f'Unable to retrieve schema for table "{self.IGlobal.table}"')
-                    raise RuntimeError(f'Table "{self.IGlobal.table}" schema could not be retrieved.')
-            schema = dict(self.IGlobal.schema)
-
-        metadata = MetaData()
-        engine = self.IGlobal.engine
-
-        # Reflect the live table definition so SQLAlchemy knows the exact
-        # column set and types when building the INSERT statement.
-        try:
-            table = SQLTable(self.IGlobal.table, metadata, autoload_with=engine)
-        except NoSuchTableError:
-            error(
-                f'Table "{self.IGlobal.table}" does not exist in database "{self.IGlobal.database}". Please create it manually before running the pipeline.'
-            )
-            raise
-
-        # Columns the database fills in itself must not be bound, whether the
-        # row omits them or carries an explicit null for them. The loop below
-        # binds NULL for any schema column the incoming rows do not provide, and
-        # an explicit NULL is not "please supply the value" to any database --
-        # it overrides a server default and violates NOT NULL. Postgres renders
-        # `Column('id', Integer, primary_key=True, autoincrement=True)` as
-        # `id SERIAL NOT NULL`; a `created_at timestamptz NOT NULL DEFAULT now()`
-        # behaves the same way.
-        #
-        # `_createTableFromData` curates `IGlobal.schema` down to the data
-        # columns for exactly this reason, but any map built by reflection --
-        # `beginGlobal` for a table that already existed, `refresh_schema`'s
-        # own rebuild, or the lazy rebuild above -- carries every column the
-        # table has. That difference is meant to reach the INSERT: a
-        # column added by DDL is one the next insert should populate. What must
-        # NOT reach it is a NULL bound into a column the database owns, so both
-        # kinds are read off the reflected table and skipped -- omitted or
-        # explicitly null, it makes no difference: generated primary keys, and
-        # anything carrying a server default or an identity.
-        #
-        # The decision is per ROW. Taking it once for the batch, from the union
-        # of the rows' keys, meant one row carrying `id` put `id` into every
-        # mapping, so the rows that omitted it bound NULL into a key the
-        # database was supposed to generate.
-        generated_pk_columns = _generated_primary_keys(table)
-        generated_defaults = {
-            column.name.lower()
-            for column in table.columns
-            if column.server_default is not None or column.identity is not None
-        }
-        pk_names = {column.name.lower() for column in table.primary_key.columns}
-
-        def prepare_value(value: Any) -> Any:
-            """Convert complex Python types to SQL-compatible values."""
-            if value is None:
-                return None
-            elif isinstance(value, (list, dict)):
-                # Serialise composite types as JSON strings.
-                return json.dumps(value)
-            elif isinstance(value, bool):
-                # Most SQL databases represent booleans as integer 0/1.
-                return 1 if value else 0
-            else:
-                return value
-
-        # Build the list of row dicts, mapping incoming keys to schema column
-        # names with case-insensitive matching. Nothing here refuses a row: the
-        # node decides only what it must not BIND, and the database decides
-        # what it will accept. Every run of the batch shares one
-        # `engine.begin()` below, so a row the database refuses rolls the whole
-        # batch back and leaves no row of it behind.
-        insert_values = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-
-            # `schema` is never empty here: the locked block above either left
-            # `IGlobal.schema` populated or raised.
-            values: Dict[str, Any] = {}
-            # Case-insensitive key lookup so 'UserName' maps to 'username'.
-            item_lower_keys = {k.lower(): k for k in item.keys()}
-            for colname in schema.keys():
-                lowered = colname.lower()
-                original_key = item_lower_keys.get(lowered)
-                if original_key is not None:
-                    supplied = item[original_key]
-                    if supplied is None and (lowered in generated_pk_columns or lowered in generated_defaults):
-                        # An explicit null on a column the DATABASE owns means
-                        # the same thing as omitting it. The caller on this lane
-                        # is an upstream node, not a person: an LLM node or a
-                        # JSON mapper emits every schema key, writing null for
-                        # the ones it has no value for. Binding that NULL is a
-                        # not-null violation on Postgres and a silent one, since
-                        # `writeAnswers` only logs. (The `execute` tool is a
-                        # different contract and is not affected: a person wrote
-                        # that statement and their NULL is theirs.)
-                        #
-                        # The same column set as the omitted-column branch below,
-                        # deliberately: generated keys AND server defaults /
-                        # identities. Splitting the rule by nullability, or by
-                        # key-ness, would make one emitted row land differently
-                        # depending on a column attribute its sender cannot see.
-                        continue
-                    # Supplied, including an explicit None on a column with
-                    # nothing behind it: the caller asked for NULL and gets NULL.
-                    values[colname] = prepare_value(supplied)
-                elif lowered in generated_pk_columns or lowered in generated_defaults:
-                    # The database owns this column's value when the row omits
-                    # it -- a generated key, or a server default / identity.
-                    continue
-                elif lowered in pk_names:
-                    # A primary key reflection does not show as generated, that
-                    # the row does not carry. This used to be a pre-flight
-                    # ValueError; it is an omission now. Reflection describes
-                    # columns, not triggers, so "no default" does not mean
-                    # "nobody fills it in" -- the standard pre-8.0.13 MySQL UUID
-                    # idiom is a CHAR(36) key filled by a BEFORE INSERT trigger,
-                    # which reflects exactly like a key nobody supplies, and
-                    # refusing the row meant the trigger never ran. Leaving the
-                    # column out lets it run. Binding NULL is still not the
-                    # alternative -- but not because a bound NULL defeats the
-                    # trigger: a BEFORE ROW trigger fires before the NOT NULL
-                    # check on PostgreSQL and on MySQL 5.7+, sees the NULL and
-                    # fills it. What an explicit NULL does override is a column
-                    # DEFAULT, and where no trigger exists it is a NOT NULL
-                    # violation. Omitting the column is the one shape that works
-                    # for a default, a trigger and a generated key alike, so the
-                    # choice is between omitting the column and refusing the row,
-                    # and refusing it is the database's call, not this node's.
-                    #
-                    # SQLAlchemy emits a SAWarning for exactly this shape ("is
-                    # marked as a member of the primary key ... and no explicit
-                    # value is passed"). It is correct to warn and wrong to
-                    # silence: the statement really does leave a key to the
-                    # database, which is the point. It goes out through Python's
-                    # `warnings` module -- stderr under the default filter, once
-                    # per distinct message per process, so once per table/column
-                    # per engine process -- and never reaches the tool response;
-                    # rocketlib does not route warnings through its logger.
-                    continue
-                else:
-                    # Column in schema, no value in the row, no default behind
-                    # it — insert NULL.
-                    values[colname] = None
-            insert_values.append(values)
-
-        if insert_values:
-            # Rows whose mappings differ are not one executemany any more, so
-            # group CONTIGUOUS rows that share a key set. Contiguous rather than
-            # gathered: a generated id follows insertion order, and reordering
-            # the batch would hand the caller ids in an order their rows never
-            # had. Every run shares one engine.begin(), so the batch stays
-            # all-or-nothing exactly as a single executemany was.
-            runs: List[List[Dict[str, Any]]] = []
-            previous_keys = None
-            for values in insert_values:
-                keys = tuple(values)
-                if keys != previous_keys:
-                    runs.append([])
-                    previous_keys = keys
-                runs[-1].append(values)
-
-            try:
-                with self.IGlobal.engine.begin() as conn:
-                    for run in runs:
-                        if run[0]:
-                            conn.execute(insert(table), run)
-                            continue
-                        # Nothing left to bind: every column of these rows is
-                        # the database's to fill -- generated, defaulted, or a
-                        # key this node declines to guess at. Handing the
-                        # statement no values at all lets SQLAlchemy render the
-                        # dialect's own form (`DEFAULT VALUES` on PostgreSQL and
-                        # SQLite, `() VALUES ()` on MySQL) instead of binding
-                        # NULL into a column the database was about to fill.
-                        for _ in run:
-                            conn.execute(insert(table))
-                debug(f"Inserted {len(insert_values)} records into '{self.IGlobal.table}' in {len(runs)} run(s).")
-            except Exception as e:
-                # The context manager has already rolled back every run of the
-                # batch; nothing of it is written. The full exception --
-                # statement echo and bound values included -- goes to the server
-                # log, and the caller gets the driver's own sentence through the
-                # same formatter the `execute` tool uses. That matters more now
-                # that the node no longer refuses a row itself: a key nothing
-                # fills in fails HERE, and "NOT NULL constraint failed:
-                # codes.code" is what says so. A failure that is not a database
-                # failure is re-raised untouched -- the same `_isDbFailure`
-                # predicate the two execute sites ask.
-                error(f'Error inserting data into "{self.IGlobal.table}": {e}')
-                if not _isDbFailure(e):
-                    raise
-                # `from None` keeps the driver traceback out of the message.
-                raise RuntimeError(
-                    f'Insert into "{self.IGlobal.table}" failed: {self.IGlobal._format_db_error(e)}'
-                ) from None
-        else:
-            debug('No records to insert.')
+        # Step 2: the session runs the whole batch, held from its table check to its insert
+        self._sqlSession().insert_rows(self.IGlobal.table, items)

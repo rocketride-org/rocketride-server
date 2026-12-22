@@ -11,35 +11,49 @@ OpenAI's reasoning models) answer that with HTTP 400, and so does a gateway in f
 node only sees a deployment name. Every call then failed (#3363).
 
 The node now sends a request refused that way once more without a temperature, and
-drops the value for the rest of the run only if that second request goes through.
+drops the value from that model's requests for the rest of the run only if that second
+request goes through.
 
 These tests run the real node driver and the real langchain-openai client against a
 local HTTP server that records each request body and answers the way those endpoints
 do, so they check what goes on the wire. No key or network is used. The three provider
 error bodies are the ones the endpoints returned.
+
+The driver is built as its IGlobal builds it, over the engine-resolved schema, and every
+request runs inside the call it serves (``ChatBase.calling``), as LLMBase runs it: the
+temperature is a per-call parameter, bound onto each request with the model.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import inspect
 import json
-import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
 pytest.importorskip('langchain_openai')
 openai = pytest.importorskip('openai')
 
-from ai.common.config import Config  # noqa: E402
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR  # noqa: E402
 from ai.common.llm_tools import model_origin  # noqa: E402
 
-_MOD_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_openai_api', 'openai_client.py'
-)
+
+NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
+while str(NODES_SRC) in sys.path:
+    sys.path.remove(str(NODES_SRC))
+sys.path.insert(0, str(NODES_SRC))
+
+from llm_openai_api import openai_client  # noqa: E402
+
+_LOGICAL_TYPE = 'rocketride.llm_openai_api'
+# The Nebius preset (services.nebius.json): the same driver, no Temperature field
+_NEBIUS = 'rocketride.llm_nebius'
 
 # What each endpoint answered a request carrying `temperature: 0` (status, body).
 OPENAI = (
@@ -320,6 +334,8 @@ class _Endpoint(BaseHTTPRequestHandler):
     rejection = None
     # False: refuse only requests that carry a temperature. True: refuse every request.
     reject_always = False
+    # When set, only requests for one of these models are refused; None refuses whatever the model.
+    refusing_models = None
     # When set, requests that carry a temperature wait here for each other before they are refused.
     barrier = None
     # (status, body) for a request that carries `stop` and was not refused above, or None.
@@ -333,7 +349,11 @@ class _Endpoint(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('content-length') or 0)))
         _Endpoint.bodies.append(body)
-        refuse = _Endpoint.rejection is not None and (_Endpoint.reject_always or 'temperature' in body)
+        refuse = (
+            _Endpoint.rejection is not None
+            and (_Endpoint.reject_always or 'temperature' in body)
+            and (_Endpoint.refusing_models is None or body.get('model') in _Endpoint.refusing_models)
+        )
         if refuse and _Endpoint.barrier is not None and 'temperature' in body:
             _Endpoint.barrier.wait(timeout=20)
         if refuse:
@@ -361,6 +381,7 @@ def endpoint():
     _Endpoint.bodies = []
     _Endpoint.rejection = None
     _Endpoint.reject_always = False
+    _Endpoint.refusing_models = None
     _Endpoint.barrier = None
     _Endpoint.stop_rejection = None
     _Endpoint.usage_rejection = None
@@ -372,40 +393,67 @@ def endpoint():
     httpd.server_close()
 
 
+class _Node:
+    """The node's chat, built as its IGlobal builds it, and the settings of a call that sets no parameter."""
+
+    def __init__(self, driver, settings):
+        """Keep the chat and the resolved configuration its calls overlay."""
+        self.driver = driver
+        self.settings = settings
+
+    @property
+    def llm(self):
+        """The one LangChain client every call of the control goes through."""
+        return self.driver._llm
+
+    def calling(self, params=None):
+        """Serve one call on the chat, with the caller's parameters, as LLMBase does around a request."""
+        return self.driver.calling(self.driver.resolve_call(self.settings.overlay(params)))
+
+
 @pytest.fixture
 def node(monkeypatch, endpoint):
-    """Return a function that builds the node's Chat over a config, plus the warnings it raised."""
+    """Return a function that builds the node over a config, plus the warnings it raised."""
     base_url, _bodies = endpoint
     warnings: list = []
+    monkeypatch.setattr(openai_client, 'warning', warnings.append)
 
-    def build(model: str = 'any-model', **extra):
-        config = {
-            'model': model,
-            'base_url': base_url,
-            'apikey': 'sk-test',
-            'modelTotalTokens': 200000,
-            'modelOutputTokens': 4096,
-            **extra,
-        }
-        # Both the node and ChatBase read their config through this one call.
-        monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
-        spec = importlib.util.spec_from_file_location('_llm_openai_api_temperature_test', _MOD_PATH)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        monkeypatch.setattr(module, 'warning', warnings.append, raising=False)
-        chat = module.Chat('llm_openai_api', {}, {})
+    def build(model: str = 'any-model', logical_type: str = _LOGICAL_TYPE, stored=None, **extra) -> _Node:
+        if stored is None:
+            stored = {'model': model, 'modelTotalTokens': 200000, 'modelOutputTokens': 4096, **extra}
+        schema = rocketlib.getServiceSchema(logical_type)
+        assert schema is not None, f'{logical_type} is not registered with the engine'
+        view = resolveConfig(schema, stored)
+        # The IGlobal's view refuses the per-call leaves; the call's settings serve them.
+        # The node's connection is the local endpoint, which answers as the server
+        chat = openai_client.Chat(
+            logical_type, view.restricted(refuse_params=True), {}, 'sk-test-connection-key', base_url
+        )
         # Counting real tokens would download a tokenizer; the tests do not depend on the count.
         monkeypatch.setattr(chat, 'getTokens', lambda value: len(value) // 4)
-        return chat
+        return _Node(chat, view)
 
     return build, warnings
 
 
-def _ask(chat, call: str, **kwargs) -> str:
-    """Send one question straight through the LangChain client, by `invoke` or by `stream`."""
-    if call == 'invoke':
-        return chat._llm.invoke('hi', **kwargs).content
-    return ''.join(chunk.content for chunk in chat._llm.stream('hi', **kwargs))
+def _ask(chat: _Node, call: str, params=None, **kwargs) -> str:
+    """Send one question through the LangChain client with the call's values bound, by `invoke` or by `stream`."""
+    with chat.calling(params):
+        llm = chat.driver.bound_llm()
+        if call == 'invoke':
+            return llm.invoke('hi', **kwargs).content
+        return ''.join(chunk.content for chunk in llm.stream('hi', **kwargs))
+
+
+def _chat_string(chat: _Node, **kwargs) -> str:
+    """Ask through the shared chat layer (ChatBase.chat_string), inside the call, as LLMBase does."""
+    with chat.calling():
+        return chat.driver.chat_string('hi', **kwargs)
+
+
+def _dropped(chat: _Node) -> set:
+    """The models whose requests the client now sends without a temperature."""
+    return set(chat.llm._refused_temperature)
 
 
 # --- what is sent ---
@@ -430,13 +478,41 @@ def test_the_configured_value_is_sent(node, endpoint):
 
 
 def test_an_explicit_zero_is_sent_as_zero(node, endpoint):
-    """Pins the `'temperature' in config` check: a falsy check would treat 0 as absent."""
+    """Pins the `'temperature' in settings` check: a falsy check would treat 0 as absent."""
     build, _warnings = node
     _url, bodies = endpoint
 
     _ask(build(temperature=0), 'invoke')
 
     assert [b['temperature'] for b in bodies] == [0]
+
+
+def test_a_calls_own_value_is_sent_on_the_same_client(node, endpoint):
+    """The temperature is a per-call parameter: each call's value goes out, and the client is not rebuilt."""
+    build, _warnings = node
+    _url, bodies = endpoint
+    chat = build(temperature=0.7)
+    llm = chat.llm
+
+    _ask(chat, 'invoke', params={'temperature': 1.3})
+    _ask(chat, 'invoke')
+
+    assert [b['temperature'] for b in bodies] == [1.3, 0.7]
+    assert chat.llm is llm
+
+
+def test_the_nebius_preset_sends_zero_and_recovers_the_same_way(node, endpoint):
+    """The preset declares no Temperature field: it sends 0, and a refusal of it is handled as for the generic node."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    chat = build(logical_type=_NEBIUS, stored={'model': 'meta-llama/Llama-3.3-70B-Instruct'})
+
+    assert _ask(chat, 'invoke') == 'ok'
+
+    assert len(bodies) == 2
+    assert bodies[0]['temperature'] == 0 and 'temperature' not in bodies[1]
+    assert len(warnings) == 1
 
 
 # --- the endpoint rejects the temperature ---
@@ -508,6 +584,8 @@ def test_the_warning_leaves_out_what_the_endpoint_wrote(node, endpoint):
     assert len(warnings) == 1
     assert 'PROMPT-TEXT' not in warnings[0] and 'Unsupported parameters' not in warnings[0]
     assert 'temperature=0' in warnings[0] and 'HTTP 400' in warnings[0]
+    # The call's model, not the placeholder the client is built with
+    assert warnings[0].startswith('any-model:')
 
 
 def test_a_model_with_tools_bound_recovers_too(node, endpoint):
@@ -516,8 +594,12 @@ def test_a_model_with_tools_bound_recovers_too(node, endpoint):
     _url, bodies = endpoint
     _Endpoint.rejection = LITELLM
     tool = {'type': 'function', 'function': {'name': 'lookup', 'description': 'Look up.', 'parameters': {}}}
+    chat = build()
 
-    assert build()._llm.bind_tools([tool]).invoke('hi').content == 'ok'
+    with chat.calling():
+        # Bound as ChatBase.chat_turn binds them: the tools first, then the call's values
+        llm = chat.llm.bind_tools([tool]).bind(**chat.driver.turn_kwargs())
+        assert llm.invoke('hi').content == 'ok'
 
     assert len(bodies) == 2
     assert 'temperature' not in bodies[1] and bodies[1]['tools'] == bodies[0]['tools']
@@ -543,6 +625,28 @@ def test_two_requests_refused_at_once_both_recover_and_one_warns(node, endpoint)
     assert len(warnings) == 1
 
 
+def test_another_model_on_the_same_client_keeps_its_temperature(node, endpoint):
+    """One client serves every model a call names: only the model whose endpoint refused the temperature loses it."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.refusing_models = {'refusing-model'}
+    chat = build(model='refusing-model')
+
+    assert _ask(chat, 'invoke') == 'ok'
+    assert _ask(chat, 'invoke', params={'model': 'other-model'}) == 'ok'
+    assert _ask(chat, 'invoke') == 'ok'
+
+    assert [(b['model'], 'temperature' in b) for b in bodies] == [
+        ('refusing-model', True),
+        ('refusing-model', False),
+        ('other-model', True),
+        ('refusing-model', False),
+    ]
+    assert _dropped(chat) == {'refusing-model'}
+    assert len(warnings) == 1
+
+
 # --- the endpoint refuses the request for another reason ---
 
 
@@ -560,7 +664,7 @@ def test_another_refusal_is_raised_without_a_second_request(node, endpoint, reje
 
     assert raised.value.status_code == rejection[0]
     assert len(bodies) == 1
-    assert chat._llm.temperature == 0
+    assert _dropped(chat) == set()
     assert warnings == []
 
 
@@ -570,7 +674,7 @@ def test_another_refusal_is_raised_without_a_second_request(node, endpoint, reje
     [pytest.param(ANTHROPIC, id='names-the-temperature'), pytest.param(MESSAGE_COPY, id='copies-the-request')],
 )
 def test_a_refusal_repeated_without_the_temperature_is_raised_and_changes_nothing(node, endpoint, rejection, call):
-    """The temperature was not the reason, so the client keeps it and says nothing about it."""
+    """The temperature was not the reason, so the client keeps sending it and says nothing about it."""
     build, warnings = node
     _url, bodies = endpoint
     _Endpoint.rejection = rejection
@@ -581,7 +685,7 @@ def test_a_refusal_repeated_without_the_temperature_is_raised_and_changes_nothin
         _ask(chat, call)
 
     assert len(bodies) == 2 and 'temperature' not in bodies[1]
-    assert chat._llm.temperature == 0
+    assert _dropped(chat) == set()
     assert warnings == []
 
 
@@ -599,7 +703,7 @@ def test_a_second_request_refused_for_another_reason_raises_that_refusal(node, e
 
     assert raised.value.param == 'stop'
     assert len(bodies) == 2 and 'temperature' not in bodies[1]
-    assert chat._llm.temperature == 0
+    assert _dropped(chat) == set()
     assert warnings == []
 
 
@@ -611,7 +715,7 @@ def test_once_the_temperature_is_gone_a_refusal_that_names_it_is_not_retried(nod
     _Endpoint.rejection = ANTHROPIC
     chat = build()
     _ask(chat, call)
-    assert chat._llm.temperature is None and len(bodies) == 2
+    assert _dropped(chat) == {'any-model'} and len(bodies) == 2
 
     _Endpoint.reject_always = True
     with pytest.raises(openai.BadRequestError):
@@ -631,7 +735,7 @@ def test_a_streamed_chat_answers_and_is_still_metered(node, endpoint):
     _Endpoint.rejection = ANTHROPIC
     chunks: list = []
 
-    assert build().chat_string('hi', on_chunk=chunks.append) == 'ok'
+    assert _chat_string(build(), on_chunk=chunks.append) == 'ok'
 
     assert ''.join(chunks) == 'ok'
     assert len(bodies) == 2
@@ -647,11 +751,11 @@ def test_a_proxy_that_also_refuses_streaming_usage_still_answers(node, endpoint)
     _Endpoint.usage_rejection = USAGE_REJECTION
     chat = build()
 
-    assert chat.chat_string('hi', on_chunk=lambda text: None) == 'ok'
+    assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
 
     sent = [sorted(k for k in ('stream_options', 'temperature') if k in b) for b in bodies]
     assert sent == [['stream_options', 'temperature'], ['stream_options'], ['temperature'], []]
-    assert chat._llm.temperature is None
+    assert _dropped(chat) == {'any-model'}
 
 
 @pytest.mark.parametrize('streamed', [True, False], ids=['streamed', 'not-streamed'])
@@ -666,13 +770,13 @@ def test_a_model_that_also_refuses_stop_sequences_still_answers(node, endpoint, 
 
     active = STOP_SEQUENCES_VAR.set(['END'])
     try:
-        assert chat.chat_string('hi', on_chunk=on_chunk) == 'ok'
+        assert _chat_string(chat, on_chunk=on_chunk) == 'ok'
     finally:
         STOP_SEQUENCES_VAR.reset(active)
 
     sent = [sorted(k for k in ('stop', 'temperature') if k in b) for b in bodies]
     assert sent == [['stop', 'temperature'], ['stop'], ['temperature'], []]
-    assert chat._llm.temperature is None
+    assert _dropped(chat) == {'any-model'}
 
 
 def test_a_chat_that_does_not_stream_answers(node, endpoint):
@@ -680,7 +784,7 @@ def test_a_chat_that_does_not_stream_answers(node, endpoint):
     _url, bodies = endpoint
     _Endpoint.rejection = OPENAI
 
-    assert build().chat_string('hi') == 'ok'
+    assert _chat_string(build()) == 'ok'
 
     assert len(bodies) == 2 and 'temperature' not in bodies[1]
 
@@ -689,11 +793,11 @@ def test_generate_still_takes_the_run_manager(node):
     """langchain-core passes `run_manager` to `_generate` only when its signature names it."""
     build, _warnings = node
 
-    assert 'run_manager' in inspect.signature(build()._llm._generate).parameters
+    assert 'run_manager' in inspect.signature(build().llm._generate).parameters
 
 
 def test_the_client_keeps_the_class_name_turns_are_tagged_with(node):
     """Reasoning state is replayed only to the model class name that wrote it (llm_tools.model_origin)."""
     build, _warnings = node
 
-    assert model_origin(build()._llm) == 'ChatOpenAI'
+    assert model_origin(build().llm) == 'ChatOpenAI'

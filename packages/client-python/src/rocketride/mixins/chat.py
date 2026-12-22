@@ -51,6 +51,7 @@ Usage:
 """
 
 from ..core import DAPClient
+from ..core.constants import SUBMIT_INLINE_MAX
 from ..schema import Question
 from ..types import PIPELINE_RESULT
 
@@ -101,7 +102,8 @@ class ChatMixin(DAPClient):
         and can provide responses in both natural language and structured JSON.
 
         Args:
-            token: Your pipeline token for authentication and resource access
+            token: The control id (a ``use()``/``submit()`` result's ``token``) of the chat pipeline's control,
+                or its address, which the open resolves the way ``submit()`` resolves a name
             question: A Question object containing your query, instructions,
                      examples, and any context you want to provide
 
@@ -168,6 +170,17 @@ class ChatMixin(DAPClient):
             objinfo = {'name': f'Question {self._next_chat_id}'}
             self._next_chat_id += 1
 
+            # The question as JSON data for the AI system
+            question_data = bytes(question.model_dump_json(), 'utf-8')
+
+            # A question goes in ONE request, as send() sends a small payload: the server opens,
+            # writes and closes for it, and its SSE events reach on_sse by the request's number.
+            # A larger one, and a server that does not name the request among its features, keep the pipe below
+            if len(question_data) <= SUBMIT_INLINE_MAX and self._one_frame():
+                return await self._process(
+                    token, objinfo, 'application/rocketride-question', question_data, None, on_sse
+                )
+
             # Set up a data pipe to send the question to the AI system.
             # No provider filter — chat() works with chat, webhook, and dropper sources.
             # The rocketride-question MIME type routes to the 'questions' lane.
@@ -178,8 +191,7 @@ class ChatMixin(DAPClient):
                 await pipe.open()
 
                 # Send the question as JSON data to the AI system
-                question_json = question.model_dump_json()
-                await pipe.write(bytes(question_json, 'utf-8'))
+                await pipe.write(question_data)
 
                 # Close the pipe and get the AI's response
                 result = await pipe.close()

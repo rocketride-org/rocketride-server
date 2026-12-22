@@ -1,19 +1,19 @@
 {
 	//
 	// TEST ONLY: minimal definition so a task can reach the SharePoint endpoint.
-	// The shipped definitions were removed from OSS in 3cf3cf32 and referenced
-	// ms.* fields that went with them.
+	// The shipped definitions were removed from OSS in 3cf3cf32.
 	//
 	"title": "SharePoint",
-	"protocol": "ms-sharepointcpp://",
+	"version": "1.0.0",
+	"protocol": "rocketride.ms_sharepointcpp://",
 	"node": "cpp",
 	//
 	// Required (for "node": "cpp"):
-	//		Base name of the node's shared library. All three services of this
-	//		node name it, so the library is loaded once.
+	//		Base name of the node's shared library.
 	//
 	"path": "msservices",
 	"classType": [],
+	"sourceKind": "scan",
 	"capabilities": [
 		"internal",
 		"network"
@@ -37,54 +37,95 @@
 			]
 		}
 	],
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The tenant lives in the "parameters"
+	//		group, which is where the C++ node reads it; the app's client id
+	//		and secret are the SharePoint connection's alone.
+	//
+	"propertyDefinitions": {
 		"ms.tenant": {
 			"type": "string",
 			"title": "Tenant",
-			"description": "Directory (tenant) id."
+			"description": "Directory (tenant) id. A SharePoint connection for another tenant is refused when the pipeline starts."
 		},
-		"ms.clientId": {
+		//
+		//	THE CONNECTION'S OWN THREE FIELDS, which are NOT the node's
+		//	settings above. A field of a connection form must never also be a
+		//	setting of the node that declares it: the node's settings are
+		//	saved in the pipeline, so a form sharing them would put a
+		//	connection's client secret into a pipe. The engine shortens a
+		//	field's name to the last part of its key (services.cpp
+		//	getShortName), so these resolve to tenant / clientId /
+		//	clientSecret, the names the C++ reads from the served record.
+		//
+		//	No "env" on the secret: a connection's field takes its value from
+		//	the connection, never from the engine's environment.
+		//
+		"sharepoint.tenant": {
+			"type": "string",
+			"title": "Tenant",
+			"description": "Directory (tenant) id of the Entra app registration. The app signs in at this tenant only.",
+			"required": true
+		},
+		"sharepoint.clientId": {
 			"type": "string",
 			"title": "Client id",
-			"description": "Application (client) id."
+			"description": "Application (client) id of the Entra app registration."
 		},
-		//
-		// A credential-shaped field needs an entry in the shared catalog
-		// (nodes:credentials-check). Left undeclared rather than adding one for
-		// an unsupported service
-		//
-		// "ms.clientSecret": {
-		// 	"type": "string",
-		// 	"title": "Client secret",
-		// 	"description": "Application client secret."
-		// },
-		// "ms.refreshToken": {
-		// 	"type": "string",
-		// 	"title": "Refresh token",
-		// 	"description": "OAuth refresh token, for the personal account flow."
-		// },
-		"sharepoint.source.parameters": {
-			"section": "parameters",
-			"title": "Parameters",
-			"properties": [
-				"ms.tenant",
-				"ms.clientId"
-				// "ms.clientSecret",
-				// "ms.refreshToken"
-			]
+		"sharepoint.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "Application client secret of the Entra app registration.",
+			"secret": true
 		}
 	},
-	"shape": [
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [
+		"type",
+		"source.mode",
 		{
-			"section": "Source",
-			"title": "SharePoint",
+			"name": "parameters",
 			"properties": [
-				"type",
-				"source.mode",
-				"sharepoint.source.parameters",
-				"include",
-				"exclude"
+				"ms.tenant"
 			]
+		},
+		{
+			"name": "include",
+			"type": "array",
+			"description": "Example path: sitename/drivename/folder/*",
+			"item": "Pipe.include.path"
+		},
+		{
+			"name": "exclude",
+			"type": "array",
+			"description": "Example path: sitename/drivename/folder/*",
+			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The fields of this node's SharePoint connection: the app
+	//		registration. They are this node's own fields, defined above, and
+	//		the endpoint reads them with the engine's credential call where it
+	//		builds its client - never at validate, which signs in to nothing.
+	//		Every node takes one: the node's settings hold no secret.
+	//
+	//		The three fields are the CONNECTION'S, defined under their own
+	//		names: a form field is never also one of the node's settings,
+	//		which are what a pipeline saves.
+	//
+	//		"matches": the node's tenant must be the connection's, so a
+	//		connection for another tenant is refused before the run starts.
+	//
+	"credentials": {
+		"type": "sharepoint",
+		"label": "SharePoint (app)",
+		"description": "The Microsoft Graph API for SharePoint, with an Entra app registration: its directory (tenant) id, application (client) id and client secret. The connection reaches every site the app's own permissions allow, so grant the app only the sites and permissions the pipeline needs.",
+		"properties": ["sharepoint.tenant", "sharepoint.clientId", "sharepoint.clientSecret"],
+		"matches": { "tenant": "parameters.tenant" }
+	}
 }

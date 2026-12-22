@@ -1,6 +1,7 @@
 ---
 title: Connect a Client
 sidebar_position: 1
+description: Connect Claude, Cursor, VS Code or another MCP client to the RocketRide HTTP MCP server, with endpoint, authentication and OAuth details.
 ---
 
 # Connect a Client
@@ -32,8 +33,11 @@ organization setup and sign-in fixes.
 
 Run `/mcp` in Claude Code to sign in.
 
-To share the server with your team, commit a `.mcp.json` at the project root
-instead:
+A team that cannot use a claude.ai connector can share the server by
+committing a `.mcp.json` at the project root instead. Don't do this in an
+organization that has the RocketRide connector: like any server added in
+Claude Code, the project server hides the connector in that project, and your
+owner's tool settings no longer apply there.
 
 ```json
 {
@@ -160,9 +164,9 @@ boundary:
 | **OAuth access token** | Claude, ChatGPT, Cursor, VS Code, and other clients that sign in through the browser | Automatic. The client discovers the login flow from the endpoint itself (below) |
 | **RocketRide API key** (`rr_...`) | Scripts, CI jobs, and any client that cannot open a browser | `Authorization: Bearer rr_...` |
 
-Task-scoped keys (`tk_`/`pk_`) and PKCE exchange codes (`cd_`) are refused
-outright — they scope a single task, not an account, and never grant access to
-`/mcp`.
+PKCE exchange codes (`cd_`) are refused outright: one is minted for a single
+OAuth exchange and consumed by it, so it identifies no caller and never grants
+access to `/mcp`.
 
 ### How the OAuth flow bootstraps
 
@@ -186,7 +190,7 @@ header instead.
 Every client is a public client that uses PKCE; no client secret is issued.
 
 Every request acts as the account behind the presented credential: tools see
-that caller's own file store, deployments, environment variables, and run logs.
+that caller's own file store, deployments, connections, and run logs.
 
 ## Transport details
 

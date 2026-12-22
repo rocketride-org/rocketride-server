@@ -31,7 +31,8 @@ import pytest
 
 pytest.importorskip('langchain_aws')
 
-from ai.common.config import Config  # noqa: E402
+import rocketlib  # noqa: E402
+from rocketlib.config import resolveConfig  # noqa: E402
 
 _MOD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock', 'bedrock.py'
@@ -87,32 +88,40 @@ def bedrock(monkeypatch):
     _InvokeModel.calls = 0
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _InvokeModel)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    monkeypatch.setenv('AWS_ENDPOINT_URL_BEDROCK_RUNTIME', f'http://127.0.0.1:{httpd.server_address[1]}')
+    # The node reads no endpoint from the environment: the stand-in's URL is set on the module _chat loads
+    # (bedrock._ENDPOINT_URL, the node's test seam)
+    monkeypatch.setitem(_STAND_IN, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _InvokeModel
     httpd.shutdown()
 
 
 def _chat(monkeypatch, model: str):
+    # The custom branch is the one place a test can set the model and limits itself.
     config = {
-        'model': model,
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
+        'model': 'custom',
+        'custom': {'customModel': model, 'modelTotalTokens': 200000, 'modelOutputTokens': 8192},
         'region': 'us-east-1',
-        'modelTotalTokens': 200000,
-        'modelOutputTokens': 8192,
     }
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
+    assert schema is not None, 'llm_bedrock is not registered with the engine'
     spec = importlib.util.spec_from_file_location('_llm_bedrock_token_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Chat('bedrock', {}, {})
+    module._ENDPOINT_URL = _STAND_IN['url']
+    return module.Chat('llm_bedrock', resolveConfig(schema, config), {}, 'AKIDEXAMPLE', 'secret-example')
+
+
+#: The running stand-in's URL, while a test has one
+_STAND_IN = {'url': None}
 
 
 def test_a_claude_chat_is_sent_without_transformers(monkeypatch, no_transformers, bedrock):
     """Before: ImportError from the token count, and the request never left."""
     chat = _chat(monkeypatch, 'anthropic.claude-sonnet-4-5-20250929-v1:0')
 
-    answer = chat.chat_string('Say hello.')
+    # Inside the call the node's settings resolve to, as LLMBase serves it
+    with chat.calling(chat.resolve_call(chat._config)):
+        answer = chat.chat_string('Say hello.')
 
     assert answer == 'Hello.'
     assert bedrock.calls == 1

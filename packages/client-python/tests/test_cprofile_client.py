@@ -38,6 +38,16 @@ TEST_CONFIG = {
 
 NO_DATA = 'No profiling data available. Run a session first.'
 
+# A task session lives in its engine process, and anyone but an admin may
+# profile only a private engine whose key names them, so the runs profiled here
+# ask for one with the engine argument --isolated (a run without it is on a
+# shared engine, and the server ignores its threads and args). An isolated
+# engine is keyed by the pipeline's shape, a digest of the call's threads, args
+# and paying org, and the caller: two isolated runs of one caller with the same
+# shape, threads and args hold one engine. So each test takes a thread count no
+# other test or suite uses.
+ISOLATED = ['--isolated']
+
 
 @pytest.fixture
 async def client():
@@ -76,7 +86,7 @@ class TestCProfileClientContract:
 
     @pytest.mark.asyncio
     async def test_report_tree_forwards_its_tuning_arguments(self, client):
-        """max_depth/min_pct/include_system are always sent, unlike target."""
+        """max_depth/min_pct/include_system are sent when the caller sets them."""
         result = await client.cprofile_report_tree(max_depth=7, min_pct=0.5, include_system=False)
 
         # No session yet, so the server reports that rather than a tree — the
@@ -96,7 +106,9 @@ class TestCProfileClientContract:
         Scoped to a task rather than the server process: an engine-level
         session would profile everything else using this shared test server.
         """
-        token = (await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}')))['token']
+        token = (
+            await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}'), threads=11, args=ISOLATED)
+        )['token']
         try:
             started = await client.cprofile_start(target=token, session='contract-session')
             assert started.get('status') == 'started', started
@@ -123,7 +135,9 @@ class TestCProfileClientContract:
         Data goes through the pipeline so engine worker threads run while
         profiled, not only the one answering these commands.
         """
-        token = (await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}')))['token']
+        token = (
+            await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}'), threads=12, args=ISOLATED)
+        )['token']
         try:
             assert (await client.cprofile_start(target=token)).get('status') == 'started'
             await client.send(token, 'profile me', {}, 'text/plain')

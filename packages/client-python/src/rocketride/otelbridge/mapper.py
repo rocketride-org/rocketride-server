@@ -199,7 +199,6 @@ _GENAI_PROVIDERS: Dict[str, str] = {
     'llm_deepseek': 'deepseek',
     'llm_perplexity': 'perplexity',
     'llm_xai': 'x_ai',
-    'llm_ibm_watson': 'ibm.watsonx.ai',
     'embedding_openai': 'openai',
 }
 
@@ -763,7 +762,7 @@ class FlowSpanMapper:
     # ------------------------------------------------------------------
 
     def _handle_sse(self, body: dict) -> None:
-        pipe_id = body.get('pipe_id')
+        pipe_id = body.get('pipeId')
         sse_type = body.get('type') or 'sse'
         run_id = body.get('__id') or ''
         # SSE bodies carry no project_id/source; __id presence is unverified
@@ -883,10 +882,19 @@ class MetricsMapper:
             'rocketride.memory.cpu_mb.peak', unit='MBy', description='Peak engine CPU memory usage'
         )
         self._gpu_memory = meter.create_gauge(
-            'rocketride.memory.gpu_mb', unit='MBy', description='Engine GPU memory usage'
+            'rocketride.memory.gpu_mb',
+            unit='MBy',
+            description='Deprecated: 0 from an engine that does not sample the GPU; an older engine reports its value',
         )
         self._gpu_memory_peak = meter.create_gauge(
-            'rocketride.memory.gpu_mb.peak', unit='MBy', description='Peak engine GPU memory usage'
+            'rocketride.memory.gpu_mb.peak',
+            unit='MBy',
+            description='Deprecated: 0 from an engine that does not sample the GPU; an older engine reports its value',
+        )
+        self._requests_in_flight = meter.create_gauge(
+            'rocketride.requests.in_flight',
+            unit='{request}',
+            description='Requests the task has not answered yet',
         )
 
     def handle_status(self, body: dict) -> None:
@@ -923,3 +931,4 @@ class MetricsMapper:
         self._cpu_memory_peak.set(float(metrics.get('peak_cpu_memory_mb') or 0.0), attributes)
         self._gpu_memory.set(float(metrics.get('gpu_memory_mb') or 0.0), attributes)
         self._gpu_memory_peak.set(float(metrics.get('peak_gpu_memory_mb') or 0.0), attributes)
+        self._requests_in_flight.set(float(body.get('requestsInFlight') or 0), attributes)

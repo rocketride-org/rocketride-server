@@ -151,7 +151,7 @@ class Transcribe(AudioReader):
             chunk (bytes): PCM bytes (mono, 16-bit). None means end of stream.
         """
         if chunk is None:
-            self._flush_audio()
+            # stop() flushes the rest on the pipe thread, where a failed transcription is raised
             return
 
         # If this is the first chunk, save the timestamp
@@ -197,9 +197,17 @@ class Transcribe(AudioReader):
     def stop(self):
         """
         End audio stream and flush pending audio.
-        """
-        # Stop the extraction
-        super().stop()  # Stop the audio extractor
 
-        # Flush any remaining audio
-        self._flush_audio()
+        The audio buffered before the end is transcribed even when the reader's
+        stop raises (a decoder that exited with an error), and that error is
+        still raised afterwards.
+
+        Raises:
+            Exception: What the reader's stop raised, or what the final transcription raised.
+        """
+        try:
+            # Stop the extraction: waits for the decoder and its threads, raises for a failed decode
+            super().stop()
+        finally:
+            # Flush any remaining audio: what was decoded before the end still reaches the caller
+            self._flush_audio()

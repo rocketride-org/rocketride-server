@@ -31,7 +31,7 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { CommandException, DAPException, PipeException } from '../src/client/exceptions';
+import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
 
 /** A client stub: enough surface for DataPipe.open(), no transport. */
@@ -77,6 +77,74 @@ describe('task error codes', () => {
 		const e = new DAPException({ message: 'boom', code: 42 });
 
 		expect(e.code).toBeUndefined();
+	});
+
+	it('reads no names field from the packet: a names list stays in dapResult only', () => {
+		const e = new CommandException({ message: 'refused', code: 'TASK_STOPPED', names: ['ROCKETRIDE_A'] });
+
+		expect(Object.keys(e)).not.toContain('names');
+		expect(e.dapResult.names).toEqual(['ROCKETRIDE_A']);
+	});
+
+	it('reads missing as an empty list, and authUrl as absent, when the packet has none', () => {
+		const e = new DAPException({ message: 'boom' });
+
+		expect(e.missing).toEqual([]);
+		expect(e.authUrl).toBeUndefined();
+		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7 }).missing).toEqual([]);
+	});
+
+	it('names the argument an invalid-argument refusal names (R307), and nothing else', () => {
+		const e = new CommandException({ message: 'taken', code: 'TASK_INVALID_ARGUMENT', field: 'name' });
+		expect(e.code).toBe('TASK_INVALID_ARGUMENT');
+		expect(e.field).toBe('name');
+		expect(new DAPException({ message: 'boom' }).field).toBeUndefined();
+		expect(new DAPException({ message: 'boom', field: 7 }).field).toBeUndefined();
+		expect(new DAPException({ message: 'boom', field: '' }).field).toBeUndefined();
+	});
+
+	it('names the argument that answers an invalid-argument refusal (T1), and nothing else', () => {
+		const e = new CommandException({ message: 'moved', code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', requires: 'secretFields' });
+		expect([e.field, e.requires]).toEqual(['fields.url', 'secretFields']);
+		expect(new DAPException({ message: 'boom' }).requires).toBeUndefined();
+		expect(new DAPException({ message: 'boom', requires: 7 }).requires).toBeUndefined();
+		expect(new DAPException({ message: 'boom', requires: '' }).requires).toBeUndefined();
+		const moved = new CommandException({ message: 'moved', code: 'TASK_INVALID_ARGUMENT', field: 'fields.url', fields: ['fields.url', 'fields.caCertificate', 7, ''] });
+		expect(moved.fields).toEqual(['fields.url', 'fields.caCertificate']);
+		expect(new DAPException({ message: 'boom' }).fields).toBeUndefined();
+		expect(new DAPException({ message: 'boom', fields: 'fields.url' }).fields).toBeUndefined();
+	});
+
+	it('keeps only the well-formed missing entries, with only their declared fields', () => {
+		const e = new DAPException({
+			message: 'refused',
+			code: 'TASK_AUTH_REQUIRED',
+			missing: [
+				{ node: 'a', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', extra: 1, text: 'no Qdrant connection called "Vectors" is available to you' },
+				{ node: 'b', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name' },
+				null,
+				'c',
+				{ node: 'd', title: 'Product docs', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'org', scopes: [{ field: 'collection', value: 'x' }, 'x', 2], credentialId: 5, text: 'Vectors (the organization\'s) does not allow x' },
+			],
+		});
+
+		// An entry without its sentence (text) is dropped; a field that is not its type is left out
+		expect(e.missing).toEqual([
+			{ node: 'a', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', text: 'no Qdrant connection called "Vectors" is available to you' },
+			{ node: 'd', title: 'Product docs', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'org', scopes: [{ field: 'collection', value: 'x' }], text: 'Vectors (the organization\'s) does not allow x' },
+		]);
+	});
+
+	it('keeps the credential refusal fields own fields, so they cross a bus that copies own fields', () => {
+		const missing = [{ node: 'a', title: 'Product docs', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name', text: 'names no connection' }];
+		const e = new CommandException({ message: 'refused', code: 'TASK_AUTH_REQUIRED', missing, authUrl: 'https://h/?settings=x' });
+
+		expect(Object.keys(e)).toEqual(expect.arrayContaining(['missing', 'authUrl']));
+		expect(JSON.parse(JSON.stringify(e))).toMatchObject({ missing, authUrl: 'https://h/?settings=x' });
+	});
+
+	it("names the Settings section an authUrl opens exactly as the server writes it (packages/ai's CONNECTIONS_LANDING_SECTION)", () => {
+		expect(CONNECTIONS_LANDING_SECTION).toBe('agent-connections:agents');
 	});
 
 	it('open() keeps the server message and moves the checklist to hint', async () => {
@@ -189,12 +257,42 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 
 	it('validate() keeps the server code', async () => {
 		const caught = await refusingClient()
-			.validate({ pipeline: { components: [] } })
+			.validate({ pipeline: { schema: 2, components: [] } })
 			.catch((e: unknown) => e);
 
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
+	});
+
+	it('use() refused for credentials carries the nodes and the page', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const missing = [
+			{ node: 'qdrant_1', title: 'Product docs', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name', text: 'names no connection' },
+			{ node: 'qdrant_2', title: 'Qdrant', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'user', scopes: [{ field: 'collection', value: 'docs' }], credentialId: 'row-1', text: 'Vectors (yours) does not allow docs' },
+		];
+		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents';
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'The pipeline cannot start', code: 'TASK_AUTH_REQUIRED', missing, authUrl });
+
+		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+
+		expect(caught).toBeInstanceOf(CommandException);
+		const e = caught as CommandException;
+		expect(e.code).toBe('TASK_AUTH_REQUIRED');
+		expect(e.missing).toEqual(missing);
+		expect(e.authUrl).toBe(authUrl);
+	});
+
+	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const missing = [{ node: 'q', title: 'Qdrant', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', text: 'no Qdrant connection called "Vectors" is available to you' }];
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing });
+
+		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
+
+		expect(caught.missing).toEqual(missing);
+		// A server with no public origin sends no page
+		expect(caught.authUrl).toBeUndefined();
 	});
 
 	it('restart() keeps the server code', async () => {
@@ -204,5 +302,22 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
+	});
+
+	it.each([[{}], [{ token: undefined }], [{ token: '' }]])('restart() without the control id (%j) is refused before anything is sent', async (missing) => {
+		// `token` is optional in the type (SDK 1.x code still compiles) and required to run
+		const client = refusingClient();
+		let sent = 0;
+		(client as unknown as Record<string, unknown>).request = async () => {
+			sent += 1;
+			return notEntitled;
+		};
+
+		const caught = await client.restart({ projectId: 'p', source: 's', pipeline: {}, ...missing }).catch((e: unknown) => e);
+
+		expect(caught).toBeInstanceOf(Error);
+		expect(caught).not.toBeInstanceOf(CommandException);
+		expect((caught as Error).message).toContain('getTaskToken');
+		expect(sent).toBe(0);
 	});
 });

@@ -15,7 +15,6 @@ These warnings are suppressed:
 - transformers deprecation warnings - upstream, not our code
 """
 
-import importlib.util
 import os
 import sys
 import warnings
@@ -111,16 +110,17 @@ depends(CONST_AI_REQUIREMENTS)
 
 
 def install_node_baseline() -> None:
-    """Install the baseline every node assumes (numpy, requests, ...) from each `nodes` root.
+    """Install the baseline every node assumes (numpy, requests, ...): the engine's own `requirements.txt`.
 
-    Runs on `import ai`. `eaas.py` and `node.py` import `ai` first, so the server and
-    every task process install it before any node module loads. The engine run directly
-    on a task file does not import `ai` first; there a node finds the baseline only if it
-    is already installed (the Docker image installs it at build time, as does a server start).
+    The file ships beside the engine executable. An engine that has none (a tree
+    built without it) installs nothing here.
+
+    `node.py` calls this on the engine's run path, before the pipeline loads. It never
+    runs on `import ai`: installing packages is run-path work, and the server imports a
+    node's `IValidator` in CONFIG mode, which must resolve no pip. The engine run directly
+    on a task file does not go through `node.py`; there a node finds the baseline only if
+    it is already installed (the Docker image installs it at build time).
     """
-    spec = importlib.util.find_spec('nodes')
-    for root in (spec.submodule_search_locations if spec else None) or ():
-        depends(join(root, 'requirements.txt'))
-
-
-install_node_baseline()
+    requirements = join(dirname(os.path.abspath(sys.executable)), 'requirements.txt')
+    if os.path.exists(requirements):
+        depends(requirements)

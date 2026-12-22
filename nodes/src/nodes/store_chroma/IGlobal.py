@@ -24,31 +24,37 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
-from nodes.store_chroma.mode import is_local
 
 
 class IGlobal(StoreGlobalBase):
+    """The Chroma client of one caller, built from the node's ``chroma`` connection, and the stores on it."""
+
     serverName: str = 'chroma'
 
-    def _credentials(self, config: Dict[str, Any]) -> List[Tuple[str, Any]]:
-        """The token goes to a cloud or remote server only, never to a local one."""
-        if is_local(config):
-            return []
-        return [('apikey', config.get('apikey'))]
+    CREDENTIAL_TYPE = 'chroma'
 
-    def _open_store(self, logical_type: str, conn_config: Dict[str, Any], bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so config mode never loads the driver."""
+    # Its service scopes the tenant and the database, both of which the node names (or takes from its
+    # connection when the connection allows exactly one)
+    SCOPED_SETTINGS = ('tenant', 'database')
+
+    def _build_client(self, creds: Any) -> Any:
+        """Open the Chroma client on the connection's URL and token, for the node's tenant and database.
+
+        The tenant and the database are the ones the node names, or the
+        connection's one each when the node names none, both checked against
+        the connection before this is called (``scoped``). Opening asks Chroma
+        for its identity, the tenant and the database, so a Chroma that cannot
+        be reached fails the pipeline's start.
+        """
+        from .client import connect
+
+        return connect(creds, self.scoped['tenant'], self.scoped['database'])
+
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client."""
         from .chroma import Store
 
-        return Store(logical_type, conn_config, bag)
-
-    def _sub_key(self) -> str:
-        """Return the transform sub-key: host/port/collection."""
-        return f'{self.store.host}/{self.store.port}/{self.store.collection}'
-
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """Chroma has no save-time probe; nothing to validate here."""
-        return
+        return Store(logical_type, config, bag, client)

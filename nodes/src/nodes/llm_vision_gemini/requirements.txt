@@ -1,1 +1,3 @@
-google-genai>=1.14.0
+# Below 3: google-genai 3 calls the Gemini API at /v1/ rather than /v1beta/, which this node has not
+# been moved to yet
+google-genai>=2,<3

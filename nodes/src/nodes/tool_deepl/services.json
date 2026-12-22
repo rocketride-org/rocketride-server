@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "DeepL",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "tool_deepl://",
+	"protocol": "rocketride.tool_deepl://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -26,8 +27,8 @@
 	//
 	"register": "filter",
 	//
-	// Optional:
-	//		The node is the actual physical node to instantiate.
+	// Required:
+	//		The node type. A python node is loaded from the package "path" names.
 	//
 	"node": "python",
 	//
@@ -35,11 +36,6 @@
 	//		The path is the executable/script code.
 	//
 	"path": "nodes.tool_deepl",
-	//
-	// Required:
-	//		The prefix map when converting URLs <=> paths.
-	//
-	"prefix": "deepl",
 	//
 	// Optional:
 	//		The icon to display in the UI for this node.
@@ -50,49 +46,57 @@
 	// Optional:
 	//		Description of this node shown in the pipeline builder.
 	//
-	"description": ["Exposes DeepL translation and AI rephrasing as agent tools.", "Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language."],
-	"tile": [],
+	"description": ["Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.", "The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."],
 	"lanes": {},
 	//
-	// Optional:
-	//		Profile section - configuration options used by the driver itself.
-	//		The default profile is applied when the node is first added to a pipeline.
+	//	Test configuration for automated node testing. "connection" is the
+	//	connection the test adds to the keyring and chooses for the node: its
+	//	fields and secret fields, as rrext_credentials create takes them.
 	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "DeepL",
-				"apikey": "",
-				"targetLang": "EN-US",
-				"formality": "default",
-				"modelType": ""
+	"test": {
+		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no translation
+		"connection": { "fields": { "region": "pro" }, "secretFields": { "apikey": "mock-deepl-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": [],
+		"cases": [
+			{
+				"name": "DeepL smoke test (placeholder key)",
+				"text": "test text"
 			}
-		}
+		]
 	},
 	//
 	// Optional:
-	//		Local field definitions. These define the config fields exposed in the UI.
-	//		"secure: true" fields are encrypted at rest and masked in the UI.
+	//		Local property definitions: the translation defaults, each call's. The
+	//		key is the node's connection's (see "credentials"), never its config's.
 	//
-	"fields": {
-		"tool_deepl.apikey": {
+	"propertyDefinitions": {
+		"deepl.apikey": {
 			"type": "string",
-			"title": "API Key",
-			"description": "DeepL API key (from https://www.deepl.com/pro-api). A key ending in :fx is a Free-tier key and is routed to api-free.deepl.com automatically.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
 		},
-		"tool_deepl.targetLang": {
+		"deepl.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which DeepL API the key belongs to: Free for a DeepL API Free key (one ending :fx), Pro for any other.",
+			"default": "pro",
+			"enum": [
+				["pro", "Pro"],
+				["free", "Free"]
+			]
+		},
+		"targetLang": {
+			"param": true,
 			"type": "string",
 			"title": "Default Target Language",
 			"description": "Default target language for translation when the agent does not supply one. Regional variants are allowed (e.g. EN-US, EN-GB, PT-BR, PT-PT, ZH-HANS, ZH-HANT).",
 			"default": "EN-US"
 		},
-		"tool_deepl.formality": {
+		"formality": {
+			"param": true,
 			"type": "string",
 			"title": "Formality",
 			"description": "Default formality for translation. Only honored by a subset of target languages; DeepL returns an error for unsupported ones, which the node surfaces.",
@@ -105,7 +109,8 @@
 				["prefer_less", "Prefer less formal"]
 			]
 		},
-		"tool_deepl.modelType": {
+		"modelType": {
+			"param": true,
 			"type": "string",
 			"title": "Model Type",
 			"description": "Translation model to request. Empty lets DeepL choose its default. quality_optimized favors quality, latency_optimized favors speed, prefer_quality_optimized uses quality where available and otherwise falls back.",
@@ -119,30 +124,21 @@
 		}
 	},
 	//
-	//	Test configuration for automated node testing.
-	//	"apikey" is intentionally a placeholder injected by the test framework
-	//	(see _LLM_MOCK_CREDENTIALS in nodes/test/framework/pipeline.py) so
-	//	beginGlobal succeeds; config validation is tested here, not live calls.
-	//
-	"test": {
-		"profiles": ["default"],
-		"outputs": [],
-		"cases": [
-			{
-				"name": "DeepL smoke test (placeholder key)",
-				"text": "test text"
-			}
-		]
-	},
-	//
 	// Required:
-	//		Defines the fields (shape) shown in the pipeline builder side panel.
+	//		Defines the properties shown in the pipeline builder side panel, in order.
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "DeepL",
-			"properties": ["type", "tool_deepl.apikey", "tool_deepl.targetLang", "tool_deepl.formality", "tool_deepl.modelType"]
-		}
-	]
+	"properties": ["type", "targetLang", "formality", "modelType"],
+	//
+	// Optional:
+	//		The fields of this node's DeepL connection: its API key and the
+	//		DeepL API (Pro or Free) it belongs to. They are this node's own
+	//		fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('deepl').
+	//
+	"credentials": {
+		"type": "deepl",
+		"label": "DeepL",
+		"description": "The DeepL API (Pro or Free), with an API key.",
+		"properties": ["deepl.apikey", "deepl.region"]
+	}
 }

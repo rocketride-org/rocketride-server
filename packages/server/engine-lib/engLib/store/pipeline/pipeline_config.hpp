@@ -37,6 +37,24 @@ public:
     json::Value &components() noexcept {
         return m_root["pipeline"]["components"];
     }
+
+    /**
+     * @brief Whether a component entry is a note, not a node.
+     *
+     * @details The canvas keeps a sticky note in a pipeline's components, so
+     * the document it saves holds its notes: an entry whose provider is
+     * "annotation". It names no service and is never built: no input or
+     * control reaches it, so the stack walk never meets it. A check that
+     * judges a component as a node passes over it. The provider is what
+     * tells: it is the one field every reader of a component already reads,
+     * and a pipeline written without the canvas has no `ui`.
+     *
+     * @param component One entry of the pipeline's components.
+     */
+    static bool isNote(const json::Value &component) noexcept {
+        return component.isObject() &&
+               component.lookup<Text>("provider", "") == "annotation";
+    }
     bool hasSource() const noexcept;
     json::Value &source() noexcept { return components()[m_sourcePos]; }
     json::Value &sourceConfig() noexcept { return source()["config"]; }
@@ -44,20 +62,6 @@ public:
 
     Error validate(bool sourceRequired = true) noexcept;
     static Error validateComponent(const json::Value &component) noexcept;
-    static Error validateSecureParameters(const json::Value &section) noexcept;
-    static Error upgradeComponent(json::Value &component, int version) noexcept;
-
-    Error decrypt(bool overwrite = false) noexcept;
-    static Error decryptComponent(json::Value &component,
-                                  bool overwrite = false) noexcept;
-    static Error decryptSection(json::Value &section,
-                                bool overwrite = false) noexcept;
-    Error resolveSecureParameters() noexcept;
-
-    Error encrypt() noexcept;
-    static Error encryptComponent(json::Value &component) noexcept;
-    static Error encryptSection(IServices::ServiceDefinitionPtr def,
-                                json::Value &section) noexcept;
 
     static void addError(json::Value &root, const Error &ccode,
                          TextView id = {}) noexcept;

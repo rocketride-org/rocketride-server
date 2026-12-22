@@ -62,7 +62,7 @@ async def test_call_tool_unknown_name_returns_error_result_not_crash(fake_engine
 
 @pytest.mark.asyncio
 async def test_call_tool_validation_rejection_is_error_with_structured_parity():
-    """A rejection is {ok, errors, warnings}: isError is set, but it is not the shared error envelope."""
+    """A rejection is {ok, errors, warnings, credentials}: isError is set, but it is not the shared error envelope."""
     import ai.modules.mcp.handlers as handlers_mod
 
     from .conftest import FakeEngineClient
@@ -70,11 +70,11 @@ async def test_call_tool_validation_rejection_is_error_with_structured_parity():
     engine = FakeEngineClient(validate_result={'errors': [{'type': 'x', 'message': 'bad', 'id': '1'}], 'warnings': []})
     server = handlers_mod.build_mcp_server(lambda: engine)
     async with Client(server) as client:
-        result = await client.call_tool('validate_pipeline', {'pipeline': {'components': []}})
+        result = await client.call_tool('validate_pipeline', {'pipeline': {'schema': 2, 'components': []}})
 
     assert result.is_error is True
     assert json.loads(result.content[0].text) == result.structured_content
-    assert set(result.structured_content) == {'ok', 'errors', 'warnings'}
+    assert set(result.structured_content) == {'ok', 'errors', 'warnings', 'credentials'}
     assert result.structured_content['ok'] is False
 
 
@@ -223,7 +223,7 @@ async def test_build_mcp_server_uses_passed_in_task_registry(monkeypatch, fake_e
     from ai.modules.mcp.registry import TaskRegistry
 
     tasks = TaskRegistry()
-    tasks.add('preexisting-token', pipeline_ref='/tmp/a.pipe')
+    tasks.add('preexisting-token', instance='c1', pipeline_ref='/tmp/a.pipe')
 
     def _register_all(registry):
         @registry.register('registry_probe', 'desc', _dummy_schema())

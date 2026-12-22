@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,64 +24,44 @@
 """
 Tavily tool node - global (shared) state.
 
-Reads the Tavily API key and search configuration from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client, built from the key of the node's Tavily
+connection. The search defaults are each call's settings. Tool logic lives on
+IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
 
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-TAVILY_API_KEY_ENV = 'ROCKETRIDE_TAVILY_KEY'
+from rocketlib import IGlobalBase
+
+#: Tavily's API.
+TAVILY_API_URL = 'https://api.tavily.com'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_tavily."""
+    """Global state for tool_tavily: the HTTP client on the key of the node's tavily connection."""
 
-    apikey: str = ''
-    max_results: int = 5
-    search_depth: str = 'advanced'
-    topic: str = 'general'
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Tavily connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        apikey = str(cfg.get('apikey') or '').strip() or os.environ.get(TAVILY_API_KEY_ENV, '').strip()
-
-        if not apikey:
-            error(f'tool_tavily: apikey is required — set it in node config or the {TAVILY_API_KEY_ENV} env var')
-            raise ValueError('tool_tavily: apikey is required')
-
-        self.apikey = apikey
-        raw_max = cfg.get('maxResults', 5)
-        if raw_max is None:
-            raw_max = 5
-        try:
-            self.max_results = max(1, min(20, int(raw_max)))
-        except (ValueError, TypeError):
-            error(f'tool_tavily: maxResults must be a number, got {raw_max!r}; using default 5')
-            self.max_results = 5
-        search_depth = str(cfg.get('searchDepth') or 'advanced').strip()
-        self.search_depth = search_depth if search_depth in ('basic', 'advanced') else 'advanced'
-        topic = str(cfg.get('topic') or 'general').strip()
-        self.topic = topic if topic in ('general', 'news', 'finance') else 'general'
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or '').strip() or os.environ.get(TAVILY_API_KEY_ENV, '').strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+        creds = self.server.credentials('tavily')
+        self.client = httpx.Client(
+            **httpx_kwargs(),
+            cookies=no_cookies(),
+            base_url=TAVILY_API_URL,
+            headers={'authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

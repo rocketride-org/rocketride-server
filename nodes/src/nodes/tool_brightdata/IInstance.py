@@ -128,6 +128,7 @@ class IInstance(IInstanceBase):
         def op():
             url = bd.build_search_url(engine, query, num=num, country=country, language=language)
             resp = bd.request(
+                session=cfg.session,
                 api_key=cfg.apikey,
                 zone=cfg.serp_zone,
                 url=url,
@@ -195,6 +196,7 @@ class IInstance(IInstanceBase):
         def op():
             bd.check_target(url, cfg.allowed_domains)
             resp = bd.request(
+                session=cfg.session,
                 api_key=cfg.apikey,
                 zone=cfg.unlocker_zone,
                 url=url,

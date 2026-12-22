@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 
 import pytest
+import requests
 
 API_KEY = os.environ.get('ROCKETRIDE_BRIGHTDATA_API_KEY', '').strip()
 UNLOCKER_ZONE = os.environ.get('ROCKETRIDE_BRIGHTDATA_UNLOCKER_ZONE', '').strip()
@@ -51,7 +52,13 @@ def test_google_search_returns_parsed_results():
     bd = _client()
     url = bd.build_search_url('google', 'pizza', num=5, country='us', language='en')
     resp = bd.request(
-        api_key=API_KEY, zone=SERP_ZONE, url=url, response_format='json', data_format='parsed', country='us'
+        session=requests.Session(),
+        api_key=API_KEY,
+        zone=SERP_ZONE,
+        url=url,
+        response_format='json',
+        data_format='parsed',
+        country='us',
     )
     results = bd.map_results(bd.parse_search_body(resp.text), 5)
     assert results, 'no parsed results came back'
@@ -60,7 +67,13 @@ def test_google_search_returns_parsed_results():
 
 def test_fetch_returns_markdown_for_a_public_page():
     bd = _client()
-    resp = bd.request(api_key=API_KEY, zone=UNLOCKER_ZONE, url='https://example.com/', data_format='markdown')
+    resp = bd.request(
+        session=requests.Session(),
+        api_key=API_KEY,
+        zone=UNLOCKER_ZONE,
+        url='https://example.com/',
+        data_format='markdown',
+    )
     body = resp.text
     assert 'Example Domain' in body
     assert '<h1>' not in body, 'got HTML, not markdown'

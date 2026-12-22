@@ -150,12 +150,11 @@ export interface ShellConnectionEventMap {
 	'shell:event': { event: DAPMessage };
 
 	/**
-	 * Server-pushed account update (e.g. subscription change, profile edit,
-	 * environment variable change).
+	 * Server-pushed account update (e.g. subscription change, profile edit).
 	 *
 	 * Triggered by the `apaext_account` DAP event. The payload is the
 	 * updated `ConnectResult` containing identity, organizations, teams,
-	 * envKeys, and subscription status.
+	 * and subscription status.
 	 */
 	'shell:accountUpdate': ConnectResult;
 
@@ -272,8 +271,17 @@ export interface ShellConnectionEventMap {
 
 	// ── UI coordination ──────────────────────────────────────────────────
 
-	/** Switch the active app without going through the workspace dispatch. */
-	'shell:switchApp': { appId: string };
+	/**
+	 * Switch the active app without going through the workspace dispatch.
+	 *
+	 * Optional `params` are query parameters the app reads from its location
+	 * at mount: the shell writes them into the URL before it mounts the app
+	 * (an agent tile opens its host as `{ appId: hostAppId, params: { pipe } }`,
+	 * landing on `?pipe=<address>`). Keys a previous switch wrote are dropped,
+	 * so one launch's binding never reaches the next app. An app already on
+	 * screen is not remounted: the URL changes, the app does not.
+	 */
+	'shell:switchApp': { appId: string; params?: Record<string, string> };
 
 	/**
 	 * User clicked "Subscribe" on a paid app in the marketplace.
@@ -283,8 +291,21 @@ export interface ShellConnectionEventMap {
 	 * to payment (used by the web pricing page); omit it to show the picker.
 	 * The optional `promo` carries a discount code already validated on the
 	 * pricing page, so the skipped-picker checkout still applies the discount.
+	 * The optional `team` names the team the app goes to once paid (an admin
+	 * approving a member's request), so the checkout can say so.
 	 */
-	'shell:subscribe': { app: ShellAppEntry; plan?: CheckoutPlan; promo?: PromoValidation | null };
+	'shell:subscribe': { app: ShellAppEntry; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string };
+
+	/**
+	 * The user closed the CheckoutModal for `appId` without subscribing.
+	 *
+	 * Emitted by the checkout flow, which renders outside the workspace and
+	 * does not know the active app. The layout uses it to leave a
+	 * subscription app that has no bundle to show (the server withholds it
+	 * until the organization subscribes): back to the last app that was
+	 * served, or home. A completed purchase does not emit it.
+	 */
+	'shell:checkoutDismissed': { appId: string };
 
 	/**
 	 * User cancelled a subscription for an app from the account/billing UI.
@@ -294,6 +315,12 @@ export interface ShellConnectionEventMap {
 
 	/** Navigate back to the My Apps launcher screen. */
 	'shell:myApps': Record<string, never>;
+
+	/**
+	 * A request for an app was sent, cancelled, approved or declined. The
+	 * bell reads its lines again, so its dot follows at once.
+	 */
+	'shell:requestsChanged': Record<string, never>;
 
 	/**
 	 * A product-telemetry fact the shell observed (`auth:complete`). The shell
@@ -325,7 +352,9 @@ export interface ShellConnectionEventMap {
 	/**
 	 * Request the shell open a built-in overlay (e.g. from a guest app's
 	 * profile/account menu, which can't render the shell's overlays directly).
-	 * The `id` selects which overlay to show.
+	 * The `id` selects which overlay to show. 'environment' stays in the
+	 * frozen type, but stored environment variables are removed: a request
+	 * for it opens nothing.
 	 */
 	'shell:openOverlay': {
 		id: 'account' | 'settings' | 'environment';
@@ -432,7 +461,7 @@ export interface IConnectionManager {
 	 * Returns the cached `ConnectResult` from the most recent successful
 	 * authentication, or `null` if never connected.
 	 *
-	 * Contains identity, organizations, teams, envKeys, subscription status.
+	 * Contains identity, organizations, teams, subscription status.
 	 */
 	getAccountInfo(): unknown | null;
 

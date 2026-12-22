@@ -1,56 +1,41 @@
 //
-// Common field definitions for google cloud - these will be merged into the
-// service definition as required by the service
+// Common property definitions for the Google Workspace services - the Google
+// sign-in connection's field, and the user an (app) service acts for - merged
+// into the service definition as required by the service
 //
 {
-	"fields": {
-		"google.authType": {
-			"type": "string",
-			"title": "Authentication Type",
-			"default": "service",
-			"readonly": true,
-			"enum": ["service", "user"],
-			"enumNames": ["Service", "User"],
-			"conditional": [
-				{
-					"value": "service",
-					"properties": ["google.customerId", "google.adminEmail", "google.serviceKey"]
-				},
-				{
-					"value": "user",
-					"properties": ["google.oAuthButton", "google.userToken"]
-				}
-			]
+	"propertyDefinitions": {
+		//
+		//	THE GOOGLE CONNECTION'S FIELD. Every Google Workspace sign-in
+		//	service lists it in its "credentials" block, so the "google" type
+		//	has one form wherever it is declared.
+		//
+		//	"grant" is what Google's sign-in returned: the tokens, as JSON. It
+		//	is set by signing in on the connection screen, never typed, and
+		//	the server keeps it fresh: a node is served the access token alone.
+		//	What the connection allows is kept beside it, by each service's
+		//	access setting (gmailAccess, driveAccess, sheetsAccess, docsAccess,
+		//	calendarAccess), and the sign-in asks Google for exactly that.
+		//
+		"google.grant": {
+			"type": "oauth2",
+			"title": "Google account",
+			"description": "Sign in with Google. The sign-in asks Google for the accesses this connection allows, and the server keeps its token fresh.",
+			"secret": true,
+			"required": true
 		},
-		"google.oAuthButton": {
-			"title": "Login with Google",
+		//
+		//	THE (APP) SERVICES' USER. An (app) service signs in with the
+		//	service account key of its Google Cloud connection
+		//	(core/services.common.gcp.json) and, through the account's
+		//	domain-wide delegation, acts for the Google Workspace user named
+		//	here. A setting of the node, never of the connection: it is no
+		//	secret, and one key serves many users.
+		//
+		"google.actAsUser": {
 			"type": "string",
-			"ui:widget": "GoogleButtonWidget",
-			"optional": true
-		},
-		"google.customerId": {
-			"type": "string",
-			"title": "Customer ID",
-			"description": "Enter your Google Workspace Customer ID.\n\nThis unique identifier is assigned to your organization by Google. It is used to specify the particular Google Workspace domain you want to manage."
-		},
-		"google.adminEmail": {
-			"type": "string",
-			"title": "Administrator E-mail",
-			"description": "Enter the email address of a Google Workspace administrator.\n\nThis email should belong to a user with administrative privileges in your Google Workspace domain."
-		},
-		"google.serviceKey": {
-			"type": "string",
-			"format": "data-url",
-			"title": "Service Account Key File",
-			"description": "Upload the JSON key file for your Google Workspace service account.\n\nThis file contains the credentials necessary to authenticate API requests.",
-			"ui:options:accept": ".json"
-		},
-		"google.userToken": {
-			"type": "string",
-			"title": "Access Token",
-			"description": "It is a long term token that allows you to get new access tokens to access the Google API.",
-			"ui:widget": "password",
-			"ui:disabled": true
+			"title": "Act as user",
+			"description": "The email address of the Google Workspace user this node acts for, such as ana@example.com. The service account needs domain-wide delegation for this node's access in your Google Workspace Admin console. Empty, the node acts as the service account itself and reaches only what is shared with the service account's email."
 		}
 	}
 }

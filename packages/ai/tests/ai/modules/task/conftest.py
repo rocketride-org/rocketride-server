@@ -35,6 +35,8 @@ when the import is unavailable.
 import sys
 import types
 
+import pytest
+
 
 def _stub_module(name: str, **attrs) -> None:
     """Register an inert module stub for ``name`` if it cannot be imported."""
@@ -60,3 +62,53 @@ _stub_module(
     debug=lambda *_args, **_kwargs: None,
     args=types.SimpleNamespace(),
 )
+
+
+@pytest.fixture(autouse=True)
+def launch_folders_in_the_tests_own_directory(monkeypatch, tmp_path):
+    """
+    Keep every launch folder a test makes or removes out of the engine's own ``envs/`` folder.
+
+    The subprocess runtime makes ``<engine dir>/envs/<engine id>/`` for a launch and removes it at the
+    launch's end; a test that starts one through the real runtime would do both beside the engine the
+    tests run under, where a server started from the same folder keeps its runs' folders.
+    """
+    from ai.modules.task.launcher import subprocess as spawn
+
+    monkeypatch.setattr(spawn, 'envs_root', lambda: str(tmp_path / 'envs'))
+
+
+@pytest.fixture(autouse=True)
+def no_default_source_remembered_across_tests():
+    """
+    Start and end every test with no publication's default source remembered.
+
+    The server remembers each published version's default source for the life of the process, because a
+    version's artifact never changes; tests publish different artifacts under the same org, pipe and version.
+    """
+    from ai.modules.task import task_server
+
+    # Cleared on both sides, so a test outside this folder never meets an entry a test here left
+    task_server._default_sources.clear()
+    yield
+    task_server._default_sources.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_stored_node_versions_from_other_suites(request, monkeypatch):
+    """
+    Resolve no stored node version for a start, whatever the run's one store holds.
+
+    An engine's key carries the digest of every node version its run resolves, and the store is one per
+    test run: suites that seed platform nodes into it would change the key a test here computes, by the
+    order the files ran in. A test of node versions supplies its own ``resolve_kinds``; the node store's
+    own tests read the real one.
+    """
+    if request.module.__name__.rsplit('.', 1)[-1] == 'test_node_store':
+        return
+    from ai.modules.task import node_store
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        return {}, {}
+
+    monkeypatch.setattr(node_store, 'resolve_kinds', resolve_kinds)

@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "PostgreSQL (pgvector)",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "postgres://",
+	"protocol": "rocketride.postgres://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -31,7 +32,7 @@
 	//     The node is the actual physical node to instantiate - if
 	//     not specified, the protocol will be used
 	//
-	"node": "python", //ai
+	"node": "python", //ai,
 	//
 	// Optional:
 	//     The path is the executable/script code - it is node dependent
@@ -60,7 +61,7 @@
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.postgres.${profile}.host}:${parameters.postgres.${profile}.port}", "Database: ${parameters.postgres.${profile}.database}", "Table: ${parameters.postgres.${profile}.collection}"],
+	"tile": ["Database: ${parameters.postgres.database}", "Table: ${parameters.postgres.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +75,21 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none), its fields, what it allows and
+		// its secret fields as rrext_credentials create takes them. It may
+		// write, and allows one database, which the node uses since its config
+		// names none. The cases run on the psycopg2
+		// mock (nodes/test/mocks), so the login never reaches a database: the
+		// password only has to be one, since a connection's secret fields are
+		// never empty
+		//
+		"connection": {
+			"fields": { "host": "localhost", "port": 5432, "user": "postgres", "mayWrite": true },
+			"scopes": { "database": ["postgres"] },
+			"secretFields": { "password": "mock-password" } // gitleaks:allow
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -125,142 +140,170 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		"default": "local",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own PostgreSQL server",
-				"host": "your-postgres-host.example.com",
-				"port": 5432,
-				"user": "postgres",
-				"password": "",
-				"database": "rocketride",
-				"collection": "rocketride",
-				"score": 0.5,
-				"similarity": "cosine",
-				"serverName": "postgres"
-			}
-		}
-	},
-	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions. Every property is stored flat. The node
+	//     holds no host, port, user or password: those are its connection's.
 	//
-	"fields": {
-		"vector.collection": {
+	"propertyDefinitions": {
+		"postgres.host": {
+			"type": "string",
+			"title": "Host",
+			"required": true,
+			"description": "The database server's host name or address, such as db.example.com, or a list of up to 8, comma-separated, each with its own :port if it differs from Port (db1.example.com,db2.example.com:5433, an IPv6 address in brackets): they are tried in order, as libpq tries them, and the first that answers and suits Target session is used."
+		},
+		"postgres.port": {
+			"type": "integer",
+			"title": "Port",
+			"description": "The port the database server listens on.",
+			"minimum": 1,
+			"maximum": 65535,
+			"required": true
+		},
+		"postgres.user": {
+			"type": "string",
+			"title": "User",
+			"description": "The database user this connection logs in as to read and write, when it may write.",
+			"required": true
+		},
+		"postgres.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Leave it empty for a database that lets that user in without one (trust authentication).",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.readUser": {
+			"type": "string",
+			"title": "Read-only user",
+			"description": "A database user that can only read. When it is given, nodes read as this user; without it, they read as the user above."
+		},
+		"postgres.readPassword": {
+			"type": "string",
+			"title": "Read-only password",
+			"description": "The read-only user's password.",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.mayWrite": {
+			"type": "boolean",
+			"title": "May write",
+			"description": "Nodes may write through this connection, as the user above. Off, every write is refused before it is sent. Changing it needs no password.",
+			"default": true,
+			"sending": false
+		},
+		"postgres.sslmode": {
+			"type": "string",
+			"title": "TLS",
+			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server uses verify-full for a database on a public address.",
+			"default": "prefer",
+			"enum": [
+				["disable", "Disable"],
+				["allow", "Allow"],
+				["prefer", "Prefer"],
+				["require", "Require"],
+				["verify-ca", "Verify CA"],
+				["verify-full", "Verify full"]
+			]
+		},
+		"postgres.sslrootcert": {
+			"type": "string",
+			"title": "Root certificate",
+			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"postgres.sslcert": {
+			"type": "string",
+			"title": "Client certificate (optional)",
+			"description": "The PEM certificate (with any intermediate certificates) the connection logs in with, for a database that asks for a client certificate (libpq's sslcert). Give the client key below with it. Used over TLS only: sslmode disable and allow cannot carry it. At most 64 KB.",
+			"format": "textarea"
+		},
+		"postgres.sslkey": {
+			"type": "string",
+			"title": "Client key (optional)",
+			"description": "The client certificate's private key, PEM, as issued (libpq's sslkey); an encrypted key takes its password below. It is kept in the server's keyring and never leaves the server. At most 32 KB.",
+			"format": "textarea",
+			"secret": true
+		},
+		"postgres.sslpassword": {
+			"type": "string",
+			"title": "Client key password (optional)",
+			"description": "The password of an encrypted client key (libpq's sslpassword). Leave it empty for a key that is not encrypted.",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.options": {
+			"type": "string",
+			"title": "Options (optional)",
+			"description": "Settings for every session of this connection, as libpq's options (PGOPTIONS) take them: -c name=value or --name=value, separated by spaces, such as -c search_path=app -c statement_timeout=30s. A space inside a value is written \\ followed by the space. At most 1024 bytes."
+		},
+		"postgres.targetSessionAttrs": {
+			"type": "string",
+			"title": "Target session",
+			"description": "Which of a host list's servers to log in to, as libpq's target_session_attrs: any (the first that answers), read-write, read-only, primary, standby, or prefer-standby (a standby if one answers, else any).",
+			"default": "any",
+			"enum": [
+				["any", "Any"],
+				["read-write", "Read-write"],
+				["read-only", "Read-only"],
+				["primary", "Primary"],
+				["standby", "Standby"],
+				["prefer-standby", "Prefer standby"]
+			]
+		},
+		"postgres.database": {
+			"type": "string",
+			"title": "Database",
+			"description": "Name of the database. The node's connection must allow it. Leave it empty to use the one database the connection allows."
+		},
+		"postgres.collection": {
+			"base": "vector.collection",
 			"title": "Table",
 			"description": "Name of the table to store vectors.",
+			"default": "rocketride",
+			"param": true,
+			"tool": false
+		},
+		"postgres.similarity": {
 			"type": "string",
-			"default": "rocketride"
-		},
-		"vector.local.host": {
-			"title": "Host",
-			"description": "Host name or IP address of the PostgreSQL server",
-			"default": "your-postgres-host.example.com"
-		},
-		"vector.local.port": {
-			"title": "Port",
-			"description": "Port number of the PostgreSQL server",
-			"default": 5432
-		},
-		"vector.local.user": {
-			"title": "User",
-			"description": "User to connect to the PostgreSQL server",
-			"default": "postgres",
-			"type": "string"
-		},
-		"vector.local.password": {
-			"title": "Password",
-			"description": "Password to connect to the PostgreSQL server",
-			"type": "string",
-			"format": "password",
-			"secure": true
-		},
-		"vector.local.database": {
-			"title": "Database",
-			"description": "Name of the database",
-			"default": "postgres",
-			"type": "string"
-		},
-		"vector.similarity": {
 			"title": "Similarity Metric",
 			"description": "The similarity metric to use for vector search",
-			"type": "string",
 			"default": "cosine",
-			"enum": ["cosine", "l2", "inner_product"]
+			"enum": [
+				["cosine", "Cosine"],
+				["l2", "L2 (Euclidean)"],
+				["inner_product", "Inner product"]
+			],
+			"param": true
 		},
 		"postgres.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
 			"default": "postgres",
-			"minLength": 1
-		},
-		"postgres.local": {
-			"object": "local",
-			"properties": ["vector.local.host", "vector.local.port", "vector.local.user", "vector.local.password", "vector.local.database", "vector.collection", "vector.score", "vector.similarity", "postgres.serverName"]
-		},
-		"postgres.profile": {
-			"hidden": true,
-			"title": "Type of PostgreSQL host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "local",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "local",
-					"properties": ["postgres.local"]
-				}
-			]
-		},
-		"postgres.provider": {
-			"type": "string",
-			"const": "postgres",
-			"default": "postgres"
-		},
-		"postgres.postgres": {
-			"object": "postgres",
-			"properties": ["postgres.profile"]
-		},
-		"postgres.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["postgres.provider", "postgres.postgres"]
-		},
-		"postgres.target.autopipe": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["remote", "postgres.store", "all.embedding"]
-		},
-		"postgres.target.parameters": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["postgres.target.autopipe"]
+			"minLength": 1,
+			"param": true,
+			"tool": false
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the properties shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "PostgreSQL Vector Store",
-			"properties": ["postgres.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "PostgreSQL",
-			"properties": ["type", "postgres.target.parameters"]
-		}
-	]
+	"properties": ["postgres.database", "postgres.collection", { "base": "vector.score", "param": true }, "postgres.similarity", "postgres.serverName"],
+	//
+	// Optional:
+	//     The fields of this node's own postgres connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('postgres')
+	//
+	"credentials": {
+		"type": "postgres",
+		"label": "PostgreSQL",
+		"description": "A PostgreSQL database server: where it runs, the user to log in as, and an optional read-only user.",
+		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.mayWrite", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs"],
+		// The vector store needs pgvector in its database: its connection's Test,
+		// run for this node, fails a database without it (as its save-time probe did)
+		"needs": ["pgvector"],
+		"scopes": [{ "field": "database" }]
+	}
 }

@@ -85,6 +85,7 @@ def _error_message(resp) -> str:
 
 def request(
     *,
+    session: Any,
     api_key: str,
     zone: str,
     url: str,
@@ -116,7 +117,7 @@ def request(
     last: Optional[BrightDataAPIError] = None
     for attempt in range(2):
         try:
-            resp = requests.post(REQUEST_URL, headers=headers, json=body, timeout=timeout)
+            resp = session.post(REQUEST_URL, headers=headers, json=body, timeout=timeout)
         except requests.exceptions.Timeout as exc:
             last = BrightDataAPIError(0, f'Bright Data timed out after {int(timeout)} s fetching {url}')
             last.__cause__ = exc
@@ -128,7 +129,9 @@ def request(
             last = BrightDataAPIError(resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp)}')
             continue
         if resp.status_code == 401:
-            raise BrightDataAPIError(401, 'Bright Data rejected the API key (HTTP 401): check the apikey setting')
+            raise BrightDataAPIError(
+                401, 'Bright Data rejected the API key (HTTP 401): check the key in the Bright Data connection'
+            )
         if resp.status_code >= 400:
             raise BrightDataAPIError(resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp)}')
         return resp

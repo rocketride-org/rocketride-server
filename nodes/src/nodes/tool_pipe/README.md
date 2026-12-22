@@ -24,8 +24,10 @@ The sub-pipeline run is fully isolated. After the input is routed, the sub-pipel
 flushed (`closing`) and closed in **dependency order** — a join is flushed only after all
 of its upstream branches, so a diamond sub-pipeline (two branches feeding one join)
 returns the merged output of both branches, not just the first. The flush completes before
-the response value is read. Those response entries are snapshotted and then removed so
-they don't leak into the parent pipeline. The node has no external Python dependencies
+the response value is read. Each invocation runs on a new object of its own, so the
+sub-pipeline's response entries are written to that object and never reach the parent
+pipeline's; the node reads that object's response and returns the configured value, and
+removes nothing from it. The node has no external Python dependencies
 (`requirements.txt` is empty).
 
 ---
@@ -44,9 +46,9 @@ they don't leak into the parent pipeline. The node has no external Python depend
 
 | Function | Description |
 |---|---|
-| `tool_pipe.run_pipe` | Runs the connected inline pipeline with required non-empty `data` and returns `result` |
+| `run_pipe` | Runs the connected inline pipeline with required non-empty `data` and returns `result` |
 
-`tool_pipe` is the default server-name prefix. The response is a string from
+Pipeline agents call it as `<node id>.run_pipe`, where the node id is this node's id in the pipeline (for example `tool_pipe_1.run_pipe` for a node with id `tool_pipe_1`). The response is a string from
 the configured return lane; missing input raises an error, while a pipeline
 that produces no selected response returns an empty result.
 

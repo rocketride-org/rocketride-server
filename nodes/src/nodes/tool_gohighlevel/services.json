@@ -1,6 +1,7 @@
 {
 	"title": "GoHighLevel",
-	"protocol": "tool_gohighlevel://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_gohighlevel://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -12,35 +13,26 @@
 	"description": ["Exposes the GoHighLevel (LeadConnector) v2 REST API as agent tools.", "Covers contacts, notes, tasks, opportunities, pipelines, conversations, messages,", "calendars, appointments, custom fields, custom values, tags, businesses and users."],
 	"tile": ["GoHighLevel${parameters.gohighlevel.locationId ? ': ' + parameters.gohighlevel.locationId : ''}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "GoHighLevel",
-				"privateIntegrationToken": "",
-				"locationId": "",
-				"readOnly": false,
-				"toolGroups": [],
-				"allowRawRequest": true
-			}
-		}
-	},
-	"fields": {
-		"gohighlevel.privateIntegrationToken": {
+	//
+	// Optional:
+	//		Local property definitions. The Private Integration Token is the
+	//		node's connection's (see "credentials"), never its config's; the
+	//		location id it is scoped to stays a field of the node's, since
+	//		every tool places it in its own request (query, body or path).
+	//
+	"propertyDefinitions": {
+		"gohighlevel.apikey": {
 			"type": "string",
 			"title": "Private Integration Token",
-			"description": "Sub-account Private Integration Token (Settings -> Private Integrations), sent as <code>Authorization: Bearer</code>. It starts with <code>pit-</code>. Agency tokens, OAuth access tokens and v1 API keys are not supported: one token reaches exactly one sub-account, so N sub-accounts need N node instances.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "The sub-account Private Integration Token (Settings > Private Integrations). One token reaches exactly one sub-account; agency tokens, OAuth access tokens and v1 API keys are not accepted.",
+			"secret": true,
+			"required": true
 		},
 		"gohighlevel.locationId": {
 			"type": "string",
 			"title": "Location ID",
-			"description": "The sub-account (location) this node operates on, from Settings -> Business Profile. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter.",
-			"default": ""
+			"description": "The sub-account (location) this node operates on, from Settings -> Business Profile: the one the connection's Private Integration Token belongs to. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter.",
+			"required": true
 		},
 		"gohighlevel.readOnly": {
 			"type": "boolean",
@@ -55,7 +47,7 @@
 		"gohighlevel.toolGroups": {
 			"type": "array",
 			"title": "Tool groups",
-			"description": "Which groups of GoHighLevel tools this node publishes to the agent. This node implements 101 tools across 18 groups, far more than an LLM can choose between reliably, so only the listed groups are exposed. <b>Leave this empty for the recommended set</b>: the 71 tools marked default below, which is everything an agent needs to run lead nurture and appointment booking end-to-end. Use <b>all</b> to publish all 101. Naming groups replaces the default set rather than adding to it, and a value that names only unknown groups stops the pipeline at startup rather than widening back to the defaults. <b>message_sending</b> (send a message, cancel a scheduled send) is a deliberate opt-in: sends from an unattended pipeline cannot be recalled.",
+			"description": "Which groups of GoHighLevel tools this node publishes to the agent. This node implements 101 tools across 18 groups, far more than an LLM can choose between reliably, so only the listed groups are exposed. <b>Leave this empty for the recommended set</b>: the 71 tools marked default below, which is everything an agent needs to run lead nurture and appointment booking end-to-end. Use <b>all</b> to publish all 101. Naming groups replaces the default set rather than adding to it. <b>message_sending</b> (send a message, cancel a scheduled send) is a deliberate opt-in: sends from an unattended pipeline cannot be recalled.",
 			"uniqueItems": true,
 			"items": {
 				"type": "string",
@@ -95,11 +87,38 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "GoHighLevel",
-			"properties": ["type", "gohighlevel.privateIntegrationToken", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"]
-		}
-	]
+	"properties": ["type", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
+	//
+	// Optional:
+	//		The fields of this node's GoHighLevel connection: its Private
+	//		Integration Token. They are this node's own fields, defined above;
+	//		beginGlobal reads them with
+	//		self.server.credentials('gohighlevel').
+	//
+	"credentials": {
+		"type": "gohighlevel",
+		"label": "GoHighLevel",
+		"description": "The GoHighLevel (LeadConnector) v2 API of one sub-account, with its Private Integration Token.",
+		"properties": ["gohighlevel.apikey"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment). The location id is the node's own field.
+	//
+	"test": {
+		"profiles": ["default"],
+		"config": { "locationId": "mock-location-for-tests" },
+		// A dummy token: the case only starts the node, it sends no request
+		"connection": { "secretFields": { "apikey": "pit-mock-gohighlevel-placeholder-for-tests" } }, // gitleaks:allow
+		"outputs": [],
+		"cases": [
+			{
+				"name": "GoHighLevel smoke test (placeholder token)",
+				"text": "test query"
+			}
+		]
+	}
 }

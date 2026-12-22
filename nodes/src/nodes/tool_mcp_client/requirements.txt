@@ -1,6 +1,3 @@
-# Step 1 scaffolding: no external dependencies required yet.
-#
-# Step 2 will add MCP client dependencies for STDIO transport, likely:
-# mcp
-# anyio / httpx (if needed by chosen transport implementation)
-
+# MCP client: stdio through subprocess, the two HTTP transports through one pooled httpx client.
+# Declares the dependency only; uses the httpx already present in the engine (the node builds the client).
+httpx

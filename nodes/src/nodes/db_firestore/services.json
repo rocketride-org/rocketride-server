@@ -1,6 +1,7 @@
 {
 	"title": "Firestore",
-	"protocol": "db_firestore://",
+	"version": "1.0.0",
+	"protocol": "rocketride.db_firestore://",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",
@@ -12,54 +13,50 @@
 	"documentation": "https://docs.rocketride.ai/nodes/db_firestore",
 	"invoke": {},
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "(default)"
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no key: it reaches
+	//		Firestore through a Google Cloud connection (see "credentials").
+	//
+	"propertyDefinitions": {
 		"firestore.database": {
 			"type": "string",
 			"title": "Database ID",
 			"default": "(default)",
+			"minLength": 1,
 			"description": "The Firestore database ID. Usually '(default)'."
 		},
 		"firestore.collection": {
 			"type": "string",
 			"title": "Collection",
-			"description": "The Firestore collection to query or insert into."
-		},
-		"firestore.default": {
-			"object": "default",
-			"properties": [
-				"gcp.authType",
-				"gcp.serviceAccountKey",
-				"gcp.projectId",
-				"firestore.database",
-				"firestore.collection"
-			]
-		},
-		"firestore.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["firestore.default"]
-				}
-			]
+			"default": "",
+			"description": "The Firestore collection to query or insert into.",
+			"param": true
 		}
 	},
-	"shape": [
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order
+	//
+	"properties": [
 		{
-			"section": "Pipe",
-			"title": "Firestore",
-			"properties": ["firestore.profile"]
-		}
-	]
+			"base": "gcp.projectId",
+			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The node's Google Cloud connection must hold the key of a service account with access to it."
+		},
+		"firestore.database",
+		"firestore.collection"
+	],
+	//
+	// Optional:
+	//     The node's Google Cloud connection: a service account's key, and
+	//     Cloud Storage's endpoint, which this node does not use. Every node
+	//     of the type declares this same form (core/services.common.gcp.json).
+	//     beginGlobal reads the key with self.server.credentials('google_cloud')
+	//
+	"credentials": {
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"]
+	}
 }

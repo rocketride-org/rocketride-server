@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
+import Head from '@docusaurus/Head';
+import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import { ThemeClassNames } from '@docusaurus/theme-common';
 import { useDoc } from '@docusaurus/plugin-content-docs/client';
 import { useLocation } from '@docusaurus/router';
@@ -8,7 +10,30 @@ import MDXContent from '@theme/MDXContent';
 import type { Props } from '@theme/DocItem/Content';
 import { LuClipboard } from 'react-icons/lu';
 import { SiMarkdown } from 'react-icons/si';
-import { markdownUrl } from '../../../lib/format.mjs';
+import { markdownUrl, withTrailingSlash } from '../../../lib/format.mjs';
+
+/**
+ * The TechArticle JSON-LD node for one doc page. Optional fields are added only
+ * when the page has them.
+ *
+ * @param metadata - The doc's metadata from `useDoc()`.
+ * @param siteUrl - The site's base URL from the Docusaurus config.
+ * @return The JSON-LD object.
+ */
+function techArticleFor(metadata: ReturnType<typeof useDoc>['metadata'], siteUrl: string): Record<string, unknown> {
+	const article: Record<string, unknown> = {
+		'@context': 'https://schema.org',
+		'@type': 'TechArticle',
+		headline: metadata.title,
+	};
+	if (metadata.description) article.description = metadata.description;
+	article.url = withTrailingSlash(new URL(metadata.permalink, siteUrl).href);
+	article.inLanguage = 'en';
+	if (metadata.lastUpdatedAt) article.dateModified = new Date(metadata.lastUpdatedAt).toISOString();
+	article.isPartOf = { '@id': `${siteUrl.replace(/\/$/, '')}/#website` };
+	article.publisher = { '@id': 'https://rocketride.ai/#organization' };
+	return article;
+}
 
 /**
  * Renders the doc title ourselves so the View/Copy-as-Markdown controls can sit
@@ -23,6 +48,11 @@ export default function DocItemContent({ children }: Props): ReactNode {
 	const { metadata, frontMatter } = useDoc();
 	const { pathname } = useLocation();
 	const showActions = pathname !== '/';
+	const { siteConfig } = useDocusaurusContext();
+	// TechArticle for every doc page except the home page (which is the WebSite
+	// node in the site-wide graph). The publisher points at the Organization @id
+	// declared in docusaurus.config.ts headTags, so it resolves on the same page.
+	const techArticle = showActions ? techArticleFor(metadata, siteConfig.url) : null;
 	const mdUrl = markdownUrl(pathname);
 	const [copied, setCopied] = useState(false);
 	const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -55,6 +85,11 @@ export default function DocItemContent({ children }: Props): ReactNode {
 
 	return (
 		<div className={clsx(ThemeClassNames.docs.docMarkdown, 'markdown')}>
+			{techArticle && (
+				<Head>
+					<script type="application/ld+json">{JSON.stringify(techArticle)}</script>
+				</Head>
+			)}
 			{!frontMatter.hide_title && (
 				<header className="rr-doc-header">
 					<Heading as="h1">{metadata.title}</Heading>

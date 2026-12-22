@@ -1,15 +1,34 @@
 name: CI
 run-name: ${{ github.event.pull_request.title || github.event.head_commit.message }} ${{ (github.event_name == 'workflow_dispatch' && github.ref_name) || '' }} ${{ github.event_name == 'merge_group' && 'merge queue' || '' }}
 
+# One run at a time per pull request: a pull request's runs share its head
+# branch's name, so a new push to it cancels the run of the push before. Every
+# other run has no head branch and takes its own run id, so nothing cancels it,
+# with one exception: a push to feat/named-pipes-v3. Merges land there faster
+# than a post-merge run finishes, and only the newest commit's run says what
+# the branch is, so those pushes share one group and a newer one cancels the
+# older run. Pushes to develop, stage, main and release/** keep a group each:
+# the prerelease follows develop's run, and none of them is cancelled.
+#
+# What a cancelled v3 run costs. Its commit shows no green CI OK: read the
+# newest commit's run, not an intermediate one. And an engine that only that
+# run would have compiled is not published to the engine cache (the cache is
+# keyed by the C++ sources, and the `engine-cache` job does not run in a
+# cancelled run), so an intermediate v3 commit whose C++ differs from both its
+# pull request's tree and the next commit's is compiled by whoever pins it,
+# instead of downloaded: slower, not broken. Pins take the tip.
 concurrency:
-  group: ci-${{ github.head_ref || github.run_id }}
+  group: >-
+    ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/named-pipes-v3'
+        && 'ci-push-feat/named-pipes-v3'
+        || format('ci-{0}', github.head_ref || github.run_id) }}
   cancel-in-progress: true
 
 on:
   push:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   pull_request:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   merge_group:
     types: [checks_requested]
   schedule:
@@ -80,17 +99,20 @@ jobs:
               - '.github/workflows/**'
               - 'package.json'
               - 'docker/**'
-            # What the node image is made of beyond the engine itself
+            # What the node image is made of beyond the engine itself, and the task launchers
             container:
               - 'docker/**'
               - 'nodes/scripts/tasks.js'
+              - 'nodes/scripts/container-checks.js'
               - 'nodes/**/requirement*.txt'
               - 'nodes/**/overrides.txt'
               - 'packages/ai/**/requirement*.txt'
               - 'packages/ai/**/overrides.txt'
-              - 'packages/server/engine-lib/rocketlib-python/lib/depends.py'
+              - 'packages/rocketlib/lib/depends.py'
+              - 'packages/rocketlib/requirements.txt'
               - 'packages/server/scripts/tasks.js'
               - '.github/workflows/_build.yaml'
+              - 'packages/ai/src/ai/modules/task/launcher/**'
             # What the sanitizer job builds, how it builds and runs it, and
             # how it reports. The node patterns go by file type, so a new C++
             # node needs no edit here. task_engine.py holds the environment
@@ -359,6 +381,20 @@ jobs:
       - run: pnpm run lint:scripts
       - name: Test node packaging
         run: node --test nodes/scripts/tasks.test.js
+      # Not in the hook: the unit tests of the builder's container checks
+      - run: node --test nodes/scripts/container-checks.test.js
+      # Actions that run on some OSes only, and the global commands over them
+      - run: node --test scripts/lib/registry.test.js
+      # Flags a task module declares, accepted for its own commands only
+      - run: node --test scripts/lib/module-options.test.js
+      # An app's apps.json entry and its build steps
+      - run: node --test scripts/lib/registerApp.test.js
+      # Each pytest target's arguments, and ai:run-pytest's slow phase
+      - run: node --test scripts/lib/pytest-targets.test.js
+      # The engine's python3 port is held to the vcpkg checkout's version
+      - run: node --test packages/vcpkg/scripts/tasks.test.js
+      # Reading nm and readelf for the Linux engine's post-build checks
+      - run: node --test packages/server/scripts/runtime-libs.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
@@ -413,6 +449,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # HEAD^1 is the trusted base of the released-floor check below on a
+          # merge commit; a push fetches its pre-push tip there instead
+          fetch-depth: 2
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -455,8 +494,9 @@ jobs:
         # Same guarantee for the rocketride TypeScript SDK: regenerate its
         # contract barrels + conformance file from the immutable frozen floors
         # (the regen also re-runs the contract tsc, so a removed or narrowed
-        # SDK export fails here), then fail on any diff — a hand-edited floor
-        # line cannot launder a breaking change past the tsc floors.
+        # SDK export fails here), then fail on any diff — a hand-edited check
+        # or barrel line cannot launder a breaking change past the tsc floors
+        # (an edit to a floor itself is the released-floor step below).
         # DELIBERATE asymmetry with shell:check above: additive SDK drift is
         # allowed between releases (client floors are release history keyed to
         # npm versions, not growth-minted), so no client-typescript:check runs
@@ -468,11 +508,87 @@ jobs:
             packages/client-typescript/src/contract-check.generated.ts \
             packages/client-typescript/contract/index.ts \
             packages/client-typescript/contract/latest.ts
-      - name: credentials catalog is current — no unmapped or stale entries
-        # Equivalent to `./builder nodes:credentials-check`. Fails if a node's
-        # services*.json has a credential-shaped field with no catalog entry,
-        # or an existing catalog entry has gone stale. Never writes.
-        run: node nodes/scripts/gen-credentials.mjs --check
+      - name: client SDK released floors are unchanged against the base
+        # The regen diff above checks the DERIVED files only: a floor edited
+        # together with the live surface regenerates the same derived files.
+        # Compare every released floor (all but the package's in-progress
+        # MAJOR.MINOR) with a trusted base. On a pull request's (or the merge
+        # queue's) merge commit that is HEAD^1, the base branch. A push can
+        # carry several commits, so its HEAD^1 may already hold an earlier
+        # commit's floor edit: its base is the pre-push tip (`before`),
+        # fetched here. A push that creates a branch has no pre-push tip, so
+        # its first parent stands in.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$EVENT_NAME" = push ]; then
+            if [[ -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"
+              base=$PUSH_BEFORE
+            else
+              echo "Branch-creating push: no pre-push tip, comparing with HEAD^1."
+            fi
+          fi
+          node packages/client-typescript/scripts/freeze-client-api.js --released "$base"
+
+  # ---------------------------------------------------------------------------
+  #  Engine cache — publish the engine bundles this run compiled and tested.
+  #
+  #  The build job packs a bundle only for an engine it compiled itself, and
+  #  uploads it only after every suite of the engine passed on it: aptest,
+  #  engtest, nodetest and the two Java suites (`builder engine:test`). That test runs for every engine the job compiles, with or
+  #  without the rest of the suites (the `test` input, the ci:test label), so a
+  #  compiled engine is always either published or the build is red. This job
+  #  puts those bundles into the `engine-cache` release
+  #  under the signature of their C++ sources, where `builder engine:fetch`
+  #  finds them: the next build of the same sources, on any branch, downloads
+  #  the engine and the C++ node libraries instead of compiling them.
+  #
+  #  It runs whatever the rest of the build job concluded (a red Python suite
+  #  says nothing about the engine), and it is the only job here that can write
+  #  a release: the build and test steps keep a read-only token. A pull request
+  #  from a fork gets a read-only token from GitHub whatever is asked for here,
+  #  and is not run at all; one from a branch of this repository publishes, as
+  #  its author could by hand.
+  # ---------------------------------------------------------------------------
+  engine-cache:
+    name: Engine cache
+    needs: build
+    if: >-
+      !cancelled() &&
+      needs.build.result != 'skipped' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the publisher
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Download the engine bundles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: engine-bundle-*
+          merge-multiple: true
+          path: engine-bundles
+
+      - name: Publish to the engine cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! ls engine-bundles/*.manifest.json >/dev/null 2>&1; then
+            echo "No engine was compiled and tested in this run: nothing to publish." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          find engine-bundles -type f | sort
+          node scripts/release/engine-cache-publish.mjs engine-bundles | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   #  Gatekeeper — the ONLY job to mark as "Required" in branch protection.

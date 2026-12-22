@@ -1,0 +1,266 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+MongoDB Atlas on its MongoDB Atlas connection: the node signs in with the connection string the server holds.
+
+The node asks the server for its ``atlas`` connection when the control starts and builds its one MongoClient, held
+on the IGlobal instance until ``endGlobal``, on the connection's string, trusting the connection's CA certificate
+beside the usual roots. The string takes the sign-in checks of ``IValidator.auth_refusal``. The node's own settings
+hold no string and no CA. The server is rocketlib's stand-in and the driver's MongoClient a mock: nothing reaches a
+network.
+"""
+
+from __future__ import annotations
+
+import json
+import ssl
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from rocketlib.testing.credentials import StandInServer
+
+import nodes.store_atlas.IValidator as atlas_validator
+from nodes.store_atlas.IGlobal import IGlobal
+
+from .._operator_ca import common_names, no_operator_ca, private_ca
+
+SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'store_atlas' / 'services.json'
+
+USER = 'conn-user'
+PASSWORD = 'conn-PASSWORD-secret'
+CLUSTER = 'connection0.xyz98.mongodb.net'
+
+#: The string the server's connection holds in these tests
+CONNECTION_STRING = f'mongodb+srv://{USER}:{PASSWORD}@{CLUSTER}/?retryWrites=true'
+
+#: A string of a node's own, as a stored pipeline from before the connection held one
+OWN = 'mongodb+srv://own-user:own-pw-secret@own0.abc12.mongodb.net/?retryWrites=true'
+
+#: What no message may carry: the sign-in and the cluster of either string
+HIDDEN = (USER, PASSWORD, CLUSTER, 'own-user', 'own-pw-secret', 'own0.abc12', 'db.example.com')
+
+
+def _services() -> dict:
+    """The node's services.json: JSON with ``//`` comment lines."""
+    lines = [line for line in SERVICES.read_text(encoding='utf-8').splitlines() if not line.strip().startswith('//')]
+    return json.loads('\n'.join(lines))
+
+
+def _served(monkeypatch, fields=None) -> StandInServer:
+    """The node's server, serving ``fields`` (the connection's string when None) as its ``atlas`` connection."""
+    served = StandInServer({'atlas': {'host': CONNECTION_STRING} if fields is None else fields})
+    # server is a read-only property on the base: replaced on the class, which monkeypatch restores
+    monkeypatch.setattr(IGlobal, 'server', served)
+    return served
+
+
+def _start(monkeypatch, stored=None):
+    """
+    An IGlobal over the stored config ``stored``, with the driver's MongoClient stood in.
+
+    Returns:
+        ``(glb, MongoClient)``: the IGlobal, not yet started, and the stand-in client class.
+    """
+    mongo_client = MagicMock(name='MongoClient')
+    driver = types.ModuleType('nodes.store_atlas.atlas')
+    driver.MongoClient = mongo_client
+    monkeypatch.setitem(sys.modules, 'nodes.store_atlas.atlas', driver)
+    glb = IGlobal.__new__(IGlobal)
+    glb.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig=dict(stored or {}))
+    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
+    return glb, mongo_client
+
+
+def _refused(monkeypatch, stored=None) -> tuple:
+    """Start a node expected to be refused; returns ``(message, MongoClient, glb)`` after checking no client exists."""
+    glb, mongo_client = _start(monkeypatch, stored)
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    mongo_client.assert_not_called()
+    assert glb.client is None
+    message = str(refused.value)
+    for word in HIDDEN:
+        assert word not in message, word
+    return message, mongo_client, glb
+
+
+# ==== The service file ================================================================
+
+
+def test_the_service_declares_an_atlas_connection_the_node_always_takes():
+    """Red on the services file that took the connection only for a node with no string of its own."""
+    services = _services()
+    block = services['credentials']
+    assert block['type'] == 'atlas' and block['label'] == 'MongoDB Atlas' and block['description']
+    # No "when": the node always takes its connection
+    assert 'when' not in block
+    assert block['properties'] == ['atlas_connection.host', 'atlas_connection.caCertificate']
+    definitions = services['propertyDefinitions']
+    field = definitions['atlas_connection.host']
+    assert field['secret'] is True and field['required'] is True and field['format'] == 'url'
+    # The CA of the cluster goes with the string: a plain field, marked as the connection's CA
+    ca = definitions['atlas_connection.caCertificate']
+    assert ca['role'] == 'ca' and ca.get('secret') is not True and ca['format'] == 'textarea'
+    # The node's own settings hold neither the string nor the CA; its database, collection and tool name stay its own
+    for gone in ('atlas.host', 'atlas.caCertificate'):
+        assert gone not in definitions, gone
+        assert gone not in services['properties'], gone
+    assert {'atlas.database', 'atlas.serverName'} <= set(definitions)
+    assert not any(isinstance(entry, str) and entry.startswith('atlas_connection.') for entry in services['properties'])
+
+
+# ==== The node signs in with its connection ===========================================
+
+
+def test_the_node_asks_once_and_its_client_gets_the_connections_string(monkeypatch):
+    served = _served(monkeypatch)
+    glb, mongo_client = _start(monkeypatch)
+    glb.beginGlobal()
+    assert served.fetches == ['atlas']
+    mongo_client.assert_called_once_with(CONNECTION_STRING)
+    assert glb.__dict__['client'] is mongo_client.return_value
+    # Every store opens on that one client, and no second fetch is made
+    store_module = sys.modules['nodes.store_atlas.atlas']
+    store_module.Store = MagicMock(name='Store')
+    glb.store_for({'database': 'db', 'collection': 'one', 'score': 0.5})
+    assert store_module.Store.call_args.args[3] is mongo_client.return_value
+    assert served.fetches == ['atlas']
+
+
+def test_the_node_has_no_code_path_for_a_string_or_a_ca_of_its_own(monkeypatch):
+    """Red on the code that signed in with a string of the node's own and asked for no connection."""
+    no_operator_ca(monkeypatch)
+    served = _served(monkeypatch)
+    glb, mongo_client = _start(monkeypatch)
+    # The resolved config written by hand: the schema holds neither field, so no resolution could carry them
+    glb._config_restricted = {'host': OWN, 'caCertificate': private_ca('Stored node CA'), 'database': 'db'}
+    glb.client = glb._build_client(None)
+    assert served.fetches == ['atlas']
+    mongo_client.assert_called_once_with(CONNECTION_STRING)
+    glb.endGlobal()
+
+
+def test_the_connections_ca_certificate_builds_the_client_with_it(monkeypatch):
+    """Red on the code that read the CA from the node's settings: the connection's CA never reached pymongo."""
+    no_operator_ca(monkeypatch)
+    uri = 'mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/'
+    served = _served(monkeypatch, {'host': uri, 'caCertificate': private_ca('MongoDB Atlas connection test CA')})
+    glb, mongo_client = _start(monkeypatch)
+    glb.beginGlobal()
+    try:
+        assert served.fetches == ['atlas']
+        assert mongo_client.call_args.args == (uri,)
+        path = mongo_client.call_args.kwargs.get('tlsCAFile')
+        assert path, "the connection's CA did not reach the client"
+        assert 'MongoDB Atlas connection test CA' in common_names(ssl.create_default_context(cafile=path))
+    finally:
+        glb.endGlobal()
+    assert not Path(path).exists(), 'the CA file outlived the node'
+
+
+def test_the_client_is_held_on_the_instance_and_closed_at_the_end(monkeypatch):
+    _served(monkeypatch)
+    glb, mongo_client = _start(monkeypatch)
+    glb.beginGlobal()
+    # The class holds nothing of it, and the control's end closes it and lets it go
+    assert IGlobal.client is None
+    glb.endGlobal()
+    mongo_client.return_value.close.assert_called_once_with()
+    assert glb.client is None
+
+
+def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_is_built(monkeypatch):
+    served = _served(monkeypatch)
+    served.refuse('atlas', 'unavailable', 'this node has no connection chosen')
+    message, _client, _glb = _refused(monkeypatch)
+    assert 'this node has no connection chosen' in message and 'Settings > Agent Connections' in message
+    assert served.fetches == ['atlas']
+
+
+def test_a_server_with_no_connection_for_the_node_is_refused_in_its_own_words(monkeypatch):
+    served = StandInServer({})
+    monkeypatch.setattr(IGlobal, 'server', served)
+    message, _client, _glb = _refused(monkeypatch)
+    assert 'the node has no connection of this type in this run' in message
+    assert served.fetches == ['atlas']
+
+
+@pytest.mark.parametrize('fields', [{'host': '  '}, {'host': None}, {'url': CONNECTION_STRING}])
+def test_a_connection_with_no_string_is_refused_before_a_client_exists(monkeypatch, fields):
+    _served(monkeypatch, fields)
+    message, _client, _glb = _refused(monkeypatch)
+    assert "the MongoDB Atlas connection's connection string is empty" in message
+
+
+# ==== The connection's string builds the client =========================================
+
+
+@pytest.mark.parametrize(
+    'uri',
+    [
+        pytest.param(CONNECTION_STRING, id='srv'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/?tls=true', id='tls-true'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com:27017/', id='mongodb'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@db.example.com/?tls=false', id='tls-false'),
+        pytest.param('mongodb://conn-user:conn-PASSWORD-secret@localhost:27017/', id='localhost'),
+    ],
+)
+def test_a_connections_string_builds_the_client_from_it(monkeypatch, uri):
+    no_operator_ca(monkeypatch)
+    served = _served(monkeypatch, {'host': f' {uri} '})
+    glb, mongo_client = _start(monkeypatch)
+    glb.beginGlobal()
+    assert served.fetches == ['atlas']
+    mongo_client.assert_called_once_with(uri)
+
+
+# ==== The save ==========================================================================
+
+
+def test_the_save_checks_the_nodes_names_only(monkeypatch):
+    # The string is the connection's, which only a start fetches and checks; the node's names are still checked
+    warnings = []
+    monkeypatch.setattr(atlas_validator, 'warning', warnings.append)
+    validator = atlas_validator.IValidator()
+    validator.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig={}, id='atlas_1', name='atlas_1')
+    validator.validateConfig()
+    assert warnings == []
+
+    validator = atlas_validator.IValidator()
+    validator.glb = SimpleNamespace(
+        logicalType='rocketride.mongodb', connConfig={'database': 'bad/name'}, id='atlas_1', name='atlas_1'
+    )
+    validator.validateConfig()
+    assert len(warnings) == 1 and warnings[0].startswith('Database name contains invalid characters')
+
+
+# ==== A string pymongo cannot read ===================================================================
+
+
+def test_a_string_pymongo_cannot_parse_is_refused_in_fixed_words_never_its_own(monkeypatch):
+    """A password holding an unescaped / ends the host inside it: pymongo's words quote that part of the password.
+
+    The server masks whole values only, so a fragment would reach the caller; the node says, in fixed words, that the
+    string could not be read and what to check.
+    """
+    fragment = 'conn-pw-start'
+    uri = f'mongodb+srv://{USER}:{fragment}/rest-of-it@{CLUSTER}/?retryWrites=true'
+    _served(monkeypatch, {'host': uri})
+    glb, mongo_client = _start(monkeypatch)
+    # pymongo's own wording for a port it cannot read (uri_parser.parse_host)
+    mongo_client.side_effect = ValueError(f"Port must be an integer between 0 and 65535: '{fragment}'")
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    message = str(refused.value)
+    assert message.startswith('MongoDB Atlas: ') and 'could not be read' in message
+    assert fragment not in message and 'rest-of-it' not in message and CLUSTER not in message
+    assert glb.client is None

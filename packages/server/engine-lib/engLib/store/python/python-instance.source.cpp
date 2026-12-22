@@ -49,7 +49,9 @@ uint32_t IPythonInstanceBase::getThreadCount(
         auto pythonObject = py::cast(currentThreadCount);
 
         // Call it
-        auto res = m_pyInstance.attr("getThreadCount")(pythonObject);
+        auto res = const_cast<IPythonInstanceBase *>(this)
+                       ->boundInstance()
+                       .attr("getThreadCount")(pythonObject);
         if (res.is_none()) return {};
 
         value = res.cast<uint32_t>();
@@ -77,6 +79,14 @@ uint32_t IPythonInstanceBase::getThreadCount(
 Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
     LOGPIPE();
 
+    // The engine drives this node's pipe from here, outside callMethods: the
+    // thread is inside its chain while the node runs
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     // Check if the entry has changed
     const auto python = localfcn()->Error {
         // If we don't have a check changed
@@ -90,7 +100,7 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
         auto pythonObject = py::cast(&object);
 
         // Call it
-        m_pyInstance.attr("checkChanged")(pythonObject);
+        boundInstance().attr("checkChanged")(pythonObject);
         return {};
     };
 
@@ -108,10 +118,17 @@ Error IPythonInstanceBase::checkChanged(Entry &object) noexcept {
 Error IPythonInstanceBase::removeObject(Entry &object) noexcept {
     LOGPIPE();
 
+    // Inside the pipe's chain while the node runs, as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     // Remove the object
     const auto python = localfcn()->Error {
         // Check it first
-        if (!py::hasattr(m_pyInstance, "removeObject"))
+        if (!py::hasattr(m_pyInstanceClass, "removeObject"))
             return APERR(Ec::InvalidCommand,
                          "The node does not support the removeObject");
 
@@ -119,7 +136,7 @@ Error IPythonInstanceBase::removeObject(Entry &object) noexcept {
         auto pythonObject = py::cast(&object);
 
         // Call it
-        m_pyInstance.attr("removeObject")(pythonObject);
+        boundInstance().attr("removeObject")(pythonObject);
         return {};
     };
 
@@ -140,12 +157,19 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
 
     LOGPIPE();
 
+    // Inside the pipe's chain while the node runs, as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     bool statRes = false;
 
     // Stat the object
     const auto python = localfcn()->Error {
         // Check it first
-        if (!py::hasattr(m_pyInstance, "stat"))
+        if (!py::hasattr(m_pyInstanceClass, "stat"))
             return APERR(Ec::InvalidCommand,
                          "The node does not support the stat interface");
 
@@ -153,7 +177,7 @@ ErrorOr<bool> IPythonInstanceBase::stat(Entry &object) noexcept {
         auto pythonObject = py::cast(&object);
 
         // Call it
-        auto statResObj = m_pyInstance.attr("stat")(pythonObject);
+        auto statResObj = boundInstance().attr("stat")(pythonObject);
         statRes = py::str(statResObj).is(py::str(Py_True));
         return {};
     };
@@ -181,6 +205,13 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
 
     LOGPIPE();
 
+    // Inside the pipe's chain while the node renders, as checkChanged
+    InChain inChain{pipe, InChain::Kind::Driver};
+
+    // An entry that came in after a put claimed the binding runs no node
+    // code: the put does not wait for it (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
+
     // The object is required for python callbacks. Perhaps, it makes sense
     // to store current object on the top level for other streams and tasks.
     if (currentEntry != nullptr)
@@ -195,7 +226,7 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
     // Check if the entry has changed
     const auto python = localfcn()->Error {
         // Check it
-        if (!py::hasattr(m_pyInstance, "renderObject"))
+        if (!py::hasattr(m_pyInstanceClass, "renderObject"))
             return APERR(
                 Ec::InvalidCommand,
                 "The node does not support the renderObject interface");
@@ -203,7 +234,7 @@ Error IPythonInstanceBase::renderObject(ServicePipe &target,
         // Bind the object
         auto pythonObject = py::cast(&object);
 
-        m_pyInstance.attr("renderObject")(pythonObject);
+        boundInstance().attr("renderObject")(pythonObject);
         return {};
     };
 

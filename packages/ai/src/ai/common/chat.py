@@ -1,3 +1,8 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
 """
 ChatBase - Abstract Base Class for AI Chat Drivers.
 
@@ -8,28 +13,40 @@ interface for interacting with different AI providers.
 The ChatBase class is designed to be subclassed by specific AI provider
 implementations (e.g., OpenAI, Anthropic, etc.) that handle the actual
 communication with their respective APIs.
+
+One chat serves every call of its control (plan 4.1 rule 1), and the model,
+its token limits and the tuning leaves are per-call parameters (rule 4): the
+chat holds only what the environment decides (a client, a key, an endpoint),
+and every request reads the call's values from the ``ChatCall`` that
+``LLMBase`` publishes for it (``ChatBase.calling``). A LangChain driver keeps
+ONE object built from the environment and binds the call's values onto it per
+request (``ChatBase.bound_llm``).
 """
 
+import re
+import ssl
 import time
 import json
-import importlib
+import threading
+import contextlib
 import contextvars
-from typing import Dict, Any, Callable, Optional
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, Tuple
 from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
-from ai.common.config import Config, check_credential_resolved
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.scopes import setting_words
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
+from ai.common.utils import no_cookies
 from ai.common.validation import (
     validate_model_name,
     validate_max_tokens,
     sanitize_prompt,
     validate_prompt,
-    check_output_token_config,
-    hand_supplied_token_fields,
 )
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, STOP_SEQUENCES_VAR, dispatch_native_chat_stream
-from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter
-from ai.common.model_gateway import HostedModelError, friendly_gateway_error, stream_lost_error
+from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter, usage_provider_name
 from ai.common.llm_tools import (
     InvalidTurn,
     ToolNames,
@@ -53,6 +70,106 @@ _OUTPUT_LIMIT_REASONS = ('length', 'max_output_tokens')
 _EXPECT_JSON_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar('rocketride_chat_expect_json', default=False)
 
 
+# ==== The call ===================================================================
+
+
+class SettingMissing(ValueError):
+    """
+    A call refused before anything is sent: the node holds no value for a setting it cannot answer without.
+
+    Its text is the log's. A person reads the node's own sentence (``LLMBase``), which names the node and the
+    setting.
+
+    Args:
+        setting: The setting's short name (``model``).
+    """
+
+    def __init__(self, setting: str) -> None:
+        super().__init__(f"No {setting_words(setting)}: set it in the node's settings, or name it with the call")
+        self.setting = setting
+
+
+@dataclass(frozen=True)
+class ChatCall:
+    """
+    The generation values of ONE call (plan 4.1 rule 4).
+
+    The model, its token limits and the tuning leaves of an LLM node are
+    per-call parameters: one control serves a call on one model and the next
+    call on another. ``ChatBase.resolve_call`` builds this record from the
+    call's ``settings``; ``ChatBase.calling`` publishes it for the duration of
+    the call, and every request the chat sends reads it.
+
+    Attributes:
+        settings: The call's settings view; a driver reads its own leaves
+            (``temperature``, ``extendedThinking``, ``serverbase``, ...) here.
+        model: The model id (the custom branch's free-text id included).
+        total_tokens: The model's context window.
+        output_tokens: The most tokens one reply may hold.
+        reasoning: The model branch's ``reasoning`` constant.
+        fixed_temperature: The model branch's ``fixedTemperature`` constant:
+            the provider fixes the model's sampling temperature, so a request
+            sends none (``ChatBase.temperature_kwargs``).
+    """
+
+    settings: Mapping[str, Any]
+    model: str
+    total_tokens: int
+    output_tokens: int
+    reasoning: bool
+    fixed_temperature: bool = False
+
+
+#: The call a chat is serving on this thread, with the chat it belongs to. A
+#: context variable, like the stop sequences, because one chat serves the
+#: concurrent bindings of its control: nothing per call may sit on the chat.
+CHAT_CALL_VAR: contextvars.ContextVar[Optional[Tuple[Any, ChatCall]]] = contextvars.ContextVar(
+    'rocketride_chat_call', default=None
+)
+
+#: The model leaves a schema may flag as per-call parameters.
+_CALL_KEYS = frozenset({'model', 'customModel', 'modelTotalTokens', 'modelOutputTokens'})
+
+#: The model a driver's LangChain object is constructed with. Every request
+#: binds the call's model over it; a request that did not would be refused by
+#: the provider under this name instead of running on a default model.
+UNBOUND_MODEL = 'model-is-bound-per-call'
+
+#: The key an OpenAI-compatible client is given for a local server that takes any
+#: key (Ollama and the like). The ``openai`` SDK and LangChain read OPENAI_API_KEY
+#: when the key is None, and refuse an empty one in their own words, so a keyless
+#: endpoint gets this fixed text instead.
+KEYLESS_API_KEY = 'dummy-key'
+
+#: The most handles one chat keeps in its keyed cache (plan 4.1 rule 4: a
+#: cache on the control's IGlobal is bounded). Each is rebuilt on demand.
+_KEYED_LIMIT = 16
+
+
+def _count_tokens(llm: Any, model: str, value: str) -> int:
+    """
+    Count tokens with a LangChain object's tokenizer for the call's model.
+
+    An OpenAI-family object counts with the tiktoken encoding of the model it
+    names, and the driver's object names ``UNBOUND_MODEL``; a shallow copy
+    naming the call's model counts as the request is billed (the copy builds
+    no client, and tiktoken caches its encodings process-wide). An object
+    with its own counter (``custom_get_token_ids``) counts the same for every
+    model.
+
+    Args:
+        llm: The LangChain chat model.
+        model: The call's model id.
+        value: The text to count.
+
+    Returns:
+        int: The token count.
+    """
+    if hasattr(llm, 'tiktoken_model_name') and getattr(llm, 'custom_get_token_ids', None) is None:
+        llm = llm.model_copy(update={'tiktoken_model_name': model})
+    return llm.get_num_tokens(value)
+
+
 def _stop_kwargs() -> dict:
     """Return ``{'stop': [...]}`` only when stop sequences are active for this call.
 
@@ -69,6 +186,16 @@ def _stop_kwargs() -> dict:
     return {'stop': stop} if stop else {}
 
 
+#: 401 or 403 where a status is actually being reported: after "error code", "status",
+#: "status code", "http", "http status" or "code", with an optional separator, and as a WHOLE
+#: number. The lookarounds are the point: "port 4010" and "timed out after 4031 ms" contain the
+#: digits and are transient, and a refusal to retry them would be a worse defect than the one
+#: this check is for.
+_STATUS_REFUSAL = re.compile(
+    r'(?:error\s*code|status(?:\s*code)?|http(?:\s*status)?|code)\s*[:=]?\s*[\(\[]?(?<![0-9])(?:401|403)(?![0-9])'
+)
+
+
 class ChatBase:
     """
     Abstract base class for all chat drivers with configurable token allocation.
@@ -83,14 +210,14 @@ class ChatBase:
     Subclasses must implement the abstract methods _chat() and getTokens()
     to provide provider-specific functionality.
 
-    Attributes:
-        _model (str): The model identifier/name being used
-        _modelTotalTokens (int): Maximum tokens the model can handle in total
+    The model, its limits and the tuning leaves are the CALL's (``self.call``),
+    never the chat's: one chat serves every call of its control, concurrently.
+    A node whose schema keeps the model leaves as config (none of them flagged
+    ``param``) has one call shape per control, resolved here once; its driver
+    code may still read ``_model``, ``_modelTotalTokens`` and
+    ``_modelOutputTokens``, which exist only on such a chat.
     """
 
-    # Reasoning capability from services.json (capabilities.reasoning), stamped by
-    # the model sync. Read once in __init__ so no driver has to.
-    _is_reasoning: bool = False
     # Opt-in: subclass sets True + sets self._raw_client to route through the
     # OpenAI Responses API for reasoning-summary streaming.
     SUPPORTS_REASONING_STREAMING: bool = False
@@ -105,108 +232,314 @@ class ChatBase:
     # nothing is emulated. A flagged driver must not override chat(), which routes turns.
     SUPPORTS_NATIVE_TOOLS: bool = False
 
-    # Native stream handler key, set by non-OpenAI drivers (e.g. Anthropic);
-    # left empty for OpenAI-compatible drivers, which ChatBase auto-wires.
-    _native_stream_provider: str = ''
-    # Raw openai SDK client for the generic reasoning handler; built lazily by ChatBase.
-    _raw_openai_client = None
-    # True when the driver's clients run on the run's hosted models pass (see model_gateway).
-    _hosted_models = False
-    # The pass's output limit, when it lowered the node's own; None otherwise.
-    _hosted_output_cap: Optional[int] = None
+    # The driver's LangChain object, built from the environment; None for a
+    # driver that talks to its provider's SDK directly
+    _llm: Any = None
+
+    # The HTTP client the raw ``openai`` client sends through when the driver
+    # keeps no ``_http_client`` of its own; built on first use, closed by close()
+    _raw_http_client: Any = None
+
+    # The call shape of a node that keeps its model leaves as config; None
+    # when they are per-call parameters (the call then comes from LLMBase)
+    _control_call: Optional[ChatCall] = None
+
+    # The node that makes this chat's calls, as its usage counters name it
+    # (set from the provider name in __init__); '' names none, and the
+    # model's package names the call instead
+    usage_provider: str = ''
+
+    # The node's connection (the Credential its IGlobal fetched), which every
+    # call's model is checked against (``calling``). The IGlobal hands it over
+    # once the chat is built; None for a chat whose node takes no connection
+    # (a local server such as Ollama)
+    connection: Any = None
 
     def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
         """
         Initialize the ChatBase instance with provider configuration.
 
-        This constructor loads the configuration for the specified provider,
-        extracts model settings, and sets up token management parameters.
-
         Args:
             provider (str): The name of the AI provider (e.g., 'openai', 'anthropic')
-            connConfig (Dict[str, Any]): Connection configuration dictionary containing
-                                       provider-specific settings
-            bag (Dict[str, Any]): Additional context/state bag that may be used by
-                                subclasses for passing runtime information
+            connConfig (Dict[str, Any]): The control's resolved configuration
+                (the IGlobal's ``self.config``)
+            bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
 
         Raises:
-            ConfigurationError: If the provider configuration is invalid or missing
+            ValueError: A credential is unresolved, or a config model leaf is invalid.
         """
-        # Load the provider-specific configuration using the Config utility
-        # This will merge default settings with provider-specific overrides
-        config = Config.getNodeConfig(provider, connConfig)
+        # connConfig is the resolver's view of the node's config (the IGlobal's
+        # self.config): defaults applied, the active branch flattened, keys read
+        # by path. The provider subclasses read their own control-level keys
+        # (apikey, serverbase, region, ...) from here, never resolving again.
+        config = connConfig
+        self._config = config
 
-        # A key still written as ${ROCKETRIDE_...} would go to the provider as the key,
-        # and the user would see an "invalid API key" reply instead of the missing name.
-        check_credential_resolved(provider, 'apikey', config.get('apikey'), connConfig)
+        # The node that makes this chat's calls, as its usage counters name it:
+        # its provider name without the kind (llm_deepseek: deepseek),
+        # never the client library it calls through
+        self.usage_provider = usage_provider_name(provider)
 
-        # Extract model configuration - these are the core settings that control
-        # how the chat driver behaves with respect to token limits
-        self._model = validate_model_name(config.get('model'))
-        self._modelTotalTokens = config.get('modelTotalTokens', 16384)  # Default to 16K if not specified
-        self._modelOutputTokens = config.get('modelOutputTokens', 4096)  # Default to 4K if not specified
+        # The keyed cache of handles a driver builds per call value (an
+        # endpoint, a model id); bounded, and shared by the control's bindings
+        self._keyed: 'OrderedDict[Hashable, Any]' = OrderedDict()
+        self._keyed_lock = threading.Lock()
 
-        # Check what the author wrote, before the clamp below rewrites it — a value the
-        # provider would reject can be clamped into a plausible-looking one, and then
-        # there is nothing left to report. Only when a token field was hand-supplied:
-        # catalogue profiles are checked by the model sync, and warning about those on
-        # every run would be noise. Hand-written config is what the sync never sees.
-        if hand_supplied_token_fields(connConfig):
-            problem = check_output_token_config(
-                self._model,
-                self._modelOutputTokens,
-                self._modelTotalTokens,
-                Config.getNodeProfiles(provider),
-            )
-            if problem:
-                warning(f'{provider}: {problem}')
+        # A node that keeps its model leaves as config resolves its one call
+        # shape here (reading a param-flagged leaf here would raise)
+        if not (_CALL_KEYS & getattr(config, 'param_keys', frozenset())):
+            call = self.resolve_call(config)
+            self._control_call = call
+            self._model = call.model
+            self._modelTotalTokens = call.total_tokens
+            self._modelOutputTokens = call.output_tokens
 
-        # Validate and clamp output tokens against known safe maximums
-        self._modelOutputTokens = validate_max_tokens(self._modelOutputTokens, self._modelTotalTokens)
+    # ---- The call ------------------------------------------------------------
+
+    def resolve_call(self, settings: Mapping[str, Any]) -> ChatCall:
+        """
+        Build the generation values of one call from its settings.
+
+        The model selector may have a "custom" branch whose free-text id lives
+        in ``customModel``; that leaf is reachable only on that branch, so its
+        presence (not the selector value) says the id lives there. An unset
+        optional leaf resolves to None (defaults are never written): only None
+        takes the fallback, so a configured 0 still reaches
+        ``validate_max_tokens`` and is refused there.
+
+        Args:
+            settings: The call's effective configuration (``IInstance.settings``),
+                or the control's configuration for a node that keeps its model
+                leaves as config.
+
+        Returns:
+            ChatCall: The call's model, limits and reasoning flag.
+
+        Raises:
+            ValueError: The model id is malformed, or the output window is below 1024.
+        """
+        # Step 1: the model id, the custom branch's included
+        model = validate_model_name(settings.get('customModel') or settings.get('model'))
+
+        # Step 2: the limits, the output clamped against the known maximums
+        total = settings.get('modelTotalTokens')
+        output = settings.get('modelOutputTokens')
+        total = 16384 if total is None else total
+        output = validate_max_tokens(4096 if output is None else output, total)
 
         # We really can't work with a model that has a very small output window
-        if self._modelOutputTokens < 1024:
-            raise ValueError(f'Model output tokens ({self._modelOutputTokens}) must be at least 1024')
+        if output < 1024:
+            raise ValueError(f'Model output tokens ({output}) must be at least 1024')
 
-        # Log the configuration for debugging and monitoring purposes
-        # This helps track which model and limits are being used in production
-        debug(f'    Model                    : {self._model}')
-        debug(f'    Total tokens             : {self._modelTotalTokens}')
-        debug(f'    Output tokens            : {self._modelOutputTokens}')
+        # Step 3: reasoning is the model branch's constant (stamped by the model sync), and so is
+        # a temperature the provider fixes (pinned by hand; the sync keeps it)
+        return ChatCall(
+            settings=settings,
+            model=model,
+            total_tokens=total,
+            output_tokens=output,
+            reasoning=bool(settings.get('reasoning')),
+            fixed_temperature=bool(settings.get('fixedTemperature')),
+        )
 
-        # Reasoning capability comes from services.json (stamped by the model sync).
-        self._is_reasoning = bool((config.get('capabilities') or {}).get('reasoning'))
-
-    def _ensure_openai_compat_reasoning_stream(self) -> None:
-        """Lazily build the raw openai client used to stream reasoning for
-        OpenAI-compatible drivers (built here, since _llm exists after super().__init__).
+    @contextlib.contextmanager
+    def calling(self, call: ChatCall) -> Iterator[ChatCall]:
         """
-        if self._native_stream_provider or self._raw_openai_client is not None:
-            return
-        if not self._is_reasoning:
-            return
-        llm = getattr(self, '_llm', None)
+        Serve ``call`` on this chat for the duration of the block.
+
+        Every request the chat sends inside the block reads the call's values;
+        the previous call (an outer one on this thread) is restored on exit.
+        The call's model is one the node's connection allows, or the call is
+        refused here, before anything is sent: the model the request uses,
+        whether the node's own, a parameter of the call, or the id typed for
+        the Custom choice.
+
+        Args:
+            call: The call's generation values (``resolve_call``).
+
+        Yields:
+            ChatCall: The same call.
+
+        Raises:
+            CredentialRefused: The node's connection does not allow the call's model (code ``not_allowed``).
+        """
+        if self.connection is not None:
+            self.connection.require('model', call.model)
+        token = CHAT_CALL_VAR.set((self, call))
+        try:
+            yield call
+        finally:
+            CHAT_CALL_VAR.reset(token)
+
+    @property
+    def call(self) -> ChatCall:
+        """
+        The call this chat is serving on this thread.
+
+        Raises:
+            RuntimeError: No call is being served and the node's model is a
+                per-call parameter (``LLMBase`` publishes one per request).
+        """
+        published = CHAT_CALL_VAR.get()
+        if published is not None and published[0] is self:
+            return published[1]
+        if self._control_call is not None:
+            return self._control_call
+        raise RuntimeError(
+            'no call is being served: the model is a per-call parameter, so a request runs inside '
+            'ChatBase.calling(resolve_call(settings)), as LLMBase does'
+        )
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return the request values this call binds onto the LangChain object.
+
+        A driver adds its own per-call leaves (temperature, a timeout, ...)
+        read from ``self.call.settings``.
+
+        Returns:
+            dict: ``model`` and ``max_tokens`` of the call, by default.
+        """
+        call = self.call
+        return {'model': call.model, 'max_tokens': call.output_tokens}
+
+    def temperature_kwargs(self, temperature: Any) -> Dict[str, Any]:
+        """
+        Return the temperature this call's request carries.
+
+        A model whose provider fixes its sampling temperature (its branch pins
+        ``fixedTemperature``) takes none: such a provider refuses any other
+        value, and its documentation asks for the field to be left out.
+
+        Args:
+            temperature: The temperature the driver sends to any other model.
+
+        Returns:
+            dict: ``{'temperature': temperature}``, or ``{}`` for a model with a fixed temperature.
+        """
+        return {} if self.call.fixed_temperature else {'temperature': temperature}
+
+    def _llm_for(self) -> Any:
+        """
+        Return the LangChain object this call's request goes through.
+
+        One object built from the environment by default; a driver whose
+        endpoint or model handle varies with the call returns one from its
+        keyed cache (``_keyed_handle``).
+        """
+        return self._llm
+
+    def bound_llm(self) -> Any:
+        """Return the LangChain object with this call's values bound (a binding: no client, no network)."""
+        return self._llm_for().bind(**self.call_kwargs())
+
+    def _keyed_handle(self, key: Hashable, build: Callable[[], Any]) -> Any:
+        """
+        Return the handle cached under ``key``, building it once.
+
+        The cache is bounded (the oldest handle leaves first) and every handle
+        in it is rebuildable from the environment and a call value, so losing
+        one costs time, never correctness (plan 4.1 rule 1).
+
+        Args:
+            key: The call value(s) the handle depends on.
+            build: Builds the handle; runs under the cache lock.
+
+        Returns:
+            The handle.
+        """
+        with self._keyed_lock:
+            handle = self._keyed.get(key)
+            if handle is None:
+                handle = build()
+                self._keyed[key] = handle
+                while len(self._keyed) > _KEYED_LIMIT:
+                    self._keyed.popitem(last=False)
+            else:
+                self._keyed.move_to_end(key)
+            return handle
+
+    def native_stream_key(self) -> str:
+        """
+        Return the native stream handler that serves this call, or ''.
+
+        An OpenAI-compatible driver (a LangChain object with a base URL) streams
+        a reasoning model through the raw ``openai`` client so its reasoning
+        deltas survive; a driver with its own handler (Anthropic) overrides this.
+        """
+        if not self.call.reasoning:
+            return ''
+        return 'openai_compat_reasoning' if self.raw_openai_client() is not None else ''
+
+    def raw_openai_client(self) -> Any:
+        """
+        Return the raw ``openai`` client of this call's endpoint, or None.
+
+        Built once per endpoint from the LangChain object's base URL and the key
+        that object holds, so a driver whose endpoint varies with the call gets
+        the matching client. An object that holds no key belongs to a node that
+        accepted a keyless endpoint (its own base URL, a local server), and the
+        client gets ``KEYLESS_API_KEY``: never None, which the SDK would replace
+        with OPENAI_API_KEY. None for a driver without a base URL (plain OpenAI,
+        Anthropic) or without the ``openai`` SDK.
+
+        The client sends through the driver's own ``_http_client`` when it has
+        one, so the driver's close() closes it with everything else; otherwise
+        through one client of the chat's own, closed by ``ChatBase.close``,
+        that checks the server against the system's trust store. Either way it
+        reads no proxy, CA or ``.netrc`` from the environment.
+        """
+        llm = self._llm_for()
         base_url = getattr(llm, 'openai_api_base', None)
-        if llm is None or not base_url:
-            return  # not an OpenAI-compatible driver (e.g. plain OpenAI, Anthropic)
+        if not base_url:
+            return None
         key = getattr(llm, 'openai_api_key', None)
         api_key = key.get_secret_value() if hasattr(key, 'get_secret_value') else key
-        try:
-            from openai import OpenAI
+        if api_key is None or (isinstance(api_key, str) and not api_key.strip()):
+            api_key = KEYLESS_API_KEY
 
-            # Same HTTP client as the model it mirrors (None builds the default). On hosted
-            # models the SDK sends a call once: the backend charges each request it takes.
-            retries = {'max_retries': 0} if self._hosted_models else {}
-            self._raw_openai_client = OpenAI(
-                api_key=api_key, base_url=str(base_url), http_client=getattr(llm, 'http_client', None), **retries
-            )
-            self._native_stream_provider = 'openai_compat_reasoning'
-        except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
-            debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
+        def build() -> Any:
+            try:
+                from openai import DefaultHttpxClient, OpenAI
+
+                from ai.common.utils import openai_ignores_the_environment
+
+                # Runs under the keyed cache lock, so the chat builds its own client once. A base
+                # URL can name the user's own server, so it is checked against the system's trust store
+                http_client = getattr(self, '_http_client', None)
+                if http_client is None:
+                    if self._raw_http_client is None:
+                        # Kept until close(), so it keeps no cookies either: a cookie the provider
+                        # set on one request would ride on every later one of this chat's
+                        self._raw_http_client = DefaultHttpxClient(
+                            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+                        )
+                    http_client = self._raw_http_client
+                # No organization, project or extra header from the engine's environment rides on the key
+                return openai_ignores_the_environment(
+                    OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                )
+            except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
+                debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
+                return False
+
+        client = self._keyed_handle(('raw_openai', str(base_url)), build)
+        return client or None
+
+    def close(self) -> None:
+        """
+        Close the HTTP client this chat built for its raw ``openai`` client, if any.
+
+        A driver with its own clients overrides this to close them; a driver
+        that keeps an ``_http_client`` never gets a client built here.
+        """
+        client, self._raw_http_client = self._raw_http_client, None
+        if client is not None:
+            client.close()
 
     def getTotalTokens(self) -> int:
         """
-        Return the total number of tokens that the model can handle.
+        Return the total number of tokens that the call's model can handle.
 
         This represents the maximum context window size for the model,
         including both input prompt and output response tokens.
@@ -214,19 +547,16 @@ class ChatBase:
         Returns:
             int: Maximum total tokens supported by the model
         """
-        return self._modelTotalTokens
+        return self.call.total_tokens
 
     def getOutputTokens(self) -> int:
         """
-        Return the number of tokens allocated for model output.
-
-        This represents the maximum context window size for the model,
-        including both input prompt and output response tokens.
+        Return the number of tokens allocated for the call's model output.
 
         Returns:
             int: Maximum total tokens that can be output by the model
         """
-        return self._modelOutputTokens
+        return self.call.output_tokens
 
     def _chat(self, prompt: str) -> str:
         """
@@ -253,7 +583,9 @@ class ChatBase:
         """
         # Non-streaming: invoke through the adapter — same shared normalization as streaming,
         # but a genuinely different mechanism, so the streaming fallback can still recover.
-        text, _items = LangChainAdapter(self._llm, stream_kwargs=_stop_kwargs()).collect(prompt)
+        text, _items = LangChainAdapter(
+            self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+        ).collect(prompt)
         return text
 
     def getTokens(self, value: str) -> int:
@@ -279,7 +611,7 @@ class ChatBase:
             Implementation should use the same tokenizer as the target model
             to ensure accuracy
         """
-        return self._llm.get_num_tokens(value)
+        return _count_tokens(self._llm_for(), self.call.model, value)
 
     def map_exception(self, error: Exception) -> Exception:
         """
@@ -291,61 +623,6 @@ class ChatBase:
             Exception: A mapped exception with a clearer message, or the original error
         """
         return error
-
-    def terminal_error(self, error: Exception) -> Optional[Exception]:
-        """Return the error to raise at once for ``error``, or None to handle it as usual.
-
-        A terminal error ends the call where it is caught: no engine retry, no
-        fallback request through another path, no empty answer in its place.
-        On hosted models, a refusal from the backend is one: its sentence.
-
-        Args:
-            error (Exception): The error a model call raised.
-        Returns:
-            Optional[Exception]: The error to raise instead, or None.
-        """
-        if not self._hosted_models:
-            return None
-        sentence = friendly_gateway_error(error, self._model)
-        return HostedModelError(sentence) if sentence else None
-
-    def _raise_if_terminal(self, error: Exception) -> None:
-        """Raise ``terminal_error(error)`` when it is not None. Called first in every handler that retries or falls back."""
-        terminal = self.terminal_error(error)
-        if terminal is None:
-            return
-        # The user reads the terminal error; the log keeps what the provider sent (its code included)
-        debug(f'Model call ended for model={self._model} ({type(error).__name__}): {error}')
-        if terminal is error:
-            raise error
-        raise terminal from error
-
-    def _output_budget_error(self) -> EmptyResponseError:
-        """The error for a model that wrote no text because its output budget ran out."""
-        if self._hosted_output_cap is not None:
-            # Raising the node's limit cannot help: the pass already lowered it
-            return EmptyResponseError(
-                f'model returned no text; it most likely used its whole output budget ({self._hosted_output_cap} '
-                'tokens, the most RocketRide-hosted models allow) before replying. Disable reasoning for this call, '
-                'or add your own OpenAI key in the node settings'
-            )
-        return EmptyResponseError(
-            'model returned no text; it most likely used its whole output budget before '
-            f'replying. Raise modelOutputTokens (now {self._modelOutputTokens}), or disable '
-            'reasoning for this call'
-        )
-
-    def _no_second_hosted_request(self, error: Optional[Exception]) -> None:
-        """On hosted models, end the call instead of a fallback request after a failed stream.
-
-        The backend may already have charged the stream, and a second request is
-        charged again. Called after ``_raise_if_terminal`` wherever a failed or
-        empty stream would fall back to another request.
-        """
-        if not self._hosted_models:
-            return
-        debug(f'Hosted stream for model={self._model} ended without a reply ({type(error).__name__}): {error}')
-        raise stream_lost_error() from error
 
     def is_retryable_error(self, error: Exception) -> bool:
         """
@@ -362,6 +639,47 @@ class ChatBase:
         """
         error_str = str(error).lower()
         error_type = type(error).__name__.lower()
+
+        # A refusal of the CREDENTIAL is decided first, before any word below can make the error
+        # look transient. A provider's refusal names the provider -- "Error code: 401 ... openai"
+        # -- so the retryable words matched it and the call was retried, which sent the same
+        # rejected key again on every attempt. Six attempts, six sends of a key the provider has
+        # already refused. Nothing about an authentication failure improves by waiting, so there is
+        # no case on the other side of the trade.
+        #
+        # Deliberately narrow: only the verdicts where retrying re-sends a credential are moved
+        # ahead. The rest of the order below is untouched, so no other verdict changes.
+        # The status is read as a STATUS, from the exception where it carries one. Reading '401'
+        # as a substring of the message was wrong in the other direction: a connection reset on
+        # port 4010, "timed out after 4031 ms", or a 503 whose body quotes a request id with 401
+        # in it all contain those digits, and every one of them is transient. Before this check
+        # existed the retryable words won those cases, and a substring test took that away.
+        for attribute in ('status_code', 'code'):
+            value = getattr(error, attribute, None)
+            if isinstance(value, int) and value in (401, 403):
+                return False
+        response_status = getattr(getattr(error, 'response', None), 'status_code', None)
+        if isinstance(response_status, int) and response_status in (401, 403):
+            return False
+
+        # The worded refusals are unambiguous, so they are read as they were
+        credential_refusals = [
+            'unauthorized',
+            'forbidden',
+            'authentication',
+            'invalid api key',
+            'incorrect api key',
+            'permission denied',
+            'access denied',
+        ]
+        if any(pattern in error_str for pattern in credential_refusals):
+            return False
+
+        # And in the text, only in a status POSITION and only as a whole number: "error code:
+        # 401", "status 403", "HTTP 401". Never as digits that happen to sit inside another
+        # number, which is what the four examples above are.
+        if _STATUS_REFUSAL.search(error_str):
+            return False
 
         # Network-related errors (typically retryable)
         retryable_patterns = [
@@ -485,18 +803,21 @@ class ChatBase:
                 return call()
 
             except Exception as e:
-                self._raise_if_terminal(e)
-
                 # Determine if this is a retryable error
                 is_retryable = self.is_retryable_error(e)
 
                 if not is_retryable or attempt == max_network_retries - 1:
                     # Non-retryable error or max retries reached
-                    debug(f'Chat failed after {attempt + 1} attempts: {str(e)}')
+                    debug(f'Chat failed after {attempt + 1} attempts: {sanitize_provider_message(str(e))}')
 
-                    # Surface the raw provider message in the UI Errors tab
-                    # before map_exception() collapses it into a vaguer ValueError.
-                    warning(f'Chat failed for model={self._model} ({type(e).__name__}): {e}')
+                    # Surface the provider's message in the UI Errors tab before map_exception()
+                    # collapses it into a vaguer ValueError, sanitized as every sentence a caller sees
+                    # is: the raw text can name a host or echo the key (a 401 body masks the real one).
+                    # The debug line above is sanitized too: a log line carries no part of a key either.
+                    warning(
+                        f'Chat failed for model={self.call.model} ({type(e).__name__}): '
+                        f'{sanitize_provider_message(str(e))}'
+                    )
 
                     # Map to a friendlier exception if possible
                     raise self.map_exception(e)
@@ -505,7 +826,8 @@ class ChatBase:
                 delay = min(base_delay * (2**attempt), max_delay)
 
                 debug(
-                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: {str(e)}. Retrying in {delay:.1f} seconds...'
+                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: '
+                    f'{sanitize_provider_message(str(e))}. Retrying in {delay:.1f} seconds...'
                 )
 
                 # Wait before retrying
@@ -525,24 +847,17 @@ class ChatBase:
         """Stream the answer and reasoning summary via the OpenAI Responses API,
         falling back to non-streaming invoke() only if nothing reached the UI yet.
         """
-        prompt = validate_prompt(prompt, self._modelTotalTokens, self.getTokens)
+        prompt = validate_prompt(prompt, self.getTotalTokens(), self.getTokens)
         try:
             adapter = NativeOpenAIResponsesAdapter(self)
             text, _items = drive_adapter(adapter, prompt, on_chunk, on_reasoning_chunk)
-            if (
-                not text
-                and adapter.finish_reason in _OUTPUT_LIMIT_REASONS
-                and (_EXPECT_JSON_VAR.get() or self._hosted_models)
-            ):
+            if not text and adapter.finish_reason in _OUTPUT_LIMIT_REASONS and _EXPECT_JSON_VAR.get():
                 # The model spent its whole output budget (usually on reasoning) before
                 # writing anything. The fallback below would send the same request with
                 # the same budget and fail the same way, at the price of a second call.
-                # For a JSON call, chat() turns this empty reply into EmptyResponseError;
-                # a hosted call raises it here, since it is not sent again.
+                # For a JSON call, chat() turns this empty reply into EmptyResponseError.
                 if on_finish is not None:
                     on_finish(adapter.finish_reason)
-                if not _EXPECT_JSON_VAR.get():
-                    raise self._output_budget_error()
                 return ''
             if not text:
                 # No text (e.g. response.failed) → route to the fallback below, like the Anthropic path.
@@ -550,23 +865,16 @@ class ChatBase:
             if on_finish is not None:
                 on_finish(adapter.finish_reason)
             return text
-        except EmptyResponseError:
-            raise
         except Exception as e:
-            self._raise_if_terminal(e)
-            warning(f'Reasoning streaming disabled for model={self._model} ({type(e).__name__}): {e}.')
-            # On hosted models the call ends here, with or without partial text
-            self._no_second_hosted_request(e)
+            warning(
+                f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): '
+                f'{sanitize_provider_message(str(e))}.'
+            )
             # Only retry non-streaming if nothing reached the UI; otherwise the full
             # fallback would arrive on top of the partial we already streamed.
             if emitted is None or not emitted['any']:
-                adapter = LangChainAdapter(self._llm, stream_kwargs=_stop_kwargs())
-                try:
-                    content_text, _items = adapter.collect(prompt)
-                except Exception as e2:
-                    # The fallback is a request of its own, and can be the one refused
-                    self._raise_if_terminal(e2)
-                    raise
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
+                content_text, _items = adapter.collect(prompt)
                 # Reasoning reaches its own lane; it must never land in the visible text.
                 if adapter.reasoning and on_reasoning_chunk is not None:
                     on_reasoning_chunk(adapter.reasoning)
@@ -589,8 +897,11 @@ class ChatBase:
         """Run a string prompt with token checks and retry; when callbacks are given,
         stream visible/reasoning deltas as they arrive. Returns the full answer.
         """
+        # The call's context window bounds the prompt and the truncation checks
+        total_tokens = self.getTotalTokens()
+
         # Validate and sanitize the prompt before processing
-        prompt = validate_prompt(prompt, self._modelTotalTokens, self.getTokens)
+        prompt = validate_prompt(prompt, total_tokens, self.getTokens)
 
         # Count tokens in the input prompt to check against limits
         # This is important for preventing API errors and ensuring quality responses
@@ -599,10 +910,8 @@ class ChatBase:
         # Check if the prompt is too long, leaving insufficient space for response
         # We reserve 100 tokens for the response to ensure the model has room to answer
         # This is a conservative estimate - adjust based on your use case
-        if prompt_tokens >= self._modelTotalTokens - 100:
-            debug(
-                f'Warning: Prompt ({prompt_tokens} tokens) exceeds input allocation ({self._modelTotalTokens} tokens)'
-            )
+        if prompt_tokens >= total_tokens - 100:
+            debug(f'Warning: Prompt ({prompt_tokens} tokens) exceeds input allocation ({total_tokens} tokens)')
 
         # True once visible text reached the UI; fallback then skips the non-stream
         # retry to avoid duplication. Only on_chunk flips it (not reasoning).
@@ -621,7 +930,7 @@ class ChatBase:
         # Responses API path for opt-in reasoning models (OpenAI o-series / gpt-5).
         if (
             self.SUPPORTS_REASONING_STREAMING
-            and self._is_reasoning
+            and self.call.reasoning
             and self._raw_client is not None
             and hasattr(self._raw_client, 'responses')
         ):
@@ -635,25 +944,22 @@ class ChatBase:
 
         # Provider-native streaming (generic openai_compat reasoning, Anthropic extended thinking).
         if on_chunk is not None:
-            # Auto-wire the generic OpenAI-compatible reasoning stream from config
-            # (no per-provider code). Special-case drivers already set their handler.
-            self._ensure_openai_compat_reasoning_stream()
+            # The handler is the call's: a reasoning model of an OpenAI-compatible
+            # driver streams through the raw client, Anthropic through its own
             native_text = dispatch_native_chat_stream(self, prompt, on_chunk_w, on_finish, on_reasoning_chunk_w)
             if native_text is not None:
                 result_tokens = self.getTokens(native_text)
-                if prompt_tokens + result_tokens >= self._modelTotalTokens - 5:
+                if prompt_tokens + result_tokens >= total_tokens - 5:
                     debug(f'Warning: Result ({result_tokens} tokens) was probably truncated')
                 return native_text
             # Native handler returned None after emitting chunks: don't restart
             # the request through a different path, just close with an error.
-            if self._native_stream_provider:
-                self._no_second_hosted_request(None)
             if emitted['any']:
                 if on_finish is not None:
                     on_finish('error')
                 return ''
 
-        _llm = getattr(self, '_llm', None)
+        _llm = self._llm_for()
 
         # Call the chat implementation with network retry logic
         # This is where the real communication with the AI provider happens
@@ -663,18 +969,16 @@ class ChatBase:
             try:
                 # Stream the LangChain path through the normalized adapter; drive_adapter
                 # fans text/thinking to the callbacks and returns the joined answer.
-                adapter = LangChainAdapter(_llm, stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
                 answer, _items = drive_adapter(adapter, prompt, on_chunk_w, on_reasoning_chunk_w)
                 if answer:
                     result = answer
                     if on_finish is not None:
                         on_finish(adapter.finish_reason)
             except Exception as e:
-                self._raise_if_terminal(e)
-                self._no_second_hosted_request(e)
                 warning(
-                    f'Streaming disabled for model={self._model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'Streaming disabled for model={self.call.model} '
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if result is None:
             # If anything already reached the UI we can't restart the request
@@ -684,9 +988,6 @@ class ChatBase:
                     on_finish('error')
                 result = ''
             else:
-                if on_chunk_w is not None:
-                    # A stream ran above and gave no answer
-                    self._no_second_hosted_request(None)
                 result = self._chat_with_retries(prompt)
 
         # Count tokens in the response to check for potential truncation
@@ -696,7 +997,7 @@ class ChatBase:
         # Check if the total token usage suggests the response was truncated
         # We use a small buffer (5 tokens) to account for tokenization differences
         # between our counting and the model's internal counting
-        if prompt_tokens + result_tokens >= self._modelTotalTokens - 5:
+        if prompt_tokens + result_tokens >= total_tokens - 5:
             debug(f'Warning: Result ({result_tokens} tokens) was probably truncated')
 
         # Return the model's response
@@ -708,8 +1009,24 @@ class ChatBase:
         return self.SUPPORTS_NATIVE_TOOLS
 
     def _turn_llm(self) -> Any:
-        """Return the LangChain chat model a turn runs on. A driver adjusts it here (thinking, Responses API)."""
-        return self._llm
+        """
+        Return the LangChain chat model a turn runs on, with nothing of the call bound.
+
+        The call's handle by default (``_llm_for``). A driver whose turns run on
+        another client returns it here (OpenAI's Responses API for a reasoning
+        model), from its keyed cache: nothing per call sits on the chat.
+        """
+        return self._llm_for()
+
+    def turn_kwargs(self) -> Dict[str, Any]:
+        """
+        Return the request values a turn binds onto ``_turn_llm()``.
+
+        The call's values (``call_kwargs``) by default. A driver adds what a
+        turn alone carries (Anthropic keeps extended thinking on through a
+        tool loop).
+        """
+        return self.call_kwargs()
 
     def chat_turn(
         self,
@@ -734,6 +1051,9 @@ class ChatBase:
         history = to_langchain(question.getSystemPrompt(), question.getTurnMessages(), origin, cache)
         if question.tools:
             llm = llm.bind_tools(tool_specs(question.tools))
+        # The call's model and limits, bound AFTER the tools: bind_tools is the
+        # model's own method, so called on a binding it would drop what was bound
+        llm = llm.bind(**self.turn_kwargs())
 
         message = None
         emitted = False
@@ -744,23 +1064,25 @@ class ChatBase:
                 emitted = True
                 on_chunk(text)
 
-            adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+            adapter = LangChainAdapter(
+                llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+            )
             try:
                 drive_adapter(adapter, None, on_text, on_reasoning_chunk)
                 message = adapter.message
             except Exception as e:
-                self._raise_if_terminal(e)
                 if emitted:
                     raise
-                self._no_second_hosted_request(e)
                 warning(
-                    f'Streaming disabled for model={self._model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'Streaming disabled for model={self.call.model} '
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if message is None:
 
             def invoke() -> LangChainAdapter:
-                adapter = LangChainAdapter(llm, history=list(history), stream_kwargs=_stop_kwargs())
+                adapter = LangChainAdapter(
+                    llm, history=list(history), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
+                )
                 adapter.collect(None)
                 return adapter
 
@@ -801,7 +1123,7 @@ class ChatBase:
         if is_turn(question):
             # Here as well as in LLMBase, so a caller holding the chat object gets the same refusal.
             if not self.supports_tools:
-                raise ToolsUnsupported(self._model)
+                raise ToolsUnsupported(self.call.model)
             return self.chat_turn(question, on_chunk, on_finish, on_reasoning_chunk)
 
         # No streaming for expectJson: repair retries would paint a bad first attempt.
@@ -836,7 +1158,11 @@ class ChatBase:
                     # Nothing to repair: the model wrote no text at all. A reasoning
                     # model does this when its output budget runs out mid-thought, and
                     # resending the same prompt cannot fit a budget that overflowed.
-                    raise self._output_budget_error()
+                    raise EmptyResponseError(
+                        'model returned no text; it most likely used its whole output budget before '
+                        f'replying. Raise modelOutputTokens (now {self.getOutputTokens()}), or disable '
+                        'reasoning for this call'
+                    )
                 try:
                     # Parse (and strip any markdown fences) — reuse the result below
                     parsed_response = parseJson(response)
@@ -888,51 +1214,3 @@ class ChatBase:
 
             # And return it
             return answer
-
-
-def getChat(provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]) -> ChatBase:
-    """
-    Create and initialize a chat driver for the specified provider.
-
-    This function uses dynamic module loading to instantiate the appropriate
-    chat driver based on the provider name. It follows a naming convention
-    where each provider has a module in the 'connectors' package with a
-    'Chat' class that extends ChatBase.
-
-    The factory pattern allows for easy extension of the system with new
-    providers without modifying existing code.
-
-    Args:
-        provider (str): The name of the AI provider (e.g., 'openai', 'anthropic')
-                       This corresponds to a module name in the connectors package
-        connConfig (Dict[str, Any]): Configuration dictionary specific to the provider
-        bag (Dict[str, Any]): Additional context/state information
-
-    Returns:
-        ChatBase: An instance of the appropriate chat driver subclass
-
-    Raises:
-        ImportError: If the provider module cannot be imported
-        Exception: If the provider module doesn't have a 'Chat' class
-
-    Example:
-        >>> chat = getChat('openai', {'api_key': 'sk-...', 'model': 'gpt-4'}, {})
-        >>> response = chat.chat_string('Hello, world!')
-    """
-    # Construct the module name following the naming convention
-    # All provider modules are expected to be in the 'connectors' package
-    name = 'connectors.' + provider
-
-    # Dynamically import the provider module
-    # This allows for runtime loading of different providers without
-    # having to import all possible providers at startup
-    module = importlib.import_module(name)
-
-    # Validate that the module has the expected 'Chat' class
-    # This ensures that the provider follows the required interface
-    if not hasattr(module, 'Chat'):
-        raise Exception(f'Module {provider} is not a chat provider')
-
-    # Instantiate and return the Chat class from the provider module
-    # The Chat class is expected to be a subclass of ChatBase
-    return getattr(module, 'Chat')(provider, connConfig, bag)

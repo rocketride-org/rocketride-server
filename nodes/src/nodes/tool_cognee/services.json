@@ -1,6 +1,7 @@
 {
 	"title": "Cognee",
-	"protocol": "tool_cognee://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_cognee://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,58 +10,53 @@
 	"prefix": "cognee",
 	"icon": "cognee.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_cognee",
-	"description": [
-		"Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ",
-		"Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph."
-	],
+	"description": ["Persistent semantic memory backed by a Cognee server, exposed as three agent tools. ", "Remember plain text, recall memory results while requesting references, and check background processing. The knowledge graph captures semantic relationships; it is not an AST, import graph, or call graph.", "The server's URL and its API key, if it takes one, are the node's Cognee connection's (Agent Connections): the node fetches them when the pipeline starts."],
 	"tile": ["Dataset: ${parameters.cognee.dataset}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Cognee",
-				"base_url": "http://localhost:8000",
-				"api_key": "",
-				"dataset": "main",
-				"allow_dataset_override": false,
-				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
-				"top_k": 15,
-				"request_timeout": 120
-			}
-		}
-	},
-	"fields": {
-		"cognee.base_url": {
+	//
+	// Optional:
+	//		Local property definitions: the dataset scope and its override
+	//		gate, the node's own, and the recall defaults, each call's. The
+	//		server's URL and its key are the node's connection's (see
+	//		"credentials"), never its config's.
+	//
+	"propertyDefinitions": {
+		"cognee.url": {
 			"type": "string",
-			"title": "Server URL",
-			"description": "Base URL of the Cognee server. Self-hosted Cognee defaults to <b>http://localhost:8000</b>. For Cognee Cloud, use the instance URL from <a href='https://platform.cognee.ai' target='_blank'>platform.cognee.ai</a>.",
-			"default": "http://localhost:8000"
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
 		},
-		"cognee.api_key": {
+		"cognee.apikey": {
 			"type": "string",
-			"optional": true,
-			"title": "API Key",
-			"description": "Cognee API key sent as the <code>X-Api-Key</code> header. Falls back to <code>COGNEE_API_KEY</code>. Self-hosted servers with access control disabled can leave this blank.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "API key",
+			"description": "The Cognee API key (Cognee Cloud, or a self-hosted server with access control on). Leave it empty for a Cognee that takes no key: the node then sends none.",
+			"secret": true
+		},
+		"cognee.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Cognee server's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"cognee.dataset": {
 			"type": "string",
 			"title": "Dataset",
 			"description": "Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled.",
-			"default": "main"
+			"default": "main",
+			"minLength": 1
 		},
 		"cognee.allow_dataset_override": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Allow dataset override",
 			"description": "Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope.",
 			"default": false
 		},
 		"cognee.search_type": {
+			"param": true,
 			"type": "string",
 			"title": "Default recall strategy",
 			"description": "How recall retrieves memory. Graph completion decomposition is the semantic default; the agent can override it per call.",
@@ -76,6 +72,7 @@
 			]
 		},
 		"cognee.top_k": {
+			"param": true,
 			"type": "integer",
 			"title": "Recall results (top_k)",
 			"description": "Maximum number of results recall retrieves per query.",
@@ -84,6 +81,8 @@
 			"maximum": 100
 		},
 		"cognee.request_timeout": {
+			"advanced": true,
+			"param": true,
 			"type": "integer",
 			"title": "Request timeout (s)",
 			"description": "Maximum seconds to wait for one Cognee request.",
@@ -92,8 +91,30 @@
 			"maximum": 600
 		}
 	},
+	"properties": ["type", "cognee.dataset", "cognee.allow_dataset_override", "cognee.search_type", "cognee.top_k", "cognee.request_timeout"],
+	//
+	// Optional:
+	//		The fields of this node's Cognee connection: where the server
+	//		runs, its API key if it takes one, and its CA if it has a private
+	//		one. They are this node's own fields, defined above; beginGlobal
+	//		reads them with self.server.credentials('cognee').
+	//
+	"credentials": {
+		"type": "cognee",
+		"label": "Cognee",
+		"description": "A Cognee server: its URL (your own, such as http://localhost:8000, or your Cognee Cloud instance's) and its API key, if it takes one.",
+		"properties": ["cognee.url", "cognee.apikey", "cognee.caCertificate"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its fields and secret fields, as rrext_credentials create takes them.
+	//
 	"test": {
 		"profiles": ["default"],
+		// No key: the case only starts the node, it sends no request
+		"connection": { "fields": { "url": "http://localhost:8000" } },
 		"outputs": [],
 		"cases": [
 			{
@@ -101,21 +122,5 @@
 				"text": "test"
 			}
 		]
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Cognee",
-			"properties": [
-				"type",
-				"cognee.base_url",
-				"cognee.api_key",
-				"cognee.dataset",
-				"cognee.allow_dataset_override",
-				"cognee.search_type",
-				"cognee.top_k",
-				"cognee.request_timeout"
-			]
-		}
-	]
+	}
 }

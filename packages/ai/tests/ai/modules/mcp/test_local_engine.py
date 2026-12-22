@@ -7,9 +7,10 @@ engine: its host is our server, not the caller's machine.
 
 - ``send_files`` reads caller-supplied paths off the engine host, so a
   deployed engine neither lists nor runs it.
-- The SDK forwards its process env (``ROCKETRIDE_*`` from ``os.environ`` and
-  ``./.env``) on ``use()``, and the engine applies that env over the caller's
-  own org/team/user secrets, so a deployed engine sends none.
+- The SDK sends no env with a run on any bind; its process environment
+  (``os.environ`` and ``./.env``) is read only for its own connection. A
+  deployed engine's client is given an empty environment, so the engine host's
+  ``ROCKETRIDE_URI`` and key never become the caller's connection.
 """
 
 import json
@@ -21,9 +22,9 @@ from mcp.client import Client
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for name in ('ROCKETRIDE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH', 'ROCKETRIDE_AUTH'):
+    for name in ('RR_MCP_ENGINE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH', 'RR_MCP_ENGINE_AUTH'):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'svc-key')
+    monkeypatch.setenv('RR_APIKEY', 'svc-key')
 
 
 def _init(monkeypatch, fake_web_server, host, config=None):
@@ -76,8 +77,8 @@ async def test_deployed_engine_refuses_send_files_by_name_without_touching_the_e
 
     server = build_mcp_server(lambda: fake_engine, local_engine=False)
     async with Client(server) as client:
-        hit = await client.call_tool('send_files', {'task_token': 'tok-1', 'files': [str(existing)]})
-        miss = await client.call_tool('send_files', {'task_token': 'tok-1', 'files': [str(missing)]})
+        hit = await client.call_tool('send_files', {'address': 'tok-1', 'files': [str(existing)]})
+        miss = await client.call_tool('send_files', {'address': 'tok-1', 'files': [str(missing)]})
 
     assert hit.is_error is True
     body = _payload(hit)
@@ -100,7 +101,7 @@ async def test_local_engine_lists_and_runs_send_files(fake_engine):
     server = build_mcp_server(lambda: fake_engine, local_engine=True)
     async with Client(server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-        result = await client.call_tool('send_files', {'task_token': 'tok-1', 'files': ['/tmp/a.pdf']})
+        result = await client.call_tool('send_files', {'address': 'tok-1', 'files': ['/tmp/a.pdf']})
 
     assert 'send_files' in names
     assert result.is_error is False
@@ -192,7 +193,7 @@ async def _execute_arguments(engine_client):
 
     engine_client._client.call = _call
     engine_client._connected = True  # skip the socket; use() itself is the real SDK
-    await engine_client.use(pipeline={'source': 'a', 'components': []})
+    await engine_client.use(pipeline={'schema': 2, 'source': 'a', 'components': []})
     assert [c for c, _ in calls] == ['execute']
     return calls[0][1]
 
@@ -231,10 +232,9 @@ def test_deployed_engine_clients_keep_explicit_uri_and_auth(monkeypatch, fake_we
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('host', ['127.0.0.1', 'localhost', '::1'])
-async def test_local_engine_clients_keep_sdk_default_env(monkeypatch, fake_web_server, _server_env, host):
+async def test_local_engine_clients_send_no_env(monkeypatch, fake_web_server, _server_env, host):
     captured = _init(monkeypatch, fake_web_server, host)
 
     for engine_client in _shared_and_per_caller(captured['factory']):
         arguments = await _execute_arguments(engine_client)
-        assert arguments['env']['ROCKETRIDE_FOO'] == 'server-secret'
-        assert arguments['env']['ROCKETRIDE_DOTENV'] == 'server-dotenv'
+        assert 'env' not in arguments

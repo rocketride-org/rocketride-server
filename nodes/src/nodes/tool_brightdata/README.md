@@ -27,11 +27,11 @@ Every function returns `success`, plus its own fields on success and `error` on 
 
 ## Configuration
 
-The key, the two zone names and the four guardrails are the whole configuration. Everything an agent varies per call is a tool argument.
+A Bright Data connection, the two zone names and the four guardrails are the whole configuration. Everything an agent varies per call is a tool argument.
 
-### API Key
+### Connection
 
-The Bright Data API key, stored encrypted and masked in the UI. Leave it empty only if you set `ROCKETRIDE_BRIGHTDATA_API_KEY` on the engine host instead; the config field wins when both are present, and startup fails when neither yields a value.
+The API key is not a node setting. It is held by a Bright Data connection (type `brightdata`) in **Agent Connections**, and the node names that connection. The node fetches the key when the pipeline starts, and the start fails if no connection can be used.
 
 ### Zones
 
@@ -55,7 +55,7 @@ The two-letter country code used when the agent gives none. Leave it empty to le
 
 ## Authentication
 
-Create an API key in the Bright Data control panel and paste it into **API Key**, or set `ROCKETRIDE_BRIGHTDATA_API_KEY` on the engine host. The key is sent as an `Authorization: Bearer` header. New accounts get a monthly allowance of free credits; each search or fetch uses one credit.
+Create an API key in the Bright Data control panel and save it in a Bright Data connection (**Agent Connections**), then choose that connection on the node. The key is sent as an `Authorization: Bearer` header. New accounts get a monthly allowance of free credits; each search or fetch uses one credit.
 
 ## Notes
 
@@ -92,7 +92,6 @@ Bright Data's Web Scraper API (dataset scrapes) is not exposed by this node.
 |---|---|---|---|
 | `tool_brightdata.allowRender` | `boolean` | **Allow JavaScript Rendering**<br/>Let the agent ask for a page to be rendered with JavaScript before it is returned | `false` |
 | `tool_brightdata.allowedDomains` | `string` | **Allowed Domains**<br/>Comma-separated domains brightdata_fetch may fetch, subdomains included, e.g. example.com, docs.example.org. Empty allows any domain. | `""` |
-| `tool_brightdata.apikey` | `string` | **API Key**<br/>Bright Data API key (from the Bright Data control panel) | `""` |
 | `tool_brightdata.defaultCountry` | `string` | **Default Country**<br/>Two-letter country code requests come from when the agent gives none, e.g. us. Leave empty for Bright Data's default. | `""` |
 | `tool_brightdata.maxContentBytes` | `integer` | **Max Content Bytes**<br/>Largest page, in UTF-8 bytes, that brightdata_fetch returns; longer pages are cut and flagged truncated | `200000` |
 | `tool_brightdata.maxResults` | `integer` | **Max Results**<br/>Number of search results returned when the agent gives none (1-20) | `10` |

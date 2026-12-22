@@ -23,11 +23,19 @@
 
 """
 Cohere Rerank client wrapper for the RocketRide pipeline.
+
+The node's IGlobal fetches its ``cohere`` connection when the pipeline starts
+and hands the key to this client, which talks to Cohere with the Cohere SDK.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+import httpx
 from cohere import ClientV2 as CohereClient
 from cohere.errors import BadRequestError, UnauthorizedError, TooManyRequestsError, InternalServerError
+
+#: The timeout, in seconds, of each request: Cohere's own default.
+REQUEST_TIMEOUT = 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -103,52 +111,54 @@ class RerankClient:
     """
 
     _client: CohereClient
-    _model: str
 
-    def __init__(self, logicalType: str, config: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, logicalType: str, bag: Dict[str, Any], connection: Any):
         """
-        Initialize the Cohere rerank client.
+        Initialize the Cohere rerank client from the connection's key.
+
+        The model, the result count and the score threshold are each call's:
+        ``rerank`` and ``rerank_with_threshold`` take them, so one client (one
+        connection) serves every call, each on a model the connection allows.
 
         Args:
             logicalType: The logical type of the node.
-            config: Configuration dictionary containing API key, model, etc.
             bag: Shared bag for cross-node communication.
+            connection: The node's Cohere connection (the Credential the IGlobal fetched): its key, and the
+                models it allows (its ``profile`` scope).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         self._logicalType = logicalType
-        self._model = config.get('model', 'rerank-english-v3.0')
-        if not isinstance(self._model, str) or not self._model.strip():
-            raise ValueError('Cohere model name is required')
-        self._model = self._model.strip()
+        self._connection = connection
 
-        raw_top_n = config.get('top_n', 5)
-        self._top_n = _coerce_top_n(raw_top_n)
+        # The node calls the SDK synchronously only, so it builds the sync client alone
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
+        self._client = CohereClient(
+            api_key=connection.fields['apikey'], base_url='https://api.cohere.com', httpx_client=self._http_client
+        )
 
-        raw_min_score = config.get('min_score', 0.0)
-        self._min_score = _validate_min_score(raw_min_score)
+    def close(self) -> None:
+        """Close the httpx client the SDK sends through."""
+        self._http_client.close()
 
-        apikey = config.get('apikey', '')
-        if not isinstance(apikey, str) or not apikey.strip():
-            raise ValueError('Cohere API key is required')
-
-        self._client = CohereClient(api_key=apikey.strip())
-
-    def rerank(
-        self, query: str, documents: List[str], top_n: Optional[int] = None, model: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
+    def rerank(self, query: str, documents: List[str], top_n: int, model: str) -> List[Dict[str, Any]]:
         """
         Rerank a list of documents by relevance to the given query.
 
         Args:
             query: The query to rank documents against.
             documents: List of document text strings.
-            top_n: Number of top results to return. Defaults to configured value.
-            model: Cohere rerank model to use. Defaults to configured value.
+            top_n: The call's number of top results to return.
+            model: The call's Cohere rerank model.
 
         Returns:
             List of dicts with keys: index, relevance_score, document.
 
         Raises:
             ValueError: If documents list is empty or query is empty.
+            CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).
             Exception: On Cohere API errors (auth, rate limit, server).
         """
         if not isinstance(query, str) or not query.strip():
@@ -164,13 +174,14 @@ class RerankClient:
             normalized_documents.append(document.strip())
         documents = normalized_documents
 
-        effective_top_n = _coerce_top_n(top_n) if top_n is not None else self._top_n
-        if model is not None:
-            if not isinstance(model, str) or not model.strip():
-                raise ValueError('Model must not be empty')
-            effective_model = model.strip()
-        else:
-            effective_model = self._model
+        effective_top_n = _coerce_top_n(top_n)
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError('Cohere model name is required')
+        effective_model = model.strip()
+
+        # The model is one the node's connection allows (a named entry's, or the id typed for Custom), or
+        # nothing is sent
+        self._connection.require('profile', effective_model)
 
         try:
             response = self._client.rerank(
@@ -180,7 +191,7 @@ class RerankClient:
                 top_n=effective_top_n,
             )
         except UnauthorizedError as e:
-            raise RerankAuthenticationError(f'Invalid Cohere API key: {e}') from e
+            raise RerankAuthenticationError(f"Cohere refused the API key of the node's Cohere connection: {e}") from e
         except TooManyRequestsError as e:
             raise RerankRateLimitError(f'Cohere rate limit exceeded: {e}') from e
         except BadRequestError as e:
@@ -203,9 +214,9 @@ class RerankClient:
         self,
         query: str,
         documents: List[str],
-        top_n: Optional[int] = None,
-        min_score: Optional[float] = None,
-        model: Optional[str] = None,
+        top_n: int,
+        min_score: float,
+        model: str,
     ) -> List[Dict[str, Any]]:
         """
         Rerank documents and filter by minimum relevance score.
@@ -213,14 +224,14 @@ class RerankClient:
         Args:
             query: The query to rank documents against.
             documents: List of document text strings.
-            top_n: Number of top results to return before filtering.
-            min_score: Minimum relevance score threshold (0.0-1.0).
-            model: Cohere rerank model to use.
+            top_n: The call's number of top results to return before filtering.
+            min_score: The call's minimum relevance score threshold (0.0-1.0).
+            model: The call's Cohere rerank model.
 
         Returns:
             List of dicts above the min_score threshold, sorted by relevance.
         """
-        effective_min_score = _validate_min_score(min_score) if min_score is not None else self._min_score
+        effective_min_score = _validate_min_score(min_score)
 
         results = self.rerank(query=query, documents=documents, top_n=top_n, model=model)
 

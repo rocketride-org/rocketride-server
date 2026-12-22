@@ -14,12 +14,12 @@ The node is marked `experimental`. Its request and response shapes are read from
 
 ## As a tool
 
-The server-name prefix is `crustdata`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_crustdata_1.company_search` for a node with id `tool_crustdata_1`).
 
 | Function | Description |
 |---|---|
-| `crustdata.company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
-| `crustdata.person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
+| `company_search` | Search Crustdata for companies matching one or more filters (industry, region, headcount, funding, current company, and more). Returns structured company records: firmographics, funding history, headcount, and hiring signals. Use it to find prospects or research accounts by criteria, not to look up one already-known company by name. |
+| `person_search` | Search Crustdata for people matching one or more filters (current company, current title, region, and more). Returns structured profiles: name, title, work history, education, and verified contact info where available. Use it to find or enrich people by criteria. |
 
 Both functions require `filters`, a non-empty array whose ordinary conditions have `{field, type, value}`. `field` is a dotted path such as `basic_info.primary_domain` (company) or `experience.employment_details.current.title` (person). Company operators are `=`, `!=`, `<`, `=<`, `>`, `=>`, `in`, `not_in`, `is_null`, `is_not_null`, `(.)` (fuzzy all-words with typo tolerance), `[.]` (exact phrase), `geo_distance`, and `geo_exclude`. Person search additionally exposes `has_all` and `(!)`; its `(.)` match is all-words without typo tolerance. Note `=<` and `=>` rather than `<=` and `>=`, and that the geo operators take a `{location, distance, unit}` object as their `value`.
 
@@ -31,11 +31,7 @@ Every call returns an object carrying `success`, `filters` (the conditions echoe
 
 ## Configuration
 
-Two fields: the API key and a default result limit. Supply the key (or its environment fallback) and leave the limit alone unless agents routinely need larger pages.
-
-### API Key
-
-Required. The node reads it from this field, falling back to the `CRUSTDATA_API_KEY` environment variable; if neither supplies a value the node fails to start. See `## Authentication`.
+One field: a default result limit. Choose a Crustdata connection for the node (see `## Authentication`) and leave the limit alone unless agents routinely need larger pages.
 
 ### Default Result Limit
 
@@ -45,7 +41,7 @@ Keep it small when responses feed straight into an agent's context — raw Crust
 
 ## Authentication
 
-The node needs a Crustdata API key, issued from <https://crustdata.com>. Put it in the **API Key** field, where it is encrypted at rest and masked in the UI, or set `CRUSTDATA_API_KEY` on the engine host; the configured field wins when both are present. The key is sent as an `Authorization: Bearer <key>` header, alongside the `x-api-version: 2025-11-01` header that every request to this API carries.
+The node has no `apikey` field and holds no key. Its service declares a `crustdata` credential, so the key is the one held by an **Agent Connections** connection of the Crustdata type: add one in Settings → Agent Connections with your Crustdata API key (issued from <https://crustdata.com>), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts; every request also carries the `x-api-version: 2025-11-01` header, and the node reads neither `CRUSTDATA_API_KEY` nor `ROCKETRIDE_CRUSTDATA_APIKEY`. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -63,7 +59,7 @@ Pass a response's `next_cursor` back as the next call's `cursor`. For company se
 
 ### Request handling
 
-Calls go out through `requests`; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry.
+Calls go out through an httpx client built from the connection's key; no Crustdata SDK is used. Each request times out after 30 seconds and is retried with exponential backoff (up to four attempts) on timeouts, connection errors, HTTP 429 and 5xx responses. Other 4xx responses fail immediately without a retry, and a redirect is not followed: a 3xx comes back as `success: false`.
 
 ## Upstream docs
 
@@ -77,12 +73,11 @@ Calls go out through `requests`; no Crustdata SDK is used. Each request times ou
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_crustdata.apikey` | `string` | **API Key**<br/>Crustdata API key (from https://crustdata.com) | `""` |
-| `tool_crustdata.defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
+| `defaultLimit` | `integer` | **Default Result Limit**<br/>Default maximum number of results per search (1-1000) | `10` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

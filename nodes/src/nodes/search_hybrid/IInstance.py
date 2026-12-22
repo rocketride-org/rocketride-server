@@ -80,8 +80,14 @@ class IInstance(IInstanceBase):
         2. Run BM25 keyword search on document texts.
         3. Merge vector + BM25 results via Reciprocal Rank Fusion.
         4. Emit reranked documents to the output.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            RuntimeError: The hybrid search engine was not initialized.
         """
-        if self.IGlobal.engine is None:
+        if self.IGlobal.search_engine() is None:
             raise RuntimeError('Hybrid search engine not initialized')
 
         # Deep copy to prevent mutation corruption in fan-out branches
@@ -128,12 +134,13 @@ class IInstance(IInstanceBase):
         self._warn_about_missing_vector_scores(vector_scores)
 
         # Run hybrid search
-        results = self.IGlobal.engine.search(
+        results = self.IGlobal.search_engine().search(
             query=query_text,
             documents=doc_dicts,
             vector_scores=vector_scores,
-            top_k=self.IGlobal.top_k,
-            rrf_k=self.IGlobal.rrf_k,
+            top_k=int(self.settings.top_k),
+            rrf_k=int(self.settings.rrf_k),
+            alpha=float(self.settings.alpha),
         )
 
         # Map results back to Doc objects, preserving original metadata

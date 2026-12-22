@@ -10,6 +10,9 @@ from rocketlib import AVI_ACTION, debug, error as rocketlib_error
 
 
 class AVIReader(ABC):
+    # Seconds a piped ffmpeg may go without output, while no callback runs, before stop() ends it
+    STALL_TIMEOUT = 15
+
     @abstractmethod
     def onData(self, data: bytes):
         pass
@@ -85,6 +88,8 @@ class AVIReader(ABC):
             if not data:
                 break
 
+            # stop() does not count the time spent here against ffmpeg
+            self._delivering = True
             try:
                 self.onData(data)  # Call the callback with the read data
             except Exception as e:
@@ -96,10 +101,11 @@ class AVIReader(ABC):
                 # fail with the same root cause.
                 if self._error is None:
                     self._error = e
-
-            # Count AFTER the callback: while onData() runs, the counter (and so
-            # getTimestamp()) still reads the stream position of this chunk's start
-            self._bytes_read += len(data)
+            finally:
+                # Count AFTER the callback: while onData() runs, the counter (and so
+                # getTimestamp()) still reads the stream position of this chunk's start
+                self._bytes_read += len(data)
+                self._delivering = False
 
         # Signal callback we are done
         self.onData(None)
@@ -128,6 +134,10 @@ class AVIReader(ABC):
                 # If there is some data, call the callback
                 if not value:
                     continue
+
+                # Keep the last line: on a failed decode it is ffmpeg's reason,
+                # which stop() puts in the stream's error
+                self._last_info = value
 
                 try:
                     self.onInfo(value)  # Call the callback with the read data
@@ -308,12 +318,20 @@ class AVIReader(ABC):
         self._media_type = None
         self._isStdinCompatible = False
 
-        # Done is set when ffmpeg terminates
+        # Done is set when ffmpeg terminates; ended_by_consumer when end_decoding()
+        # terminated it, so the nonzero exit is not a failure
         self._done = False
         self._exit_code = 0
+        self._ended_by_consumer = False
 
-        # New stream - restart the decoded-output byte count
+        # Set when stop() ended a piped ffmpeg that stopped producing output
+        self._stalled = False
+        self._delivering = False
+
+        # New stream - restart the decoded-output byte count, and forget the
+        # previous stream's last ffmpeg message
         self._bytes_read = 0
+        self._last_info = ''
 
         # Capture errors from the background _data_process thread so they
         # can be re-raised on the pipe thread when stop() is called
@@ -330,9 +348,46 @@ class AVIReader(ABC):
         self.stdout = None
         self.stderr = None
 
+    def end_decoding(self):
+        """
+        End the decoder now, without waiting for it; safe from any thread.
+
+        For a consumer that has all it wants before the input ends, such as a frame
+        cap it applies itself. ffmpeg is terminated, and the stream then winds down
+        as it does when ffmpeg exits on its own after ``-frames:v``: the data thread
+        reads to EOF and reports the end, later writes are dropped, and ``stop()`` at
+        the end of the stream joins the threads. It never waits, so it may be called
+        from the data thread's callback, where ``stop()`` would wait on its own join.
+        Called while the input is still being cached (ffmpeg not started yet), it
+        makes ``stop()`` drop the cache instead of decoding it.
+        """
+        # start() creates the handle; before it there is nothing to end
+        process = getattr(self, '_ffmpeg_process', None)
+        if process is None and getattr(self, '_cache', None) is not None:
+            # Still caching, ffmpeg not started yet: stop() skips decoding the cache
+            self._ended_by_consumer = True
+        if process is not None and process.poll() is None:
+            debug(f'[Reader] {self._name}: decoding ended early by its consumer')
+            # Recorded BEFORE the kill: the watcher then sees a nonzero exit, and
+            # write() must tell this stop from a decoder that failed
+            self._ended_by_consumer = True
+            process.kill()
+
     def stop(self):
         """
-        Clean up resources and wait for thread to finish.
+        End the stream: wait for ffmpeg and the reader threads, then release everything.
+
+        A stream whose decoder failed is a failed stream, so after the cleanup
+        this raises rather than returning as if the input decoded to nothing.
+
+        Raises:
+            Exception: The first error the data callback raised on the data thread.
+            RuntimeError: A piped ffmpeg produced no output for ``STALL_TIMEOUT``
+                seconds while no callback ran, so this method ended it; the output
+                is incomplete.
+            RuntimeError: ffmpeg exited nonzero by itself (it could not read or
+                decode the input); its last stderr line is in the message. An exit
+                the consumer caused (``end_decoding``) is not reported here.
         """
         debug(f'[Reader] Stopping {self._name}')
 
@@ -341,9 +396,16 @@ class AVIReader(ABC):
             return
         self._started = False
 
+        # Set when this method kills an ffmpeg that did not finish in time: its
+        # nonzero exit is then this method's doing, not a decode failure
+        killed_here = False
+
         # Now, if we are writing to a cache file, we need to process the
         # everything we gathered
-        if not self._isStdinCompatible and self._cache:
+        if not self._isStdinCompatible and self._cache and self._ended_by_consumer:
+            # end_decoding() came before ffmpeg started: nothing is decoded
+            self._cache.close()
+        elif not self._isStdinCompatible and self._cache:
             # Close the cache file
             self._cache.close()
 
@@ -361,12 +423,10 @@ class AVIReader(ABC):
                     # If we are done, we don't care about the error
                     pass
 
-            # Close ffmpeg process and ensure it completes
+            # Wait for ffmpeg as long as it makes progress
             if self._ffmpeg_process:
-                try:
-                    self._ffmpeg_process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    self._ffmpeg_process.kill()
+                self._wait_while_producing()
+                killed_here = self._stalled
 
         # Wait for data thread to finish reading ffmpeg stdout
         if self._watch_thread and self._watch_thread.is_alive():
@@ -411,6 +471,39 @@ class AVIReader(ABC):
         if self._error is not None:
             raise self._error
 
+        if self._stalled:
+            raise RuntimeError(
+                f'[Reader]: {self._name} produced no output for {self.STALL_TIMEOUT} s and was ended; '
+                'the output is incomplete'
+            )
+
+        # ffmpeg exited nonzero by itself: it could not read or decode the input,
+        # so the stream produced nothing (or only part of it). Reported here, on
+        # the pipe thread, so the object fails instead of completing empty. The
+        # watcher thread was joined above, so the exit code is final
+        if self._exit_code != 0 and not self._ended_by_consumer and not killed_here:
+            reason = f': {self._last_info}' if self._last_info else ''
+            raise RuntimeError(f'[Reader] {self._name} failed with exit code {self._exit_code}{reason}')
+
+    def _wait_while_producing(self):
+        """
+        Wait for a piped ffmpeg to exit, ending it only once it stalls.
+
+        A slow consumer keeps ffmpeg blocked on its output, so the wait counts only
+        time with no new output and no callback running.
+        """
+        seen = self._bytes_read
+        while True:
+            try:
+                self._ffmpeg_process.wait(timeout=self.STALL_TIMEOUT)
+                return
+            except subprocess.TimeoutExpired:
+                if not self._delivering and self._bytes_read == seen:
+                    self._stalled = True
+                    self._ffmpeg_process.kill()
+                    return
+                seen = self._bytes_read
+
     def write(self, buffer: bytes):
         """Send buffer to FFmpeg for decoding."""
         # Make sure we are started
@@ -418,9 +511,11 @@ class AVIReader(ABC):
             raise Exception(f'[Reader]: {self._name} is not started')
 
         # If the ffmpeg process is done, we don't need to write anything since
-        # it terminated, it is complete but we still need to send blocks through
+        # it terminated, it is complete but we still need to send blocks through.
+        # A consumer that ended decoding itself (end_decoding) exits nonzero by
+        # design; its remaining writes are dropped like any other's
         if self._done:
-            if self._exit_code != 0:
+            if self._exit_code != 0 and not self._ended_by_consumer:
                 raise Exception(f'[Reader]: {self._name} terminated with error {self._exit_code}')
             return
 

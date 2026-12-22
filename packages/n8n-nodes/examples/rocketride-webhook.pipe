@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "name": "Web Hook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -21,7 +20,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "name": "Return Text",
       "config": {
         "laneName": "text"
@@ -43,6 +42,7 @@
     }
   ],
   "project_id": "b2c3d4e5-0001-4a04-8b04-0123456789ab",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,
