@@ -392,7 +392,8 @@ async def test_a_component_the_version_does_not_contain_is_left_to_the_callers_c
 
 #: The nodes that called themselves a source when the rule was written: none may ever be refused as "not a source".
 #: Azure, SharePoint and the Pipeline Tool are not in the class ``source``. No run starts from the Pipeline Tool (an
-#: agent's calls enter it), but it declares a kind, so it gets the request source's sentence.
+#: agent's calls enter it): it declares no kind, and its schedule is refused as an inline tool filter
+#: (``component_checks.source_endpoint_problems``), never as "not a source".
 SHIPPED_SOURCES = {
     'rocketride.aws',
     'rocketride.azure',
@@ -470,6 +471,8 @@ async def test_the_servers_own_catalog_keeps_the_marks_the_rule_reads():
     for name, entry in known.items():
         assert NOT_A_SOURCE not in await _refusals(entry), name
     request = '"it" is a request source: its callers start it, so it takes no schedule or run-now'
-    assert await _refusals(known['rocketride.tool_pipe']) == [request] * 3
+    assert await _refusals(known['rocketride.webhook']) == [request] * 3
+    # The Pipeline Tool declares no kind (it is no top-level source); its _source lane alone keeps it a source here
+    assert 'sourceKind' not in known['rocketride.tool_pipe']
     parse = await services_catalog.lookup_for(None)('rocketride.parse')
     assert await _refusals(parse) == [NOT_A_SOURCE] * 3
