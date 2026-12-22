@@ -148,7 +148,10 @@ class ExecutionMixin(DAPClient):
 
         Raises:
             FileNotFoundError: The file does not exist.
+            ValueError: ``filepath`` is not a path (an int would be opened, and closed, as a file descriptor).
         """
+        if not isinstance(filepath, (str, os.PathLike)):
+            raise ValueError(f'filepath must be a path (str or os.PathLike), not {type(filepath).__name__}')
 
         def _load_pipeline_config(path: str):
             with open(path, 'r', encoding='utf-8') as file:

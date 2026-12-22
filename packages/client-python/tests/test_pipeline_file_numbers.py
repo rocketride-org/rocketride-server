@@ -44,6 +44,7 @@ test_pipeline_file_literals.py.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -274,6 +275,20 @@ async def test_an_ordinary_pipeline_still_loads_without_json5(tmp_path, without_
     loaded = await _sdk_read(path)
 
     assert loaded['components'][0]['config']['ratio'] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_a_filepath_that_is_not_a_path_is_refused_before_it_is_opened():
+    """An int would be opened as a file descriptor, read, and closed under its owner."""
+    read_fd, write_fd = os.pipe()
+    try:
+        for value in (write_fd, True):
+            with pytest.raises(ValueError, match='filepath must be a path'):
+                await _sdk_read(value)
+        os.fstat(write_fd)
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
 
 
 # ---------------------------------------------------------------------------

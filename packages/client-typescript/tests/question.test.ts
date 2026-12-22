@@ -117,4 +117,13 @@ describe('Question turn mode', () => {
 		expect(() => question.addMessage({ role: 'user', content: 'new' })).toThrow('history cannot be used with messages');
 		expect(question.messages).toEqual([]);
 	});
+
+	it.each([undefined, null, { role: 'assistant', content: [null] }])('refuses a malformed message (%p) and leaves the question as it was', (message) => {
+		const question = new Question();
+		question.addMessage({ role: 'user', content: 'hi' });
+
+		expect(() => question.addMessage(message as never)).toThrow("a message needs role 'user' or 'assistant'");
+		expect(question.messages).toEqual([{ role: 'user', content: 'hi' }]);
+		expect(() => question.checkTurn()).not.toThrow();
+	});
 });

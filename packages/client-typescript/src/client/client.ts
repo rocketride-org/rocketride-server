@@ -2456,7 +2456,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
+	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, TypeError when the retired `timeout` is, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
 	 *
 	 * @example
 	 * ```typescript
@@ -2487,8 +2487,11 @@ export class RocketRideClient extends DAPClient {
 			sentFrom?: string;
 		} = {}
 	): Promise<SUBMIT_RESULT> {
-		// Step 0: the retired team option, from an untyped caller, is refused before any request
+		// Step 0: the retired team and timeout options, from an untyped caller, are refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
+		if ((options as Record<string, unknown>).timeout !== undefined) {
+			throw new TypeError('timeout= is retired: a request runs until the pipeline answers; set requestTimeout on the client, or cancel the pipe');
+		}
 		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app, sentFrom } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
@@ -5277,8 +5280,10 @@ export class RocketRideClient extends DAPClient {
 	 * that hold a secret) when they apply. Configuration schema is not
 	 * included — call {@link getService} for one node's full definition.
 	 *
+	 * @param retired - The retired options slot (`{ definitions: true }`): any value throws; call {@link getService} per node
 	 * @returns Promise resolving to `{ services, icons, version }` where
 	 *          services maps service names to their summaries
+	 * @throws TypeError if an untyped caller passes an argument, before any request
 	 * @throws Error if the request fails or server returns an error
 	 *
 	 * @example
@@ -5298,7 +5303,10 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 * ```
 	 */
-	async getServices(): Promise<ServicesResponse> {
+	async getServices(retired?: never): Promise<ServicesResponse> {
+		if (retired !== undefined) {
+			throw new TypeError('getServices() takes no options: definitions is removed, call getService(name) for one node');
+		}
 		return this.call<ServicesResponse>('rrext_services', {});
 	}
 

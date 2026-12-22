@@ -76,6 +76,14 @@ describe('the retired team option', () => {
 		expect(requests).toEqual([]);
 	});
 
+	it('refuses the retired submit() timeout and getServices() definitions from an untyped caller before any request leaves', async () => {
+		const { client, requests } = makeClientShell();
+		const untyped = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+		await expect(untyped.submit.call(client, { name: 'acme.docBrain', data: 'hi', timeout: 1 })).rejects.toThrow('timeout= is retired');
+		await expect(untyped.getServices.call(client, { definitions: true })).rejects.toThrow('getServices() takes no options');
+		expect(requests).toEqual([]);
+	});
+
 	it('refuses a team sent by an untyped caller to use() before a run starts', async () => {
 		// Dropped, the run started on the caller's own rung while they meant the team's
 		const { client, requests } = makeClientShell();
