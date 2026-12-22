@@ -1146,8 +1146,18 @@ class DockerLaunch(Launch):
         task = asyncio.ensure_future(self._cli.run(args, check=False))
         self._signals.add(task)
         task.add_done_callback(self._signals.discard)
-        # A signal the daemon could not deliver has no one to tell: the exit watch reports the end
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+
+        def report(done: asyncio.Future) -> None:
+            """A signal that was not delivered has no one to tell but the log: the exit watch reports the end."""
+            if done.cancelled():
+                return
+            failed = done.exception()
+            if failed is None and done.result().returncode != 0:
+                failed = done.result().stderr.strip() or f'exit {done.result().returncode}'
+            if failed is not None:
+                debug(f'[docker] docker {" ".join(args[:-1])} of {self.container_id[:12]} failed: {failed}')
+
+        task.add_done_callback(report)
 
     def terminate(self) -> None:
         """SIGTERM to the container, an explicit command to the daemon."""
@@ -1699,11 +1709,14 @@ class DockerLauncher(Launcher):
         Raises:
             DockerError: If no address appears.
         """
+        # Why the last inspect failed; '' once one answers
+        failed = ''
         for _ in range(40):
             result = await self._cli.run(
                 ['inspect', '--format', '{{json .NetworkSettings.Networks}}', container_id],
                 check=False,
             )
+            failed = result.stderr.strip() or f'exit {result.returncode}' if result.returncode != 0 else ''
             ip = _network_ip(result.stdout, self.config['network']) if result.returncode == 0 else ''
             if ip:
                 return f'{ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
@@ -1713,6 +1726,10 @@ class DockerLauncher(Launcher):
         if process.returncode is not None:
             raise DockerError(
                 f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read'
+            )
+        if failed:
+            raise DockerError(
+                f'Container {container_id[:12]} address could not be read: docker inspect failed: {failed}'
             )
         raise DockerError(
             f'Container {container_id[:12]} has no IPv4 address on network {self.config["network"]} '

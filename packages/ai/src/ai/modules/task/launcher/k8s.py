@@ -1190,14 +1190,12 @@ class PodMetrics:
                 except (AttributeError, KeyError, TypeError):
                     # One pod that cannot be read does not cost the others their reading
                     continue
-        except K8sError as e:
+        except (K8sError, OSError, ValueError, AttributeError) as e:
             usages, ends = {}, {}
             if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
                 debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
-        except (OSError, ValueError, AttributeError):
-            usages, ends = {}, {}
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
             # the request, so a task that samples once an interval finds the list due again
@@ -2013,14 +2011,23 @@ class K8sLauncher(Launcher):
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             await self._send(process, payload, spec.scrub)
-            if pod.vanished:
-                raise K8sError(f'Pod {pod.name} was removed before it took the task')
-            if self.forwarded:
-                port = self._server.assign_port()
-                forward = await self._forward(pod.name, port)
-                address = f'127.0.0.1:{port}'
-            else:
-                address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+            try:
+                if pod.vanished:
+                    raise K8sError(f'Pod {pod.name} was removed before it took the task')
+                if self.forwarded:
+                    port = self._server.assign_port()
+                    forward = await self._forward(pod.name, port)
+                    address = f'127.0.0.1:{port}'
+                else:
+                    address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+            except K8sError as e:
+                # A stream that fit in the pipe was "sent" before the attach was refused: it says why
+                if process.returncode is None:
+                    raise
+                said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, spec.scrub)
+                if not said:
+                    raise
+                raise K8sError(f'{e}; kubectl attach had ended: {said}') from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the Job stays, watched by no one

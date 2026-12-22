@@ -1273,6 +1273,46 @@ async def test_terminate_and_kill_go_through_the_daemon():
     gate.set()
 
 
+async def test_a_signal_the_daemon_refuses_is_logged(monkeypatch):
+    """``docker kill`` that fails leaves its reason in the log (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'debug', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=CliResult(1, '', 'Error response from daemon: permission denied\n'))
+    gate = asyncio.Event()
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI, with docker wait held at the gate so the task keeps running."""
+        if args[0] == 'wait':
+            await gate.wait()
+        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+
+    cli.run = run
+    launch = await _launcher(cli).start(_spec())
+    launch.terminate()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert '[docker] docker kill -s TERM of c0ffee failed: Error response from daemon: permission denied' in logged
+    gate.set()
+
+
+async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
+    """The error names why ``docker inspect`` failed, not an IPv4 address (#4537)."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The state reads; the address does not."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', 'Error response from daemon: permission denied\n')
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError, match='docker inspect failed: Error response from daemon: permission denied'):
+        await _launcher(cli).start(_spec())
+
+
 # ---------------------------------------------------------------------------
 # Whether the kernel's out-of-memory killer ended the container (#3397)
 # ---------------------------------------------------------------------------

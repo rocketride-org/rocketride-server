@@ -2961,6 +2961,46 @@ async def test_a_listing_that_fails_is_taken_again_by_the_next_task(monkeypatch)
     assert await sampler.sample() == (pytest.approx(100.0), 2**20, None)
 
 
+async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch):
+    """A list that fails for a reason other than K8sError says why, once (#4537)."""
+    monkeypatch.setattr(PodMetrics, 'min_interval', 0.0)
+    logged = []
+    monkeypatch.setattr(k8, 'debug', logged.append)
+    cli = FakeKubectl()
+
+    async def no_cli(args, *, stdin=None, check=True, timeout=None):
+        raise OSError('no kubectl binary')
+
+    cli.run = no_cli
+    sampler = _sampler(cli)
+    assert await sampler.sample() is None
+    assert await sampler.sample() is None
+    assert [line for line in logged if 'cannot be listed' in line] == [
+        '[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: no kubectl binary'
+    ]
+
+
+@pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
+async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(ended):
+    """An attach refused after the start stream was taken names itself in the start's error (#4537)."""
+    cli = FakeKubectl()
+    cli.forward_says = ['error: unable to forward port\n', '']
+    spawn_forward = cli.spawn
+
+    async def spawn(args):
+        """The attach is refused, or not, before the port-forward fails."""
+        if args[0] == 'port-forward' and ended:
+            cli.attach_process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+            cli.attach_process.exit(1)
+        return await spawn_forward(args)
+
+    cli.spawn = spawn
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec())
+    assert 'port-forward to pod' in str(raised.value)
+    assert ('kubectl attach had ended: Error from server (Forbidden): pods/attach' in str(raised.value)) is ended
+
+
 async def test_metrics_sampler_returns_none_when_kubectl_times_out():
     """A metrics API that does not answer costs a reading, not the task."""
     cli = FakeKubectl()
