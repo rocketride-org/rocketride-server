@@ -11,7 +11,9 @@ Unit tests for the tool_slack node (no network, no engine runtime).
 Bootstrap mirrors test_gmail.py: inject lightweight stubs for the engine
 runtime modules ONLY if absent, import the modules under test, then drop the
 stubs so they never leak into a shared pytest session. The node uses no Slack
-SDK: both modes speak HTTP through httpx clients of the node's own.
+SDK: both modes speak HTTP through httpx clients of the node's own. Both run on
+the node's Slack connection: a bot token (bot mode) or an incoming-webhook URL
+(webhook mode), served by a stand-in server.
 
 Bot mode runs an httpx client built as the node builds it from its
 connection's bot token against a stand-in for Slack's Web API on an
@@ -31,6 +33,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -559,7 +562,10 @@ class TestMessagePost:
         client, _ = _make_webhook_client(_webhook_answer(status_code=403, body=body))
         with pytest.raises(SlackAuthenticationError) as exc_info:
             client.message_post(text='hi')
-        assert str(exc_info.value) == f'Slack webhook rejected the request ({body}) — check the webhook URL'
+        assert str(exc_info.value) == (
+            f'Slack webhook rejected the request ({body}) — check the webhook URL of the Slack connection chosen for '
+            'this node in Agent Connections'
+        )
 
     def test_webhook_rate_limit_surfaces_retry_after_and_is_not_retried(self):
         """slack_sdk's default handlers never retried a 429: the caller gets the wait."""
@@ -1115,6 +1121,10 @@ class TestExceptionHierarchy:
 # ===========================================================================
 
 
+#: The node's stored config: it names its connection under the type's standard name
+ON_CONNECTION = {'connection': 'Slack bot'}
+
+
 def _make_iglobal(conn_config=None):
     """An IGlobal on the stored config; ``self.config`` resolves it through the engine's schema."""
     iglobal = iglobal_mod.IGlobal()
@@ -1126,8 +1136,25 @@ def _make_iglobal(conn_config=None):
 
     # A plain namespace, not a Mock: the base reads the node identity off glb
     # for config.node, so an auto-created attribute would masquerade as one
-    iglobal.glb = SimpleNamespace(logicalType='rocketride.tool_slack', connConfig=conn_config or {})
+    iglobal.glb = SimpleNamespace(
+        logicalType='rocketride.tool_slack', connConfig=ON_CONNECTION if conn_config is None else conn_config
+    )
     return iglobal
+
+
+class _Config(dict):
+    """
+    A control's resolved config as the node reads it (``config.get``, ``config.node``), built by hand.
+
+    It stands a setting the services file no longer declares beside the node's own, which the engine's resolution
+    cannot hold.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 _MOCK_ENV = {
@@ -1143,13 +1170,36 @@ def _no_install() -> ModuleType:
     return stub
 
 
-def _server(token=None):
-    """A stand-in for ``self.server``: serves a slack connection with ``token``, or refuses with none."""
-    return StandInServer({'slack': {'token': token}} if token else {})
+def _server(token=None, webhook=None):
+    """A stand-in for ``self.server``: serves a slack connection holding ``token`` and ``webhook``."""
+    return StandInServer({'slack': {'token': token, 'webhookUrl': webhook}})
+
+
+def _services():
+    """The node's services.json: JSON with ``//`` comments, on lines of their own or after a value."""
+    text = (_NODES_SRC / 'nodes' / 'tool_slack' / 'services.json').read_text(encoding='utf-8')
+    return json.loads(re.sub(r'^\s*//.*$|\s//[^"\n]*$', '', text, flags=re.MULTILINE))
+
+
+def test_the_service_takes_one_slack_connection_holding_a_bot_token_or_a_webhook_url():
+    """Red on the services file whose webhook URL was the node's own setting and whose connection held a token only."""
+    services = _services()
+    block = services['credentials']
+    # The label stays the type's standard name, though the connection now holds a webhook URL too
+    assert block['type'] == 'slack' and block['label'] == 'Slack bot' and block['description']
+    assert 'when' not in block
+    assert block['properties'] == ['slack.token', 'slack.webhookUrl']
+    definitions = services['propertyDefinitions']
+    for name in block['properties']:
+        field = definitions[name]
+        assert field['secret'] is True and field.get('optional') is True and 'required' not in field, name
+    # The node's own settings hold nothing, and no tile reads a setting the node does not have
+    assert services['properties'] == ['type']
+    assert 'webhookUrl' not in json.dumps(services.get('tile', []))
 
 
 class TestIGlobal:
-    def _begin(self, config, env=None, token=None, server=None):
+    def _begin(self, config=None, env=None, token=None, server=None):
         iglobal = _make_iglobal(config)
         # ``server`` is a property of the engine's base class: the node's own class shadows it
         server = patch.object(iglobal_mod.IGlobal, 'server', server or _server(token), create=True)
@@ -1161,11 +1211,62 @@ class TestIGlobal:
             iglobal.beginGlobal()
         return iglobal
 
+    def _begin_on(self, resolved, server):
+        """Start an IGlobal on a resolved config written by hand (``resolved``), served by ``server``."""
+        iglobal = _make_iglobal()
+        iglobal._config_restricted = _Config(resolved, node=SimpleNamespace(provider='rocketride.tool_slack'))
+        with (
+            patch.dict(os.environ, _MOCK_ENV, clear=False),
+            patch.dict(sys.modules, {'depends': _no_install()}),
+            patch.object(iglobal_mod.IGlobal, 'server', server, create=True),
+        ):
+            iglobal.beginGlobal()
+        return iglobal
+
+    def test_the_node_has_no_code_path_for_a_webhook_url_of_its_own(self):
+        """Red on the code that posted through the node's own webhook URL and asked for no connection."""
+        server = _server(TEST_TOKEN)
+        iglobal = self._begin_on({'webhookUrl': TEST_WEBHOOK}, server)
+        try:
+            assert server.fetches == ['slack']
+            assert iglobal._slack._webhook is None
+            assert iglobal._slack._web is iglobal._web
+            assert iglobal._web.headers['authorization'] == f'Bearer {TEST_TOKEN}'
+        finally:
+            iglobal.endGlobal()
+
+    def test_the_webhook_url_is_the_connections(self):
+        """Red on the code that read the webhook URL from the node's settings: it ran as a bot on this connection."""
+        server = _server('', TEST_WEBHOOK)
+        iglobal = self._begin(server=server)
+        try:
+            assert server.fetches == ['slack']
+            assert iglobal._slack._webhook_url == TEST_WEBHOOK
+            assert iglobal._slack._webhook is iglobal._hook and iglobal._web is None
+            # The URL is the whole address and the secret: the post carries no token
+            assert 'authorization' not in iglobal._hook.headers
+        finally:
+            iglobal.endGlobal()
+
+    def test_a_connection_holding_both_a_token_and_a_webhook_url_is_refused_in_words(self):
+        """Red on the code that ran as a bot on such a connection, its webhook URL unread."""
+        server = _server(TEST_TOKEN, TEST_WEBHOOK)
+        with pytest.raises(ValueError, match='holds both a bot token and an incoming-webhook URL') as refused:
+            self._begin(server=server)
+        assert TEST_TOKEN not in str(refused.value) and TEST_WEBHOOK not in str(refused.value)
+
+    @pytest.mark.parametrize('held', [(None, None), ('', ''), ('  ', '  ')])
+    def test_a_connection_holding_neither_is_refused_in_words(self, held):
+        """Red on the code that built a bot client on an empty token."""
+        token, webhook = held
+        with pytest.raises(ValueError, match='holds neither a bot token nor an incoming-webhook URL'):
+            self._begin(server=_server(token, webhook))
+
     def test_begin_global_bot_mode_fetches_the_token_once_and_builds_the_client_from_it(self):
         server = _server(TEST_TOKEN)
-        iglobal = self._begin({}, server=server)
+        iglobal = self._begin(server=server)
         try:
-            assert server.fetches == [('slack', ())], 'one fetch, in beginGlobal'
+            assert server.fetches == ['slack'], 'one fetch, in beginGlobal'
             assert iglobal._slack is not None
             assert iglobal._slack._webhook is None
             assert iglobal._slack._web is iglobal._web
@@ -1176,7 +1277,7 @@ class TestIGlobal:
 
     def test_begin_global_webhook_mode_builds_the_nodes_own_client(self):
         """The webhook is posted through an httpx client the node built, that reads nothing from the environment."""
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        iglobal = self._begin(server=_server(webhook=TEST_WEBHOOK))
         try:
             assert iglobal._slack is not None
             assert isinstance(iglobal._hook, httpx.Client)
@@ -1192,7 +1293,7 @@ class TestIGlobal:
     def test_webhook_client_keeps_no_cookie(self, monkeypatch):
         """A cookie the webhook's answer sets is not kept, so the next post carries none."""
         _, received = _record_transports(monkeypatch, _webhook_answer(headers={'Set-Cookie': 'sid=one; Path=/'}))
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        iglobal = self._begin(server=_server(webhook=TEST_WEBHOOK))
         try:
             iglobal._slack.message_post(text='first')
             iglobal._slack.message_post(text='second')
@@ -1214,7 +1315,7 @@ class TestIGlobal:
             monkeypatch.delenv(name, raising=False)
         built, received = _record_transports(monkeypatch)
 
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        iglobal = self._begin(server=_server(webhook=TEST_WEBHOOK))
         try:
             # Checked before anything is posted, so a client that is not the node's own sends nothing
             assert isinstance(iglobal._slack._webhook, httpx.Client)
@@ -1233,8 +1334,8 @@ class TestIGlobal:
     def test_webhook_client_trusts_what_bot_modes_trusts(self, monkeypatch):
         """Both modes' clients are built alike: the same TLS trust, no certificate setting from the environment."""
         built, _ = _record_transports(monkeypatch)
-        hook_global = self._begin({'webhookUrl': TEST_WEBHOOK})
-        bot_global = self._begin({}, token=TEST_TOKEN)
+        hook_global = self._begin(server=_server(webhook=TEST_WEBHOOK))
+        bot_global = self._begin(token=TEST_TOKEN)
         try:
             webhook_transport, bot_transport = built
             assert webhook_transport == bot_transport
@@ -1244,7 +1345,7 @@ class TestIGlobal:
             bot_global.endGlobal()
 
     def test_end_global_closes_the_webhook_client(self):
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        iglobal = self._begin(server=_server(webhook=TEST_WEBHOOK))
         hook = iglobal._hook
         iglobal.endGlobal()
         assert hook.is_closed
@@ -1260,107 +1361,44 @@ class TestIGlobal:
         packages = [line.strip() for line in requirements.splitlines() if line.strip() and not line.startswith('#')]
         assert packages == ['httpx']
 
-    def test_begin_global_bot_mode_given_no_connection_says_the_webhook_url_was_saved_empty(self):
-        """
-        An older engine saved ``"webhookUrl": ""`` encrypted: the server read it as set (webhook mode) and chose no
-        connection, the node decrypts it empty (bot mode). The refusal says what to do, not the bare gateway words.
-        """
-        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
+    def test_a_refusal_keeps_the_servers_code_and_builds_no_client(self):
+        server = _server(TEST_TOKEN)
+        server.refuse('slack', 'unavailable', 'No connection is chosen for this node')
+        iglobal = _make_iglobal()
 
-        def refused():
-            raise no_connection('this node has no connection: its service declares none')
-
-        iglobal = _make_iglobal({'webhookUrl': ''})
-        server = patch.object(
-            iglobal_mod.IGlobal, 'server', SimpleNamespace(credentials=lambda type, scopes=(): refused()), create=True
-        )
         with (
-            patch.dict(os.environ, _MOCK_ENV, clear=False),
             patch.dict(sys.modules, {'depends': _no_install()}),
-            server,
-            pytest.raises(no_connection) as raised,
+            patch.object(iglobal_mod.IGlobal, 'server', server, create=True),
+            pytest.raises(CredentialRefused) as raised,
         ):
             iglobal.beginGlobal()
-        assert str(raised.value) == (
-            'tool_slack: the Incoming Webhook URL setting (webhookUrl) is saved empty, so this pipe was given no '
-            'connection: save the pipe again to run as a bot on a Slack connection, or write a webhook URL in that '
-            'setting'
-        )
-        assert iglobal._web is None
 
-    def test_begin_global_bot_mode_refused_as_not_declared_says_the_webhook_url_was_saved_empty(self):
-        """
-        A webhook URL the server read as set and the node reads empty: the node's stored config declares no slack
-        credential and the fetch is refused as ``not_declared``. The sentence says what to do.
-        """
-        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
-        server = _server(TEST_TOKEN)
-        server.refuse('slack', 'not_declared', 'the node does not declare this credential type')
-
-        with pytest.raises(no_connection) as raised:
-            self._begin({'webhookUrl': ''}, server=server)
-
-        assert 'the Incoming Webhook URL setting (webhookUrl) is saved empty' in str(raised.value)
-        assert isinstance(raised.value.__cause__, CredentialRefused)
-
-    def test_a_webhook_url_saved_empty_names_the_setting_never_a_variable(self):
-        """The refusal names the node's Incoming Webhook URL setting and the Slack connection, never a variable."""
-        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
-        server = _server(TEST_TOKEN)
-        server.refuse('slack', 'not_declared', 'the node does not declare this credential type')
-
-        with pytest.raises(no_connection) as raised:
-            self._begin({'webhookUrl': ''}, server=server)
-
-        message = str(raised.value)
-        assert 'Incoming Webhook URL setting' in message and 'Slack connection' in message
-        assert 'variable' not in message and 'ROCKETRIDE_' not in message
-
-    def test_begin_global_bot_mode_any_other_refusal_keeps_its_code(self):
-        server = _server(TEST_TOKEN)
-        server.refuse('slack', 'not_chosen', 'No connection is chosen for this node')
-
-        with pytest.raises(CredentialRefused) as raised:
-            self._begin({'webhookUrl': ''}, server=server)
-
-        assert raised.value.code == 'not_chosen'
-
-    def test_begin_global_webhook_mode_never_asks_for_a_connection(self):
-        """The declaration's ``when`` leaves a webhook node out: it has no connection to ask for."""
-        server = _server(TEST_TOKEN)
-        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK}, server=server)
-        assert server.fetches == []
-        assert iglobal._web is None
-        assert iglobal._slack._web is None
+        assert raised.value.code == 'unavailable'
+        assert iglobal._web is None and iglobal._hook is None and iglobal._slack is None
 
     def test_begin_global_bad_webhook_raises_prefixed_error(self):
         with pytest.raises(ValueError, match='tool_slack: .*https'):
-            self._begin({'webhookUrl': 'http://hooks.slack.example/services/x'})
-
-    def test_begin_global_neither_asks_for_the_connection(self):
-        """No webhook URL is bot mode: with no connection chosen, the server's refusal fails the start."""
-        with pytest.raises(CredentialRefused):
-            self._begin({'webhookUrl': ''})
+            self._begin(server=_server(webhook='http://hooks.slack.example/services/x'))
 
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         for path in (_NODES_SRC / 'nodes' / 'tool_slack').glob('*.py'):
             assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
     def test_begin_global_has_no_process_env_fallback(self):
-        """The webhook URL arrives through the node config only; a token in the environment is not read."""
+        """The token and the webhook URL are the connection's: neither is read from the environment."""
         iglobal = self._begin(
-            {},
-            env={'ROCKETRIDE_SLACK_TOKEN': TEST_TOKEN, 'ROCKETRIDE_SLACK_WEBHOOK_URL': TEST_WEBHOOK},
+            env={'ROCKETRIDE_SLACK_TOKEN': 'xoxb-env-not-read', 'ROCKETRIDE_SLACK_WEBHOOK_URL': TEST_WEBHOOK},
             token=TEST_TOKEN,
         )
         try:
             assert iglobal._slack._webhook is None
             assert iglobal._slack._web is iglobal._web
+            assert iglobal._web.headers['authorization'] == f'Bearer {TEST_TOKEN}'
         finally:
             iglobal.endGlobal()
 
     def test_end_global_closes_the_connections_client(self):
-        iglobal = self._begin({}, token=TEST_TOKEN)
+        iglobal = self._begin(token=TEST_TOKEN)
         web = iglobal._web
         iglobal.endGlobal()
         assert web.is_closed

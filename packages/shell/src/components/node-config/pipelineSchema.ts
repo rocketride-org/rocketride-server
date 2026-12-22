@@ -44,17 +44,17 @@ export const PIPELINE_SCHEMA_VERSION = 1;
 
 /**
  * Extracts the human-readable problem from a validate-pipeline response —
- * shared so every NodeConfigForm container reports identical messages.
+ * shared so every NodeConfigForm container reports identical messages. Only
+ * errors are a problem: a warning (a deprecated choice in use) never refuses
+ * a save, and is shown where the node is drawn.
  *
  * @param resp - The response from `handleValidatePipeline` / the validate call.
- * @returns The problem string, or null when the response is clean.
+ * @returns The problem string, or null when the response has no error.
  */
 export function validationProblemFromResponse(resp: unknown): string | null {
-	const response = (resp ?? {}) as { error?: { message?: string }; errors?: Array<{ message?: string }>; warnings?: Array<{ message?: string }>; data?: { errors?: Array<{ message?: string }>; warnings?: Array<{ message?: string }> } };
+	const response = (resp ?? {}) as { error?: { message?: string }; errors?: Array<{ message?: string }>; data?: { errors?: Array<{ message?: string }> } };
 	if (response.error) return `Validation error: ${response.error.message ?? ''}`;
 	const errors = response.errors ?? response.data?.errors ?? [];
 	if (errors.length > 0) return `Validation error: ${errors.map((entry) => entry.message).join(' ')}`;
-	const warnings = response.warnings ?? response.data?.warnings ?? [];
-	if (warnings.length > 0) return `Warning: ${warnings.map((entry) => entry.message).join(' ')}`;
 	return null;
 }

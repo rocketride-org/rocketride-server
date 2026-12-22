@@ -4,29 +4,30 @@
 // =============================================================================
 
 /**
- * App instances — the stores and bridge SQL Explorer ships, driven through
- * its own module-scope instances so the parameters it passes stay pinned:
- * its history preference keys, statement field and bounds, its saved
- * connections file, and one store shared by the sidebar and the frame.
+ * App instances — the history store SQL Explorer ships, driven through its
+ * own module-scope instance so the parameters it passes stay pinned (its
+ * preference keys, statement field and bounds), and its saved-database list
+ * over the tool channel: one list for the sidebar and the frame, written
+ * only by the owner realm, and a save answered once its write finished.
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { RocketRideClient } from 'rocketride';
-import type { SavedSqlConnection } from '../src/connect';
-import { getSavedConnections, loadSavedConnections, resetSavedConnections, upsertSavedConnection } from '../src/connect';
+import type { SavedDatabase } from '../src/connect';
+import { getSavedDatabasesSnapshot, loadSavedDatabases, resetSavedDatabases } from '../src/connect';
 import { attachPrefs, setRecording } from '../src/history/historyStore';
 import { emitRun } from '../src/history/runEvents';
-import { attachSqlDocumentHost, createSidebarToolBridge, sendConnectionSave } from '../src/sqlBridge';
+import { attachSqlDocumentHost, createSidebarToolBridge, sendDatabaseSave } from '../src/sqlBridge';
 
 type ToolChannel = Parameters<typeof createSidebarToolBridge>[0]['channel'];
 
 const PATH = '.workspace/rocketride.sql.json';
-const PIPE: SavedSqlConnection = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.p1', pipelineName: 'Pipeline A', nodeId: 'db_1' };
-const DIRECT: SavedSqlConnection = { id: 'd1', name: 'Shop', mode: 'direct', provider: 'db_mysql', config: { host: 'localhost' } };
+const PIPE: SavedDatabase = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.p1', pipelineName: 'Pipeline A', nodeId: 'db_1' };
+const DIRECT: SavedDatabase = { id: 'd1', name: 'Shop', mode: 'direct', provider: 'db_mysql', connection: { type: 'mysql', name: 'Shop DB', level: 'user' }, database: 'shop' };
 const BOTH = '[{"id":"p1","name":"Orders","mode":"pipeline","address":"acme.p1","pipelineName":"Pipeline A","nodeId":"db_1"},'
-	+ '{"id":"d1","name":"Shop","mode":"direct","provider":"db_mysql","config":{"host":"localhost"}}]';
+	+ '{"id":"d1","name":"Shop","mode":"direct","provider":"db_mysql","connection":{"type":"mysql","name":"Shop DB","level":"user"},"database":"shop"}]';
 
 /**
  * A fake owner client over SQL's file.
@@ -110,57 +111,47 @@ describe('the app history store', () => {
 	});
 });
 
-describe('the app saved connections', () => {
-	it('reads and writes .workspace/rocketride.sql.json and drops pre-address records', async () => {
-		resetSavedConnections();
-		const legacy = { id: 'old', name: 'Legacy', mode: 'pipeline', projectId: 'p', source: 's', pipelineName: 'Old', nodeId: 'db_1' };
-		const owner = ownerClient([legacy, PIPE]);
-		await loadSavedConnections(owner.client);
-		assert.deepEqual(owner.reads, [PATH]);
-		assert.deepEqual(getSavedConnections(), [PIPE]);
-		upsertSavedConnection(DIRECT);
-		assert.deepEqual(owner.writes, [[PATH, BOTH]]);
-	});
-
+describe('the app saved databases', () => {
 	it('are the one store the sidebar and the frame see, written only by the owner realm', async () => {
-		resetSavedConnections();
+		resetSavedDatabases();
 		(globalThis as { document?: unknown }).document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
 		const channel = loopbackChannel();
 		try {
 			// A frame applies the controller's published list to the app's store.
 			const detachReplica = attachSqlDocumentHost({ channel });
-			channel.publishState('connections', [PIPE]);
-			assert.deepEqual(getSavedConnections(), [PIPE]);
+			channel.publishState('databases', { databases: [PIPE], outdated: [] });
+			assert.deepEqual(getSavedDatabasesSnapshot().databases, [PIPE]);
 			detachReplica();
-			resetSavedConnections();
+			resetSavedDatabases();
 
 			// The owner realm loads the file; a frame's save is committed there once.
 			const owner = ownerClient([PIPE]);
-			await loadSavedConnections(owner.client);
+			await loadSavedDatabases(owner.client);
+			assert.deepEqual(owner.reads, [PATH]);
 			createSidebarToolBridge({ channel });
 			const detachFrame = attachSqlDocumentHost({ channel });
-			await sendConnectionSave({ channel }, DIRECT);
+			await sendDatabaseSave({ channel }, DIRECT);
 			detachFrame();
 			assert.deepEqual(owner.writes, [[PATH, BOTH]]);
-			assert.deepEqual(getSavedConnections(), [PIPE, DIRECT]);
+			assert.deepEqual(getSavedDatabasesSnapshot().databases, [PIPE, DIRECT]);
 		} finally {
 			delete (globalThis as { document?: unknown }).document;
 		}
 	});
 
-	it('answers sql.saveConnection only once the store write has finished', async () => {
-		resetSavedConnections();
+	it('answers sql.saveDatabase only once the store write has finished', async () => {
+		resetSavedDatabases();
 		let finishWrite!: () => void;
 		const client = {
 			fsMkdir: async () => undefined,
 			fsReadJson: async () => [PIPE],
 			fsWriteJson: () => new Promise<void>((resolve) => { finishWrite = resolve; }),
 		} as unknown as RocketRideClient;
-		await loadSavedConnections(client);
+		await loadSavedDatabases(client);
 		const channel = loopbackChannel();
 		createSidebarToolBridge({ channel });
 		let answered = false;
-		const reply = channel.call('sql.saveConnection', { conn: DIRECT }).then(() => { answered = true; });
+		const reply = channel.call('sql.saveDatabase', { db: DIRECT }).then(() => { answered = true; });
 		await new Promise((resolve) => setImmediate(resolve));
 		assert.equal(answered, false);
 		finishWrite();

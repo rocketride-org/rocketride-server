@@ -24,7 +24,7 @@ extension surface around it.
 
 The watch session always starts automatically when an App Builder opens.
 App-related preferences (such as the default `apps/` scaffold directory) live
-in the **RocketRide Settings page** under *Rocket Builder ▸ Apps* — they are
+in the **RocketRide Settings page** under *RocketRide ▸ Apps* — they are
 workspace settings stored on the connected server, not VS Code configuration.
 
 ## Debugging

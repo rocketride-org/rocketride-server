@@ -68,7 +68,10 @@ def _refusal(message: str) -> 'CredentialRefused':
 
         credential.get: <code>: <sentence>
 
-    The sentence is fixed text and quotes no value. Anything that is not that
+    The sentence is fixed text and quotes no value. The data channel puts the
+    command it sent before the server's text, so a refusal arrives as
+    ``credential.get: credential.get: <code>: <sentence>``: the channel's
+    command is read past first. Anything that is not that
     shape was not a refusal - a timeout, the channel's own error, no channel
     at all - and becomes ``CredentialUnavailable``: nothing was asked, so
     there is nothing the server refused. The whole text is kept as that
@@ -77,7 +80,9 @@ def _refusal(message: str) -> 'CredentialRefused':
     Args:
         message: The door's text.
     """
-    parts = message.split(': ', 2)
+    prefix = f'{CREDENTIAL_GET}: '
+    text = message[len(prefix) :] if message.startswith(prefix * 2) else message
+    parts = text.split(': ', 2)
     if len(parts) == 3 and parts[0] == CREDENTIAL_GET:
         code, sentence = parts[1], parts[2]
         return CredentialRefused(sentence, code)
@@ -147,6 +152,13 @@ class CredentialUnavailable(CredentialRefused):
     """
 
 
+#: Whose a connection is, as the refusal of :meth:`Credential.require` names it, by the level that owns it.
+_WHOSE = {'user': 'yours', 'team': "your team's", 'org': "the organization's"}
+
+#: The code :meth:`Credential.require` refuses with, the server's own for a value its connection does not allow.
+NOT_ALLOWED = 'not_allowed'
+
+
 class Credential(Mapping):
     """
     What the server served, as a read-only mapping::
@@ -154,6 +166,14 @@ class Credential(Mapping):
         creds['fields']     short name -> value: everything the node's
                             credential form declares
         creds['type']       the type served
+        creds['scopes']     setting name -> what the connection allows there
+        creds['name']       the connection's name
+        creds['level']      whose it is: user, team or org
+        creds['segments']   the scoped settings whose value is one URL path segment
+
+    A node checks every value it uses for a scoped setting with
+    :meth:`require` (or :meth:`allows`), the one comparison the server's
+    start check makes too (``ai.common.scopes.allows``).
 
     Read-only, because a grant that can be edited is a grant that can be
     passed on as a different one. ``repr`` is MASKED to the field names: the
@@ -167,15 +187,121 @@ class Credential(Mapping):
     def __init__(self, body: Mapping[str, Any]) -> None:
         """
         Args:
-            body: The server's answer. Its ``fields`` is taken read-only too,
-                so no part of it can be edited.
+            body: The server's answer. Each of its parts (``fields``, ``scopes``,
+                ``segments``) is taken read-only too, so no part of it can be edited.
         """
         from types import MappingProxyType
 
-        body = dict(body or {})
+        body = {key: _frozen(value) for key, value in dict(body or {}).items()}
         fields = body.get('fields')
         body['fields'] = _frozen(fields) if isinstance(fields, Mapping) else MappingProxyType({})
+        scopes = body.get('scopes')
+        body['scopes'] = _frozen(scopes) if isinstance(scopes, Mapping) else MappingProxyType({})
         self._body = MappingProxyType(body)
+
+    @property
+    def scopes(self) -> Mapping[str, Any]:
+        """What the connection allows, by setting name, read-only: ``"*"``, a list (a tuple here) or a range."""
+        return self._body['scopes']
+
+    @property
+    def name(self) -> str:
+        """The connection's name, as its owner gave it."""
+        return str(self._body.get('name') or '')
+
+    @property
+    def level(self) -> str:
+        """Whose the connection is: ``user``, ``team`` or ``org``."""
+        return str(self._body.get('level') or '')
+
+    def allows(self, setting: str, value: Any) -> bool:
+        """
+        Whether the connection allows a value for one of the node's settings.
+
+        A setting the connection names nothing for allows nothing. A list
+        value (an array setting) is allowed when every member is. A setting
+        the node's ``services.json`` declares one URL path segment
+        (``"segment": true``, the answer's ``segments``) admits no value
+        holding ``/``, and a pattern's ``*`` never crosses one; any other
+        setting's may.
+
+        Args:
+            setting: The node's setting, as its ``services.json`` names it in ``scopes``.
+            value: The value the node is about to use.
+
+        Returns:
+            True when allowed.
+        """
+        # deferred: rocketlib loads before the ai package, which holds the one comparison
+        from ai.common.scopes import allows
+
+        segment = setting in (self._body.get('segments') or ())
+        return allows(self.scopes.get(setting), value, segment=segment)
+
+    def require(self, setting: str, value: Any) -> None:
+        """
+        Refuse a value the connection does not allow for one of the node's settings.
+
+        Call it for each use: a scoped setting may be a parameter, so a
+        caller can name a value with each request.
+
+        Args:
+            setting: The node's setting.
+            value: The value the node is about to use.
+
+        Raises:
+            CredentialRefused: Code ``not_allowed``, with the sentence
+                ``<connection> (<whose>) does not allow <value>``.
+        """
+        if self.allows(setting, value):
+            return
+        if value is None or value == '' or (isinstance(value, (list, tuple)) and not value):
+            # deferred: rocketlib loads before the ai package, which holds the one rule
+            from ai.common.scopes import allows_some, setting_words
+
+            noun = setting_words(setting)
+            if allows_some(self.scopes.get(setting)):
+                whose = _WHOSE.get(self.level, 'whose it is not said')
+                raise CredentialRefused(
+                    f'{self.name or self.type} ({whose}) allows more than one {noun}: choose one', NOT_ALLOWED
+                )
+            what = f'any {noun}'
+        elif isinstance(value, (list, tuple)):
+            what = ', '.join(str(member) for member in value if not self.allows(setting, member)) or str(list(value))
+        else:
+            what = str(value)
+        raise self.refusal(what)
+
+    def refusal(self, what: str) -> CredentialRefused:
+        """
+        The standard refusal of something the connection does not allow, for a node to raise.
+
+        Args:
+            what: What is not allowed, as the sentence ends with it (a value, or a description).
+
+        Returns:
+            Code ``not_allowed``, with the sentence ``<connection> (<whose>) does not allow <what>``.
+        """
+        whose = _WHOSE.get(self.level, 'whose it is not said')
+        return CredentialRefused(f'{self.name or self.type} ({whose}) does not allow {what}', NOT_ALLOWED)
+
+    def only(self, setting: str) -> Any:
+        """
+        The one value the connection allows for a setting, when it allows exactly one exact value.
+
+        A node given no value for the setting uses it.
+
+        Args:
+            setting: The node's setting.
+
+        Returns:
+            The value; None when the connection allows none, several, a
+            pattern, or every choice.
+        """
+        # deferred: rocketlib loads before the ai package, which holds the one rule
+        from ai.common.scopes import only
+
+        return only(self.scopes.get(setting))
 
     @property
     def fields(self) -> Mapping[str, Any]:
@@ -246,7 +372,7 @@ class BindingServer:
         """Everything else is the engine's server, unchanged."""
         return getattr(self._global_server, name)
 
-    def credentials(self, type, scopes=()):  # noqa: A002 - the node author's word
+    def credentials(self, type):  # noqa: A002 - the node author's word
         """
         Ask the server for this node's credential.
 
@@ -255,9 +381,9 @@ class BindingServer:
         ``beginEndpoint`` instead: that is the control's own work, and the
         server answers it as such.
 
-        The request carries the type and the scopes the node asks for, plus
-        the node and the binding AS THE ENGINE WROTE THEM, rather than values
-        passed in here. What that buys is accident, not attack: the send
+        The request carries the type, plus the node and the binding AS THE
+        ENGINE WROTE THEM, rather than values passed in here. What that buys
+        is accident, not attack: the send
         itself is Python, so any node in the process can build a frame of its
         own naming another node. THE ENGINE PROCESS IS THE BOUNDARY - every
         node of a pipeline runs inside it - and a node that sets out to read
@@ -266,14 +392,13 @@ class BindingServer:
 
         Args:
             type: The credential type the node declares.
-            scopes: The scope names it asks for; empty asks for the node's own
-                declared scopes.
 
         It BLOCKS on the server for one round trip, so do not call it on an
         event loop's own thread; ``beginGlobal`` is not one.
 
         Returns:
-            Credential: a read-only mapping with ``fields`` and ``type``.
+            Credential: a read-only mapping with ``fields``, ``type``,
+            ``scopes`` (what the connection allows), ``name`` and ``level``.
 
         Raises:
             CredentialRefused: The server refused, with its own sentence.
@@ -282,14 +407,14 @@ class BindingServer:
         """
         from .doors import DoorError, _send
 
-        arguments = self._request(str(type), [str(scope) for scope in (scopes or ())])
+        arguments = self._request(str(type))
         try:
             body, _data = _send(CREDENTIAL_GET, arguments)
         except DoorError as exc:
             raise _refusal(str(exc)) from None
         return Credential(body)
 
-    def _request(self, type: str, scopes: list) -> dict:
+    def _request(self, type: str) -> dict:
         """
         The request, with the two members that say who is asking read from the ENGINE.
 
@@ -327,7 +452,7 @@ class BindingServer:
                 'no_node',
             )
 
-        arguments = {'type': type, 'scopes': scopes, 'node': node}
+        arguments = {'type': type, 'node': node}
         if binding:
             arguments['correlationId'] = str(binding)
         return arguments
