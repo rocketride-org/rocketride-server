@@ -1313,6 +1313,7 @@ async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkey
         await _launcher(cli).start(_spec())
 
 
+@pytest.mark.full
 async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(monkeypatch):
     """Slow, failing inspects can use up the start's time before the polling ends (#4537)."""
     monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 0.2)
