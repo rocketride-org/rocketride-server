@@ -105,6 +105,7 @@ const SPINE = [
 				],
 			},
 			{ id: 'connect/cli', label: 'CLI' },
+			{ id: 'connect/curl', label: 'curl (HTTP)' },
 			{ id: 'connect/websocket', label: 'WebSocket' },
 			{ id: 'connect/websocket/observability', label: 'WebSocket Events' },
 			{ id: 'connect/n8n', label: 'n8n' },
