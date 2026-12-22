@@ -1316,7 +1316,8 @@ async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkey
 @pytest.mark.full
 async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(monkeypatch):
     """Slow, failing inspects can use up the start's time before the polling ends (#4537)."""
-    monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 0.2)
+    # Long enough that a stalled loop still runs one inspect before the start's time is up
+    monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 2.0)
     cli = FakeCli()
     answer = cli.responses['inspect']
 
@@ -1336,7 +1337,7 @@ async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
     cli.run = run
-    with pytest.raises(DockerError, match=r'did not start within 0\.2 s: docker inspect failed: .*permission denied'):
+    with pytest.raises(DockerError, match=r'did not start within 2 s: docker inspect failed: .*permission denied'):
         await _launcher(cli).start(_spec())
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
