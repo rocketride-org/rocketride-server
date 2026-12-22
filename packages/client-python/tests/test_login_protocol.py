@@ -216,7 +216,7 @@ def test_a_login_right_after_a_refused_one_succeeds(persist):
     assert [socket.auths for socket in _ServerSocket.instances] == [['rr_bad'], [GOOD_KEY]]
 
 
-def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
+def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket(monkeypatch):
     """
     The key is also the handshake's Authorization header, where a sandbox or proxy that holds the real key can put it.
 
@@ -225,9 +225,11 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
     attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it. It changes
     only the handshake: a set_env() that drops the key before that login leaves the client's own key to sign in.
     A plain ws:// address other than this machine gets no Bearer header: the request goes out before any TLS.
+    A socket opened with no key is opened again for a login whose key can ride the header.
     """
     from unittest.mock import patch
 
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     _ServerSocket.instances = []
     client = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
     keyless = RocketRideClient(uri='http://localhost:5565', env={})
@@ -236,6 +238,7 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
     cleared = RocketRideClient(uri='http://localhost:5565', auth=GOOD_KEY, env={})
     cleared.set_env({'ROCKETRIDE_APIKEY': 'rr_other'})
     remote = RocketRideClient(uri='http://rocketride.example:5565', auth=GOOD_KEY, env={})
+    bare = RocketRideClient(uri='http://localhost:5565', env={})
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
@@ -253,6 +256,9 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
             await cleared.disconnect()
             await remote.connect()
             await remote.disconnect()
+            await bare.attach()
+            await bare.login(GOOD_KEY)
+            await bare.disconnect()
 
     loop = asyncio.new_event_loop()
     try:
@@ -268,12 +274,93 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
         ({'Authorization': 'Bearer rr_other'}, []),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         (None, [GOOD_KEY]),
+        (None, []),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
     ]
     # This machine however it is spelled, as the TypeScript client's URL parser reads it
     from rocketride.mixins.connection import _authorization
 
     for host in ('127.1', '0x7f.0.0.1', '2130706433', '[::ffff:127.0.0.1]'):
         assert _authorization(GOOD_KEY, f'ws://{host}:5565/task/service') == f'Bearer {GOOD_KEY}', host
+
+
+class _AccountSocket(_ServerSocket):
+    """A server whose account signs in any key and answers with it as the userToken, as the open-source account does."""
+
+    def __init__(self, uri=None, headers=None):
+        super().__init__(uri, headers)
+        self.uri = uri
+
+    def get_connection_info(self):
+        return self.uri
+
+    async def send(self, message):
+        reply = {'type': 'response', 'request_seq': message['seq'], 'command': message['command'], 'success': True}
+        if message['command'] == 'auth':
+            key = message['arguments']['auth']
+            self.auths.append(key)
+            reply['body'] = {'userId': key, 'userToken': key}
+        asyncio.get_running_loop().call_soon(lambda: asyncio.ensure_future(self.callbacks['on_receive'](reply)))
+
+
+def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
+    """
+    A signed-in client's key (or the userToken it earned) belongs to the address it was given for.
+
+    login(key, uri=other) opens one socket, with that login's key. attach(other) opens one with no key; the login
+    that follows sends its key in the auth message (and on the header of a socket opened again for it).
+    """
+    from unittest.mock import patch
+
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', env={})
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
+            await client.login('rr_one')
+            await client.login('rr_two', uri='http://127.0.0.1:5566')
+            await client.attach('http://127.0.0.1:5567')
+            await client.login('rr_three')
+            await client.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    assert [(socket.uri.split('/')[2], socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ('localhost:5565', {'Authorization': 'Bearer rr_one'}, ['rr_one']),
+        ('127.0.0.1:5566', {'Authorization': 'Bearer rr_two'}, ['rr_two']),
+        ('127.0.0.1:5567', None, []),
+        ('127.0.0.1:5567', {'Authorization': 'Bearer rr_three'}, ['rr_three']),
+    ]
+
+
+def test_a_login_a_later_one_superseded_never_returns_its_result(monkeypatch):
+    """Logins with different keys at once: only the last signs in, and none returns another key's sign-in."""
+    from unittest.mock import patch
+
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    client = RocketRideClient(uri='http://localhost:5565', env={})
+    keys = ('rr_a', 'rr_b', 'rr_c')
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
+            results = await asyncio.gather(*(client.login(key) for key in keys), return_exceptions=True)
+            await client.disconnect()
+            return results
+
+    loop = asyncio.new_event_loop()
+    try:
+        results = loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    for key, result in zip(keys, results):
+        assert isinstance(result, ConnectionError) or result['userId'] == key, (key, result)
+    assert results[-1]['userId'] == 'rr_c'
 
 
 def test_a_persistent_client_never_sends_a_refused_key_again():

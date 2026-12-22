@@ -293,9 +293,10 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
 @pytest.mark.asyncio
 async def test_on_auth_handshake_key_wins_over_the_message():
     """
-    A key on the handshake's Authorization header signs in, whatever the auth message carries.
+    A key on the handshake's Authorization header signs in when the message's key is refused or not its account's own userToken.
 
-    A header the server refuses is reported as a failed sign-in and leaves the message's key to decide, and a
+    The rr_session row is the open-source account's shape: any valid key is its own userToken, so the header is not
+    checked. A header the server refuses is reported as a failed sign-in and leaves the message's key to decide, and a
     client that sent the key itself keeps its session credential. A browser sign-in code in the message, or the
     userToken such a sign-in was answered with, is never overridden by the header.
     """
@@ -329,6 +330,9 @@ async def test_on_auth_handshake_key_wins_over_the_message():
         assert conn._account_info is (session if sent == 'rr_session' else account), sent
         events = [call.args[1]['body'] for call in server.broadcast_server_event.await_args_list]
         assert [event['reason'] for event in events if event['action'] == 'auth_failed'] == failed, header
+        # The header is checked only when the message's key does not decide
+        checks = 1 if sent in ('cd_code', 'rr_session') else 2
+        assert server._server.authenticate_credential.await_count == checks, sent
 
 
 # ---------------------------------------------------------------------------

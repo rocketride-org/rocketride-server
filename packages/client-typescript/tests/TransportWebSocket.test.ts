@@ -920,12 +920,19 @@ test("a login sends its key on the handshake, an attach sends the client's key, 
 	// Its userToken is the same account, which the server lets the token keep, so the socket stays
 	await serve(keyed.logout());
 	await serve(keyed.login());
+	// The key was given for the address the client was on: an attach() to another one sends none
+	await serve(keyed.attach('http://localhost:9'));
 	await serve(keyed.disconnect());
+	// A socket opened with no key is opened again for a login whose key can ride the header
+	const bare = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
+	await serve(bare.attach());
+	await serve(bare.login('rr_five'));
+	await serve(bare.disconnect());
 	// A plain ws:// address other than this machine: the request goes out before any TLS, so no key in it
 	const remote = new RocketRideClient({ uri: 'http://rocketride.example:9', persist: false, env: {} });
 	await serve(remote.login('rr_four'));
 	await serve(remote.disconnect());
 
-	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined]);
+	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined, undefined, { Authorization: 'Bearer rr_five' }, undefined]);
 	FakeNodeWebSocket.instances = [];
 });

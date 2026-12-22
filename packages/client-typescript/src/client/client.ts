@@ -1433,11 +1433,11 @@ export class RocketRideClient extends DAPClient {
 		// The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the real key can rewrite a header, never a WebSocket message
 		const headers = handshakeHeaders(operation.credentialKey, operation.endpoint);
 		const existing = this._transport;
-		// A socket whose handshake carried another key would sign in as that key (the server lets the header win), so it is opened again with this one.
+		// A socket whose handshake carried another key, or none when this one can ride a header, would not sign in with this one's header (the server can let the header win), so it is opened again with this one.
 		// Not for the userToken that socket's key earned: the same account, which the server lets the token keep
 		const openedWith = (existing as TransportWebSocket | undefined)?.headers?.Authorization;
 		const earned = !!existing && this._handshakeToken?.transport === existing && this._handshakeToken.token === operation.credentialKey;
-		if (existing?.getConnectionInfo() === operation.endpoint && (!openedWith || openedWith === headers?.Authorization || earned)) {
+		if (existing?.getConnectionInfo() === operation.endpoint && (openedWith === headers?.Authorization || earned)) {
 			const transport = existing as TransportWebSocket;
 			operation.transport = transport;
 			await transport.connect(timeout);
@@ -1664,7 +1664,7 @@ export class RocketRideClient extends DAPClient {
 		return operation.promise;
 	}
 
-	private async _attachAnonymous(endpoint: string, generation: number, timeout?: number): Promise<void> {
+	private async _attachAnonymous(endpoint: string, generation: number, timeout?: number, keyless = false): Promise<void> {
 		const existing = this._transport;
 		if (existing) {
 			this._invalidateBoundTransport(existing, new Error('Anonymous attachment replaced'));
@@ -1672,8 +1672,9 @@ export class RocketRideClient extends DAPClient {
 			if (this._lifecycleGeneration !== generation || this._isDetached()) return;
 		}
 
-		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket
-		const transport = new TransportWebSocket(endpoint, (this._probe ? undefined : handshakeHeaders(this._resolveCredential(), endpoint)));
+		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket.
+		// Not on an attach() to another address: the key the client holds was given for the address it was on
+		const transport = new TransportWebSocket(endpoint, (this._probe || keyless ? undefined : handshakeHeaders(this._resolveCredential(), endpoint)));
 		this._bindTransport(transport);
 		await transport.connect(timeout);
 		if (this._lifecycleGeneration !== generation || this._desiredState === 'detached') {
@@ -1752,6 +1753,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async attach(uri?: string, options?: { timeout?: number }): Promise<void> {
 		const endpoint = uri ? this._getWebsocketUri(uri) : this._uri;
+		const moved = endpoint !== this._uri;
 		this._clearReconnectTimer();
 		const current = this._lifecycleOperation;
 		if ((!current || current.settled) && this._desiredState !== 'detached' && this._transport?.getConnectionInfo() === endpoint && this._transport.isConnected()) {
@@ -1774,7 +1776,7 @@ export class RocketRideClient extends DAPClient {
 			this._uri = endpoint;
 			return;
 		}
-		await this._attachAnonymous(endpoint, generation, options?.timeout);
+		await this._attachAnonymous(endpoint, generation, options?.timeout, moved);
 	}
 
 	/**

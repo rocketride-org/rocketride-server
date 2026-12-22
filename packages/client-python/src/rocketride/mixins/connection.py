@@ -409,8 +409,9 @@ class ConnectionMixin(DAPClient):
             # The key also rides the handshake as an Authorization header: a sandbox or proxy that
             # holds the real key can rewrite a header, never a WebSocket message. A public client
             # (get_server_info) sends none: it never signs in
-            # (attach()'s key when it opens the socket, else the client's)
-            key = getattr(self, '_attach_key', None) or getattr(self, '_apikey', None)
+            # (attach()'s or login()'s key when it opens the socket, else the client's; '' is none)
+            attach_key = getattr(self, '_attach_key', None)
+            key = attach_key if attach_key is not None else getattr(self, '_apikey', None)
             self._handshake_auth = None if getattr(self, '_public', False) else _authorization(key, self._uri)
             self._handshake_token = None
             headers = {'Authorization': self._handshake_auth} if self._handshake_auth else None
@@ -652,9 +653,11 @@ class ConnectionMixin(DAPClient):
         If ``uri`` is provided and differs from the current URI, detaches
         first. If already attached to the same URI, this is a no-op.
         """
+        moved = False
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
+                moved = True
                 if self.is_attached():
                     await self.detach()
                 self._set_uri(normalised)
@@ -669,8 +672,15 @@ class ConnectionMixin(DAPClient):
         self._clear_reconnect_timer()
         # Not signed in: the socket's handshake carries the key the next login() sends (connect()'s, else
         # set_env()'s, else the client's), so that login() uses it, as in the TypeScript client. Only the
-        # handshake: the key the client holds is unchanged, so a set_env() before that login still decides
-        self._attach_key = None if self._authenticated else self._login_key(getattr(self, '_connect_credential', None))
+        # handshake: the key the client holds is unchanged, so a set_env() before that login still decides.
+        # A key the client holds was given for the address it was on: a socket to another address carries
+        # none, and the login that follows sends its key in the auth message
+        if moved:
+            self._attach_key = ''
+        elif self._authenticated:
+            self._attach_key = None
+        else:
+            self._attach_key = self._login_key(getattr(self, '_connect_credential', None))
         try:
             await self._internal_attach(timeout)
         finally:
@@ -737,6 +747,8 @@ class ConnectionMixin(DAPClient):
         set_here = not self._authenticated
         if set_here:
             self._set_auth(resolved)
+        # The socket this login opens carries this call's key, never one held from another address
+        self._attach_key = resolved or ''
         try:
             # URI change → detach + re-attach
             if uri:
@@ -752,6 +764,8 @@ class ConnectionMixin(DAPClient):
         except BaseException:
             self._set_auth(previous)
             raise
+        finally:
+            self._attach_key = None
 
         # An explicit login supersedes a retry still sleeping, as an explicit attach does: the close of a
         # refused login schedules one on a persistent client, and it would wake to log in again on the
@@ -780,13 +794,13 @@ class ConnectionMixin(DAPClient):
             self._set_auth(resolved)
             self._login_credential = resolved
 
-        # A socket whose handshake carried another key would sign in as that key (the server lets
-        # the header win), so it is opened again with this one. Not for the userToken that socket's
-        # key earned: the same account, which the server lets the token keep
+        # A socket whose handshake carried another key, or none when this one can ride a header, would not
+        # sign in with this one's header (the server can let the header win), so it is opened again with
+        # this one. Not for the userToken that socket's key earned: the same account, which the server lets
+        # the token keep
         opened_with = getattr(self, '_handshake_auth', None)
         if (
             not self._authenticated
-            and opened_with
             and opened_with != _authorization(self._apikey, self._uri)
             and not (getattr(self, '_handshake_token', None) and self._apikey == self._handshake_token)
         ):
@@ -797,6 +811,10 @@ class ConnectionMixin(DAPClient):
         if self._authenticated:
             self._desired_state = 'authenticated'
             return self._connect_result or {}  # type: ignore[return-value]
+
+        # A later login() set its own key while this one waited: that login signs in, not this one
+        if self._apikey != resolved:
+            raise ConnectionError('Disconnected by request')
 
         self._desired_state = 'authenticated'
         try:
