@@ -2831,6 +2831,16 @@ describe('RocketRideClient lifecycle operations', () => {
 		]);
 	});
 
+	it('fsReadString refuses bytes that are not UTF-8 and still closes the handle', async () => {
+		const client = makeClient();
+		jest.spyOn(client, 'fsOpen').mockResolvedValue({ handle: 'h' } as any);
+		jest.spyOn(client, 'fsRead').mockResolvedValueOnce(new Uint8Array([0x41, 0x42, 0x81, 0xff, 0xfe, 0x43, 0x44])).mockResolvedValueOnce(new Uint8Array(0));
+		const close = jest.spyOn(client, 'fsClose').mockResolvedValue();
+
+		await expect(client.fsReadString('bin.dat')).rejects.toMatchObject({ name: 'TypeError' });
+		expect(close).toHaveBeenCalledWith('h', 'r');
+	});
+
 	it('does not let a stale disconnect callback schedule work for a newer foreground generation', async () => {
 		jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
 		let replacement: Promise<LoginOutcome> | undefined;

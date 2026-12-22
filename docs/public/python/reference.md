@@ -79,10 +79,10 @@ Paths are **relative** to the store root; absolute-like paths are rejected. See
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
 | `fs_open` | `async def fs_open(self, path: str, mode: str = 'r') -> dict` | `dict` | Open a handle. Returns `{'handle': str}`; read mode also includes `'size'` (int). |
-| `fs_read` | `async def fs_read(self, handle: str, offset: int = 0, length: int = 4_194_304) -> bytes` | `bytes` | Read up to `length` bytes (default 4 MB) from `offset`. Empty bytes = EOF. |
+| `fs_read` | `async def fs_read(self, handle: str, offset: int = 0, length: int = 4_194_304) -> bytes` | `bytes` | Read up to `length` bytes (default and most 4 MB) from `offset`. Empty bytes = EOF. An `offset` below 0 or a `length` below 1 (or either not a whole number) is refused. |
 | `fs_write` | `async def fs_write(self, handle: str, data: bytes) -> int` | `int` | Write raw bytes to a write handle. Returns the number of bytes written. |
 | `fs_close` | `async def fs_close(self, handle: str, mode: str = 'r') -> None` | - | Close a handle. `mode` must match the mode passed to `fs_open`. |
-| `fs_read_string` | `async def fs_read_string(self, path: str, encoding: str = 'utf-8') -> str` | `str` | Read an entire file as a decoded string. |
+| `fs_read_string` | `async def fs_read_string(self, path: str, encoding: str = 'utf-8') -> str` | `str` | Read an entire file as a decoded string. Bytes the encoding cannot decode raise `UnicodeDecodeError`. |
 | `fs_write_string` | `async def fs_write_string(self, path: str, text: str, encoding: str = 'utf-8') -> None` | - | Write a string to a file (overwrites). |
 | `fs_read_json` | `async def fs_read_json(self, path: str) -> Any` | `Any` | Read and parse a JSON file. |
 | `fs_read_json_versioned` | `async def fs_read_json_versioned(self, path: str) -> VersionedJson` | `VersionedJson` | Read and parse a JSON file with the version of exactly what was read: `VersionedJson(value, version, versioned)`. The version is an opaque string: compare it for equality only. `versioned` is `False` when the server predates versions. |

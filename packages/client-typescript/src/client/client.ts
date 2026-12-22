@@ -4799,7 +4799,14 @@ export class RocketRideClient extends DAPClient {
 	// CONVENIENCE WRAPPERS (text/JSON over binary, handle open/close internally)
 	// ============================================================================
 
-	/** Read a file as a UTF-8 string. */
+	/**
+	 * Read a file as a UTF-8 string.
+	 *
+	 * Bytes that are not UTF-8 are refused (a TypeError), as the Python
+	 * client's fs_read_string refuses them: replacing them with U+FFFD would
+	 * hand back text that is not the file, and writing it back would change it.
+	 * Read such a file with fsOpen/fsRead.
+	 */
 	async fsReadString(path: string): Promise<string> {
 		const { handle } = await this.fsOpen(path, 'r');
 		try {
@@ -4817,7 +4824,7 @@ export class RocketRideClient extends DAPClient {
 				total.set(chunk, pos);
 				pos += chunk.length;
 			}
-			return new TextDecoder().decode(total);
+			return new TextDecoder('utf-8', { fatal: true }).decode(total);
 		} finally {
 			await this.fsClose(handle, 'r');
 		}
