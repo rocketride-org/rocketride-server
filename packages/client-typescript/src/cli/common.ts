@@ -294,8 +294,8 @@ export const QUOTED_CREDENTIAL = 'the error quoted the user name or password in 
  *
  * An address the URL parser cannot read (a raw `/ ? #` or `@` in its password)
  * comes back quoted in the error, so a message holding any piece of the
- * userinfo (split on `: / ? # @`, pieces under 3 characters ignored) is
- * replaced by a fixed sentence.
+ * userinfo (split on `: / ? # @`; a piece under 3 characters counts only
+ * when quoted) is replaced by a fixed sentence.
  *
  * @param text - The error's message.
  * @param uri - The server address the command used, possibly empty.
@@ -304,8 +304,9 @@ export const QUOTED_CREDENTIAL = 'the error quoted the user name or password in 
 export function safeErrorText(text: string, uri?: string): string {
 	const pieces = uriUserinfo(uri)
 		.split(/[:/?#@]/)
-		.filter((piece) => piece.length >= 3);
-	return pieces.some((piece) => text.includes(piece)) ? QUOTED_CREDENTIAL : text;
+		.filter((piece) => piece.length > 0);
+	const quoted = pieces.some((piece) => text.includes(piece.length >= 3 ? piece : `'${piece}'`) || text.includes(`"${piece}"`));
+	return quoted ? QUOTED_CREDENTIAL : text;
 }
 
 /**

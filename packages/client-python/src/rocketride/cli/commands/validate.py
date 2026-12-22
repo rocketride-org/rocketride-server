@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Optional
 
 from ..._json_numbers import parse_finite_float, reject_json_constant
 from ...core.exceptions import AuthenticationException
-from ..utils.common import connect_client, hint_for, run_cli_command
+from ..utils.common import connect_client, hint_for, run_cli_command, safe_error_text
 from ..utils.output import Output
 
 
@@ -203,10 +203,10 @@ async def run_validate(args) -> int:
                 client = await connect_client(args.uri, args.apikey)
             except AuthenticationException as err:
                 # Refused credentials print as every other command prints them, with the SDK's hint
-                out.fail(str(err), hint_for(err, args.uri))
+                out.fail(safe_error_text(str(err), args.uri), hint_for(err, args.uri))
                 return 2
             except Exception as err:  # noqa: BLE001
-                print(f'Error: Unable to connect to server: {err}', file=sys.stderr)
+                print(f'Error: Unable to connect to server: {safe_error_text(str(err), args.uri)}', file=sys.stderr)
                 return 2
 
         # step: validate each file in order, collecting per-file results (and each file's connection

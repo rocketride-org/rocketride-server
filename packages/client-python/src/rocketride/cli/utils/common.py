@@ -158,8 +158,8 @@ def safe_error_text(text: str, uri: Optional[str]) -> str:
 
     An address the URL parser cannot read (a raw ``/ ? #`` or ``@`` in its
     password) comes back quoted in the error, so a message holding any piece
-    of the userinfo (split on ``: / ? # @``, pieces under 3 characters
-    ignored) is replaced by a fixed sentence.
+    of the userinfo (split on ``: / ? # @``; a piece under 3 characters
+    counts only when quoted) is replaced by a fixed sentence.
 
     Args:
         text: The error's message.
@@ -168,8 +168,9 @@ def safe_error_text(text: str, uri: Optional[str]) -> str:
     Returns:
         ``text``, or the fixed sentence.
     """
-    pieces = [piece for piece in re.split(r'[:/?#@]', uri_userinfo(uri)) if len(piece) >= 3]
-    return QUOTED_CREDENTIAL if any(piece in text for piece in pieces) else text
+    pieces = [piece for piece in re.split(r'[:/?#@]', uri_userinfo(uri)) if piece]
+    quoted = any((piece if len(piece) >= 3 else f"'{piece}'") in text or f'"{piece}"' in text for piece in pieces)
+    return QUOTED_CREDENTIAL if quoted else text
 
 
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
