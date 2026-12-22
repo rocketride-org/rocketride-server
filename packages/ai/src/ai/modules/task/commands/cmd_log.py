@@ -152,8 +152,8 @@ class LogCommands(DAPConn):
         team's continuum, the caller's own ``=user/<uid>`` their personal
         deploy continuum, ``=org/<oid>`` the org's. Absent both, the scope is
         the caller's OWN tree, where ``runKind`` picks the continuum:
-        absent/'dev' is the dev stream, 'deploy' the caller's personal @me
-        deploy stream.
+        absent/'dev' is the stream of the pipelines they sent, 'deploy' the
+        caller's personal @me deploy stream.
 
         Args:
             args: The subcommand arguments.
@@ -274,7 +274,7 @@ class LogCommands(DAPConn):
                 endpoints scope excludes the stream's address.
         """
         # Step 1: the owner the request addresses, and the reader's view of its tree
-        owner, run_kind = self._scope_for(args)
+        owner, _ = self._scope_for(args)
         decoded = parse_owner(owner)
         view = await self._tree_view(owner)
         if view is None:
@@ -290,7 +290,7 @@ class LogCommands(DAPConn):
             self._credential_admits_own()
 
         # Step 3: a key with an endpoints scope reaches only the streams of the addresses inside it
-        self._verify_log_endpoint_scope(args, run_kind=run_kind)
+        self._verify_log_endpoint_scope(args)
         return view
 
     async def _holds_own_line(self, reader: RunLogReader) -> bool:
@@ -344,7 +344,7 @@ class LogCommands(DAPConn):
                 the key's endpoints scope excludes the stream's address.
         """
         # Step 1: resolve the owner the request addresses
-        owner, run_kind = self._scope_for(args)
+        owner, _ = self._scope_for(args)
         decoded = parse_owner(owner)
 
         # Step 2: the owner's watchers
@@ -365,9 +365,9 @@ class LogCommands(DAPConn):
 
         # Step 3: a key with an endpoints scope reaches only the streams of
         # the addresses inside it.
-        self._verify_log_endpoint_scope(args, run_kind=run_kind)
+        self._verify_log_endpoint_scope(args)
 
-    def _verify_log_endpoint_scope(self, args: Dict[str, Any], *, run_kind: Optional[str] = None) -> None:
+    def _verify_log_endpoint_scope(self, args: Dict[str, Any]) -> None:
         """
         Apply the API key's ``endpoints`` scope to the stream a request names.
 
@@ -390,8 +390,6 @@ class LogCommands(DAPConn):
         endpoints = getattr(self._account_info, 'endpoints', None)
         if endpoints is None:
             return
-        if run_kind == 'dev':
-            raise PermissionError('This API key is scoped to published endpoints')
 
         # Step 2: the stream's address under the caller's developer namespace.
         org = self._account_info.organization or {}
@@ -477,12 +475,11 @@ class LogCommands(DAPConn):
         self._credential_admits_own()
         self._verify_log_endpoint_scope(args)
 
-        # Own tree first (dev run, @me deploy), then the deploy stream of each team, then the org's, each in
+        # Own tree first (sent pipelines, @me deploy), then the deploy stream of each team, then the org's, each in
         # the view a direct read would get (_tree_view: nothing listed here could be denied on a direct read).
         # A member who reads only their own lines in a tree sees its stream listed only when it holds one.
         org = self._account_info.organization or {}
-        own_kinds = ('deploy',) if getattr(self._account_info, 'endpoints', None) is not None else ('dev', 'deploy')
-        scopes: List[Tuple[Dict[str, Any], str]] = [(self._scope(kind), VIEW_FULL) for kind in own_kinds]
+        scopes: List[Tuple[Dict[str, Any], str]] = [(self._scope(kind), VIEW_FULL) for kind in ('dev', 'deploy')]
         for team in org.get('teams', []):
             view = await self._tree_view(compose_owner(KIND_TEAM, str(team['id'])))
             if view is not None:

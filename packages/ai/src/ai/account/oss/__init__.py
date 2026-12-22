@@ -96,6 +96,9 @@ CONST_DEVELOPER_ID = 'rocketride'
 # The ONE org of a standalone server, the synthetic org every sign-in belongs to.
 LOCAL_ORG_ID = 'local'
 
+# The ONE person of a standalone server: every sign-in is this person, a member of LOCAL_ORG_ID.
+LOCAL_USER_ID = 'local'
+
 # The permissions the standalone org's one team grants: all of them.
 _LOCAL_TEAM_PERMISSIONS = (
     'team.admin',
@@ -207,7 +210,7 @@ class Account(AccountBase):
         info = AccountInfo(
             auth=credential,
             userToken=credential,
-            userId='local',
+            userId=LOCAL_USER_ID,
             displayName='RocketRide Developer',
             givenName='',
             familyName='',
@@ -540,6 +543,40 @@ class Account(AccountBase):
         if org_id != LOCAL_ORG_ID:
             return []
         return _local_teams()
+
+    async def is_org_member(self, org_id: str, user_id: str) -> bool:
+        """
+        Whether a person is a member of an org: the standalone server's one person of its one org, nobody else.
+
+        Overrides ``AccountBase.is_org_member`` (which raises ``NoAccountCheck``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            True for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, False for any other pair.
+        """
+        return org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID
+
+    async def member_home_team(self, org_id: str, user_id: str) -> str:
+        """
+        A member's home team in an org now: the standalone org's one team, for its one person.
+
+        Overrides ``AccountBase.member_home_team`` (which raises ``NoAccountCheck``). The same team a sign-in's
+        session carries first in its team order (``_local_teams``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            The standalone team's id for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, '' for any other pair.
+        """
+        if not (org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID):
+            return ''
+        teams = _local_teams()
+        return str(teams[0]['id']) if teams else ''
 
     # =========================================================================
     # ACCOUNT MANAGEMENT  (not available in OSS)

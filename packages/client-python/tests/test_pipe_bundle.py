@@ -474,6 +474,99 @@ def test_pack_refuses_a_file_reached_through_a_directory_link_that_leaves_the_pi
         pack_pipe(os.path.join(folder, 'junction.pipe'))
 
 
+def _readme_folder(tmp_path, folder: str, readme: bytes, *, declared: bool = True, files=None) -> str:
+    """A pipe whose README holds these bytes, declared by its store block or found beside it; returns the pipe's path."""
+    text = _pipe_json({'readme': 'README.md'} if declared else None)
+    root = _folder(tmp_path, folder, {'p.pipe': text, 'README.md': readme, **(files or {})})
+    return os.path.join(root, 'p.pipe')
+
+
+def test_pack_reads_a_first_line_definition_behind_one_byte_order_mark(tmp_path):
+    readme = b'\xef\xbb\xbf[logo]: assets/a.png\r\n\r\n![a][logo]\r\n'
+    packed = pack_pipe(_readme_folder(tmp_path, 'mark', readme, files={'assets/a.png': b'1'}))
+    assert packed.files == ['p.pipe', 'README.md', 'assets/a.png']
+    # The README travels as it is on disk, mark included
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
+        assert zf.read('README.md') == readme
+    # A file it names and that is missing is refused by name, as without the mark
+    with pytest.raises(ValueError, match='assets/a.png does not exist beside the pipe'):
+        pack_pipe(_readme_folder(tmp_path, 'missing', readme))
+    # Only one mark is no part of the text: after a second one the line defines nothing
+    twice = _readme_folder(tmp_path, 'twice', b'\xef\xbb\xbf' + readme, files={'assets/a.png': b'1'})
+    assert pack_pipe(twice).files == ['p.pipe', 'README.md']
+
+
+@pytest.mark.parametrize('declared', [True, False])
+@pytest.mark.parametrize(
+    'readme',
+    [
+        'caf\u00e9 ![a](assets/\u00e9.png)'.encode('latin-1'),
+        '\u201cquoted\u201d'.encode('cp1252'),
+        '\ufeff![a](a.png)'.encode('utf-16-le'),
+        '![a](a.png)'.encode('utf-16-be'),
+        b'# Title\x00',
+        b'cut short \xe2\x82',
+        b'half a pair \xed\xa0\x80',
+        b'overlong \xc0\xaf',
+    ],
+)
+def test_pack_refuses_a_readme_that_is_not_utf8_by_name(tmp_path, readme, declared):
+    with pytest.raises(ValueError) as refused:
+        pack_pipe(_readme_folder(tmp_path, 'p', readme, declared=declared))
+    # The TypeScript packer and the web editor say the same sentence
+    assert str(refused.value) == 'README.md is not UTF-8 text: save it as UTF-8 and deploy again'
+
+
+@pytest.mark.parametrize(
+    'text', ['', 'caf\u00e9 \U0001f600', 'a \ufffd already in the text', 'end\x1a', 'a\rb\u2028c\u0085']
+)
+def test_pack_takes_any_utf8_readme_and_judges_no_other_file(tmp_path, text):
+    readme = text.encode('utf-8') + b'\n\n[data](data.bin)'
+    packed = pack_pipe(_readme_folder(tmp_path, 'p', readme, files={'data.bin': b'\xff\x00\xfe'}))
+    assert packed.files == ['p.pipe', 'README.md', 'data.bin']
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
+        assert zf.read('README.md') == readme
+        assert zf.read('data.bin') == b'\xff\x00\xfe'
+
+
+def test_pack_writes_the_pipe_first_then_code_point_order_with_fixed_dates(tmp_path):
+    """The TypeScript packer's test holds the same list: one folder is one zip listing in both languages."""
+    names = ['\U0001f600.png', '\uff5e.png', '\u00e9.png', 'b.png', 'B.png', 'a-1.png', 'a1.png', 'Z/z.png']
+    readme = '\n'.join(f'![x]({name})' for name in names).encode('utf-8')
+    path = _readme_folder(tmp_path, 'order', readme, files={name: b'1' for name in names})
+    packed = pack_pipe(path)
+    assert packed.files == [
+        'p.pipe',
+        'B.png',
+        'README.md',
+        'Z/z.png',
+        'a-1.png',
+        'a1.png',
+        'b.png',
+        '\u00e9.png',
+        '\uff5e.png',
+        '\U0001f600.png',
+    ]
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as zf:
+        assert zf.namelist() == packed.files
+        assert {info.date_time for info in zf.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+    assert pack_pipe(path).data == packed.data
+
+
+def test_a_declared_path_loses_the_spaces_the_server_strips(tmp_path):
+    """The TypeScript packer's test holds the same cases: `str.strip()` takes U+001C and U+0085, never U+FEFF."""
+    for pad in ['\x1c', '\x1d', '\x1e', '\x1f', '\x85', '\u3000', '\t']:
+        assert validate_store_block({'readme': f'{pad}README.md{pad}', 'icon': f'icon.svg{pad}'}) == {
+            'readme': 'README.md',
+            'icon': 'icon.svg',
+        }
+        with pytest.raises(ValueError, match='store.readme must be a non-empty relative path'):
+            validate_store_block({'readme': pad})
+    assert validate_store_block({'readme': '\ufeffREADME.md'}) == {'readme': '\ufeffREADME.md'}
+    # Inside the path they are part of the name
+    assert validate_store_block({'readme': '\x85my\u3000 read me.md\x1c'}) == {'readme': 'my\u3000 read me.md'}
+
+
 def test_pack_refuses_a_non_pipe_invalid_json_an_invalid_block_and_an_oversized_readme(tmp_path):
     folder = _folder(
         tmp_path,

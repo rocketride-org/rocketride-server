@@ -135,3 +135,22 @@ def test_a_failed_llm_build_closes_the_client(monkeypatch, made):
 
     (client, _kwargs), *_ = made['clients']
     assert client.is_closed
+
+
+@pytest.mark.parametrize(
+    'serverbase', ['http://admin:S3cret-typed@ollama.internal:11434', 'http://admin@ollama.internal:11434/v1']
+)
+def test_a_server_address_that_carries_a_login_is_refused(made, serverbase):
+    """Red on the code that sent the login in the plain LLM URL setting to the server as a Basic header."""
+    from rocketlib.process import ProcessApi
+
+    from ..framework.controls import control_config
+
+    driver = _driver()
+    config = control_config('rocketride.image_vision_ollama', {'serverbase': serverbase})
+    with pytest.raises(ValueError) as refused:
+        driver.Chat('llm_vision_ollama', config, {}, process=ProcessApi())
+    said = str(refused.value)
+    assert said.startswith('Ollama: the LLM URL holds a login') and 'OpenAI-Compatible API' in said
+    assert 'S3cret-typed' not in said and 'admin' not in said and 'ollama.internal' not in said
+    assert made['clients'] == []

@@ -84,6 +84,13 @@ def test_the_block_is_returned_with_its_paths_normalised():
     assert block['billing'] == STORE['billing'] and block['mode'] == 'subscription'
 
 
+def test_a_declared_path_loses_the_characters_around_it_that_the_packers_cut():
+    """The SDKs look up the file under the name the server cuts to: the same set, U+FEFF not in it."""
+    for around in ('\x1c', '\x1f', '\x85', '\u3000', ' \t'):
+        assert validate_store_block({'store': {'readme': f'{around}README.md{around}'}})['readme'] == 'README.md'
+    assert validate_store_block({'store': {'readme': '\ufeffREADME.md'}})['readme'] == '\ufeffREADME.md'
+
+
 def test_a_pipe_without_a_block_validates_to_none():
     assert validate_store_block(PIPE) is None
 
@@ -176,6 +183,13 @@ def test_a_bundle_without_a_block_still_reads():
 def test_a_malformed_bundle_is_refused_by_name(files, message):
     with pytest.raises(ValueError, match=message):
         read_pipe_bundle(_zip(files))
+
+
+@pytest.mark.parametrize('readme', [b'caf\xe9', 'caf\u00e9'.encode('utf-16'), b'a\0b'])
+def test_a_readme_that_is_not_utf8_is_taken_from_a_client_that_packed_it(readme):
+    """The packers refuse it; a client installed before they did deploys as it always has."""
+    pipe = json.dumps({**PIPE, 'store': {'readme': 'README.md'}})
+    assert 'README.md' in read_pipe_bundle(_zip({'docBrain.pipe': pipe, 'README.md': readme})).entries
 
 
 def test_not_a_zip_is_refused():

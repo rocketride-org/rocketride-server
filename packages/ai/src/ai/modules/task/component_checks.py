@@ -52,33 +52,9 @@ from .pipeline import (
 from .types import TaskError
 
 
-def _unused_github_pat_problem(provider: str, config: Dict[str, Any]) -> Optional[str]:
-    """Refuse a stored ``tool_github`` ``pat.token`` when no non-empty ``credentialMap`` is set."""
-    if provider not in ('tool_github', 'rocketride.tool_github'):
-        return None
-    auth_type = config.get('authType')
-    if auth_type is not None and auth_type != 'pat':
-        return None
-    cred_map = config.get('credentialMap')
-    if isinstance(cred_map, list) and len(cred_map) > 0:
-        return None
-    pat = config.get('pat')
-    token = pat.get('token') if isinstance(pat, dict) else None
-    if isinstance(token, str) and token:
-        return (
-            f'{provider}: pat.token cannot be stored without a non-empty credentialMap; '
-            'remove it and choose a GitHub connection in Settings > Agent Connections'
-        )
-    return None
-
-
 def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]]:
     """
-    One ``{id, message}`` entry per component problem validate and publish refuse, in the pipeline's order.
-
-    Every entry except the unused ``tool_github`` ``pat.token`` check is also refused at start;
-    a stored ``pat.token`` without a non-empty ``credentialMap`` is refused at validate and publish
-    and ignored at start (the node runs on its GitHub connection instead).
+    One ``{id, message}`` entry per component problem a start refuses, in the pipeline's order.
 
     Args:
         components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.
@@ -134,10 +110,41 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             resolveConfig(schema, config, provider=provider)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
+    return problems
+
+
+def stray_connection_problems(components: Any) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per component naming a connection where its node takes none, in order.
+
+    The start's own check, in its words: a node whose service declares no credential, or whose declaration's ``when``
+    does not hold on its config (``task_credentials.node_credential``), refused for holding a ``connection`` key
+    (``task_credentials.stray_connection``). Validate names the same through its connection check, so only publish
+    asks this. A component whose declaration cannot be read is left to the start, which names that.
+
+    Args:
+        components: The pipeline's ``components`` list.
+
+    Returns:
+        The entries, each the start's refusal.
+    """
+    from .task_credentials import node_credential, stray_connection
+
+    problems: List[Dict[str, Any]] = []
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
             continue
-        pat_problem = _unused_github_pat_problem(provider, config)
-        if pat_problem:
-            problems.append({'id': component_id or provider, 'message': pat_problem})
+        component_id, provider, config = component.get('id'), component.get('provider'), component.get('config')
+        if not isinstance(provider, str) or not provider or not isinstance(config, dict):
+            continue
+        try:
+            if node_credential(provider, config) is not None:
+                continue
+        except ValueError:
+            continue
+        stray = stray_connection(str(component_id or ''), config)
+        if stray is not None:
+            problems.append({'id': component_id, 'message': stray})
     return problems
 
 
@@ -551,7 +558,8 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     registries refuse alike. What a pipe's name and project decide (``validate_pipe_name``, the file id, the
     component id grammar) is the caller's, which holds them. In order: the format marker; the engine's ``$ENV[...]``
     macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; what a start refuses in a
-    component (no provider, one no node serves, a config its node's schema refuses); the shape the engine's validate
+    component (no provider, one no node serves, a config its node's schema refuses, a connection name on a node that
+    takes none, a node that takes a connection and names none); the shape the engine's validate
     refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; one of
     its sources whose type is not its node's full name; a component one of its sources reaches deeper than the
     engine calls; a node's own rule (a reserved value) on a node one of them reaches; and the parameters map, which
@@ -582,9 +590,14 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
 
-    # What its first start would refuse in a component, in validate's words, then the shape the engine's validate
-    # refuses: every start runs that pass, and refuses what it refuses
+    # What its first start would refuse in a component, in validate's words (a connection name on a node that takes
+    # none in the start's; a node that takes one and names none), then the shape the engine's validate refuses: every
+    # start runs that pass, and refuses what it refuses
+    from .connection_uses import unnamed_problems
+
     refused = component_problems(pipeline.get('components'), structural=True)
+    refused += stray_connection_problems(pipeline.get('components'))
+    refused += unnamed_problems(pipeline)
     if not refused:
         refused = engine_problems(pipeline)
     # A pipe nothing can enter is no publication

@@ -395,24 +395,10 @@ class TestEndpointScope:
         assert 'args' not in reader_stub
 
     @pytest.mark.asyncio
-    async def test_the_own_dev_stream_is_denied_even_inside_the_scope(self, reader_stub):
-        # An endpoints-scoped key never reads or deletes the owner's dev (@spec) stream,
-        # even when the address matches its scope; the @me deploy stream stays readable.
+    async def test_the_own_dev_stream_is_scoped_too(self, reader_stub):
         conn = _make_conn(_scoped_info(['acme.proj-1.chat_1']))
-        for handler, extra in (
-            (conn._log_chapters, {}),
-            (conn._log_read, {}),
-            (conn._log_segment, {'segment': 0}),
-            (conn._log_delete, {'all': True}),
-        ):
-            with pytest.raises(PermissionError):
-                await handler({}, _args(teamId=None, **extra))
-            with pytest.raises(PermissionError):
-                await handler({}, _args(teamId=None, runKind='dev', **extra))
-        assert 'args' not in reader_stub
-
-        await conn._log_read({}, _args(teamId=None, runKind='deploy'))
-        assert reader_stub['args'][1:] == ('proj-1', 'chat_1')
+        with pytest.raises(PermissionError):
+            await conn._log_read({}, _args(teamId=None, source='other_1'))
 
     @pytest.mark.asyncio
     async def test_streams_outside_the_scope_are_denied(self, reader_stub):
@@ -494,19 +480,6 @@ async def _streams(conn, **extra):
 
 
 class TestStreams:
-    @pytest.mark.asyncio
-    async def test_scoped_key_omits_dev_stream_and_keeps_deploy_streams(self, real_store, tmp_path):
-        await _write_run('dev', real_store, tmp_path)
-        await _write_run('me', real_store, tmp_path)
-        info = _account_info(teams=[])
-        info.organization['developerId'] = 'acme'
-        info.endpoints = [f'acme.{PROJECT}.{SOURCE}']
-        conn = _make_conn(info)
-
-        streams = await _streams(conn)
-
-        assert [(s['runKind'], s['ownerKind']) for s in streams] == [('deploy', 'user')]
-
     @pytest.mark.asyncio
     async def test_finds_the_dev_run_and_the_team_run_in_one_call(self, real_store, tmp_path):
         await _write_run('dev', real_store, tmp_path)

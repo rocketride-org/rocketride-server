@@ -199,8 +199,10 @@ async def seed_pipe(
     The version is checked as a deploy checks it (``deployments_publish``: the
     address grammar, the file's id against the name, the format marker, each
     component against the node it names, the parameters), its nodes read as
-    the rail serves them with no caller, as a run with none reads them. Its
-    files are stored as the door stores a bundle's (``pipe_bundle.write_pipe_content``).
+    the rail serves them with no caller, as a run with none reads them. What
+    it uses is recorded from those nodes as the pipe door records it
+    (``metadata.uses``, ``connection_uses.uses_of``). Its files are stored as
+    the door stores a bundle's (``pipe_bundle.write_pipe_content``).
 
     Args:
         account: The active Account (either edition).
@@ -218,6 +220,7 @@ async def seed_pipe(
     """
     from ai.account.pipe_bundle import write_pipe_content
     from ai.modules.task import node_store
+    from ai.modules.task.connection_uses import USES_KEY, uses_of
 
     pipe_name = str(entry['id'])
     bundle, pipeline, block, manifest = pipe_version_of(files)
@@ -227,9 +230,9 @@ async def seed_pipe(
         await write_pipe_content(org_id, org_id, registered, bundle, block)
 
     with node_store.using(await node_store.resolve(None, pipeline, strict=False)):
-        return await mint_seed_version(
-            account, org_id, pipe_name, pipeline, {'manifest': manifest}, actor, digest, write_files, KIND
-        )
+        # What the version uses, read from its nodes as the rail serves them, as the pipe door records it
+        metadata = {'manifest': manifest, USES_KEY: uses_of(pipeline)}
+        return await mint_seed_version(account, org_id, pipe_name, pipeline, metadata, actor, digest, write_files, KIND)
 
 
 # =============================================================================
@@ -264,9 +267,7 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
       it. Older versions stay.
 
     A user's own deploy of the name is never replaced: it is no seed version,
-    and while the public binding serves it a build never repoints it. What the
-    pipe needs (its credential requirements) is recorded for an org on its
-    first run there (``served_requirements.on_run``), as for any published pipe.
+    and while the public binding serves it a build never repoints it.
 
     Args:
         account: The active Account (either edition).

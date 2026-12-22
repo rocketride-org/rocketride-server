@@ -300,7 +300,7 @@ def _control(**fields: Any) -> TaskControl:
     values = dict(
         control_id='=control/aaaa',
         key='=control/aaaa',
-        rung='spec',
+        rung='me',
         owner_kind='user',
         userId='alice',
         teamId='team-dev',
@@ -456,7 +456,7 @@ def test_open_resolves_the_scope_and_asks_the_account_with_the_whole_target(tmp_
             'actor_user_id': 'alice',
             'door': 'database',
             'control_id': '=control/aaaa',
-            'rung': '@spec',
+            'rung': '@me',
             'limits': {'kind': 'key_scope', 'team_id': 'team-dev'},
             'owner_kind': 'user',
             'owner_id': 'alice',
@@ -1701,7 +1701,7 @@ def test_the_targets_owner_is_the_controls_never_the_scopes_and_empty_when_it_na
     target = door_target(_control(), ALICE, DoorScope('org-1', '=team/team-dev'), '@team', 'database', {})
     assert (target['kind'], target['id']) == ('team', 'team-dev')
     assert (target['owner_kind'], target['owner_id']) == ('user', 'alice')
-    bare = SimpleNamespace(control_id='=control/zzzz', rung='spec', owner_id='someone')
+    bare = SimpleNamespace(control_id='=control/zzzz', rung='me', owner_id='someone')
     target = door_target(bare, ALICE, DoorScope('org-1', '=user/alice'), '', 'database', {})
     assert (target['owner_kind'], target['owner_id']) == ('', '')
 
