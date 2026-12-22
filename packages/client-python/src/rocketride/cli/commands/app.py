@@ -185,10 +185,7 @@ async def run_app(args) -> int:
         # app deploy: deployment-target verb — the ROCKETRIDE_DEPLOY_*
         # pair, never the development connection as a fallback
         if subcommand == 'deploy':
-            if not args.uri:
-                return out.fail(NO_DEPLOY_TARGET_MESSAGE)
-            if not (args.apikey or '').strip():
-                return out.fail(NO_DEPLOY_APIKEY_MESSAGE)
+            # Same order as the TypeScript executeAppDeploy: --publish target, folder, then URI + key
             target = normalize_publish_target(args.publish) if args.publish is not None else None
             app_dir = os.path.join(args.workspace or os.getcwd(), args.folder)
             if not os.path.isdir(app_dir):
@@ -203,6 +200,10 @@ async def run_app(args) -> int:
                     f'"{args.folder}" has no package.json with an appManifest.id',
                     'create an app folder with: rocketride app create <slug>',
                 )
+            if not args.uri:
+                return out.fail(NO_DEPLOY_TARGET_MESSAGE)
+            if not (args.apikey or '').strip():
+                return out.fail(NO_DEPLOY_APIKEY_MESSAGE)
             client = await connect_client(args.uri, args.apikey)
             # The server files the app as <developerId>.<slug>: read the id first, so an
             # organization without one stops before anything is packed or uploaded

@@ -227,15 +227,37 @@ def test_connect_deploy_passes_a_set_key_through():
 
 
 @pytest.mark.parametrize('apikey', ['', '  '])
-def test_app_deploy_stops_early_on_a_blank_key(apikey, capsys):
+def test_app_deploy_stops_early_on_a_blank_key(apikey, tmp_path, capsys):
     from rocketride.cli.commands import app
     from rocketride.cli.utils.env import NO_DEPLOY_APIKEY_MESSAGE
 
-    args = SimpleNamespace(app_subcommand='deploy', uri='https://deploy.test', apikey=apikey, json=None)
+    app_dir = tmp_path / 'clock-ui'
+    app_dir.mkdir()
+    (app_dir / 'package.json').write_text(json.dumps({'appManifest': {'id': 'clock'}}))
+    args = SimpleNamespace(
+        app_subcommand='deploy',
+        uri='https://deploy.test',
+        apikey=apikey,
+        folder='clock-ui',
+        workspace=str(tmp_path),
+        publish=None,
+        json=None,
+    )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock()) as connect:
         assert asyncio.run(app.run_app(args)) == 1
     connect.assert_not_called()
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
+
+
+def test_app_deploy_checks_the_folder_before_the_deploy_target(tmp_path, capsys):
+    # The TypeScript CLI's order: --publish target, folder, then URI + key
+    from rocketride.cli.commands import app
+
+    args = SimpleNamespace(
+        app_subcommand='deploy', uri=None, apikey=None, folder='gone', workspace=str(tmp_path), publish=None, json=None
+    )
+    assert asyncio.run(app.run_app(args)) == 1
+    assert 'gone has no working copy here to deploy' in capsys.readouterr().err
 
 
 def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
