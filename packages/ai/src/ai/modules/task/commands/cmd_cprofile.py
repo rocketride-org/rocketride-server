@@ -49,6 +49,12 @@ Architecture:
 - Inherits from DAPConn to leverage DAP protocol handling
 - Uses the module-level profiler singleton from ai.common.cprofile_manager
 - Proxies to engine subprocesses via the same path as cmd_data.py
+- An engine records that a session is open on it and who opened it
+  (``TaskEngine.profiling``). A session on an engine outlives the connection
+  that opened it (the CLI starts, reads and stops one from separate
+  invocations): a stop through the control that opened it ends it, the
+  control dropping its hold on the engine releases it, and a connection's
+  close ends only the server process's own session (``release_profiler``)
 """
 
 from typing import TYPE_CHECKING, Dict, Any, Optional
@@ -72,9 +78,6 @@ if TYPE_CHECKING:
 #: What a refused profile request needed (plan 7.5): the ``required`` field
 #: of the ``permission_denied`` error body.
 PROFILE_REQUIRED = 'private engine or sys.admin'
-
-#: The rungs whose controls may profile their own private engine.
-_PROFILE_RUNGS = ('spec', 'me')
 
 
 # =============================================================================
@@ -123,32 +126,34 @@ class CProfileCommands(DAPConn):
         """Build the owner identifier for this connection."""
         return f'task:{self._connection_id}'
 
-    def _check_profile_access(self, control: 'TaskControl') -> None:
+    def _check_profile_access(self, key: Optional[str], shared: bool) -> None:
         """
         Refuse to profile an engine whose profile would expose other holders' work.
 
         An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
         ``internal`` may profile any control on any engine. Anyone else may
-        profile only a ``@spec`` or ``@me`` control whose engine is private to
-        that control's owner (key ``hash:owner``, not shared).
+        profile only a private engine whose key names them (``hash...:userId``,
+        not shared): their isolated run's, or the engine of a self-driven
+        source they own. An engine keyed by a team or an org serves more than
+        one person and is refused.
 
         Args:
-            control: The resolved control.
+            key: The engine key of the engine the request runs on (None when there is none).
+            shared: True when that engine is shared.
 
         Raises:
-            PermissionError: The engine is shared or the rung is ``@team`` /
-                ``@public``; ``required`` names what was needed.
+            PermissionError: The engine is shared, or its key names someone
+                else; ``required`` names what was needed.
         """
         # Step 1: operators may profile any engine
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         if 'sys.admin' in sys_perms or 'internal' in sys_perms:
             return
 
-        # Step 2: anyone else, only their own private engine on @spec / @me
-        engine = control.task
-        if control.rung in _PROFILE_RUNGS and engine is not None and not engine.shared:
-            owner = key_owner(engine.engine_key)
-            if owner and owner == control.owner_id:
+        # Step 2: anyone else, only a private engine whose key names them
+        requester = str(getattr(self._account_info, 'userId', '') or '')
+        if key and not shared and requester:
+            if key_owner(key) == requester:
                 return
 
         # Step 3: refused, with what it needed (the permission_denied body)
@@ -167,14 +172,27 @@ class CProfileCommands(DAPConn):
         Forward a cProfile command to a pipeline's engine subprocess.
 
         Looks up the control by its id, checks the profiler gate (a private
-        engine or sys.admin), starts the engine again if it stopped on its
-        inactivity timer, waits for it to be running, then sends the request
-        via Task._send_data().  The subprocess response body is re-wrapped
+        engine or sys.admin) on the engine the request would run on, starts
+        the engine again if it stopped on its inactivity timer, checks the
+        gate again on the engine that start returned, waits for it to be
+        running, then sends the request via Task._send_data().  The subprocess response body is re-wrapped
         with the original inbound request's seq so the client can correlate it.
+
+        A start or stop is scoped to the control (``_owner`` is
+        ``control:<key>``, R14-C04-04-b1): the session outlives the connection
+        that opened it, so a later invocation on the same control stops it, and
+        it is released when the control drops its hold on the engine.
+
+        The engine records who profiles it (``TaskEngine.profiling``): a start
+        the engine answered ``started`` records the requesting user, and a
+        stop clears it, answered or not, unless the engine refused it because
+        another control's session is open on it.
 
         Args:
             request: The original inbound DAP request from the client.
             target: The control id naming which pipeline to profile.
+            action: ``'start'`` when the request opens a profile session,
+                ``'stop'`` when it ends one, else None.
 
         Returns:
             DAP response with the subprocess result body.
@@ -185,8 +203,14 @@ class CProfileCommands(DAPConn):
         # engine subprocess.
         control = self._server.control_by_id(target, self._account_info, 'task.control')
 
-        # A profile is engine-level signal: a private engine or sys.admin only
-        self._check_profile_access(control)
+        # A profile is engine-level signal: a private engine or sys.admin only.
+        # Judged first on the engine the request would run on: the one a
+        # restart moved the spec to, else the one the control holds
+        moved, held = control.moved_to, control.task
+        if moved is not None:
+            self._check_profile_access(moved.key, moved.shared)
+        else:
+            self._check_profile_access(held.engine_key if held is not None else None, held is None or held.shared)
 
         # A control whose engine crashed must not silently spawn a fresh engine
         # on stop/status/report/threads calls and report as if no session ever
@@ -236,6 +260,10 @@ class CProfileCommands(DAPConn):
                 )
             control.profile_engine = None
 
+        # Judged again on the engine the request is actually forwarded to: a
+        # restart during the waits may have moved the control onto another
+        self._check_profile_access(task.engine_key, task.shared)
+
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control_key = getattr(control, 'key', None)
@@ -245,6 +273,7 @@ class CProfileCommands(DAPConn):
             fwd_args['_owner'] = f'control:{control_key}'
             fwd_request = {**request, 'arguments': fwd_args}
 
+        stop_ended = False
         control.begin_request()
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
@@ -271,14 +300,29 @@ class CProfileCommands(DAPConn):
                 if action == 'stop' and isinstance(body, dict) and body.get('status') == 'completed':
                     if control.profile_engine is task:
                         control.profile_engine = None
+            stop_ended = True
         finally:
             control.end_request()
 
+            # A stop ends the engine's session: nobody profiles it any more,
+            # also when the stop failed on the way. Only a stop the engine
+            # refused because another control's session is open on it (an
+            # error naming that session's owner, R14-C04-04-b1) leaves the record
+            if action == 'stop':
+                stop_body = subprocess_response.get('body') if stop_ended else None
+                refused = (
+                    isinstance(stop_body, dict) and stop_body.get('status') == 'error' and bool(stop_body.get('owner'))
+                )
+                if not refused:
+                    task.profiling = None
+
+        # A session the engine opened is its user's until a stop, from any connection
+        body = subprocess_response.get('body')
+        if action == 'start' and isinstance(body, dict) and body.get('status') == 'started':
+            task.profiling = str(getattr(self._account_info, 'userId', '') or '')
+
         # Re-wrap with the original client request seq
-        return self.build_response(
-            request,
-            body=subprocess_response.get('body'),
-        )
+        return self.build_response(request, body=body)
 
     async def _start_profile(
         self,
@@ -527,10 +571,11 @@ class CProfileCommands(DAPConn):
 
     def release_profiler(self) -> None:
         """
-        Release profiler ownership for this connection.
+        Release the server process's own profiling session when this connection owns it.
 
-        Called on disconnect to auto-stop any abandoned profiling session
-        owned by this connection.  Safe to call even if this connection
-        does not own the session (silent no-op).
+        Called on disconnect to stop an abandoned session of the server
+        process; a silent no-op when this connection does not own it. A
+        session on an engine is not touched: it outlives the connection that
+        opened it, and its control's stop or hold drop ends it.
         """
         profiler.release(self._owner_id())

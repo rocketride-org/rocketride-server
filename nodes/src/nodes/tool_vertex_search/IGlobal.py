@@ -25,8 +25,9 @@
 Vertex AI Vector Search tool node - global (shared) state.
 
 Reads the region and index ids from the resolved node config, authenticates
-through the shared GCP definitions (gcp.authType) and holds the index endpoint
-handle every instance call goes through.
+as gcp.authType says (the service account key its Google Cloud
+connection holds, or the host's Application Default Credentials) and holds the
+index endpoint handle every instance call goes through.
 """
 
 from __future__ import annotations
@@ -80,6 +81,7 @@ class IGlobal(IGlobalBase):
         Raises:
             ImportError: google-cloud-aiplatform is not installed.
             ValueError: An index id is blank.
+            CredentialRefused: The server refused the node's connection.
             RuntimeError: The credentials could not be built, the endpoint
                 could not be opened, or the deployed index is not on it.
         """
@@ -89,22 +91,30 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path import
         from nodes.core.gcp_auth import get_gcp_credentials
 
-        # The resolved config: the active gcp.authType branch flattened beside the
-        # index settings, both ids required by the schema
+        # The resolved config: the index settings, both ids required by the schema
         cfg = self.config
         self.location = cfg.location.strip()
         index_endpoint_id = cfg.indexEndpointId.strip()
         self.deployed_index_id = cfg.deployedIndexId.strip()
-        self.auth_type = cfg.get('authType', 'adc')
+        self.auth_type = cfg.authType
         if not index_endpoint_id or not self.deployed_index_id:
             raise ValueError(f"{TITLE}: no index to search: set the node's Index Endpoint ID and Deployed Index ID")
 
-        # Auth
+        # Step 1: a service account's key is its connection's; Application Default Credentials need none
+        key = None
+        if self.auth_type == 'service_account':
+            key = self.server.credentials('google_cloud').fields['serviceAccountKey']
+
+        # Step 2: the credentials, and the project (the node's, else the key's or ADC's)
         try:
-            creds, self.project_id = get_gcp_credentials(cfg, scopes=_VERTEX_SCOPES)
+            creds, self.project_id = get_gcp_credentials(
+                str(cfg.get('projectId') or '').strip(),
+                key,
+                scopes=_VERTEX_SCOPES,
+            )
         except Exception as e:
             debug(f'tool_vertex_search: credentials failed: {type(e).__name__}: {e}')
-            raise RuntimeError(credentials_sentence(TITLE, cfg, e, NOT_FOUND)) from e
+            raise RuntimeError(credentials_sentence(TITLE, self.auth_type, e, NOT_FOUND)) from e
 
         # Pass project/location/credentials to the endpoint constructor - do not
         # call aiplatform.init(), which mutates process-global SDK state. The

@@ -22,15 +22,15 @@
 # =============================================================================
 
 """
-An OpenSearch credential is sent as written, a ${...} in it included; Elasticsearch holds none.
+An OpenSearch connection's password is sent as written, a ${...} in it included; the node holds no credential.
 
-The node reads the resolved config: the OpenSearch password is on the
-basic-auth branch. Nothing fills a ${...}, and no check refuses one: the
-password reaches the client as its text, and a save (which never contacts the
-server) warns of nothing about it. Elasticsearch's two Elastic Cloud types hold
-no key (their cluster's URL and key are the node's Elasticsearch connection's,
-tested in store_elasticsearch/test_connection.py), and a self-managed cluster
-is reached with no key, as before.
+OpenSearch on basic authentication signs in with its OpenSearch connection's
+login (store_elasticsearch/test_opensearch_connection.py): nothing fills a
+${...} in the connection's password, and no check refuses one, so it reaches
+the client as its text. The node's own config holds no password. Elasticsearch's
+two Elastic Cloud types hold no key (their cluster's URL and key are the node's
+Elasticsearch connection's, tested in store_elasticsearch/test_connection.py),
+and a self-managed cluster is reached with no key, as before.
 """
 
 import sys
@@ -42,9 +42,6 @@ import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
-from ai.common import config as config_module
-
-import nodes.store_elasticsearch.IValidator as validator
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 PLACEHOLDER = '${ROCKETRIDE_SEARCH_SECRET}'
@@ -62,12 +59,6 @@ def _iglobal(logical_type, conn_config=None):
     return glb
 
 
-def _validator(logical_type, conn_config):
-    v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType=logical_type, connConfig=conn_config)
-    return v
-
-
 @pytest.fixture
 def opensearch_client(monkeypatch):
     """A stand-in OpenSearchClient class, installed where the node imports it."""
@@ -78,18 +69,12 @@ def opensearch_client(monkeypatch):
     return client
 
 
-@pytest.fixture
-def warnings(monkeypatch):
-    """Warnings from the validator, and from the shared save-time helper while it existed."""
-    captured = []
-    monkeypatch.setattr(config_module, 'warning', captured.append, raising=False)
-    monkeypatch.setattr(validator, 'warning', captured.append)
-    return captured
-
-
-def test_opensearch_with_basic_auth_sends_a_password_holding_dollar_brace_as_written(opensearch_client):
-    """With basic auth on, the password reaches the client as its text."""
-    stored = {'basic': {'password': PLACEHOLDER}}
+def test_opensearch_sends_a_connection_password_holding_dollar_brace_as_written(opensearch_client, monkeypatch):
+    """On basic authentication the connection's password reaches the client as its text."""
+    fields = {'url': 'https://search.example:9200', 'username': 'svc', 'password': PLACEHOLDER}
+    served = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=fields))
+    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
+    stored = {'auth': 'basic'}
     config = _resolve('rocketride.opensearch', stored)
 
     try:
@@ -110,18 +95,10 @@ def test_opensearch_without_basic_auth_has_no_password(opensearch_client):
     assert opensearch_client.call_args.kwargs['password'] is None
 
 
-def test_the_opensearch_password_is_required_with_basic_auth():
-    """The basic-auth branch requires the password: the resolver names it."""
+def test_a_password_the_opensearch_node_holds_does_not_resolve():
+    """The node holds no password: a stored one is refused, named by the resolver."""
     with pytest.raises(ConfigError, match='password'):
-        _resolve('rocketride.opensearch', {})
-
-
-def test_a_save_says_nothing_of_a_password_holding_dollar_brace(opensearch_client, warnings):
-    """A save warns of nothing about the password's text, and sends nothing to the server."""
-    _validator('rocketride.opensearch', {'basic': {'password': PLACEHOLDER}}).validateConfig()
-
-    assert not [line for line in warnings if PLACEHOLDER in line or 'placeholder' in line]
-    opensearch_client.assert_not_called()
+        _resolve('rocketride.opensearch', {'basic': {'password': PLACEHOLDER}})
 
 
 def test_the_self_managed_elasticsearch_store_sends_no_key(monkeypatch):

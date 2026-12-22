@@ -26,21 +26,17 @@
 """
 GitHub tool node - global (shared) state.
 
-Reads the resolved node config: the selected auth branch (PAT or GitHub App)
-and an optional credentialMap, with the installation-token caches they carry.
-A PAT node with no credentialMap takes its token from its GitHub connection:
-its service's credentials ``when`` gives it one, and beginGlobal fetches it
-(``self.server.credentials('github')``). A GitHub App and a map's rows (with
-the PAT branch's token for the repositories no row names) keep their settings
-in the pipe's config. Every credential reaches GitHub directly.
-The read-only gate, the tool allowlist, the GraphQL mutation gate and the
-rate-limit retry policy are the node's configuration too, read here once
+The node always reaches GitHub on its GitHub connection: beginGlobal fetches it
+(``self.server.credentials('github')``) and holds what it holds for the run, a
+personal access token or a GitHub App with the installation-token caches it
+carries. The read-only gate, the tool allowlist, the GraphQL mutation gate and
+the rate-limit retry policy are the node's configuration, read here once
 (``node_config.read_control_options``): each widens what a call may do with
 the credential, so no call can change them. The default repository and the
 GraphQL response cap are each call's settings (``IInstance._options``). The
 schema validates the scalars; ``node_config`` keeps the semantic checks it
-cannot express and ``IValidator`` runs the same readers at save time. Which credential serves a call, and the installation
-tokens it mints, live in ``credentials``.
+cannot express and ``IValidator`` runs the option readers at save time. The
+installation tokens a GitHub App mints live in ``credentials``.
 """
 
 from __future__ import annotations
@@ -53,23 +49,10 @@ from . import credentials, github_client, node_config
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_github: the credentials and their token caches."""
+    """Global state for tool_github: its connection's credential and its token caches."""
 
-    # The configured authType field only. The node never reads it to serve a call: a
-    # credentialMap can serve calls with the other kind, so every tool asks auth_type_for(repo).
-    auth_type: str = 'pat'
-    token: str = ''
-    app_id: str = ''
-    private_key_pem: str = ''
-    installation_id: str = ''
-    credential_map: credentials.CredentialMap | None = None
-
-    # The node credential: a PatCredential or an AppCredential. With
-    # a credentialMap it is the map's default (or None when the node has none of its own).
+    # The connection's credential: a PatCredential or an AppCredential, held from start to end.
     _credential = None
-
-    # True when the node's token is its GitHub connection's (a PAT node with no map).
-    on_connection: bool = False
 
     # This control's compiled redaction patterns, built in beginGlobal and dropped in endGlobal.
     redactor: github_client.Redactor | None = None
@@ -87,14 +70,14 @@ class IGlobal(IGlobalBase):
     retry_policy: github_client.RetryPolicy = github_client.RetryPolicy()
 
     def beginGlobal(self) -> None:
-        """Read the gates, the allowlist, the retry policy, the auth branch and the map; fetch a connection's token.
+        """Read the gates, the allowlist and the retry policy; fetch the GitHub connection's credential.
 
         Raises:
-            ValueError: A missing or malformed auth field or map row, an allowlist naming a tool
-                this node does not implement, or a retry setting out of its range (``node_config``).
+            ValueError: An allowlist naming a tool this node does not implement, a retry
+                setting out of its range, or a connection that does not hold exactly one
+                well-formed credential (``node_config``).
         """
-        # The resolved config: the active authType branch flattened beside the
-        # options, every scalar typed and ranged by the schema
+        # The resolved config: the node's options, every scalar typed and ranged by the schema
         cfg = self.config
 
         # The node's settings, not params: a call cannot widen them. Read before any
@@ -109,9 +92,6 @@ class IGlobal(IGlobalBase):
             budget_seconds=options['rateLimitBudgetSeconds'], max_retries=options['rateLimitMaxRetries']
         )
 
-        auth = node_config.read_auth(cfg)
-        self.auth_type = auth['authType']
-        self.credential_map = auth.get('credentialMap')
         self._credential = None
         # This control's own redaction patterns, built from its own secrets as they appear and
         # dropped in endGlobal: nothing of one caller's is held where another caller can reach it
@@ -120,37 +100,21 @@ class IGlobal(IGlobalBase):
         # the engine's environment and keeps no cookie, through a redirect as well as between
         # calls, which the session requests builds for a single call does neither of.
         self.session = no_cookie_session()
-        # The map's App rows were built while the configuration was read, with no control to own a
-        # session; they get this one, so their mints and installation lookups ride it too
-        if self.credential_map is not None:
-            self.credential_map.send_on(self.session)
-        self.on_connection = bool(auth.get('connection'))
-        # What follows can raise -- the credential call reaches the server, and a connection whose
-        # fields are not what this node expects raises on the lookup. A start that raises never
-        # reaches endGlobal, so the session opened above would be left for the interpreter to
-        # collect, holding its connections until it did.
+        # What follows can raise -- the credential call reaches the server, and a connection that
+        # does not hold one well-formed credential is refused. A start that raises never reaches
+        # endGlobal, so the session opened above would be left for the interpreter to collect,
+        # holding its connections until it did.
         try:
-            if self.on_connection:
-                # The connection's fields, as stored: its personal access token
-                creds = self.server.credentials('github')
-                self.token = node_config.check_connection_token(creds.fields['pat'])
-                self._credential = credentials.PatCredential(self.token)
-            elif 'appId' in auth:
-                self.app_id = auth['appId']
-                self.private_key_pem = auth['privateKeyPem']
-                self.installation_id = auth['installationId']
+            # The connection's fields, as stored: a personal access token, or a GitHub App
+            auth = node_config.read_connection(self.server.credentials('github').fields)
+            if auth['kind'] == 'app':
                 self._credential = credentials.AppCredential(
-                    self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
+                    auth['appId'], auth['privateKeyPem'], auth['installationId'], auth['rawKey'], self.session
                 )
-            elif 'token' in auth:
-                self.token = auth['token']
-                self._credential = credentials.PatCredential(self.token)
+            else:
+                self._credential = credentials.PatCredential(auth['token'])
         except BaseException:
             session, self.session = self.session, None
-            # The map's rows were handed this session above; say so explicitly rather than leave
-            # them holding one that is about to be closed
-            if self.credential_map is not None:
-                self.credential_map.send_on(None)
             session.close()
             raise
 
@@ -160,14 +124,7 @@ class IGlobal(IGlobalBase):
         self.tools = frozenset()
         self.graphql_allow_mutations = False
         self.retry_policy = None
-        self.auth_type = 'pat'
-        self.token = ''
-        self.app_id = ''
-        self.private_key_pem = ''
-        self.installation_id = ''
-        self.credential_map = None
         self._credential = None
-        self.on_connection = False
         # The compiled patterns are keyed by the secret sets they were built from, so they go with
         # the control they belong to: this one's, and no other caller's
         redactor, self.redactor = self.redactor, None
@@ -181,21 +138,19 @@ class IGlobal(IGlobalBase):
     # -----------------------------------------------------------------------
     # Per-call credentials. ``repo`` is the call's repository; ``owner`` is used
     # by organization tools, which have none. Each raises CredentialError, whose
-    # message names the repository and never a credential, when nothing serves
-    # the call.
+    # message names the repository and never a credential, when the GitHub App
+    # cannot serve the call.
     # -----------------------------------------------------------------------
 
     def _serving(self, repo: str | None, owner: str | None):
-        """The credential for a call: the credentialMap's best match, else the node credential.
+        """The connection's credential for a call.
 
-        When the repository chooses the credential (a map, or a GitHub App that finds its
+        When the repository chooses the installation (a GitHub App that finds its
         installation per repository), a repository that is not exactly ``owner/repo`` is
-        refused, so a malformed name can never fall through to a less specific entry.
+        refused before it can reach the lookup.
         """
-        if self.credential_map is not None or credentials.finds_installations(self._credential):
+        if credentials.finds_installations(self._credential):
             credentials.check_scope(repo, owner)
-        if self.credential_map is not None:
-            return self.credential_map.match(repo, owner, default=self._credential)
         return self._credential
 
     def get_token(self, repo: str | None = None, *, owner: str | None = None) -> str:
@@ -207,11 +162,11 @@ class IGlobal(IGlobalBase):
         return self._serving(repo, owner).drop(token)
 
     def auth_type_for(self, repo: str | None = None, *, owner: str | None = None) -> str:
-        """``'pat'`` or ``'app'``: the kind of credential that serves a call on ``repo``."""
+        """``'pat'`` or ``'app'``: the kind of credential the connection holds."""
         return self._serving(repo, owner).kind
 
     def app_jwt(self, repo: str | None = None) -> str:
-        """A fresh App JWT for the GitHub App that serves ``repo`` (``GET /app`` takes no installation token)."""
+        """A fresh App JWT for the connection's GitHub App (``GET /app`` takes no installation token)."""
         return self._serving(repo, None).jwt()
 
     def installation_id_for(self, repo: str | None = None) -> str:
@@ -219,13 +174,11 @@ class IGlobal(IGlobalBase):
         return self._serving(repo, None).installation_for(repo)
 
     def installation_of(self, token: str, repo: str | None = None) -> str | None:
-        """The installation that minted ``token`` among the credentials serving ``repo``, if any."""
+        """The installation that minted ``token``, if the connection's GitHub App did."""
         return self._serving(repo, None).installation_of(token)
 
     def secrets(self) -> tuple[str, ...]:
-        """Every credential the node holds or has minted, for redaction: tokens, keys, installation tokens."""
-        found = [self.token, self.private_key_pem]
-        for holder in (self._credential, self.credential_map):
-            if holder is not None:
-                found.extend(holder.secrets())
-        return tuple(dict.fromkeys(secret for secret in found if secret))
+        """Every credential the node holds or has minted, for redaction: the token, the key, installation tokens."""
+        if self._credential is None:
+            return ()
+        return tuple(dict.fromkeys(secret for secret in self._credential.secrets() if secret))

@@ -102,24 +102,9 @@ error context, plus `code` and `hint`:
 - `hint` is troubleshooting text the SDK attached for a developer, or `None`.
   It is kept out of `str(e)` so an application can show the message to an end
   user without the developer checklist.
-- `missing` is a tuple of the nodes a `TASK_AUTH_REQUIRED` refusal names (a
-  run whose nodes have no connection they may use), empty for any other
-  failure. Each entry has `node`, `type`, `reason` and `scopes`. When the
-  node's chosen connection does not allow what it needs, the entry also has
-  `credentialId`, that connection's id, and `scopes` is what the connection is
-  missing. `credentialId` is absent when the connection chosen for the node is
-  not one the person can view (their credentials `list` does not show it, or
-  the run is another person's). `scopes` is then everything the node needs,
-  read from the pipeline. `text` is the node's sentence, as the refusal's
-  message words it (absent from an older server). A per-call node's `scopes`
-  can hold `/per-call`: a marker for any target its connection lists, never a
-  name to allow (the credentials `allow` command refuses it). For a connection
-  the person can view that lists no target, it is the whole of `scopes`: the
-  connection must list a target, or another be chosen. `pipelineKey` names the
-  agent and `authUrl` the page where its connections are chosen. `authUrl` is
-  `None` on a server with no public web address (`RR_APP_URL` unset), where a
-  client opens its own connection settings instead; `pipelineKey` is `None`
-  when the refusal names no agent, and `authUrl` then opens the Agents page.
+- `missing`, `reason` and `authUrl` describe a `TASK_AUTH_REQUIRED` refusal (a
+  run whose nodes cannot run on the connections they name); see
+  [Connection refusals](#connection-refusals).
 
 ```python
 except PipeException as e:
@@ -139,3 +124,63 @@ except PipeException as e:
 failures surface as the builtin `ConnectionError`, a refused pipeline start
 or validation as `CommandException`, and a refused `submit()` as
 `PipeException`. Don't write handlers that rely on them.
+
+## Connection refusals
+
+A node names the connection it runs on in its config, in the pipeline file
+(`"connection": "<name>"`); see [Connections](/clients/python/credentials).
+A run whose nodes cannot run on the connections they name is refused with `code`
+`TASK_AUTH_REQUIRED`. The exception carries:
+
+- `missing`: a tuple with one `MissingCredential` per node, so all of them can be
+  fixed at once; empty for any other failure.
+- `reason`: set only when no node is to blame. `'publisher_left'`: the publisher
+  of a personal publication's run with no person behind it (a schedule, a
+  webhook, run-now) is not a member of the organization. `missing` is then
+  empty.
+- `authUrl`: opens the Agent Connections page. `None` on a server with no public
+  web address (`RR_APP_URL` unset), where a client opens Settings > Agent
+  Connections itself.
+
+Each `missing` entry is `{node, type, label, name?, reason, level?, credentialId?, scopes?, text}`:
+
+- `node`: the node's id in the pipeline; `type` and `label`: the connection type
+  it takes and its label.
+- `name`: the name the node gives; absent for `no_connection_name`.
+- `level`: `user`, `team` or `org` when a connection was found.
+- `credentialId`: the connection found, only when you may see it.
+- `scopes`: for `not_allowed`, what is not allowed, as `[{field, value}]`.
+- `text`: the sentence. The message reads
+  `The pipeline needs a credential for "<node>" (<type>: <text>)`.
+
+| `reason` | `text` | Fix |
+| --- | --- | --- |
+| `no_connection_name` | `has no connection yet: pick one in its settings, or add one` | Add `"connection": "<name>"` to the node's config. |
+| `name_not_found` | `no <Label> connection called "<name>" is available to you` | Add a connection of that type with that name (your own, or ask an admin for the team or workspace), or name one you have. |
+| `connection_disabled` | `<name> (<whose>) is disabled` | Its owner enables it, or add your own of that name (an override). |
+| `sign_in_needed` | `<name> (<whose>) needs signing in again` | Its owner signs in again on the connection screen. |
+| `not_allowed` | `<name> (<whose>) does not allow <what>` | Pick a value the connection allows, or its owner allows the value (`update` with `scopes`). |
+| `connection_mismatch` | `<name> (<whose>) is for the <field> "<wanted>", not "<held>"` (or `is for another <field>`) | Name a connection for that value, or set the node to the connection's value. |
+| `no_keyring` | `no keyring on this server` | The server has no keyring, or it did not answer: ask its operator. |
+| `unavailable` | `the node has no connection of this type in this run` | The run is another person's; its owner fixes it. |
+| `consent_needed` | `<name> (<whose>) has not been allowed for this agent` | Answer the consent question (allow this agent or trust this publisher). |
+| `admin_consent_needed` | `<name> (<whose>) needs an admin's approval for this agent` | Send the request to the admins, or override with your own connection. |
+
+`<whose>` is `yours`, `your team's` or `the organization's`. For the two consent
+reasons, see [Consent](/clients/python/credentials#consent).
+
+```python
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(filepath='pipeline.pipe')
+except CommandException as e:
+    if e.code != 'TASK_AUTH_REQUIRED':
+        raise
+    if e.reason == 'publisher_left':
+        print('The publisher of this pipeline left the organization.')
+    for entry in e.missing:
+        print(f'{entry["node"]}: {entry["text"]}')
+    if e.authUrl:
+        print('Set up connections at', e.authUrl)
+```

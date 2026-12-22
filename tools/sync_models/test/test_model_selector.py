@@ -7,7 +7,7 @@
 Pins the sync on the B6 node format: models are the branches of the ``model`` selector (R271).
 
 - The writer: in place, comments and formatting kept, new branches appended in
-  sorted order, retired ones marked `` (deprecated)``, nothing deleted, ``custom``
+  sorted order, retired ones flagged ``"deprecated": true``, nothing deleted, ``custom``
   never touched, nothing but constants written into a branch.
 - The round trip: a sync applied to a copy of a real services file keeps its
   comments and every byte outside the selector's branches, resolves the new
@@ -169,12 +169,13 @@ def _new(model_id: str, total: int = 4000, **extra) -> Dict[str, Any]:
 
 
 class TestBranchWriter:
-    def test_new_branches_go_just_before_custom_in_sorted_order(self, tmp_path):
+    def test_new_branches_go_first_in_sorted_order(self, tmp_path):
+        # A new model is the newest: the selector lists current models newest first
         path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
         profiles.update({'m-z': _new('m-z'), 'm-c': _new('m-c')})
         patch(str(path), profiles)
-        assert list(_enum(path)) == ['m-b', 'm-c', 'm-z', 'custom', 'm-a']
+        assert list(_enum(path)) == ['m-c', 'm-z', 'm-b', 'custom', 'm-a']
 
     def test_a_repeated_write_is_byte_identical(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -192,14 +193,14 @@ class TestBranchWriter:
         profiles['m-b']['deprecated'] = True
         patch(str(path), profiles)
         patch(str(path), get_profiles(str(path)))
-        assert _enum(path)['m-b']['title'] == 'M B (deprecated)'
-        assert get_profiles(str(path))['m-b'] == {**profiles['m-b'], 'title': 'M B'}
+        assert path.read_text(encoding='utf-8') == _FLAGGED
+        assert get_profiles(str(path))['m-b'] == profiles['m-b']
 
     def test_a_branch_left_out_is_never_deleted(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
         patch(str(path), {})
         patch(str(path), {'m-c': _new('m-c')})
-        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
+        assert list(_enum(path)) == ['m-c', 'm-b', 'custom', 'm-a']
 
     def test_custom_is_never_touched(self, tmp_path):
         path = _write(tmp_path, _TWO_BRANCHES)
@@ -215,7 +216,7 @@ class TestBranchWriter:
         profiles['m-b']['deprecated'] = True
         profiles['m-b']['modelTotalTokens'] = 1500
         patch(str(path), profiles, protected_profile_keys={'m-b'})
-        assert _enum(path)['m-b']['title'] == 'M B'
+        assert _enum(path)['m-b'].get('deprecated') is None
         assert get_profiles(str(path))['m-b']['modelTotalTokens'] == 1500
 
     def test_nothing_but_constants_reaches_a_branch(self, tmp_path):
@@ -252,6 +253,38 @@ class TestBranchWriter:
             '"default": 200 }',
             '"default": 200 },\n\t\t\t\t\t\t{ "name": "reasoning", "type": "constant", "default": true }',
         )
+
+    def test_a_constant_pinned_by_hand_survives_a_rewrite_of_its_branch(self, tmp_path):
+        """A branch's fixedTemperature and inferenceProfiles stay as written when the sync sets its limits and flag.
+
+        No source the sync reads says whether a provider fixes a model's temperature or which
+        inference profiles carry it, so they are pinned by hand, and a sync writes only the
+        constants it has a source for.
+        """
+        text = _TWO_BRANCHES.replace(
+            '{ "name": "reasoning", "type": "constant", "default": true }',
+            '{ "name": "reasoning", "type": "constant", "default": true },\n'
+            '\t\t\t\t\t\t{ "name": "fixedTemperature", "type": "constant", "default": true },\n'
+            '\t\t\t\t\t\t{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us"] }',
+        )
+        path = _write(tmp_path, text)
+        profiles = get_profiles(str(path))
+        profiles['m-b']['modelTotalTokens'] = 1500
+        profiles['m-b']['modelOutputTokens'] = 150
+        profiles['m-b']['deprecated'] = True
+        profiles['m-c'] = _new('m-c')
+
+        patch(str(path), profiles)
+
+        branch = _enum(path)['m-b']
+        assert branch['deprecated'] is True
+        assert {entry['name']: entry['default'] for entry in branch['properties']} == {
+            'modelTotalTokens': 1500,
+            'modelOutputTokens': 150,
+            'reasoning': True,
+            'fixedTemperature': True,
+            'inferenceProfiles': ['global', 'us'],
+        }
 
     def test_a_missing_limit_has_no_baseline_and_is_refused(self, tmp_path):
         text = _TWO_BRANCHES.replace(
@@ -407,7 +440,8 @@ class TestRoundTrip:
         assert _outside(text) == _outside(original)
         assert all(line in [x.strip() for x in text.splitlines()] for line in _comment_lines(original))
         branches = _enum(path)
-        assert branches[retired]['title'].endswith(' (deprecated)')
+        assert branches[retired].get('deprecated') is True
+        assert branches[retired]['title'] == _enum(_REPO_ROOT / path.relative_to(tmp_path))[retired]['title']
         assert set(branches) == set(_enum(_REPO_ROOT / path.relative_to(tmp_path))) | {new_id}
 
         # A second run finds nothing to do and writes nothing
@@ -444,9 +478,9 @@ class TestStampReasoning:
         stamp_reasoning.main()
 
         stamped = {key for key, p in get_profiles(str(path)).items() if (p.get('capabilities') or {}).get('reasoning')}
-        # The family fallback (OpenRouter is empty here): deepseek-r1 and qwen3 reason, llama does not
-        assert all(key.startswith(('deepseek-r1', 'qwen3')) for key in stamped)
-        assert 'deepseek-r1:7b' in stamped and 'llama3.3:latest' not in stamped
+        # The family fallback (OpenRouter is empty here): deepseek-r1, qwen3 and qwen4 reason, llama does not
+        assert all(key.startswith(('deepseek-r1', 'qwen3', 'qwen4')) for key in stamped)
+        assert {'deepseek-r1:7b', 'qwen4:latest'} <= stamped and 'llama3.3:latest' not in stamped
         text = path.read_text(encoding='utf-8')
         assert _outside(text) == _outside(seeded)
         stamp_reasoning.main()
@@ -474,12 +508,14 @@ class TestHeldAndRecorded:
         # A vision node's branches pin no output limit, and no branch records its source
         path = _copy(tmp_path, 'llm_vision_openai')
         before = path.read_bytes()
-        live = list(get_profiles(str(path)))
+        profiles = get_profiles(str(path))
+        # The provider lists the current models; a deprecated one listed again is a finding of its own
+        live = [key for key, profile in profiles.items() if not profile.get('deprecated')]
         report = _sync(path, [{'id': key} for key in live])
 
         assert report.updated == []
         assert not report.has_changes()
-        assert report.unchanged_count == len(live)
+        assert report.unchanged_count == len(profiles)
         assert path.read_bytes() == before
 
 
@@ -571,15 +607,78 @@ class TestRefusalIsAnError:
         assert path.read_text(encoding='utf-8') == _ONE_LINE
 
 
-class TestNoMarkIsLifted:
-    def test_a_profile_without_deprecated_leaves_the_mark(self, tmp_path):
-        path = _write(tmp_path, _TWO_BRANCHES.replace('"title": "M B"', '"title": "M B (deprecated)"'))
+#: _TWO_BRANCHES with m-b flagged deprecated, as the services files write the flag
+_FLAGGED = _TWO_BRANCHES.replace(
+    '\t\t\t\t\t"title": "M B",\n', '\t\t\t\t\t"title": "M B",\n\t\t\t\t\t"deprecated": true,\n'
+)
+
+
+class TestDeprecatedFlag:
+    def test_a_deprecated_model_is_written_with_the_flag_and_a_clean_title(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
         profiles = get_profiles(str(path))
-        del profiles['m-b']['deprecated']
+        profiles['m-b']['deprecated'] = True
+        assert patch(str(path), profiles) == _FLAGGED
+
+    def test_a_model_the_provider_no_longer_lists_is_flagged(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        report = _sync(path, [{'id': 'm-a'}])
+        assert report.deprecated == ['m-b']
+        assert _enum(path)['m-b']['title'] == 'M B'
+        assert _enum(path)['m-b'].get('deprecated') is True
+
+    def test_a_flagged_model_stays_flagged_and_its_title_untouched(self, tmp_path):
+        path = _write(tmp_path, _FLAGGED)
+        assert get_profiles(str(path))['m-b'] == {
+            'title': 'M B',
+            'model': 'm-b',
+            'modelSource': 'manual',
+            'modelTotalTokens': 1000,
+            'modelOutputTokens': 100,
+            'capabilities': {'reasoning': True},
+            'deprecated': True,
+        }
+        report = _sync(path, [{'id': 'm-a'}])
+        assert report.deprecated == []
+        assert path.read_text(encoding='utf-8') == _FLAGGED
+
+    def test_a_flagged_model_listed_again_stays_flagged_and_is_reported(self, tmp_path):
+        # A branch records no author for its flag, so the sync never lifts one: a human does
+        path = _write(tmp_path, _FLAGGED)
+        report = _sync(path, [{'id': 'm-a'}, {'id': 'm-b'}])
+        assert report.reappeared_deprecated == ['m-b']
+        assert _enum(path)['m-b'].get('deprecated') is True
+
+    def test_a_model_no_longer_deprecated_loses_the_flag(self, tmp_path):
+        path = _write(tmp_path, _FLAGGED)
+        profiles = get_profiles(str(path))
+        profiles['m-b'].pop('deprecated', None)
+        assert patch(str(path), profiles) == _TWO_BRANCHES
+
+    def test_a_protected_branch_keeps_its_flag(self, tmp_path):
+        path = _write(tmp_path, _FLAGGED)
+        profiles = get_profiles(str(path))
+        profiles['m-b'].pop('deprecated', None)
         profiles['m-b']['modelTotalTokens'] = 1500  # a write happens
+        result = patch(str(path), profiles, protected_profile_keys={'m-b'})
+        assert result == _FLAGGED.replace('"default": 1000', '"default": 1500')
+
+    def test_a_flag_on_a_one_line_branch_is_written_and_removed_in_place(self, tmp_path):
+        path = _write(tmp_path, _TITLE_ONLY)
+        profiles = get_profiles(str(path))
+        profiles['m-x']['deprecated'] = True
+        flagged = _TITLE_ONLY.replace('"m-x": { "title": "M X" }', '"m-x": { "title": "M X", "deprecated": true }')
+        assert patch(str(path), profiles) == flagged
+        del profiles['m-x']['deprecated']
+        assert patch(str(path), profiles) == _TITLE_ONLY
+
+    def test_a_new_deprecated_branch_carries_the_flag(self, tmp_path):
+        path = _write(tmp_path, _TWO_BRANCHES)
+        profiles = get_profiles(str(path))
+        profiles['m-c'] = _new('m-c', deprecated=True)
         patch(str(path), profiles)
-        assert _enum(path)['m-b']['title'] == 'M B (deprecated)'
-        assert get_profiles(str(path))['m-b']['modelTotalTokens'] == 1500
+        assert _enum(path)['m-c']['title'] == 'M-C'
+        assert _enum(path)['m-c']['deprecated'] is True
 
 
 class TestReportNamesOnlyWhatIsWritten:
@@ -772,9 +871,9 @@ class TestLimitHold:
             ),
             (
                 'llm_deepseek',
-                'deepseek-v4-flash-0731',
-                {'deepseek-v4-flash-0731': (1048576, 943718, 'DeepSeek: V4 Flash 0731', None, True)},
-                131072,
+                'deepseek-flash',
+                {'deepseek-flash': (1000000, 943718, 'DeepSeek: V4.1 Flash', None, True)},
+                384000,
             ),
         ],
     )
@@ -812,8 +911,8 @@ class TestProtectedDeprecationIsNotReported:
             node=node,
         )
         assert report.deprecated == ['m-a']
-        assert _enum(path)['m-a']['title'] == 'M A (deprecated)'
-        assert _enum(path)['m-b']['title'] == 'M B'
+        assert _enum(path)['m-a'].get('deprecated') is True
+        assert _enum(path)['m-b'].get('deprecated') is None
 
 
 class TestStampReasoningRefusal:
@@ -858,7 +957,7 @@ def cached_out(cached):
 # CodeRabbit round 1
 # =============================================================================
 
-#: _TWO_BRANCHES without its custom branch: new branches go after the last member
+#: _TWO_BRANCHES without its custom branch
 _NO_CUSTOM = _TWO_BRANCHES.replace(
     '\t\t\t\t"custom": { "title": "Custom model", "properties": ["x.customModel"] },\n', ''
 )
@@ -876,17 +975,18 @@ class TestNonPositiveLimits:
         assert patcher.held_limits({}, {_T: 128000}, new_branch=True) == {}
 
     def test_a_vision_node_never_writes_a_negative_window(self, tmp_path):
-        # A vision node's branches pin the window alone: it would be the new branch's only limit
-        path = _copy(tmp_path, 'llm_vision_openai')
+        # A vision node whose branches pin the window alone: it would be the new branch's only limit
+        path = _copy(tmp_path, 'llm_vision_ollama')
         before = path.read_bytes()
         report = _sync(
-            path, [{'id': key} for key in get_profiles(str(path))] + [{'id': 'gpt-9-vision', 'context_window': -1}]
+            path,
+            [{'id': key} for key in get_profiles(str(path))] + [{'id': 'mistral-9-vision', 'context_window': -1}],
         )
         assert report.added == [] and report.error is None
-        assert [entry[:4] for entry in report.limits_held] == [('gpt-9-vision', _T, None, -1)]
+        assert [entry[:4] for entry in report.limits_held] == [('mistral-9-vision', _T, None, -1)]
         assert path.read_bytes() == before
         profiles = get_profiles(str(path))
-        profiles['gpt-9-vision'] = {'title': 'GPT-9 Vision', 'model': 'gpt-9-vision', _T: -1}
+        profiles['mistral-9-vision'] = {'title': 'Mistral 9 Vision', 'model': 'mistral-9-vision', _T: -1}
         with pytest.raises(FormatError, match='not a positive number'):
             patch(str(path), profiles)
 
@@ -901,7 +1001,7 @@ class TestLineTerminators:
         result = patch(str(path), profiles)
         assert '\n' not in result
         assert '// checked by hand\r' in result
-        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
+        assert list(_enum(path)) == ['m-c', 'm-b', 'custom', 'm-a']
 
 
 class TestCustomHoweverSpelled:
@@ -914,7 +1014,7 @@ class TestCustomHoweverSpelled:
         profiles['custom'] = {'title': 'Changed', 'model': 'custom', _T: 1}
         profiles['m-c'] = _new('m-c')
         patch(str(path), profiles)
-        assert list(_enum(path)) == ['m-b', 'm-c', 'custom', 'm-a']
+        assert list(_enum(path)) == ['m-c', 'm-b', 'custom', 'm-a']
         assert _enum(path)['custom'] == {'title': 'Custom model', 'properties': ['x.customModel']}
 
 
@@ -930,11 +1030,12 @@ class TestInsertionKeepsComments:
         profiles = get_profiles(str(path))
         profiles['m-c'] = _new('m-c')
         result = patch(str(path), profiles)
-        assert list(_enum(path)) == ['m-b', 'm-a', 'm-c']
-        # The comment still closes m-a's line; m-c follows on the next
+        assert list(_enum(path)) == ['m-c', 'm-b', 'm-a']
+        # The comment still closes m-a's line, and the file's tail is as it was
         closing = result.index('// reviewed m-a')
-        assert result.index('"m-c": {') > closing
+        assert result.index('"m-c": {') < result.index('"m-b": {') < closing
         assert result[:closing].rstrip().endswith(('},', '}'))
+        assert result.endswith(text[text.index(ending) :])
         assert read_selector(str(path)).profiles()['m-a'] == get_profiles(str(path))['m-a']
 
 
@@ -1008,8 +1109,8 @@ class TestLookAlikeDeprecation:
         # m-b is genuinely absent and is deprecated; m-a is left as it was
         assert report.deprecated == ['m-b']
         branches = _enum(path)
-        assert branches['m-b']['title'] == 'M B (deprecated)'
-        assert branches['m-a']['title'] == 'M A'
+        assert branches['m-b'].get('deprecated') is True
+        assert branches['m-a'].get('deprecated') is None
 
     def test_a_retirement_confirmed_by_a_call_stands_beside_a_look_alike(self, tmp_path, monkeypatch):
         # m.a passes its smoke call; a direct call says m-a is retired. m.a resembling
@@ -1026,7 +1127,7 @@ class TestLookAlikeDeprecation:
         assert [key for key, _reason in report.held] == ['m.a']
         assert report.retired == [('m-a', 'm-a was retired')]
         assert report.deprecated == ['m-a']
-        assert _enum(path)['m-a']['title'] == 'M A (deprecated)'
+        assert _enum(path)['m-a'].get('deprecated') is True
 
 
 class TestDiscoveryGateNormalisation:

@@ -126,7 +126,7 @@ class IInstance(IInstanceBase):
         the payload mode, TLS verification and the read-only gate.
 
         The control holds the instance URL, the credentials and TLS verification
-        (the node's setting, which a call cannot turn off); the rest are each
+        (the n8n connection's, which neither the pipeline nor a call can turn off); the rest are each
         call's settings. Only the selected result mode's timeout is in the view;
         the other keeps its schema default.
 
@@ -213,7 +213,7 @@ class IInstance(IInstanceBase):
         if is_async:
             if not g.api_key:
                 raise ValueError(
-                    "Async mode polls executions via the n8n public API — set the node's "
+                    "Async mode polls executions via the n8n public API — set the n8n connection's "
                     'API Key (X-N8N-API-KEY), or switch Result mode to sync.'
                 )
             # The correlation id rides in the payload, so the webhook node's recorded

@@ -25,9 +25,10 @@
 // Every call is a standalone tool borrow on the endpoint's ADDRESS: the
 // server resolves the publication (or the caller's own run) that answers it,
 // starts a dormant engine, runs the one call on the node and releases. There
-// is no token to resolve and nothing to keep alive; a direct connection's
-// temp pipeline is the one thing that can vanish, and its revival is retried
-// once for idempotent calls.
+// is no token to resolve and nothing to keep alive; a direct database's
+// temp pipeline is the one thing that can vanish (its idle ttl, or the server
+// ending it when its connection is deleted, disabled or signed out). It is
+// started again, and the call retried once when that is safe.
 // =============================================================================
 
 import type { RocketRideClient } from 'rocketride';
@@ -44,6 +45,24 @@ import type {
 // =============================================================================
 // CONSTANTS
 // =============================================================================
+
+/** The server's code for a call whose run no longer exists: it never reached a node. */
+const TASK_NOT_REGISTERED = 'TASK_NOT_REGISTERED';
+
+/** The server's code for a call whose run was stopped: it may have been under way. */
+const TASK_STOPPED = 'TASK_STOPPED';
+
+/**
+ * Whether a failed call was refused because its run is gone (the server ends
+ * a run whose connection was deleted, disabled or signed out), and how.
+ *
+ * @param err - What the call threw.
+ * @returns The code, or null for any other failure.
+ */
+function goneRunOf(err: unknown): typeof TASK_NOT_REGISTERED | typeof TASK_STOPPED | null {
+	const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+	return code === TASK_NOT_REGISTERED || code === TASK_STOPPED ? code : null;
+}
 
 /** Dialects the editor knows; anything else is `unknown`. */
 const KNOWN_DIALECTS: ReadonlySet<string> = new Set(['mysql', 'postgres', 'clickhouse', 'neo4j']);
@@ -77,9 +96,14 @@ class SqlToolSession implements SqlSession {
 	/**
 	 * One tool borrow on the endpoint's address.
 	 *
-	 * A failed idempotent call on a direct connection revives its temp
+	 * A failed idempotent call on a direct database revives its temp
 	 * pipeline once and retries: the 15-minute idle ttl can have ended it
-	 * between two statements. Anything else surfaces as thrown.
+	 * between two statements. A call refused because its run is gone (the
+	 * server ends a run whose connection was deleted, disabled or signed
+	 * out) revives it too, whatever the call: the fresh start looks the
+	 * connection's name up again. Such a call is sent once more only when its
+	 * run was gone before it reached the node (`TASK_NOT_REGISTERED`); one
+	 * stopped under it is not sent twice. Anything else surfaces as thrown.
 	 *
 	 * A direct endpoint's address is a control id, and a revival mints a
 	 * new one, so every call reads the resolver's CURRENT id for the key
@@ -99,9 +123,16 @@ class SqlToolSession implements SqlSession {
 		try {
 			return await call();
 		} catch (err) {
-			const revive = retryAfterRevival ? revivalFor(this.endpoint.key) : undefined;
-			if (!revive) throw err;
+			// Step 1: a pipeline-bound endpoint, or no revival: the failure stands
+			const revive = revivalFor(this.endpoint.key);
+			const gone = goneRunOf(err);
+			if (!revive || (!retryAfterRevival && !gone)) throw err;
+
+			// Step 2: the run started again (a fresh start looks the connection's name up again, and says when it
+			// now finds another owner's); an idempotent call, or one whose run was gone before it reached the node,
+			// is sent once more; one whose run was stopped under it is not sent twice
 			await revive();
+			if (!retryAfterRevival && gone !== TASK_NOT_REGISTERED) throw err;
 			return await call();
 		}
 	}
@@ -149,7 +180,7 @@ export function createSqlSession(client: RocketRideClient, endpoint: SqlEndpoint
 
 /**
  * Try the endpoint: dialect and schema in one round. The first call on a
- * dormant pipe starts its engine, so this is also what warms a connection.
+ * dormant pipe starts its engine, so this is also what warms an endpoint.
  *
  * @param client - The realm's client.
  * @param endpoint - The endpoint to probe.
