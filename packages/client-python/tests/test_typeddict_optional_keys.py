@@ -33,6 +33,7 @@ from rocketride.types.account import InviteMemberParams
 from rocketride.types.billing import PlanAction
 from rocketride.types.events import TASK_EVENT_END
 from rocketride.types.log import LogStreamEntry
+from rocketride.types.pipeline import SUBMIT_RESULT
 
 
 def test_an_invites_team_assignments_and_dev_team_are_optional():
@@ -65,3 +66,9 @@ def test_a_log_stream_entrys_version_is_optional_beside_its_total_false_base():
         'version',
     }
     assert LogStreamEntry.__required_keys__ == {'teamId', 'teamName', 'runKind', 'ownerKind', 'owner'}
+
+
+def test_a_submit_results_connections_are_optional():
+    """pipeline: SUBMIT_RESULT (total=False): ``credentials`` is absent for a run with no credentialed node."""
+    assert 'credentials' in SUBMIT_RESULT.__optional_keys__
+    assert SUBMIT_RESULT.__required_keys__ == frozenset()

@@ -134,6 +134,46 @@ private:
     T m_value{};
 };
 
+/// The stand-in for the data server's channel (defined further down)
+py::dict credentialChannel(TextView fields, TextView second = {});
+
+//-------------------------------------------------------------------------
+/// @details
+///		Serves the node's SharePoint connection, the default app, for the
+///		life of the object. A SharePoint node holds no client id and no
+///		client secret of its own: every node this file builds names its
+///		connection with the server's `credential` record, and its first
+///		sign-in asks the channel for the app. Taken down when the case ends,
+///		so no channel is left behind for another file's cases
+//-------------------------------------------------------------------------
+class ServedApp {
+public:
+    ServedApp() {
+        engine::python::LockPython lock;
+        m_scope.emplace(credentialChannel(
+            _ts("{'tenant': '", Tenant,
+                "', 'clientId': 'client', 'clientSecret': 'secret'}")));
+    }
+
+    ~ServedApp() {
+        engine::python::LockPython lock;
+        try {
+            py::exec("import rocketlib\n"
+                     "rocketlib.setNodeChannel(None)\n");
+        } catch (...) {
+            // The case is over; nothing more can be done about a channel
+            // that will not come down
+        }
+        m_scope.reset();
+    }
+
+    ServedApp(const ServedApp &) = delete;
+    ServedApp &operator=(const ServedApp &) = delete;
+
+private:
+    std::optional<py::dict> m_scope;
+};
+
 }  // namespace msservices_test
 
 TEST_CASE(
@@ -145,6 +185,7 @@ TEST_CASE(
     // as the item's path in the drive, so no file was ever found and SKIP
     // never skipped
     using namespace msservices_test;
+    ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[base](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -174,9 +215,10 @@ TEST_CASE(
     config["config"]["update"] = "skip";
     config["config"]["service"] = json::parse(_ts(
         R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
-            "mode": "target", "parameters": {"tenant": ")",
-        Tenant, R"(", "clientId": "client", "clientSecret": "secret",
-            "storePath": "Archive/Documents/out"}})")).value();
+            "mode": "target",
+            "credential": {"node": "s1", "type": "sharepoint"},
+            "parameters": {"tenant": ")",
+        Tenant, R"(", "storePath": "Archive/Documents/out"}})")).value();
     IFilterTest filter({}, config);
     REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
 
@@ -222,38 +264,23 @@ TEST_CASE(
 namespace msservices_test {
 //-------------------------------------------------------------------------
 /// @details
-///		A SharePoint source endpoint on the stand-in
-//-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> sharepointSource() {
-    json::Value job;
-    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
-    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
-    job["config"]["service"] = json::parse(_ts(
-        R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
-            "mode": "source", "parameters": {"tenant": ")",
-        Tenant, R"(", "clientId": "client", "clientSecret": "secret"},
-            "include": [{"path": "Archive/Documents"}]})")).value();
-    return IServiceEndpoint::getSourceEndpoint(
-        {.jobConfig = job,
-         .taskConfig = job["config"],
-         .serviceConfig = job["config"]["service"],
-         .openMode = OPEN_MODE::SOURCE});
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		A SharePoint source in CONNECTION mode, built FOR a component, which
-///		is what gives the engine's credential call a node to name. It carries
-///		the tenant - the node's in both modes - and neither client setting,
-///		which is the shape the form writes once a connection is chosen
+///		A SharePoint source on the stand-in, built FOR a component, which is
+///		what gives the engine's credential call a node to name. It carries
+///		the tenant - the node's own - and no client id or secret: those are
+///		its connection's (a case serves them: ServedApp, credentialChannel)
 ///	@param[in]	tenant
 ///		The tenant the node reads, so a case can make it differ from the
 ///		connection's
 ///	@param[in]	openMode
 ///		SOURCE for a run, CONFIG for what validate and the form's test open
+///	@param[in]	ownSettings
+///		More of the node's `parameters`, as JSON members after the tenant
+///		(a leading comma): how a case gives a stored pipeline settings the
+///		node does not have
 //-------------------------------------------------------------------------
-ErrorOr<ServiceEndpoint> sharepointConnectionSource(
-    TextView tenant = Tenant, OPEN_MODE openMode = OPEN_MODE::SOURCE) {
+ErrorOr<ServiceEndpoint> sharepointSource(TextView tenant = Tenant,
+                                          OPEN_MODE openMode = OPEN_MODE::SOURCE,
+                                          TextView ownSettings = {}) {
     json::Value job;
     job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
     job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
@@ -264,10 +291,10 @@ ErrorOr<ServiceEndpoint> sharepointConnectionSource(
     // node is asking. A test stands in for the server, so it writes one too
     job["config"]["service"] =
         json::parse(_ts(R"({"type": "rocketride.ms_sharepointcpp",
-            "name": "SharePoint", "mode": "source", "authMode": "connection",
+            "name": "SharePoint", "mode": "source",
             "credential": {"node": "s1", "type": "sharepoint"},
             "parameters": {"tenant": ")",
-                        tenant, R"("},
+                        tenant, R"(")", ownSettings, R"(},
             "include": [{"path": "Archive/Documents"}]})"))
             .value();
     return IServiceEndpoint::getSourceEndpoint(
@@ -287,7 +314,7 @@ ErrorOr<ServiceEndpoint> sharepointConnectionSource(
 ///		`calls`; both texts are handed over as values and read there, never
 ///		pasted into the helper's own code
 //-------------------------------------------------------------------------
-py::dict credentialChannel(TextView fields, TextView second = {}) {
+py::dict credentialChannel(TextView fields, TextView second) {
     py::dict scope;
     scope["firstText"] = std::string(fields);
     scope["secondText"] = std::string(second);
@@ -326,23 +353,20 @@ size_t credentialRequests(py::dict &scope) {
 
 
 //-----------------------------------------------------------------------------
-// THE APP REGISTRATION MAY COME FROM A CONNECTION, and the node's own
-// settings mode is untouched.
+// THE APP REGISTRATION IS THE CONNECTION'S.
 //
-// In connection mode the node holds no client id and no client secret: the
-// endpoint asks the server for this component's SharePoint connection with
-// the engine's credential call and signs in with what the connection holds.
-// The tenant stays the NODE's in both modes - it says which directory this
-// source reads - so a connection minted for another tenant is refused rather
-// than followed.
+// The node holds no client id and no client secret: the endpoint asks the
+// server for this component's SharePoint connection with the engine's
+// credential call and signs in with what the connection holds, at the
+// connection's tenant. The connection must name one, and the NODE's tenant -
+// the directory this source reads - must be the same, so a connection with
+// no tenant, or one minted for another, is refused rather than followed.
 //
-// Every other case in this file is a settings-mode node, and none of them
-// installs a channel: that is the pin that this change is additive. The
-// sections here add the two things that cannot be read off those - that a
-// settings-mode node asks for nothing at all, and that a connection-mode one
-// reaches Graph with the connection's app rather than the node's.
+// Every other case in this file serves the default app (ServedApp). The
+// sections here say which app signs in: the connection's, never one a stored
+// pipeline still carries in the node's settings.
 //-----------------------------------------------------------------------------
-TEST_CASE("msservices: a SharePoint source can take its app from a connection") {
+TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
     using namespace msservices_test;
 
     // The channel is Python, so this binary must have an interpreter up.
@@ -397,12 +421,11 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
 
     SECTION("THE CONNECTION'S APP IS WHAT SIGNS IN") {
         auto scope = credentialChannel(served);
-        auto endpoint = sharepointConnectionSource();
+        auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
 
         // One credential request, naming this component, and the sign-in
-        // carried the connection's client id - not the node's, which has
-        // none at all in this mode
+        // carried the connection's client id: the node has none
         REQUIRE(credentialRequests(scope) == 1);
         const auto seen = bodies->get();
         REQUIRE(seen.size() == 1);
@@ -411,18 +434,24 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         REQUIRE(seen[0].find("client_secret=connection-secret") != Text::npos);
     }
 
-    SECTION("A SETTINGS-MODE NODE ASKS FOR NOTHING, which is the additive pin") {
-        // The stored shape every pipeline has today: the three settings, no
-        // authMode. It must not ask the server for anything, and it must
-        // sign in with its OWN app
+    SECTION("A CLIENT ID AND SECRET IN THE NODE'S SETTINGS ARE NOT USED") {
+        // A stored pipeline may still carry the two settings the node does
+        // not have. Neither is read: the node asks for its connection and
+        // signs in with the connection's app, and nothing of the node's own
+        // pair reaches the sign-in
         auto scope = credentialChannel(served);
-        auto endpoint = sharepointSource();
+        auto endpoint = sharepointSource(
+            Tenant, OPEN_MODE::SOURCE,
+            R"(, "clientId": "node-app", "clientSecret": "node-secret")");
         REQUIRE_NO_ERROR(endpoint);
 
-        REQUIRE(credentialRequests(scope) == 0);
+        REQUIRE(credentialRequests(scope) == 1);
         const auto seen = bodies->get();
         REQUIRE(seen.size() == 1);
-        REQUIRE(seen[0].find("client_id=client") != Text::npos);
+        INFO(seen[0].c_str());
+        REQUIRE(seen[0].find("client_id=connection-app") != Text::npos);
+        REQUIRE(seen[0].find("node-app") == Text::npos);
+        REQUIRE(seen[0].find("node-secret") == Text::npos);
     }
 
     SECTION("A CONNECTION FOR ANOTHER TENANT IS REFUSED, naming both") {
@@ -432,7 +461,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         auto scope = credentialChannel(
             "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
             "'clientSecret': 'connection-secret'}");
-        auto endpoint = sharepointConnectionSource();
+        auto endpoint = sharepointSource();
         REQUIRE(!endpoint);
         INFO(endpoint.ccode().message());
         REQUIRE(endpoint.ccode().message().find("another-tenant")
@@ -448,9 +477,49 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         REQUIRE(bodies->get().empty());
     }
 
+    SECTION("A CONNECTION WITH NO TENANT IS REFUSED, and nothing signs in") {
+        // An app registration belongs to one tenant and signs in there
+        // only: a connection naming none, or an empty one, is refused rather
+        // than signed in at whatever tenant the pipeline names
+        for (const auto *fields :
+             {"{'clientId': 'connection-app', "
+              "'clientSecret': 'connection-secret'}",
+              "{'tenant': '', 'clientId': 'connection-app', "
+              "'clientSecret': 'connection-secret'}"}) {
+            INFO(fields);
+            auto scope = credentialChannel(fields);
+            auto endpoint = sharepointSource();
+            REQUIRE(!endpoint);
+            INFO(endpoint.ccode().message());
+            REQUIRE(endpoint.ccode().message().find("names no tenant")
+                    != Text::npos);
+        }
+        REQUIRE(bodies->get().empty());
+    }
+
+    SECTION("A SECRET HOLDING + & = % SIGNS IN AS IT IS, FORM-ENCODED") {
+        // The sign-in body is application/x-www-form-urlencoded, every value
+        // percent-encoded: "+" is not read as a space, "&" and "=" do not
+        // start another field, "%" does not start an escape
+        auto scope = credentialChannel(
+            _ts("{'tenant': '", Tenant,
+                "', 'clientId': 'connection-app', "
+                "'clientSecret': 'a+b&c=d%e f'}"));
+        auto endpoint = sharepointSource();
+        REQUIRE_NO_ERROR(endpoint);
+
+        const auto seen = bodies->get();
+        REQUIRE(seen.size() == 1);
+        INFO(seen[0].c_str());
+        REQUIRE(seen[0] ==
+                "client_id=connection-app"
+                "&client_secret=a%2Bb%26c%3Dd%25e%20f"
+                "&grant_type=client_credentials&scope=.default");
+    }
+
     SECTION("A CONNECTION WITH NO APP IN IT IS REFUSED") {
         auto scope = credentialChannel(_ts("{'tenant': '", Tenant, "'}"));
-        auto endpoint = sharepointConnectionSource();
+        auto endpoint = sharepointSource();
         REQUIRE(!endpoint);
         INFO(endpoint.ccode().message());
         REQUIRE(endpoint.ccode().message().find("no client id") != Text::npos);
@@ -462,7 +531,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         // a sign-in here could only fail for a reason that is not the
         // person's: the structure is checked and nothing is asked
         auto scope = credentialChannel(served);
-        auto endpoint = sharepointConnectionSource(Tenant, OPEN_MODE::CONFIG);
+        auto endpoint = sharepointSource(Tenant, OPEN_MODE::CONFIG);
         REQUIRE_NO_ERROR(endpoint);
 
         REQUIRE(credentialRequests(scope) == 0);
@@ -486,9 +555,9 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
             served, _ts("{'tenant': '", Tenant,
                         "', 'clientId': 'second-app', "
                         "'clientSecret': 'second-secret'}"));
-        auto first = sharepointConnectionSource();
+        auto first = sharepointSource();
         REQUIRE_NO_ERROR(first);
-        auto second = sharepointConnectionSource();
+        auto second = sharepointSource();
         REQUIRE_NO_ERROR(second);
 
         REQUIRE(credentialRequests(scope) == 2);
@@ -511,7 +580,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
             served,
             "{'tenant': 'another-tenant', 'clientId': 'connection-app', "
             "'clientSecret': 'connection-secret'}");
-        auto endpoint = sharepointConnectionSource();
+        auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
         REQUIRE(credentialRequests(scope) == 1);
 
@@ -540,6 +609,7 @@ TEST_CASE(
     // host, userinfo ahead of one, localhost, no port, no path) refuses the
     // client before any request, never falls back silently
     using namespace msservices_test;
+    ServedApp app;
     test::StandInProxy graph{[](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
@@ -722,6 +792,7 @@ TEST_CASE(
     // retries) was reported "deleted", so a SharePoint that could not be
     // reached marked every object deleted
     using namespace msservices_test;
+    ServedApp app;
     auto answer = std::make_shared<Shared<Text>>(Text{"throttled"});
     test::StandInProxy graph{[answer](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -777,6 +848,7 @@ TEST_CASE(
     // as deleted; and the path stat compared lacked the drive, so no file
     // matched at all
     using namespace msservices_test;
+    ServedApp app;
     auto parent = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[parent](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -861,6 +933,7 @@ TEST_CASE(
     // noexcept, so the throw ended the engine (std::terminate). The shape is
     // checked first now, and the request fails with a clear error
     using namespace msservices_test;
+    ServedApp app;
     auto body = std::make_shared<Shared<test::StandInReply>>();
     test::StandInProxy graph{[body](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -950,6 +1023,7 @@ TEST_CASE(
     //    uniqueNames, under the protocol's root;
     //  - Pipeline.cpp ScanDirect::addScanObject: url = toUrl(protocol, path).
     using namespace msservices_test;
+    ServedApp app;
     auto parent = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[parent](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -1022,6 +1096,7 @@ TEST_CASE(
     // "Items not found" and the listing returned the pages before it: a scan
     // that succeeded short, silently
     using namespace msservices_test;
+    ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     auto second = std::make_shared<Shared<Text>>(Text{"missing"});
     test::StandInProxy graph{[base,
@@ -1093,6 +1168,7 @@ TEST_CASE(
     // its container after the first callback, so page two's callback handed
     // A and B out again
     using namespace msservices_test;
+    ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[base](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -1158,6 +1234,7 @@ TEST_CASE(
     // graphValues' InvalidJson was returned as it was, which scanObjects
     // swallowed, so the scan succeeded with page one only
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1189,6 +1266,7 @@ TEST_CASE(
     // nothing emitted. The scanner reports a path's error ("Scanning path
     // failed") and goes on with the next path
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1227,6 +1305,7 @@ TEST_CASE(
     // the link's second appearance ended the listing. The first page's URL is
     // now seeded, so the cycle is refused at the first link naming it
     using namespace msservices_test;
+    ServedApp app;
     std::atomic<int> deltaAsks{0};
 
     // The proxy's own threads read this while the case writes it, so it goes
@@ -1294,6 +1373,7 @@ TEST_CASE(
     // the node's README stated. The tries are counted once now, at the call
     // that knows which status codes the caller accepts
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1365,6 +1445,7 @@ TEST_CASE(
     // link, an empty download link, or an id that cannot sit in a URL ended
     // the engine (std::terminate)
     using namespace msservices_test;
+    ServedApp app;
 
     SECTION("a next page's link: the listing stops part way") {
         auto drive = std::make_shared<PagedDrive>();
@@ -1424,6 +1505,67 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "sharepoint: a next page's link on another origin is not followed, and "
+    "the access token is not sent there") {
+    // Every @odata.nextLink Graph handed back was asked for with the access
+    // token, on any http(s) host. A next page is asked for only on the
+    // origin of the node's own Graph requests; a link on another is refused
+    // before anything is sent, and the error names that link's origin,
+    // never the token
+    using namespace msservices_test;
+    ServedApp app;
+
+    // ANOTHER ORIGIN: the same loopback address on another port. It answers
+    // a last page if it is ever asked, so a build that follows the link
+    // finishes the listing and shows here as a request carrying the token
+    test::StandInProxy elsewhere{[](const test::StandInRequest &) {
+        return reply(200, R"({"value": []})");
+    }};
+    REQUIRE(elsewhere);
+
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+
+    // Page one names its next page on the other origin
+    drive->answer({reply(200, _ts(R"({"value": [)", driveFile("A"),
+                                  R"(], "@odata.nextLink": ")",
+                                  deltaUrl(elsewhere.url()),
+                                  R"(?$skiptoken=page2"})"))});
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+
+    // Nothing reached the other origin, so the token did not
+    const auto asked = elsewhere.requests();
+    for (const auto &request : asked) {
+        INFO(request.header("authorization").c_str());
+        REQUIRE(request.header("authorization").find("graph-token") ==
+                Text::npos);
+    }
+    REQUIRE(asked.empty());
+
+    // The listing stopped part way, with an error naming the link's origin
+    // and not the token
+    REQUIRE(scanned == Ec::ShortRead);
+    INFO(scanned.message());
+    const Text origin = _ts("127.0.0.1:", elsewhere.port());
+    REQUIRE(scanned.message().find(_cast<TextView>(origin)) != Text::npos);
+    REQUIRE(scanned.message().find("graph-token") == Text::npos);
+
+    // And the Graph origin itself was asked with the token: the check above
+    // looks for what is really sent
+    bool tokenToGraph = false;
+    for (const auto &request : graph.requests())
+        if (request.header("authorization").find("graph-token") != Text::npos)
+            tokenToGraph = true;
+    REQUIRE(tokenToGraph);
+}
+
+TEST_CASE(
     "sharepoint: a stat Graph answers 200 without a parentReference.path "
     "fails that object; only its 404 is deleted",
     "[review-308]") {
@@ -1434,6 +1576,7 @@ TEST_CASE(
     // was present; one whose folders do not follow "root:" with a "/" was
     // read as a folder of another name, so the item was deleted
     using namespace msservices_test;
+    ServedApp app;
     auto body = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[body](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
@@ -1487,6 +1630,7 @@ TEST_CASE(
     // Page two's next link names page two: the loop fetched it, and handed
     // its files out again, without end
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1511,6 +1655,7 @@ TEST_CASE(
     // was caught, so page 2 was fetched again and its files handed out
     // again, up to MS_MAX_PAGES pages
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1538,6 +1683,7 @@ TEST_CASE(
     // pages before it, a drive list was cut short, and a site lookup
     // reported "not found" (which the scan reads as an empty path)
     using namespace msservices_test;
+    ServedApp app;
     const std::vector<Text> odd{"42", R"({"href": "x"})", "[]"};
 
     SECTION("a drive's listing: the scan stops part way") {
@@ -1606,6 +1752,7 @@ TEST_CASE(
     // 410 Gone on a next link (the listing's cursor expired) was retried 10
     // times, 15 s apart, then failed the listing
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1633,6 +1780,7 @@ TEST_CASE(
     // graphInteger read a lifetime written with a fraction as 0, so the
     // token expired at once and every request signed in again
     using namespace msservices_test;
+    ServedApp app;
     auto signIns = std::make_shared<std::atomic<int>>(0);
     test::StandInProxy graph{[signIns](const test::StandInRequest &request) {
         if (isSignIn(request)) {
@@ -1666,6 +1814,7 @@ TEST_CASE(
     // sign-in succeeded with a token already expired, and every request
     // signed in again; a whole number past an int's range was truncated
     using namespace msservices_test;
+    ServedApp app;
     auto lifetime = std::make_shared<Shared<Text>>();
     test::StandInProxy graph{[lifetime](const test::StandInRequest &request) {
         if (isSignIn(request))
@@ -1695,6 +1844,7 @@ TEST_CASE(
     "order",
     "[review-308]") {
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1720,6 +1870,7 @@ TEST_CASE(
     "(about 150 s: 10 tries, 15 s apart)",
     "[review-308]") {
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1751,6 +1902,7 @@ TEST_CASE(
     // unique URL. stat began with object.uniqueUrl().path(), and Url::path()
     // throws on an unset URL (Url.hpp:230), inside noexcept
     using namespace msservices_test;
+    ServedApp app;
     test::StandInProxy graph{[](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
@@ -1788,6 +1940,7 @@ TEST_CASE(
     // drive whose first page failed through its retries was dropped, and the
     // scan succeeded without it. Graph's 404 is still an empty drive
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     const auto paged = pagedDriveHandler(drive);
     // Scanning every site, each drive is looked up by its path from its
@@ -1844,6 +1997,7 @@ TEST_CASE(
     // an empty id: the folder's listing was then asked for at items//delta,
     // which Graph answers 404, so the scan succeeded with nothing
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     const auto paged = pagedDriveHandler(drive);
     auto folder = std::make_shared<Shared<Text>>();
@@ -1885,6 +2039,7 @@ TEST_CASE(
     // a string or empty by an empty id, and handed it out: nothing could
     // look it up again
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -1951,6 +2106,7 @@ TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, no
     // ATTEMPT COUNT is what proves it, not the outcome: eleven asks and about
     // 150 s before, one ask now
     using namespace msservices_test;
+    ServedApp app;
     std::atomic<int> drivesAsked{0};
     test::StandInProxy graph{[&drivesAsked](
                                  const test::StandInRequest &request) {
@@ -1998,6 +2154,7 @@ TEST_CASE("sharepoint: the site list is still a failure on a 404") {
     // passes nothing, so its 404 is a failure as it always was, not an
     // absence that would make a whole tenant read as empty
     using namespace msservices_test;
+    ServedApp app;
     test::StandInProxy graph{[](const test::StandInRequest &request) {
         if (isSignIn(request)) return token();
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
@@ -2018,6 +2175,7 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
     // the window a throttled tenant asked for: a tenant under throttling
     // could not sign in at all. Retry-After decides the wait here too
     using namespace msservices_test;
+    ServedApp app;
     std::atomic<int> signIns{0};
     test::StandInProxy graph{[&signIns](const test::StandInRequest &request) {
         if (isSignIn(request)) {
@@ -2083,6 +2241,7 @@ TEST_CASE("sharepoint: a throttled download part waits before its next try") {
     // of ten round trips, so a throttled Graph refused every part of every
     // file rather than slowing down
     using namespace msservices_test;
+    ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     std::atomic<int> parts{0};
     test::StandInProxy graph{[base, &parts](
@@ -2145,6 +2304,7 @@ TEST_CASE(
     // the body again per section, which is what makes the asked-once count
     // mean what it says
     using namespace msservices_test;
+    ServedApp app;
     auto drive = std::make_shared<PagedDrive>();
     test::StandInProxy graph{pagedDriveHandler(drive)};
     REQUIRE(graph);
@@ -2228,6 +2388,7 @@ TEST_CASE(
     // took - which is the only way to tell "asked once" from "asked again"
     // without waiting for a budget to run out
     using namespace msservices_test;
+    ServedApp app;
     std::atomic<int> status{400};
     std::atomic<int> signIns{0};
     test::StandInProxy graph{
@@ -2282,6 +2443,7 @@ TEST_CASE(
     // object for the whole budget. The throttle case above this one is
     // unchanged: a 429 still waits what Graph asked and tries again
     using namespace msservices_test;
+    ServedApp app;
     auto base = std::make_shared<Shared<Text>>();
     std::atomic<int> status{403};
     std::atomic<int> parts{0};

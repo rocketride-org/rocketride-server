@@ -24,16 +24,13 @@
 # =============================================================================
 
 """
-Which credential serves a tool call, and the installation tokens it mints.
+The credential that serves a tool call, and the installation tokens it mints.
 
-A call is served by the node credential (a token, the node's GitHub connection's
-included, or a GitHub App) or, when
-``credentialMap`` is set, by the entry that most specifically matches the call's
-repository: the exact ``owner/repo``, then ``owner/*``, then ``*``. A GitHub App
-without an installation ID finds the installation per repository with
-``GET /repos/{owner}/{repo}/installation`` and the App JWT, and caches it for the run.
-Each installation's token is cached and refreshed ``REFRESH_SKEW_SECONDS`` before it
-expires; every map entry keeps its own caches.
+Every call is served by the node's GitHub connection: a personal access token, or
+a GitHub App. A GitHub App without an installation ID finds the installation per
+repository with ``GET /repos/{owner}/{repo}/installation`` and the App JWT, and
+caches it for the run. Each installation's token is cached and refreshed
+``REFRESH_SKEW_SECONDS`` before it expires.
 """
 
 from __future__ import annotations
@@ -58,19 +55,16 @@ REFRESH_RETRY_SECONDS = 15
 # mints about one per installation per hour, so this covers days of tokens still in flight.
 MINTED_KEPT = 64
 
-_KEY_RE = re.compile(r'\*|[A-Za-z0-9_.-]+/(?:\*|[A-Za-z0-9_.-]+)')
-
 NO_REPOSITORY = (
     'This call names no repository, so the GitHub App installation cannot be found from one. '
-    'Pass repo where the tool takes it, set defaultRepo, or set installationId (on the node or on '
-    'the credentialMap entry).'
+    'Pass repo where the tool takes it, set defaultRepo, or set the installation ID on the GitHub '
+    'connection.'
 )
 # Organization tools name an organization, not a repository, and the node does not look
 # installations up by organization.
 NO_ORGANIZATION_INSTALLATION = (
     'This call names an organization, not a repository, and the GitHub App installation is found '
-    'from a repository. Set installationId on the node, or on the credentialMap entry this '
-    'organization matches.'
+    'from a repository. Set the installation ID on the GitHub connection.'
 )
 BAD_REPOSITORY = (
     'The repository is not in owner/repo form (one slash, no empty or dot-only parts), so no '
@@ -83,9 +77,8 @@ _OWNER_RE = re.compile(r'[A-Za-z0-9_.-]+')
 def check_scope(repo: str | None, owner: str | None) -> None:
     """Refuse a repository that is not exactly owner/repo, or an owner that is not a plain name.
 
-    Called before the repository chooses a credential, so ``acme/app/`` or ``/acme/app``
-    cannot fall through to a less specific credentialMap entry. The messages never repeat
-    the value.
+    Called before the repository chooses a GitHub App installation, so ``acme/app/`` or
+    ``/acme/app`` never reaches the installation lookup. The messages never repeat the value.
     """
     if repo:
         try:
@@ -101,19 +94,6 @@ def check_scope(repo: str | None, owner: str | None) -> None:
 def finds_installations(credential) -> bool:
     """Whether ``credential`` is a GitHub App that finds its installation per repository."""
     return isinstance(credential, AppCredential) and not credential.installation_id
-
-
-def map_key(key) -> str | None:
-    """Normalise a credentialMap key (``owner/repo``, ``owner/*`` or ``*``); ``None`` when it is none of them.
-
-    GitHub owner and repository names are not case sensitive, so keys are lowercased.
-    """
-    if not isinstance(key, str):
-        return None
-    key = key.strip()
-    if not _KEY_RE.fullmatch(key) or any(part in ('.', '..') for part in key.split('/')):
-        return None
-    return key.lower()
 
 
 class _TokenSlot:
@@ -205,15 +185,11 @@ class AppCredential:
 
     kind = 'app'
 
-    def __init__(
-        self, app_id: str, private_key_pem: str, installation_id: str = '', raw_key: str = '', session=None
-    ) -> None:
+    def __init__(self, app_id: str, private_key_pem: str, installation_id: str, raw_key: str, session) -> None:
         self.app_id = app_id
         self.private_key_pem = private_key_pem
         self.installation_id = installation_id
-        # The control's own session, for the two calls this makes with the App JWT on them. None
-        # where there is no control -- reading a connection's config -- and the client then builds
-        # one for the call through the shared helper rather than sending without a session at all.
+        # The control's own session, for the two calls this makes with the App JWT on them
         self.session = session
         # The key as configured (a data URL upload, say) is a secret too.
         self._raw_key = raw_key
@@ -306,59 +282,3 @@ class AppCredential:
             slots = list(self._slots.values())
         tokens = (token for slot in slots for token in slot.minted)
         return (self.private_key_pem, self._raw_key, *tokens)
-
-
-class CredentialMap:
-    """credentialMap entries by normalised key; the most specific match for a call wins."""
-
-    def __init__(self, entries: dict) -> None:
-        self._entries = entries
-
-    def send_on(self, session) -> None:
-        """Hand the control's session to every entry that sends one of its own requests.
-
-        A map's App rows mint installation tokens and look up installations, each a request with
-        an App JWT on it. They are built while the node's configuration is read, where there is no
-        control and so no session, so the control hands its own over at start -- otherwise those
-        requests would go on a session built for the call, which reads the engine's proxy.
-        """
-        for entry in self._entries.values():
-            if hasattr(entry, 'session'):
-                entry.session = session
-
-    @property
-    def has_default(self) -> bool:
-        return '*' in self._entries
-
-    def match(self, repo: str | None = None, owner: str | None = None, *, default=None):
-        """The entry for ``repo`` (exact, then ``owner/*``, then ``*``), or for ``owner`` without a repo.
-
-        ``default`` (the node's own credential) serves a call no entry matches. Without
-        one, raises ``CredentialError`` naming the repository or owner, never the map or its keys.
-        """
-        # No asterisk in these messages: the engine splits error text on it.
-        if repo:
-            name = repo.strip()
-            first = name.split('/', 1)[0]
-            keys = (name.lower(), f'{first.lower()}/*', '*')
-            missing = f'{name}: the map has no entry for {name}, none for the owner {first}, and no default entry'
-        elif owner:
-            name = owner.strip()
-            keys = (f'{name.lower()}/*', '*')
-            missing = f'the owner {name}: the map has no entry for that owner and no default entry'
-        else:
-            keys = ('*',)
-            missing = (
-                'a call without a repository: the map has no default entry. Give the call a repository '
-                '(repo, or defaultRepo), or add a default entry'
-            )
-        for key in keys:
-            credential = self._entries.get(key)
-            if credential is not None:
-                return credential
-        if default is not None:
-            return default
-        raise CredentialError(f'No credentialMap entry matches {missing}.')
-
-    def secrets(self) -> tuple[str, ...]:
-        return tuple(secret for credential in self._entries.values() for secret in credential.secrets())

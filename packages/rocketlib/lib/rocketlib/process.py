@@ -35,15 +35,17 @@ made; a call made outside any request charges none.
   stays open until its last linked child is reaped.
 - A thread (``submit``, ``executor``, ``thread``) runs its work in a copy of
   the starting context, so the request stays current inside it, and books
-  the CPU the work used on that thread's own clock.
+  the CPU the work uses on that thread's own clock as it uses it: every
+  snapshot reads the clock of each thread working for a request
+  (``_THREADS``), so long work weighs while it runs, not only at its end.
 - An event loop (``run_async``) runs on the calling thread, whose request
   step is already measured; its default executor is the metered one.
 - A loop of the node's own (``new_event_loop``) may run on a thread of its
   own that never ends (a runner other threads hand coroutines to). Each
   step of each of its tasks is timed on the loop's thread and booked to the
   request current where the task was made: for ``run_coroutine_threadsafe``,
-  the submitter's. What a step books is kept off any meter around that
-  thread, so it is counted once.
+  the submitter's. The step is the innermost frame on that thread while it
+  runs, so no frame around it counts it again.
 - A pool (``iglobal``, ``engine``) keeps long-lived items (a worker process,
   a client holding one) made with no request; while a request holds an item,
   the item's processes are charged to it.
@@ -55,8 +57,8 @@ everything here works and nothing is charged.
 The metering is the engine's: registering the meter, running work as
 the engine's (``_engine_work``), work charged to no request
 (``MeteredExecutor._submit_detached``), and the engine's tables of linked
-children, held pool items and engine pools (``_CHILDREN``, ``_HELD``,
-``_ENGINE_POOLS``) are private, so no public call switches charging off,
+children, measured threads, held pool items and engine pools (``_CHILDREN``,
+``_THREADS``, ``_HELD``, ``_ENGINE_POOLS``) are private, so no public call switches charging off,
 moves a request's CPU to nobody, or names another request. Node code shares
 this process, so a private name stays reachable: this closes the public
 surface only, and node review is the boundary for code that reaches one.
@@ -76,6 +78,7 @@ import asyncio
 import contextvars
 import os
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -157,16 +160,8 @@ class ProcessMeter(Protocol):
         """Make no request current on this thread; returns what ``restore`` puts back."""
         ...
 
-    def restore(self, previous: Any, excluded_ms: float) -> None:
-        """Put back what ``detach`` returned, and keep ``excluded_ms`` of this thread's CPU off its request."""
-        ...
-
-    def take_excluded(self) -> float:
-        """The engine work (ms) this thread recorded since the last call, then zero."""
-        ...
-
-    def exclude(self, ms: float) -> None:
-        """Keep ``ms`` of this thread's CPU off whatever measures the thread: it is booked elsewhere."""
+    def restore(self, previous: Any) -> None:
+        """Put back what ``detach`` returned."""
         ...
 
 
@@ -188,13 +183,7 @@ class _NoMeter:
     def detach(self) -> Any:
         return None
 
-    def restore(self, previous: Any, excluded_ms: float) -> None:
-        pass
-
-    def take_excluded(self) -> float:
-        return 0.0
-
-    def exclude(self, ms: float) -> None:
+    def restore(self, previous: Any) -> None:
         pass
 
 
@@ -257,10 +246,10 @@ def _engine_work() -> Iterator[None]:
     A node global is built and ended inside whichever request first or last
     touches it, but it serves every control that shares it. Inside this
     block no request is current, so what it starts (threads, processes) is
-    charged to no request, and the CPU it used on this thread is kept off
-    the triggering request's stopwatch. That CPU stays in the engine's
-    total: the owner's on a private engine, part of the rest a shared engine
-    splits by share.
+    charged to no request, and the CPU it uses on this thread is booked to
+    none (``_THREADS``: the block is a frame of no request on the thread).
+    That CPU stays in the engine's total: the owner's on a private engine,
+    part of the rest a shared engine splits by share.
 
     The engine's alone: rocketlib runs a node global's
     ``beginGlobal``, ``endGlobal`` and pool close in it. Node code that ran
@@ -277,11 +266,12 @@ def _engine_work() -> Iterator[None]:
     # masking whatever the block was doing
     meter = _meter
     previous = meter.detach()
-    started = time.thread_time()
+    frame = _THREADS.begin(None)
     try:
         yield
     finally:
-        meter.restore(previous, (time.thread_time() - started) * 1000.0)
+        _THREADS.end(frame)
+        meter.restore(previous)
 
 
 # ============================================================================
@@ -690,13 +680,285 @@ class MeteredPopen(subprocess.Popen):
 
 
 # ============================================================================
+# CPU OF A THREAD
+# ============================================================================
+
+
+class _WindowsThreadClock:
+    """The calling thread's CPU on Windows, readable from any thread: a handle with the right to query it only."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenThread.restype = wintypes.HANDLE
+        kernel32.GetThreadTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.GetThreadTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        self._kernel32 = kernel32
+        self._times = [wintypes.FILETIME() for _ in range(4)]
+        self._refs = [ctypes.byref(times) for times in self._times]
+        # THREAD_QUERY_LIMITED_INFORMATION: GetThreadTimes and nothing else
+        self._handle = kernel32.OpenThread(0x0800, False, threading.get_native_id())
+        if not self._handle:
+            raise OSError(ctypes.get_last_error(), 'OpenThread failed')
+
+    def __call__(self) -> float:
+        """The thread's user and kernel CPU, in ms (the counter ``time.thread_time()`` reads on Windows)."""
+        if not self._kernel32.GetThreadTimes(self._handle, *self._refs):
+            raise OSError('GetThreadTimes failed')
+        kernel, user = self._times[2], self._times[3]
+        ticks = (kernel.dwHighDateTime << 32 | kernel.dwLowDateTime) + (user.dwHighDateTime << 32 | user.dwLowDateTime)
+        return ticks / 10_000.0
+
+    def __del__(self) -> None:
+        try:
+            if self._handle:
+                self._kernel32.CloseHandle(self._handle)
+        except Exception:
+            pass
+
+
+class _MachThreadClock:
+    """The calling thread's CPU on macOS, readable from any thread: its Mach thread port."""
+
+    def __init__(self) -> None:
+        import ctypes
+
+        libc = ctypes.CDLL(None)
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint
+        libc.thread_info.argtypes = [
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        libc.thread_info.restype = ctypes.c_int
+        self._libc = libc
+        self._ctypes = ctypes
+        # threading.get_ident() is the thread's pthread_t there; the port is the thread's own, not a new right
+        self._port = libc.pthread_mach_thread_np(threading.get_ident())
+        if not self._port:
+            raise OSError('pthread_mach_thread_np failed')
+
+    def __call__(self) -> float:
+        """The thread's user and system CPU, in ms (``THREAD_BASIC_INFO``: user, system, as seconds and us)."""
+        ctypes = self._ctypes
+        info = (ctypes.c_int * 10)()
+        count = ctypes.c_uint(10)
+        if self._libc.thread_info(self._port, 3, info, ctypes.byref(count)) != 0:
+            raise OSError('thread_info failed')
+        return (info[0] + info[2]) * 1000.0 + (info[1] + info[3]) / 1000.0
+
+
+def _clock_of_this_thread() -> Optional[Callable[[], float]]:
+    """
+    A reader of the calling thread's CPU (ms) any thread may call while it lives; None where there is none.
+
+    The counter is the one ``time.thread_time()`` reads, taken through a
+    handle the thread makes for itself, so only threads of this process are
+    ever read. Linux, and any platform whose Python has it, through
+    ``time.pthread_getcpuclockid``; Windows through ``GetThreadTimes`` on a
+    handle with the right to query it only; macOS, which has no
+    ``pthread_getcpuclockid``, through the thread's Mach port. A platform
+    with none, or whose reader cannot read: the thread's CPU is read on the
+    thread itself, at its frames' edges only.
+    """
+    try:
+        getcpuclockid = getattr(time, 'pthread_getcpuclockid', None)
+        if getcpuclockid is not None:
+            clock = getcpuclockid(threading.get_ident())
+            return _read_once(lambda: time.clock_gettime(clock) * 1000.0)
+        if os.name == 'nt':
+            return _read_once(_WindowsThreadClock())
+        if sys.platform == 'darwin':
+            return _read_once(_MachThreadClock())
+    except Exception as e:
+        _clock_unavailable(e)
+    return None
+
+
+def _read_once(reader: Callable[[], float]) -> Callable[[], float]:
+    """Read ``reader`` once and return it: one made that cannot read would book nothing, not even at a frame's end."""
+    reader()
+    return reader
+
+
+def _clock_unavailable(error: Exception) -> None:
+    """Say once per process that a thread's CPU cannot be read from another thread here."""
+    global _CLOCK_WARNED
+    if _CLOCK_WARNED:
+        return
+    _CLOCK_WARNED = True
+    try:
+        from .engine import warning
+
+        warning(
+            f"A thread's CPU cannot be read from another thread here; a running step weighs at its end only: {error}"
+        )
+    except Exception:
+        pass
+
+
+#: Whether the warning of ``_clock_unavailable`` was given
+_CLOCK_WARNED = False
+
+
+class _ThreadFrame:
+    """A stretch of one thread's work charged to one request (or to none): ``_ThreadTable.begin`` makes it."""
+
+    __slots__ = ('request', 'thread')
+
+    def __init__(self, request: Optional[int], thread: '_MeasuredThread') -> None:
+        self.request = request  # The request its CPU is booked to; None for none (engine work)
+        self.thread = thread  # The thread it runs on
+
+
+class _MeasuredThread:
+    """One thread's frames, its clock and the CPU already settled (the table's lock guards all but ``read``)."""
+
+    __slots__ = ('read', 'remote', 'marked', 'frames')
+
+    def __init__(self, clock: Optional[Callable[[], float]]) -> None:
+        self.remote = clock is not None  # Whether another thread may read it
+        self.read: Callable[[], float] = clock if clock is not None else (lambda: time.thread_time() * 1000.0)
+        self.marked: Optional[float] = None  # The thread's CPU (ms) up to which its frames are booked
+        self.frames: List[_ThreadFrame] = []  # Innermost last: the one the thread's CPU goes to now
+
+
+class _ThreadTable:
+    """
+    The CPU of each thread working for a request, booked as it is used (one per node engine: ``_THREADS``).
+
+    A thread works in frames: a request step, an item of the metered pool,
+    a coroutine step, engine work. Frames nest on one thread, and the
+    thread's CPU goes to the innermost: an engine-work frame (no request)
+    inside a step books the step nothing for its time, and a coroutine step
+    on a metered thread books its request what the thread's own frame then
+    does not get. Each millisecond goes to one frame, once.
+
+    The CPU is settled, under one lock, when a frame begins or ends and at
+    every snapshot (``sample``): what the thread used since the last
+    settling goes to the innermost frame's request as ``cpu_thread``. So a
+    step that runs for minutes weighs in each snapshot's split, not only in
+    the one after it ends. Only the thread itself begins and ends its
+    frames, and the clock is the thread's own (``_clock_of_this_thread``).
+    """
+
+    def __init__(self, clock: Callable[[], Optional[Callable[[], float]]] = _clock_of_this_thread) -> None:
+        """
+        Args:
+            clock: Makes the calling thread's clock (injectable for tests).
+        """
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        # The threads with a frame open, which a sample reads
+        self._open: Set[_MeasuredThread] = set()
+
+    def begin(self, request: Optional[int]) -> _ThreadFrame:
+        """
+        Start a frame on the calling thread: its CPU goes to ``request`` until it ends or another begins inside it.
+
+        Args:
+            request: The request to charge, or None for none (engine work).
+
+        Returns:
+            The frame, which ``end`` names.
+        """
+        thread = getattr(self._local, 'thread', None)
+        if thread is None:
+            thread = self._local.thread = _MeasuredThread(self._clock())
+        frame = _ThreadFrame(request, thread)
+        with self._lock:
+            # An edge left unread: the CPU on its two sides cannot be told apart, so neither frame gets it
+            if not self._settle(thread):
+                thread.marked = None
+            thread.frames.append(frame)
+            self._open.add(thread)
+        return frame
+
+    def end(self, frame: _ThreadFrame) -> None:
+        """
+        End a frame: the thread's CPU since the last settling goes to it; the frame around it takes over.
+
+        Args:
+            frame: What ``begin`` returned, on the same thread.
+        """
+        thread = frame.thread
+        with self._lock:
+            # A frame is ended where it began; a clock only the thread reads is read only there
+            settled = (thread.remote or getattr(self._local, 'thread', None) is thread) and self._settle(thread)
+            # An edge left unread: as in begin, neither the frame nor the one that takes over gets the CPU around it
+            if not settled:
+                thread.marked = None
+            if thread.frames and thread.frames[-1] is frame:
+                thread.frames.pop()
+            elif frame in thread.frames:
+                thread.frames.remove(frame)
+            if not thread.frames:
+                self._open.discard(thread)
+
+    def sample(self) -> None:
+        """
+        Book what each thread with a frame open used since the last settling: called at every snapshot.
+
+        A thread whose clock only it can read is settled at its frames'
+        edges alone. A read that fails is skipped: the frame's end books it.
+        """
+        with self._lock:
+            for thread in self._open:
+                if thread.remote:
+                    self._settle(thread)
+
+    @staticmethod
+    def _settle(thread: _MeasuredThread) -> bool:
+        """
+        Book the thread's CPU since the last settling to its innermost frame (caller holds the lock).
+
+        Booked under the lock: a frame that ends meanwhile on its own thread
+        waits, so its request's tree is never closed and delivered while a
+        sample still holds part of its CPU.
+
+        Args:
+            thread: The thread.
+
+        Returns:
+            Whether the clock was read.
+        """
+        try:
+            now = thread.read()
+        except Exception:
+            # Mid-frame, the next settling books it; before the first frame, the CPU since the last one is nobody's
+            if not thread.frames:
+                thread.marked = None
+            return False
+        used = now - thread.marked if thread.frames and thread.marked is not None else 0.0
+        if used < 0:
+            return True
+        thread.marked = now
+        request = thread.frames[-1].request if thread.frames else None
+        if request is not None and used > 0:
+            _meter.add_time_to(request, {'cpu_thread': used})
+        return True
+
+
+#: The threads working for a request now, settled at every snapshot (``ai.web.metrics.cpu``)
+_THREADS = _ThreadTable()
+
+
+# ============================================================================
 # THREADS
 # ============================================================================
 
 
 def _metered(fn: Callable[..., Any], request: Optional[int], context: contextvars.Context) -> Callable[..., Any]:
     """
-    Wrap ``fn`` to run in ``context`` and book the CPU it used on its thread to ``request``.
+    Wrap ``fn`` to run in ``context`` and book the CPU it uses on its thread to ``request``, as it uses it.
 
     Args:
         fn: The work.
@@ -708,16 +970,12 @@ def _metered(fn: Callable[..., Any], request: Optional[int], context: contextvar
     """
 
     def run(*args: Any, **kwargs: Any) -> Any:
-        # Engine work an earlier item left on this pool thread is not this item's
-        _meter.take_excluded()
-        started = time.thread_time()
+        # A frame of the request on this thread: every snapshot books what it used so far
+        frame = _THREADS.begin(request)
         try:
             return context.run(fn, *args, **kwargs)
         finally:
-            # A node global built on this thread (engine work) is not the request's
-            used = (time.thread_time() - started) * 1000.0 - _meter.take_excluded()
-            if request is not None and used > 0:
-                _meter.add_time_to(request, {'cpu_thread': used})
+            _THREADS.end(frame)
 
     return run
 
@@ -842,24 +1100,18 @@ class _MeteredCoroutine(Coroutine):
 
     def _step(self, resume: Callable[..., Any], *args: Any) -> Any:
         """
-        Run one step of the coroutine and book the CPU it used on this thread.
+        Run one step of the coroutine as a frame of its request on this thread.
 
-        Engine work inside the step (a node global built there) comes off what
-        is booked. The whole step is then recorded as excluded on this thread,
-        so a meter around it (the loop thread's ``_metered``, a request step's
-        stopwatch) does not count it again.
+        The frame is the innermost while the step runs: engine work inside it
+        (a node global built there) is a frame of its own, booked to none, and
+        a frame around it (the loop thread's ``_metered``, a request step) gets
+        nothing of the step's time.
         """
-        # What was recorded on this thread before the step is put back with it
-        before = _meter.take_excluded()
-        started = time.thread_time()
+        frame = _THREADS.begin(self._request)
         try:
             return resume(*args)
         finally:
-            step_ms = (time.thread_time() - started) * 1000.0
-            used = step_ms - _meter.take_excluded()
-            if used > 0:
-                _meter.add_time_to(self._request, {'cpu_thread': used})
-            _meter.exclude(before + step_ms)
+            _THREADS.end(frame)
 
 
 def _metered_task(loop: asyncio.AbstractEventLoop, coro: Coroutine, **kwargs: Any) -> asyncio.Task:
@@ -894,11 +1146,11 @@ def new_event_loop() -> asyncio.AbstractEventLoop:
     A loop like this often runs on a thread of its own that never ends (a
     runner other threads hand coroutines to with
     ``run_coroutine_threadsafe``), where nothing measures the work per
-    request. So its task factory times each step of each task on the loop's
-    thread and books it as ``cpu_thread`` to the request current where the
-    task was made (the submitter's, for ``run_coroutine_threadsafe``); a task
-    made with no request books nothing. What a step books is kept off any
-    meter around the loop's thread.
+    request. So its task factory runs each step of each task on the loop's
+    thread as a frame of the request current where the task was made (the
+    submitter's, for ``run_coroutine_threadsafe``), its CPU booked as
+    ``cpu_thread``; a task made with no request books nothing. The step is
+    the innermost frame while it runs, so no frame around it counts it again.
 
     ``run_in_executor(None, ...)`` and ``asyncio.to_thread`` on the loop go to
     the metered pool, charged to the request of the coroutine that called

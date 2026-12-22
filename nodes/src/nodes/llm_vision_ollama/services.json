@@ -131,60 +131,131 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Select the Ollama vision model to use",
-			"default": "llama3.2-vision:11b",
+			"default": "gemma4:12b",
 			"enum": {
+				"qwen4:latest": {
+					"title": "Qwen4-35B-A3B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }
+					]
+				},
+				"qwen3.8:latest": {
+					"title": "Qwen3.8-27B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"minicpm-v4.6": {
+					"title": "MiniCPM-V 4.6",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:12b": {
+					"title": "Gemma 4 12B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:31b": {
+					"title": "Gemma 4 31B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:26b": {
+					"title": "Gemma 4 26B A4B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:e4b": {
+					"title": "Gemma 4 E4B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"gemma4:e2b": {
+					"title": "Gemma 4 E2B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"minicpm-v4.5": {
+					"title": "MiniCPM-V 4.5",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 40000 }
+					]
+				},
+				"llama4:latest": {
+					"title": "Llama 4 Scout",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 10000000 }
+					]
+				},
+				"qwen2.5vl:3b": {
+					"title": "Qwen 2.5 VL 3B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 125000 }
+					]
+				},
+				"qwen2.5vl:7b": {
+					"title": "Qwen 2.5 VL 7B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 125000 }
+					]
+				},
 				"llama3.2-vision:11b": {
 					"title": "Llama 3.2 Vision 11B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"llama3.2-vision:90b": {
 					"title": "Llama 3.2 Vision 90B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
+				"minicpm-v": {
+					"title": "MiniCPM-V",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"moondream": {
+					"title": "Moondream 2",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 2048 }
+					]
+				},
 				"llava:7b": {
 					"title": "LLaVA 7B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 32768 }
 					]
 				},
 				"llava:13b": {
 					"title": "LLaVA 13B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"llava:34b": {
 					"title": "LLaVA 34B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"moondream": {
-					"title": "Moondream 2",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 2048 }
-					]
-				},
-				"minicpm-v": {
-					"title": "MiniCPM-V",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 }
-					]
-				},
-				"qwen2.5vl:3b": {
-					"title": "Qwen 2.5 VL 3B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5vl:7b": {
-					"title": "Qwen 2.5 VL 7B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"custom": {
@@ -208,7 +279,7 @@
 	//		at "model" and the mock credentials at their paths.
 	//
 	"test": {
-		"profiles": ["llama3.2-vision:11b"],
+		"profiles": ["gemma4:12b"],
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [
