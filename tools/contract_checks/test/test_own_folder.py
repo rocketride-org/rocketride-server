@@ -1279,6 +1279,29 @@ def test_the_file_from_pyproject_follows_it_and_is_left_alone_when_it_matches(tm
     assert [path.name for path in source.target.parent.iterdir()] == ['requirements.txt']
 
 
+@pytest.mark.parametrize('stale', [False, True], ids=['fresh-checkout', 'left-by-an-earlier-run'])
+def test_requirements_may_name_the_file_the_run_writes_from_pyproject(tmp_path, monkeypatch, capsys, stale):
+    """``--requirements`` reads the file as this run writes it, not as it is missing or was left."""
+    pyproject = tmp_path / 'pyproject.toml'
+    pyproject.write_text('[project]\ndependencies = ["pathspec"]\n', encoding='utf-8')
+    target = tmp_path / 'build' / 'requirements.txt'
+    if stale:
+        target.parent.mkdir()
+        target.write_text('gone-since\n', encoding='utf-8')
+    root = tmp_path / 'tree'
+    root.mkdir()
+    source = FromPyproject(pyproject=pyproject, extras=(), target=target)
+    tree = Tree(name='written', root=root, internal_packages=frozenset(), from_pyproject=source)
+    monkeypatch.setattr(cli, 'SCANNED_TREES', [tree])
+    read = []
+    monkeypatch.setattr(cli, 'resolve_distributions_to_modules', lambda found: read.append(set(found)) or {'m'})
+
+    code = cli.main(['--no-install', '--requirements', str(target)])
+
+    assert code == 0, capsys.readouterr().err
+    assert read == [{'pathspec'}]
+
+
 @pytest.mark.parametrize('second_refused', [False, True], ids=['second-installed', 'second-refused'])
 def test_a_component_with_another_file_beside_a_refused_one_is_a_failure(
     two_components, monkeypatch, capsys, second_refused

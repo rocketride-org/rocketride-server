@@ -655,6 +655,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         trees = list(SCANNED_TREES)
 
+    # Written before --requirements is read: it may name one of these files, which a fresh checkout does not
+    # hold yet and an earlier run may have left behind a pyproject.toml that has changed since
+    for tree in trees:
+        if tree.from_pyproject is not None and tree.root.exists():
+            tree.from_pyproject.write()
+
     # --requirements: list[str] when supplied; union the resolved module set
     # across every file. Restricts the per-package loop below.
     allowed_modules: Optional[set[str]] = None
