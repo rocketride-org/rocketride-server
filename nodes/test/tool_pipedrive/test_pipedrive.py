@@ -203,16 +203,22 @@ class _Config(dict):
 
 
 def _config(**values) -> _Config:
-    """A control's config as the schema fills it: the token and domain, the schema's defaults, then ``values``."""
+    """A control's config as the schema fills it: the schema's defaults, then ``values``."""
     config = _Config(
-        apiToken=TEST_TOKEN,
-        companyDomain='',
         readOnly=False,
         toolGroups=sorted(DEFAULT_GROUPS),
         allowRawRequest=True,
     )
     config.update(values)
     return config
+
+
+@pytest.fixture(autouse=True)
+def _connection(monkeypatch):
+    """The node's Pipedrive connection: the test token, for no company. The stand-in base has no server of its own."""
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'pipedrive': {'apiToken': TEST_TOKEN}}), raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1200,7 +1206,7 @@ class TestTheSurfaceIsTheNodesSetting:
         """``(read_only, allow_raw_request)`` as a control starts with them: its stored config, the real view."""
         from test.framework.controls import control_config
 
-        glb = _started(control_config('rocketride.tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
+        glb = _started(control_config('rocketride.tool_pipedrive', {'connection': 'Pipedrive', **stored}))
         try:
             assert (glb.read_only, glb.allow_raw_request) == expected
         finally:
@@ -1215,7 +1221,7 @@ class TestTheSurfaceIsTheNodesSetting:
         for key in _SURFACE_KEYS:
             assert 'param' not in _MANIFEST['propertyDefinitions'][f'pipedrive.{key}']
             with pytest.raises(ConfigError):
-                resolved_config('rocketride.tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
+                resolved_config('rocketride.tool_pipedrive', {'connection': 'Pipedrive'}).overlay({key: sent[key]})
 
     def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
         """
@@ -1228,7 +1234,9 @@ class TestTheSurfaceIsTheNodesSetting:
 
         pipeline = {
             'schema': 2,
-            'components': [{'id': 'pd_1', 'provider': 'rocketride.tool_pipedrive', 'config': {'apiToken': 'k1'}}],
+            'components': [
+                {'id': 'pd_1', 'provider': 'rocketride.tool_pipedrive', 'config': {'connection': 'Pipedrive'}}
+            ],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:
@@ -1260,8 +1268,8 @@ class TestTheSurfaceIsTheNodesSetting:
     @pytest.mark.parametrize(
         'config',
         [
-            _Config(apiToken=TEST_TOKEN, companyDomain=''),
-            _Config(apiToken=TEST_TOKEN, companyDomain='', readOnly=None, toolGroups=None, allowRawRequest=None),
+            _Config(),
+            _Config(readOnly=None, toolGroups=None, allowRawRequest=None),
         ],
         ids=['absent', 'none'],
     )
@@ -1330,7 +1338,7 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
 def test_session_is_built_once_at_start_and_closed_at_end():
     """The one session is opened at start; two tool calls send through it; endGlobal closes it."""
     glb = IGlobal()
-    glb.config = _config(apiToken=' ' + TEST_TOKEN + ' ')
+    glb.config = _config()
     glb.beginGlobal()
     session = glb.session
     assert isinstance(session, requests.Session)

@@ -82,10 +82,14 @@ from typing import Any, List, Optional
 #: Where a sentence points for the SDK's own words.
 _SEE_THE_LOG = 'the run log holds its message'
 
-#: The schema titles of the shared GCP fields (core/services.common.gcp.json).
-_KEY_FIELD = 'Service Account Key JSON'
-_AUTH_FIELD = 'Authentication Type'
+#: Where the service account key is: the node's connection, never a setting of its own.
+_KEY_PLACE = 'the connection chosen for this node in Agent Connections'
+
+#: The schema title of the shared GCP project field (core/services.common.gcp.json).
 _PROJECT_FIELD = 'Project ID'
+
+#: What a node on Application Default Credentials is told to choose instead.
+_CHOOSE_A_KEY = "set the node's Authentication Type to Service account connection"
 
 #: Google's answers that a retry cannot change: beneath a RetryError, one of these is the reason, not the timeout.
 _REFUSALS = ('key refused', 'sign-in refused', 'no credentials', 'permission denied', 'not found')
@@ -277,21 +281,21 @@ def sentence(title: str, error: BaseException, not_found: str, auth_type: Any = 
     kind = classify(error)
     if kind == 'key refused':
         if auth_type == 'adc':
-            return f'{title}: Google refused the default credentials: choose a service account key on the node'
-        return f"{title}: Google refused the service account key: check the node's {_KEY_FIELD}"
+            return f'{title}: Google refused the default credentials: {_CHOOSE_A_KEY}'
+        return f'{title}: Google refused the service account key: check {_KEY_PLACE}'
     if kind == 'sign-in refused':
         # invalid_grant is a bad key, or a token dated wrong by this server's clock: name both
         if auth_type == 'adc':
             return (
-                f"{title}: Google refused the default credentials' sign-in (invalid_grant): choose a service "
-                "account key on the node, and check that this server's clock is right"
+                f"{title}: Google refused the default credentials' sign-in (invalid_grant): {_CHOOSE_A_KEY}, "
+                "and check that this server's clock is right"
             )
         return (
-            f"{title}: Google refused the service account's sign-in (invalid_grant): check the node's "
-            f"{_KEY_FIELD}, and that this server's clock is right"
+            f"{title}: Google refused the service account's sign-in (invalid_grant): check the key of "
+            f"{_KEY_PLACE}, and that this server's clock is right"
         )
     if kind == 'no credentials':
-        return f'{title}: no Google credentials: choose a service account key on the node'
+        return f'{title}: no Google credentials: {_CHOOSE_A_KEY}'
     if kind in ('TLS refused', 'timed out', 'unreachable'):
         return f"{title}: could not reach Google ({kind}): check this server's network access to Google Cloud"
     if kind == 'permission denied':
@@ -336,30 +340,24 @@ def _local_words(error: BaseException) -> str:
     return sanitize_provider_message(str(error))
 
 
-def credentials_sentence(title: str, config: Any, error: BaseException, not_found: str) -> str:
+def credentials_sentence(title: str, auth_type: Any, error: BaseException, not_found: str) -> str:
     """
     The one sentence for credentials that could not be built at start (``get_gcp_credentials``).
 
-    ``GCPAuthError`` carries the SDK's error as its ``__context__``; what the
-    config itself says is read first (an unknown authType, a service account
-    with no key), then the chain, and a service-account key that failed
-    otherwise (not JSON, not an object, not a Google key body) is the key's
-    fault.
+    ``GCPAuthError`` carries the SDK's error as its ``__context__``: the chain
+    is read, and a service-account key that failed otherwise (empty, not JSON,
+    not an object, not a Google key body) is the key's fault, which is the
+    connection's.
 
     Args:
         title: The node's title, which starts the sentence.
-        config: The node's resolved config (``authType``, ``serviceAccountKey``).
+        auth_type: The node's authentication type: ``adc`` or ``service_account``.
         error: What ``get_gcp_credentials`` raised.
         not_found: What a NotFound means for this node, and the fields to fix.
 
     Returns:
         The sentence; never a host, key or value, nor the SDK's text but a 4xx's sanitized message.
     """
-    auth_type = config.get('authType', 'adc')
-    if auth_type not in ('adc', 'service_account'):
-        return f"{title}: unknown authentication type: check the node's {_AUTH_FIELD}"
-    if auth_type == 'service_account' and not config.get('serviceAccountKey'):
-        return f"{title}: no service account key: upload the key file in the node's {_KEY_FIELD}"
     if any(isinstance(link, ImportError) for link in _chain(error)):
         return (
             f'{title}: the Google client library is not installed on this server: '
@@ -368,6 +366,6 @@ def credentials_sentence(title: str, config: Any, error: BaseException, not_foun
     if classify(error) is None:
         # The key did not parse or is not a key body; with ADC the lookup failed
         if auth_type == 'service_account':
-            return f"{title}: Google refused the service account key: check the node's {_KEY_FIELD}"
-        return f'{title}: no Google credentials: choose a service account key on the node'
+            return f'{title}: Google refused the service account key: check {_KEY_PLACE}'
+        return f'{title}: no Google credentials: {_CHOOSE_A_KEY}'
     return sentence(title, error, not_found, auth_type)

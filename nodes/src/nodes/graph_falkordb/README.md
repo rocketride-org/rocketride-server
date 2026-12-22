@@ -38,27 +38,17 @@ The registered tool names are the bare method names below (an agent catalog name
 | `query` | Requires non-empty `cypher`; accepts optional object `params` and optional `graph`. Returns columns, serialized rows, count, and truncation state; Redis failures return `error` with empty rows. |
 | `list_graphs` | Takes no arguments and returns graph names, or `error` with an empty graph list on a Redis failure. |
 
-## Profiles
-
-Default: **Manual configuration (host and port)** (`default`).
-
-| Profile | Model | Context |
-|---|---|---|
-| `default` *(default)* | Manual configuration | Uses host and port fields. |
-| `url` | FalkorDB URL | Uses the supplied connection string. |
-| `connection` | FalkorDB connection | Uses the address and login of a FalkorDB connection chosen in Settings > Agent Connections. |
-
 ## Configuration
 
-Select Manual configuration for host and port fields, the URL profile for a connection string, or the FalkorDB connection profile for a connection held in Settings > Agent Connections. Every profile includes graph, LLM context, query safety, result caps, and timeout settings; begin with the defaults and adjust only for the actual graph and workload.
+The node names a FalkorDB connection, held in Settings > Agent Connections: the server's address and login are the connection's. The node's own settings are the graph, LLM context, query safety, result caps, and timeout; begin with the defaults and adjust only for the actual graph and workload.
 
 ### Connection and credentials
 
-The manual profile passes host, port, optional username/password, and TLS to the FalkorDB client. Over TLS (the TLS field, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. The URL profile requires a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL. If a Password field is set with a URL, the node removes an embedded password and uses the field value, so the two cannot silently disagree.
+A FalkorDB connection holds either a host and port (with an optional username, password, and TLS switch) or a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL that may carry the login, never both. A host and port connection passes host, port, username, password, and TLS to the FalkorDB client. Over TLS (the TLS switch, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. If a URL connection also holds a password, the node removes the password the URL embeds and uses the connection's password field, so the two cannot silently disagree.
 
 ### Graph description and retries
 
-`graph` selects the named graph when a tool caller does not supply one, defaulting to `agent` when left blank. FalkorDB accepts a query against a missing graph and only fails later, on the first result, with a Redis-level error that gives no hint the graph itself was the problem, so the node checks the graph at two points. At pipeline start, the node connects and lists the server's graphs, so a wrong host or password fails there; a missing graph does not fail the start, because the two write switches are set per call. During a call that uses the default graph with neither write path on, a missing graph fails the call with a message naming the available graphs, and the node looks again on each such call until the graph exists (once it has seen the graph it stops looking, so a graph deleted later surfaces as FalkorDB's own error); a call with a write path on skips the check, since FalkorDB creates a graph lazily on its first write. The schema tool does not check at all: it returns the schema read at pipeline start, which is empty while the default graph is missing and stays so until the pipeline restarts. A `query` call that supplies its own `graph` argument is not checked either, so a missing graph there surfaces as FalkorDB's own error rather than the list of available graphs. `db_description` is supplied to the LLM when it writes Cypher; add labels, relationships, and domain language when generation targets the wrong shape. `max_attempts` defaults to five and controls how often a rejected `EXPLAIN` result is repaired.
+`graph` selects the named graph when a tool caller does not supply one, defaulting to `agent` when left out; an empty value is refused. FalkorDB accepts a query against a missing graph and only fails later, on the first result, with a Redis-level error that gives no hint the graph itself was the problem, so the node checks the graph at two points. At pipeline start, the node connects and lists the server's graphs, so a wrong host or password fails there; a missing graph does not fail the start, because the two write switches are set per call. During a call that uses the default graph with neither write path on, a missing graph fails the call with a message naming the available graphs, and the node looks again on each such call until the graph exists (once it has seen the graph it stops looking, so a graph deleted later surfaces as FalkorDB's own error); a call with a write path on skips the check, since FalkorDB creates a graph lazily on its first write. The schema tool does not check at all: it returns the schema read at pipeline start, which is empty while the default graph is missing and stays so until the pipeline restarts. A `query` call that supplies its own `graph` argument is not checked either, so a missing graph there surfaces as FalkorDB's own error rather than the list of available graphs. `db_description` is supplied to the LLM when it writes Cypher; add labels, relationships, and domain language when generation targets the wrong shape. `max_attempts` defaults to five and controls how often a rejected `EXPLAIN` result is repaired.
 
 ### Write access, row caps, and timeout
 
@@ -68,9 +58,7 @@ Both caps are applied after the client has read the whole server reply, so neith
 
 ## Authentication
 
-Manual connections can omit credentials or provide the configured username and password. URL connections may carry credentials, but the separate Password field takes precedence when present. The node probes the connection at startup, so malformed connection settings or an unavailable server fail before a tool call. A configured graph that does not exist fails each read-only call that uses it as the default graph with a clear message (a write-capable call may create it), rather than surfacing as a Redis error on the query. The node remembers a graph once it has found it, so a graph deleted afterwards is reported by FalkorDB itself.
-
-On the FalkorDB connection profile, the node uses a FalkorDB connection chosen in Settings > Agent Connections. A FalkorDB connection holds either a host and port (with an optional username, password, and TLS switch) or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL that may carry the login, never both. On that profile the node's own host, port, username, password, TLS, and URL are not used: it connects with the connection's values only and sends the login only to that server, while the graph and the query settings stay the node's own. The Manual configuration and URL profiles ask for no connection and run as before, an empty password included (a server with no auth).
+The login is the FalkorDB connection's only; no password, username, or URL is a setting of the node. A connection may leave its username and password empty for a server with no auth. The node fetches the connection when the pipeline starts, connects with its values only, and sends the login only to that server. It connects at startup, so a malformed connection or an unavailable server fails before a tool call; saving the node does not probe the server, since the address is the connection's. A configured graph that does not exist fails each read-only call that uses it as the default graph with a clear message (a write-capable call may create it), rather than surfacing as a Redis error on the query. The node remembers a graph once it has found it, so a graph deleted afterwards is reported by FalkorDB itself.
 
 ## Notes
 
@@ -89,21 +77,14 @@ The direct query tool serializes graph nodes, relationships, paths, maps, lists,
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `graph_falkordb.allow_execute` | `boolean` | **Allow Execute**<br/>Enable the execute tool, which runs raw Cypher with no LLM translation and no read-only gate. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
-| `graph_falkordb.allow_writes` | `boolean` | **Allow Writes**<br/>Permit CREATE/MERGE/SET/DELETE in the query tool. When off, queries run via GRAPH.RO_QUERY and the server itself rejects write clauses. | `false` |
-| `graph_falkordb.db_description` | `string` | **Graph Description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
-| `graph_falkordb.graph` | `string` | **Default Graph**<br/>A FalkorDB server hosts many graphs. This is the one queried when the caller does not name another. | `"agent"` |
-| `graph_falkordb.host` | `string` | **Host**<br/>FalkorDB host, e.g. localhost or your-instance.falkordb.cloud. | `"localhost"` |
-| `graph_falkordb.max_attempts` | `integer` | **Max Validation Attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query. | `5` |
-| `graph_falkordb.max_execute_rows` | `integer` | **Max Execute Rows**<br/>Upper cap on rows returned by the execute tool. A read over the cap fails. A write over the cap is already saved, so it returns the first rows flagged as truncated. | `25000` |
-| `graph_falkordb.max_rows` | `integer` | **Max Rows**<br/>Upper cap on rows returned per query. Results beyond it are cut and flagged as truncated. | `250` |
-| `graph_falkordb.password` | `string` | **Password**<br/>Password for the FalkorDB instance. Stored encrypted. When set it is the one used, replacing any password embedded in the FalkorDB URL. Leave empty for no auth, or to use the one the URL already carries. | `""` |
-| `graph_falkordb.port` | `integer` | **Port**<br/>FalkorDB port (Redis protocol). FalkorDB Cloud assigns a per-instance port. | `6379` |
-| `graph_falkordb.profile` | `string` | **Connection**<br/>How this node connects to FalkorDB | `"default"` |
-| `graph_falkordb.query_timeout_ms` | `integer` | **Query Timeout (ms)**<br/>Server-side timeout for a single query. | `30000` |
-| `graph_falkordb.tls` | `boolean` | **TLS**<br/>Connect with TLS. Required by FalkorDB Cloud TLS endpoints. | `false` |
-| `graph_falkordb.url` | `string` | **FalkorDB URL**<br/>Connection string as shown in the FalkorDB Cloud console, e.g. falkor://falkordb@r-xxxx.instance-yyyy.cloud:53939. Use falkors:// for TLS. The URL may carry credentials, so it is stored encrypted; the password can also be left out of it and typed in the Password field below, which then replaces whatever the URL embeds. | `""` |
-| `graph_falkordb.username` | `string` | **Username**<br/>Username, e.g. "default" for FalkorDB Cloud. Leave empty for no auth. | `""` |
+| `graph` | `string` | **Default Graph**<br/>A FalkorDB server hosts many graphs. This is the one queried when the caller does not name another. | `"agent"` |
+| `db_description` | `string` | **Graph Description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
+| `allow_writes` | `boolean` | **Allow Writes**<br/>Permit CREATE/MERGE/SET/DELETE in the query tool. When off, queries run via GRAPH.RO_QUERY and the server itself rejects write clauses. | `false` |
+| `allow_execute` | `boolean` | **Allow Execute**<br/>Enable the execute tool, which runs raw Cypher with no LLM translation and no read-only gate. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
+| `max_attempts` | `integer` | **Max Validation Attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query. | `5` |
+| `max_rows` | `integer` | **Max Rows**<br/>Upper cap on rows returned per query. Results beyond it are cut and flagged as truncated. | `250` |
+| `max_execute_rows` | `integer` | **Max Execute Rows**<br/>Upper cap on rows returned by the execute tool. A read over the cap fails. A write over the cap is already saved, so it returns the first rows flagged as truncated. | `25000` |
+| `query_timeout_ms` | `integer` | **Query Timeout (ms)**<br/>Server-side timeout for a single query. | `30000` |
 
 ## Dependencies
 

@@ -882,9 +882,12 @@ def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         row: A publish row of kind ``node`` (``_served_row``).
 
     Returns:
-        The node record with ``version``, ``orgId`` and ``artifactPath``, or None for a row whose version
+        The node record with ``version``, ``orgId``, ``artifactPath`` and ``audience`` (the level the row serves
+        from: ``=user/<uid>``, ``=team/<tid>``, ``=org/<oid>`` or ``@public``), or None for a row whose version
         records no node or no store path.
     """
+    from .audience import audience_of_fields
+
     node = row.get('node')
     if not isinstance(node, dict) or not row.get('artifactPath'):
         return None
@@ -893,6 +896,7 @@ def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         'version': int(row['version']),
         'orgId': str(row.get('orgId') or ''),
         'artifactPath': str(row['artifactPath']),
+        'audience': audience_of_fields(row.get('audience') or {}),
     }
 
 
@@ -1057,8 +1061,8 @@ async def resolve_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str
 
     Returns:
         provider -> the version's ``metadata.node`` (``module``, ``sha256``, ``summary`` ..., and an uploaded
-        node's ``services`` and ``icons``) with its ``version``, ``orgId`` and ``artifactPath``: the shape
-        ``read_package`` takes.
+        node's ``services`` and ``icons``) with its ``version``, ``orgId``, ``artifactPath`` and ``audience``
+        (:func:`_node_of_row`): the shape ``read_package`` takes.
 
     Raises:
         PermissionError: No rung serves the caller a node outside the platform's namespace, or the run has

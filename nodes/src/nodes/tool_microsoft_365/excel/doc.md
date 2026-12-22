@@ -40,7 +40,7 @@ alongside the agent's required `memory` node:
 {
   "id": "tool_excel_1",
   "provider": "rocketride.tool_excel",
-  "config": { "type": "rocketride.tool_excel" },
+  "config": { "connection": "Microsoft 365", "excelAccess": "write" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
@@ -51,24 +51,20 @@ The agent discovers the `excel_*` tools and calls them per its instructions.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | for `service` | The Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). |
-| `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
-| `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
-| `excel.access` | no | `readonly` or `write` (default). Resolved by the shared `EXCEL` access spec — scopes are never hand-entered. Both tiers request delegated `Files.ReadWrite` (the only scope Graph's workbook API accepts, reads included); `readonly` refuses the mutating tools node-side. |
+| `connection` | yes | A Microsoft 365 connection. |
+| `excelAccess` | no | `readonly` or `write` (default). Resolved by the shared `EXCEL` access spec; scopes are never hand-entered. Both levels ask for delegated `Files.ReadWrite` (the only scope Graph's workbook API accepts, reads included); `readonly` refuses the mutating tools node-side. The connection must allow the level. |
 
 ## Where to get your credentials
 
-Register an app in the **Entra admin center** (`entra.microsoft.com` → App
-registrations), grant it the delegated Graph `Files.ReadWrite` permission and
-admin consent. Graph's workbook API accepts only delegated `Files.ReadWrite`
-(not `Files.Read`) and documents application-only tokens as not supported, so
-user OAuth is the documented path. See
-`microsoft-oauth.md` for the full setup shared by every Microsoft 365 tool
-service (excel, word, onedrive, outlook mail, outlook calendar).
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections), allow the `excelAccess` levels the pipeline needs, and sign in
+with Microsoft. The connection holds the grant; the server keeps it fresh and
+hands the node a short-lived access token only. Graph's workbook API accepts
+only delegated `Files.ReadWrite` (not `Files.Read`) and documents
+application-only tokens as not supported, so Excel has no (app) twin.
 
-Never commit credentials: the app's secret lives in its Microsoft 365 users
-connection (rotate it there), the user mode's token in the node config (encrypted).
+Never commit credentials: they live in the connection, never in the node's
+config.
 
 ## Reference
 
