@@ -263,6 +263,10 @@ class Player(AudioReader):
                     timed_out = True
                     break
                 time.sleep(0.1)  # Wait 100ms
+        else:
+            # The callback waits on the empty queue; the sentinel lets it return,
+            # since stopping the stream waits for the callback (ALSA joins its thread)
+            self._play_queue.put_nowait(None)
 
         # Stop the audio stream if it exists
         if self._stream:

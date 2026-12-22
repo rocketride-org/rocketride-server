@@ -1,0 +1,75 @@
+{
+	"title": "Word (app)",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_word_app://",
+	"classType": ["tool"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	//
+	// Required:
+	//		The same package as Word: the node reads its provider to know it
+	//		acts as an app through a Microsoft 365 users connection.
+	//
+	"path": "nodes.tool_microsoft_365.word",
+	"prefix": "word",
+	"icon": "word.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/word",
+	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Authenticates as an Entra app through a Microsoft 365 users connection."],
+	"tile": ["Word (${parameters.word.wordAccess})"],
+	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions: the fields of the Microsoft 365 users
+	//		connection (the app registration), and the
+	//		node's own settings. The Acting User is the shared microsoft.userPrincipalName.
+	//
+	"propertyDefinitions": {
+		"word.tenantId": {
+			"type": "string",
+			"title": "Tenant ID",
+			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
+			"required": true
+		},
+		"word.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The app registration's Application (client) ID.",
+			"required": true
+		},
+		"word.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "A client secret of the app registration: its Value, not its Secret ID.",
+			"secret": true,
+			"required": true
+		},
+		"word.wordAccess": {
+			"type": "string",
+			"title": "Access level",
+			"description": "Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF).",
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "microsoft.userPrincipalName", "word.wordAccess"],
+	//
+	// Optional:
+	//		The fields of this node's Microsoft 365 users connection: the app
+	//		registration (its tenant, client ID and client secret), defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('microsoft_users'). The users the app may act
+	//		as are what the connection allows of userPrincipalName: the node
+	//		refuses to start for any other.
+	//
+	"credentials": {
+		"type": "microsoft_users",
+		"label": "Microsoft 365 users (app)",
+		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
+		"properties": ["word.tenantId", "word.clientId", "word.clientSecret"],
+		"scopes": [{ "field": "userPrincipalName", "segment": true }]
+	}
+}

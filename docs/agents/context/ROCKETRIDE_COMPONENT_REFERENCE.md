@@ -86,8 +86,8 @@ Each schema file contains:
 - `classType`: component categories
 - `lanes`: input/output lane mappings (same as catalog)
 - `invoke`: control-plane connection requirements (same as catalog, if applicable)
-- `properties`: the fields of the component's `config` object. Each field has a `path` (where its value goes in `config`), a `type`, usually a `default` and a `description`, and `required` when it must be set. A selector (such as `model` or `profile`) lists its choices under `enum`, each with its own `properties`
-- `credentials`: only on a node that runs on a connection. It names the connection type; the key and server are the connection's, chosen in Settings > Agent Connections, never `config`
+- `properties`: the fields of the component's `config` object. Each field has a `path` (where its value goes in `config`), a `type`, usually a `default` and a `description`, and `required` when it must be set. A selector (such as `model` or `profile`) lists its choices under `enum`, each with its own `properties`. A field, group, choice or branch marked `"deprecated": true` still works where a pipeline already uses it, but do not write it in a new pipeline: it is never a default, and validation warns about it
+- `credentials`: only on a node that takes a connection. It names the connection `type` and its `label`; the key and server are the connection's, never `config`. The node's config names the connection by name: `"connection": "<name>"`, by convention the type's standard name (the label with characters other than letters, digits, space, `-`, `_` and `.` turned into spaces). A `when` (`{ "authType": ["connection"] }`) means the node takes a connection only while its config matches it; otherwise it takes none and names none. `scopes` (`[{ "field": "model" }]`) names the settings a connection may narrow: the value you write there must be one the person's connection allows
 - `documentation`: link to external documentation (if available)
 
 **Example:** To find what models `llm_openai` supports:
@@ -287,7 +287,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "rocketride.llm_openai",
-  "config": { "model": "gpt-4o" },
+  "config": { "model": "gpt-6.2-sol" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -385,10 +385,10 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. A node whose schema has a `credentials` block (`llm_openai`, `llm_anthropic` and the other converted providers) holds no key: its key is the connection chosen for the node in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps), and with none chosen the run is refused. Validate refuses an `apikey` written for such a node. Read the schema file for available models.
+The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `list_integrations` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) declares no connection: its config holds the server address (`serverbase`) and takes no `connection`. Read the schema file for available models. Pipeline file:
 
 ```json
-"config": { "model": "gpt-4o" }
+"config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }
 ```
 
 ### Embedding Nodes
@@ -399,15 +399,16 @@ The `model` field selects the model. A node whose schema has a `credentials` blo
 "config": { "profile": "miniLM" }
 ```
 
-`embedding_openai` selects with `model` (`{ "model": "text-embedding-3-small" }`); its key is an OpenAI connection, chosen in Settings > Agent Connections.
+`embedding_openai` selects with `model` (`{ "connection": "OpenAI", "model": "text-embedding-3-small" }`); its key is the OpenAI connection its config names.
 
 ### Vector DB Nodes
 
-`qdrant` reaches its server through a connection (Settings > Agent Connections), so its config
-holds the collection only, written in (a credential scope is never `${...}`):
+`qdrant` reaches its server through the connection its config names, so its config holds the
+connection's name and the collection, which the connection must allow (never a `${...}`
+placeholder). Pipeline file:
 
 ```json
-"config": { "collection": "my_collection" }
+"config": { "connection": "Qdrant", "collection": "my_collection" }
 ```
 
 `milvus`, `postgres`, `chroma`, `astra_db`, `pinecone` and `weaviate` reach their servers through
@@ -502,23 +503,22 @@ Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is 
 }
 ```
 
-- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
-- **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
-- **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
+- **A secret (API key, token, password, sign-in grant) is a field of the node's connection.** No node holds a secret in its settings. A node that needs one has a `credentials` block, and its config names a connection of that type: `"connection": "<name>"`. A run finds the name as the person's own connection, else their home team's, else the workspace's. Google and Microsoft 365 nodes take a sign-in connection (standard names `Google`, `Microsoft 365`), signed in on the connection screen. See ROCKETRIDE_PIPELINES.md "Connections".
+- **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts. A setting the connection narrows (its `credentials.scopes`, such as `model` or Azure Blob Storage's `containers`) must hold a value the connection allows.
+- **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret, never `connection`. A narrowed setting may be one: the node refuses a value its connection does not allow.
 
-Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node, whether the connection chosen for it is `bound`, `unbound` or `insufficient`.
+Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node that takes a connection, whether it is `bound`, `unbound`, `insufficient` or `unchecked`, with a `reason` and a sentence.
 
-**A field a credential scope reads is always written in.** A node that reaches a service through a connection is scoped by the config fields its `services.json` `credentials` block names, such as Azure Blob Storage's `containers`. Write the value in. A scope chosen per call (`"perCall": true`) is the exception: Qdrant's `collection` reads no value at start, since the node is granted every collection its connection lists, so it may be a per-call parameter and the node checks each call's collection against that list instead. Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
-
-**For MCP callers**: the `list_integrations` tool reports per-node credential
-readiness. A node that runs on a connection (a `credentials` block) reports
-`connected`/`available`/`unconfirmed`/`unavailable here` with its `connection`
-type: the user adds one in Settings > Agent Connections and chooses it for the
-node; the `config` takes no key for it. A node that takes its secret in its own
-setting reports `set on the node`, and its `setup.settings` names each secret
-setting by `title` and `path`: the secret is written in the node's config.
-`list_integrations` returns no secret value, and no reply proposes a
-placeholder: nothing fills a `${...}` in a pipeline.
+**For MCP callers**: the `list_integrations` tool reports per-node connection
+readiness. A node that takes a connection reports its `connectionType` (the
+type) and `connectionName` (its standard name), and a status: `connected` (the
+standard name finds an active connection of the type for the caller),
+`not active` (it finds one that is disabled or needs signing in again),
+`available` (it finds none: the user adds one in Settings > Agent Connections),
+`unconfirmed` (a read failed) or `unavailable here` (this server does not serve
+the type). Write `"connection": "<connectionName>"` in the node's config; the
+`config` takes no key. `list_integrations` returns no secret value, and no reply
+proposes a placeholder: nothing fills a `${...}` in a pipeline.
 
 ---
 

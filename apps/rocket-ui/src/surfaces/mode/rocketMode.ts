@@ -5,7 +5,7 @@
 
 /**
  * Rocket Builder's mode: Coder (every module in the sidebar) or Builder (the
- * Agent alone in the sidebar). The mode changes the sidebar and, in an app
+ * Agent and Pipelines in the sidebar). The mode changes the sidebar and, in an app
  * document, the App Builder's chrome: Builder shows the preview panel alone
  * (no tab strip, no Preview/Components row, no console). The document tabs
  * and the open documents are the same in both, and the preview stays mounted,
@@ -16,8 +16,9 @@
  * A workspace that never chose is in Builder mode.
  *
  * Builder mode does not read the sidebar's module list and does not write it:
- * its sidebar is the Agent, whatever Coder mode's list holds (the Agent
- * removed from it included). Switching back finds every module as it was left.
+ * its sidebar is the Agent and Pipelines, whatever Coder mode's list holds
+ * (either removed from it included). Switching back finds every module as it
+ * was left.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';

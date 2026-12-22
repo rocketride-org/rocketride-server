@@ -55,7 +55,7 @@ import { builderDocKey } from '../surfaces/preview/session/appStore';
 export type PlacingDocs = Pick<Documents, 'getState' | 'destroyed' | 'openStaticDocument' | 'openDocument' | 'splitGroup' | 'moveEditor' | 'setActiveEditor'>;
 
 /** One editor of a document, where it sits. */
-interface Placed {
+export interface Placed {
 	readonly groupId: string;
 	readonly editorId: string;
 	/** Its index in the group, for setActiveEditor. */
@@ -133,9 +133,18 @@ export function builderUri(appId: string, folder?: string): string {
 	return `tool:apps/${builderDocKey(appId, folder)}`;
 }
 
+/** Every editor that matches, in group order. */
+function editorsWhere(state: DocumentsState, match: (uri: string, editorId: string) => boolean): Placed[] {
+	return Object.values(state.groups).flatMap((group) => group.editorIds.flatMap((editorId, index) => (match(state.editors[editorId]?.documentUri ?? '', editorId) ? [{ groupId: group.id, editorId, index }] : [])));
+}
+
 /** Every editor of a document, in group order. */
-function editorsOf(state: DocumentsState, uri: string): Placed[] {
-	return Object.values(state.groups).flatMap((group) => group.editorIds.flatMap((editorId, index) => (state.editors[editorId]?.documentUri === uri ? [{ groupId: group.id, editorId, index }] : [])));
+const editorsOf = (state: DocumentsState, uri: string): Placed[] => editorsWhere(state, (u) => u === uri);
+
+/** The first editor that matches, the active group's first. */
+export function findEditor(state: DocumentsState, match: (uri: string, editorId: string) => boolean): Placed | null {
+	const all = editorsWhere(state, match);
+	return all.find((p) => p.groupId === state.activeGroupId) ?? all[0] ?? null;
 }
 
 /**

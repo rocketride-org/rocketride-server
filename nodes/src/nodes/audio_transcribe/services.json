@@ -144,6 +144,7 @@
 		// Honoured by ai.common.models.Whisper: it is part of the model identity,
 		// local and on the model server.
 		"transcribe.compute_type": {
+			"advanced": true,
 			"type": "string",
 			"title": "Compute Type",
 			"description": "CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest",
@@ -157,6 +158,7 @@
 		},
 		// Buffering, passed to Transcribe(). The default is its own constant.
 		"transcribe.chunk_duration": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Chunk Duration (s)",
@@ -167,6 +169,7 @@
 		// Decode-time parameters, forwarded per request. Integer where VadOptions
 		// declares an int: JSON does not distinguish 5 from 5.0, the schema does.
 		"transcribe.beam_size": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Beam Size",
@@ -175,6 +178,7 @@
 			"minimum": 1
 		},
 		"transcribe.vad_filter": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "VAD Filter",
@@ -182,6 +186,7 @@
 			"default": true
 		},
 		"transcribe.vad_threshold": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "VAD Speech Threshold",
@@ -191,6 +196,7 @@
 			"maximum": 1
 		},
 		"transcribe.vad_min_silence_duration_ms": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "VAD Minimum Silence (ms)",
@@ -199,6 +205,7 @@
 			"minimum": 0
 		},
 		"transcribe.vad_speech_pad_ms": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "VAD Speech Padding (ms)",
@@ -207,6 +214,7 @@
 			"minimum": 0
 		},
 		"transcribe.vad_max_speech_duration_s": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "VAD Maximum Speech (s)",

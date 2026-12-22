@@ -28,15 +28,11 @@ The engine is the one parser of a type (the types the registered nodes declare, 
 it. The connection screens list it (the Agent Connections landing, Add Connection's service list, every
 connection form), and the connection commands check a connection's fields against it.
 
-A resolved type is its connection's form: its label, description, fields and ``oneOf`` groups. A type
-with a scopes field is listed with ``scopePatterns: true``: its connections' scopes may hold patterns
-(``*``, ``logs-*``), which the connection screens offer and read.
+A resolved type is its connection's form: its label, description, fields and ``oneOf`` groups.
 """
 
 import copy
 from typing import Any, Dict, List, Mapping, Tuple
-
-from ai.credentials.credential_types import SCOPES_FIELD
 
 
 def catalogue_types() -> Dict[str, Mapping[str, Any]]:
@@ -116,15 +112,11 @@ def listing_entry(name: str, resolved: Mapping[str, Any]) -> Dict[str, Any]:
         resolved: The resolved type.
 
     Returns:
-        ``{type, label, description, fields}``, plus ``scopePatterns: true`` on a type with a scopes field:
-        its scopes may be patterns (``*`` is every bucket, collection or database it reaches).
+        ``{type, label, description, fields}``.
     """
-    entry: Dict[str, Any] = {
+    return {
         'type': name,
         'label': str(resolved.get('label') or name),
         'description': str(resolved.get('description') or ''),
         'fields': type_fields(resolved),
     }
-    if any(field.get('path') == SCOPES_FIELD for field in entry['fields']):
-        entry['scopePatterns'] = True
-    return entry

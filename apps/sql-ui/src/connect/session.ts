@@ -24,9 +24,10 @@
 //
 // The calls are the shared explorer session's: a standalone tool borrow on
 // the endpoint's address. This wrapper names the database tools and passes
-// the resolver's hooks — a direct connection's temp pipeline is the one
-// thing that can vanish, and its revival is retried once for idempotent
-// calls.
+// the resolver's hooks — a direct database's temp pipeline is the one
+// thing that can vanish (its idle ttl, or the server ending it when its
+// connection is deleted, disabled or signed out). It is started again, and
+// the call retried once when that is safe (shared/explorer/session.ts).
 // =============================================================================
 
 import type { RocketRideClient } from 'rocketride';
@@ -137,7 +138,7 @@ export function createSqlSession(client: RocketRideClient, endpoint: SqlEndpoint
 
 /**
  * Try the endpoint: dialect and schema in one round. The first call on a
- * dormant pipe starts its engine, so this is also what warms a connection.
+ * dormant pipe starts its engine, so this is also what warms an endpoint.
  *
  * @param client - The realm's client.
  * @param endpoint - The endpoint to probe.

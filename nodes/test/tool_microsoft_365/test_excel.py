@@ -115,11 +115,13 @@ def _json_resp(body: dict, status: int = 200):
 
 def _instance(*, tier: str) -> IInstance:
     inst = IInstance()
-    access = resolve_microsoft_access({'access': tier}, EXCEL)
+    access = resolve_microsoft_access({'excelAccess': tier}, EXCEL)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    inst.IGlobal = types.SimpleNamespace(
+        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+    )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
