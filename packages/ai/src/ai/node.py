@@ -412,17 +412,20 @@ def _write_requirement_files(nodes_dir: str, module: str, files: Dict[str, Any])
     Raises:
         TaskRequirementsError: The folder name or a path would leave the node's folder.
     """
+    # Each refusal is warned as well, as the run's other refusals are: the server reads why from the warning
     if not module or module in ('.', '..') or any(char in module for char in '/\\:'):
-        raise TaskRequirementsError(
-            f'Refusing to run: the task file names a node folder that is not a name ({module!r})'
-        )
+        message = f'Refusing to run: the task file names a node folder that is not a name ({module!r})'
+        warning(message)
+        raise TaskRequirementsError(message)
     folder = os.path.join(nodes_dir, module)
     for relative, text in files.items():
         parts = str(relative).split('/')
         if any(part in ('', '.', '..') or '\\' in part or ':' in part for part in parts):
-            raise TaskRequirementsError(
+            message = (
                 f'Refusing to run: the task file carries a requirement file outside its node ({module}: {relative!r})'
             )
+            warning(message)
+            raise TaskRequirementsError(message)
         path = os.path.join(folder, *parts)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # newline='': the text as it sits on the rail, its line ends included
@@ -499,6 +502,10 @@ def _prepare_environment() -> None:
 
     # First on the path: a package a node brought at another version is the one this run imports
     sys.path.insert(0, site_libs)
+    # A run that holds its nodes imports them as nodes.<name> from <env>/nodes. The engine puts <env> on the
+    # path only if it exists as the engine starts, resolved; a container's is made above
+    if holds_nodes and not any(p and _same_folder(p, env_dir) for p in sys.path):
+        sys.path.insert(1, env_dir)
 
     from depends import install_nodes, use_environment, use_node_folders
 
