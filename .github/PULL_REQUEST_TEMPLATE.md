@@ -12,7 +12,7 @@
 
 - [ ] Tests added or updated
 - [ ] Tested locally
-- [ ] `./builder test` passes
+- [ ] `./builder test` passes locally (a push runs the quick checks only; the merge queue builds and tests before the merge)
 
 ## Checklist
 
