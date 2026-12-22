@@ -83,7 +83,7 @@ On the `image` lane, for each still it extracts:
 ## Dependencies
 
 - `av` `>=18,<19`
-- `imageio-ffmpeg` `>=0.6,<0.7`
+- `imageio-ffmpeg` `>=0.6`
 - `numpy` `>=2,<3`
 
 ## Source

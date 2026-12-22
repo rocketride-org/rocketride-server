@@ -941,15 +941,25 @@ def test_the_groups_are_the_controls_config_and_neither_a_config_nor_a_call_name
 
 
 def test_a_stored_config_that_sets_a_user_id_is_refused_at_start(connection):
-    """A pipeline saved with a User id on the node fails at start, in fixed words that quote no id."""
+    """A pipeline saved with a User id on the node fails at validate, publish and start, in fixed words that quote no id.
+
+    Validate and publish resolve each component's config against its schema, so the refusal is the schema's: the
+    same sentence they give is the one the start gives.
+    """
+    from test.framework.controls import control_config
+
+    refusal = (
+        '"user_id" must be empty: xTrace Memory no longer takes a User id, since each caller\'s memory is kept under '
+        'their own user; remove the setting'
+    )
+    with pytest.raises(ConfigError) as resolved:
+        control_config(_LOGICAL_TYPE, {'user_id': 'alice'})
+    assert str(resolved.value) == refusal
     glb = _configured_global({'user_id': 'alice', 'group_ids': 'grp_a'})
     try:
         with pytest.raises(ConfigError) as refused:
             glb.beginGlobal()
-        assert str(refused.value) == (
-            "xTrace Memory no longer takes a User id: each caller's memory is kept under their own user; "
-            'remove the setting'
-        )
+        assert str(refused.value) == refusal
         assert glb.client is None
         assert connection.fetches == [], 'refused before the connection is fetched'
     finally:
