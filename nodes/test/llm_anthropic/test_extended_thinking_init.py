@@ -31,7 +31,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py')
 
 _MODEL = 'claude-sonnet-4-6'  # reasoning pinned on its branch
-_PLAIN_MODEL = 'claude-3-haiku'  # no reasoning constant on its branch
+# The Custom branch pins no reasoning constant
+_PLAIN = {'model': 'custom', 'custom': {'customModel': 'claude-haiku-5-5'}}
 
 
 def _load_node_module():
@@ -68,7 +69,7 @@ def _thinking(*, reasoning: bool, toggle=None):
     """One call's (thinking kwargs, native handler) on a chat built as the IGlobal builds it."""
     # The reasoning capability is a constant of the model's branch, so the model
     # picks it: a reasoning model for the armed cases, a plain one otherwise.
-    config = {'model': _MODEL if reasoning else _PLAIN_MODEL}
+    config = {'model': _MODEL} if reasoning else dict(_PLAIN)
     if toggle is not None:
         config['extendedThinking'] = toggle
     view = _view(config)
@@ -99,7 +100,11 @@ def test_one_chat_thinks_for_one_call_and_not_the_next():
     chat = _new_chat(view)
 
     handlers = []
-    for params in ({'extendedThinking': True}, {}, {'extendedThinking': True, 'model': _PLAIN_MODEL}):
+    for params in (
+        {'extendedThinking': True},
+        {},
+        {'extendedThinking': True, 'model': 'custom', 'customModel': 'claude-haiku-5-5'},
+    ):
         with chat.calling(chat.resolve_call(view.overlay(params))):
             handlers.append(chat.native_stream_key())
 

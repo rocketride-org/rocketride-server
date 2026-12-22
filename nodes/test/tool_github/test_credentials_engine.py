@@ -6,7 +6,7 @@
 """Real engine dispatch of the new tools, with the node's real IGlobal built from config.
 
 The node is loaded from this checkout under the engine's rocketlib; only the node
-config and HTTP are stood in. Run with ``engine -m pytest``, separately from the
+config, its GitHub connection and HTTP are stood in. Run with ``engine -m pytest``, separately from the
 stub-based unit tests or in the same directory run.
 """
 
@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
 
 from ._fake_github import FakeGitHub, connection_server, install, response  # noqa: E402
-from ._stubs import to_conn_config  # noqa: E402
+from ._stubs import to_conn_config, to_connection  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
 TOKEN = 'ghp_sentinel_engine_2592pr3'
@@ -42,10 +42,12 @@ def node(monkeypatch):
         # The package __init__ is empty: the classes live in their submodules
         iglobal = importlib.import_module(f'{_PACKAGE}.IGlobal')
         iinstance = importlib.import_module(f'{_PACKAGE}.IInstance')
-        # self.server is the engine's property: the node's class shadows it with the credential call
-        monkeypatch.setattr(iglobal.IGlobal, 'server', connection_server(), raising=False)
 
         def build(cfg):
+            # self.server is the engine's property: the node's class shadows it with the connection
+            # the flat config names (its pat, or its App), TOKEN as its token when it names none
+            served = connection_server(to_connection(cfg) or {'pat': TOKEN})
+            monkeypatch.setattr(iglobal.IGlobal, 'server', served, raising=False)
             # The engine's own resolver reads the stored, path-addressed config
             glb = iglobal.IGlobal()
             glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
@@ -72,7 +74,7 @@ def test_a_write_dispatches_with_json_input_and_the_matching_credential(node):
     node.github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = response(
         {'number': 7, 'requested_reviewers': [{'login': 'octocat'}], 'requested_teams': []}, 201
     )
-    inst = node.build({'credentialMap': {'acme/*': TOKEN, '*': 'ghp_default'}})
+    inst = node.build({'pat': TOKEN})
     output = _invoke(inst, 'pr_request_reviewers', {'repo': 'acme/api', 'pr_number': 7, 'reviewers': ['octocat']})
     assert output['status'] == 201
     assert output['data'] == {'number': 7, 'requested_reviewers': ['octocat'], 'requested_teams': []}
@@ -86,38 +88,12 @@ def test_a_legacy_error_is_redacted_through_dispatch(node):
     node.github.routes[('GET', '/repos/acme/api/issues/1')] = lambda call: response(
         {'message': f'token {call.bearer} is not allowed'}, 403
     )
-    inst = node.build({'credentialMap': {'acme/*': TOKEN}})
+    inst = node.build({'pat': TOKEN})
     with pytest.raises(ValueError) as error:
         inst.invoke({'op': 'tool.invoke', 'tool_name': 'issue_get', 'input': {'repo': 'acme/api', 'issue_number': 1}})
     assert TOKEN not in f'{error.value} {error.value!r}'
     assert '[REDACTED]' in str(error.value)
     assert node.github.bearer_for('/repos/acme/api/issues/1') == TOKEN
-
-
-def test_a_rows_map_through_the_real_resolver(node):
-    # build() is not used: the engine's own resolver reads the stored rows through IJson.toDict
-    # and applies the schema's defaults.
-    glb = node.IGlobal()
-    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-    rows = [
-        {'credentialRepository': 'acme/*', 'credentialValue': TOKEN},
-        {'credentialRepository': 'beta/web', 'credentialValue': 'ghp_beta'},
-    ]
-    conn = to_conn_config({'credentialMap': rows})
-    glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn)
-    glb.beginGlobal()
-    inst = node.IInstance()
-    inst.IGlobal = glb
-    node.github.routes[('GET', '/repos/acme/api/labels')] = response([])
-    node.github.routes[('GET', '/repos/beta/web/labels')] = response([])
-    assert _invoke(inst, 'label_list', {'repo': 'acme/api'})['status'] == 200
-    assert _invoke(inst, 'label_list', {'repo': 'beta/web'})['status'] == 200
-    assert node.github.bearer_for('/repos/acme/api/labels') == TOKEN
-    assert node.github.bearer_for('/repos/beta/web/labels') == 'ghp_beta'
-    # Unmatched, and the map has no default entry and the node no token: a result naming it.
-    output = _invoke(inst, 'label_list', {'repo': 'gamma/x'})
-    assert output['status'] is None
-    assert 'gamma/x' in output['message']
 
 
 def test_a_call_cannot_lift_the_controls_read_only_mode(node):
@@ -126,7 +102,7 @@ def test_a_call_cannot_lift_the_controls_read_only_mode(node):
 
     from ..framework.controls import bind_call, resolved_config
 
-    reader = node.build({'token': TOKEN, 'readOnly': True})
+    reader = node.build({'pat': TOKEN, 'readOnly': True})
     node.github.routes[('POST', '/repos/acme/api/issues/7/labels')] = response([{'name': 'bug'}])
     args = {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']}
 
@@ -138,13 +114,13 @@ def test_a_call_cannot_lift_the_controls_read_only_mode(node):
     # A call whose settings say writes are on still reads the control's gate
     settled = node.IInstance()
     settled.IGlobal = reader.IGlobal
-    settled._settings = resolved_config('rocketride.tool_github', to_conn_config({'token': TOKEN, 'readOnly': False}))
+    settled._settings = resolved_config('rocketride.tool_github', to_conn_config({'pat': TOKEN, 'readOnly': False}))
     refused = _invoke(settled, 'issue_add_labels', args)
 
     assert refused['message'].startswith('issue_add_labels refused by readOnly')
     assert node.github.calls == []
 
     # A control configured to write does
-    written = _invoke(node.build({'token': TOKEN}), 'issue_add_labels', args)
+    written = _invoke(node.build({'pat': TOKEN}), 'issue_add_labels', args)
     assert written['status'] == 200
     assert [call.path for call in node.github.calls] == ['/repos/acme/api/issues/7/labels']

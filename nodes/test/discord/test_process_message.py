@@ -3181,6 +3181,8 @@ class TestNumericAndMentionConfig:
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint.endpoint = types.SimpleNamespace(serviceConfig={'parameters': config})
         endpoint.target = None
+        # The token beginEndpoint takes from the node's Discord connection
+        endpoint._bot_token = 'token'
 
         node = types.ModuleType('ai.node')
         node.require_shared_web_server = mock.Mock(side_effect=cls._Stop())
@@ -3870,7 +3872,7 @@ class TestEmptyResolvingLists:
 
     @pytest.mark.parametrize('field', ['channelIds'])
     def test_the_start_fails_with_the_reason(self, field):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: ['']})
+        endpoint = TestNumericAndMentionConfig._parse({field: ['']})
 
         with pytest.raises(RuntimeError, match=f'{field} is set but resolves to no ids'):
             _start(endpoint)
@@ -3883,7 +3885,7 @@ class TestEmptyResolvingLists:
 
     def test_a_missing_list_still_starts(self):
         assert IEndpoint._list_config_error({}) is None
-        _start(TestNumericAndMentionConfig._parse({'botToken': 'token'}))
+        _start(TestNumericAndMentionConfig._parse({}))
 
     def test_a_blank_item_next_to_a_real_id_is_fine(self):
         assert IEndpoint._list_config_error({'guildIds': ['123', '']}) is None
@@ -3937,7 +3939,7 @@ class TestNumericIds:
         assert error is not None and field in error
 
     def test_the_start_fails_with_the_reason(self):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', 'channelIds': ['general']})
+        endpoint = TestNumericAndMentionConfig._parse({'channelIds': ['general']})
 
         with pytest.raises(RuntimeError, match="channelIds has 'general', which is not a numeric"):
             _start(endpoint)
@@ -3975,7 +3977,7 @@ class TestNumericIds:
 
     @pytest.mark.parametrize('field', ['channelIds'])
     def test_a_secret_in_an_id_list_is_clipped_in_the_start_error(self, field):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: [self._SECRET]})
+        endpoint = TestNumericAndMentionConfig._parse({field: [self._SECRET]})
 
         with pytest.raises(RuntimeError) as raised:
             _start(endpoint)

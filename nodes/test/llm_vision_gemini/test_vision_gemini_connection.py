@@ -81,7 +81,7 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     from rocketlib.process import ProcessApi
     from ai.common.schema import Question
 
-    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}}))
     monkeypatch.setattr(type(glb), 'process', ProcessApi(), raising=False)
     glb.beginGlobal()
     chat = glb._chat

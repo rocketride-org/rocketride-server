@@ -93,7 +93,6 @@ def store():
     config = {
         'database': 'testdb',
         'collection': 'testcol',
-        'host': 'mongodb://localhost:27017',
         'score': 0.5,
         'serverName': 'atlas',
     }

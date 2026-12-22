@@ -29,9 +29,9 @@ must not be able to profile another team's engine (the cross-team hole this
 suite pins closed). Direct mode (no target) keeps its devTeam check.
 
 The profiler gate (plan 7.5): an engine profile is engine-level signal, so a
-caller other than ``sys.admin``/``internal`` may profile only a ``@spec`` or
-``@me`` control whose engine is private to its owner. The target is a control
-id, re-checked against the caller (plan section 1).
+caller other than ``sys.admin``/``internal`` may profile only a private engine
+whose key names them. The target is a control id, re-checked against the
+caller (plan section 1).
 
 Same harness conventions as the sibling suites: __init__ bypassed via
 ``__new__``; ``_server``/``_account_info`` seeded; DAP helpers mocked.
@@ -79,19 +79,23 @@ def _account_info():
     )
 
 
-def _running_control(*, rung='spec', owner_id='user-1', engine_key='hash-1:user-1', shared=False):
+def _running_control(*, rung='me', owner_id='user-1', engine_key='hash-1:user-1', shared=False):
     """TaskControl stub whose task is running and echoes _send_data calls."""
     task = SimpleNamespace(
         wait_for_running=AsyncMock(),
         _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
         engine_key=engine_key,
         shared=shared,
+        # The connections with a profile session open on it: none yet
+        profiling=None,
     )
     return SimpleNamespace(
         teamId='team-1',
         rung=rung,
         owner_id=owner_id,
         task=task,
+        # No restart moved its spec to another engine
+        moved_to=None,
         dormant=False,
         touch=MagicMock(),
         begin_request=MagicMock(),
@@ -174,7 +178,7 @@ async def test_every_proxy_handler_authorizes_the_target(handler):
     'sys_permissions, shape',
     [
         (['sys.admin'], {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'}),
-        (['internal'], {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True}),
+        (['internal'], {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True}),
     ],
     ids=['sys.admin-team', 'internal-shared-engine'],
 )
@@ -193,10 +197,19 @@ async def test_operators_may_profile_any_engine(sys_permissions, shape):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('rung', ['spec', 'me'])
-async def test_an_owner_may_profile_their_own_private_engine(rung):
-    """A plain user profiles their own @spec / @me control on a hash:owner engine."""
-    control = _running_control(rung=rung, owner_id='user-1', engine_key='hash-1:user-1')
+@pytest.mark.parametrize(
+    'shape',
+    [
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-1'},
+        {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':user-1'},
+        {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1+0123456789ab:user-1'},
+    ],
+    ids=['isolated-spec', 'private-me', 'self-driven-public', 'isolated-team'],
+)
+async def test_a_user_may_profile_a_private_engine_whose_key_names_them(shape):
+    """A plain user profiles any private engine keyed by them: their isolated run's, their own scan's."""
+    control = _running_control(**shape)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
 
@@ -215,14 +228,14 @@ async def test_an_owner_may_profile_their_own_private_engine(rung):
     'shape',
     [
         {'rung': 'team', 'owner_id': 'team-1', 'engine_key': 'hash-1:team-1'},
-        {'rung': 'public', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-1'},
-        {'rung': 'spec', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
+        {'rung': 'org', 'owner_id': 'org-1', 'engine_key': 'hash-1~' + 'a' * 32 + ':org-1'},
+        {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1', 'shared': True},
         {'rung': 'me', 'owner_id': 'user-1', 'engine_key': 'hash-1:user-2'},
     ],
-    ids=['team', 'public', 'shared-engine', 'another-owners-engine'],
+    ids=['team', 'org', 'shared-engine', 'another-owners-engine'],
 )
 async def test_a_plain_user_is_refused_anything_but_a_private_engine(shape):
-    """@team, @public and shared engines are refused before anything reaches the engine."""
+    """A team's or an org's engine, a shared engine and another user's are refused before anything reaches it."""
     control = _running_control(**shape)
     server = _server_for(control)
     conn = _make_conn(account_info=_account_info(), server=server)
@@ -242,6 +255,9 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
     restarted = SimpleNamespace(
         wait_for_running=AsyncMock(),
         _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        engine_key='hash-1:user-1',
+        shared=False,
+        profiling=None,
     )
     server = _server_for(control)
     server.ensure_engine = AsyncMock(return_value=restarted)
@@ -251,6 +267,113 @@ async def test_a_stopped_engine_is_started_again_before_the_profile():
 
     restarted._send_data.assert_awaited_once()
     control.task._send_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_control_moved_to_a_shared_engine_is_refused_before_it_starts():
+    """A restart moved the spec off the caller's private engine onto a shared one: refused before the start."""
+    control = _running_control()
+    control.moved_to = SimpleNamespace(key='hash-2', shared=True)
+    shared = SimpleNamespace(
+        wait_for_running=AsyncMock(),
+        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        engine_key='hash-2',
+        shared=True,
+        profiling=None,
+    )
+    server = _server_for(control)
+    server.ensure_engine = AsyncMock(return_value=shared)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    server.ensure_engine.assert_not_awaited()
+    shared._send_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'engine',
+    [{'engine_key': 'hash-2', 'shared': True}, {'engine_key': 'hash-2:user-2', 'shared': False}],
+    ids=['shared', 'another-owners'],
+)
+async def test_the_engine_the_request_is_forwarded_to_is_the_one_judged(engine):
+    """The start hands back another engine than the one judged first (a restart during its waits): judged again, refused."""
+    control = _running_control()
+    started = SimpleNamespace(
+        wait_for_running=AsyncMock(),
+        _send_data=AsyncMock(return_value={'body': {'status': 'started'}}),
+        profiling=None,
+        **engine,
+    )
+    server = _server_for(control)
+    server.ensure_engine = AsyncMock(return_value=started)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin'):
+        await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+
+    started._send_data.assert_not_awaited()
+    started.wait_for_running.assert_not_awaited()
+    control.begin_request.assert_not_called()
+    assert started.profiling is None
+
+
+# ---------------------------------------------------------------------------
+# The engine's record of who profiles it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_started_session_is_recorded_on_the_engine_and_a_refused_one_is_not():
+    """A start the engine answered 'started' records who opened the session; one it refused records nothing."""
+    control = _running_control()
+    conn = _make_conn(account_info=_account_info(), server=_server_for(control))
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    assert control.task.profiling == 'user-1'
+
+    other = _running_control()
+    other.task._send_data = AsyncMock(return_value={'body': {'status': 'error', 'message': 'already active'}})
+    await CProfileCommands.on_rrext_cprofile_start(
+        _make_conn(account_info=_account_info(), server=_server_for(other)), {'arguments': {'target': TARGET}}
+    )
+    assert other.task.profiling is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fails', [False, True], ids=['answered', 'failed'])
+async def test_a_stop_from_any_connection_ends_the_engines_session(fails):
+    """The engine holds one session and any stop ends it, from another connection too, also when it failed on the way."""
+    control = _running_control()
+    control.task.profiling = 'user-1'
+    if fails:
+        control.task._send_data = AsyncMock(side_effect=RuntimeError('Task is terminating'))
+    conn = _make_conn(account_info=_account_info(), server=_server_for(control), connection_id=8)
+
+    if fails:
+        with pytest.raises(RuntimeError):
+            await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+    else:
+        await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET}})
+
+    assert control.task.profiling is None
+
+
+def test_a_closing_connection_ends_only_the_servers_own_session_and_tells_no_engine(monkeypatch):
+    """A session on an engine outlives the connection that opened it: the close releases the server process's alone."""
+    released = []
+    monkeypatch.setattr(cmd_cprofile.profiler, 'release', lambda owner: released.append(owner))
+    engine = _running_control().task
+    engine.profiling = 'user-1'
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    CProfileCommands.release_profiler(conn)
+
+    assert released == ['task:7'] and engine.profiling == 'user-1'
+    engine._send_data.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

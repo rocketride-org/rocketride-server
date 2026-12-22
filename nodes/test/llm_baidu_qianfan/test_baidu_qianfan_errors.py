@@ -47,7 +47,9 @@ def _chat(monkeypatch):
     """The chat the node's IGlobal builds on its connection."""
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda requirements: None))
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _ChatOpenAI)
-    monkeypatch.setattr(node_global.IGlobal, 'server', StandInServer({_TYPE: dict(_FIELDS)}))
+    monkeypatch.setattr(
+        node_global.IGlobal, 'server', StandInServer({_TYPE: dict(_FIELDS)}, scopes={_TYPE: {'model': '*'}})
+    )
     node = node_global.IGlobal()
     node.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig=dict(_CONFIG))
     node.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))

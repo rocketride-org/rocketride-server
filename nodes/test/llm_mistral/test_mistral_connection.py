@@ -70,7 +70,7 @@ def _iglobal(monkeypatch, server):
 
 def test_a_client_that_fails_to_build_is_named_sanitized_and_unchained(monkeypatch):
     """The SDK's words for a client it cannot build reach the start's error with no key, URL or token, in any traceback."""
-    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}, scopes={'mistral': {'model': '*'}}))
     package = type(glb).__module__.rpartition('.')[0]
 
     def refuse_to_build(**kwargs):
@@ -107,7 +107,7 @@ def test_a_call_error_the_node_does_not_word_is_sanitized(monkeypatch):
 
     from ai.common.schema import Question
 
-    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}, scopes={'mistral': {'model': '*'}}))
     glb.beginGlobal()
     chat = glb._chat
 
@@ -134,7 +134,7 @@ def test_a_failed_start_whose_sync_close_also_fails_raises_the_starts_own_error(
     """The client cannot be built and the sync HTTP client's close fails too: the start's sanitized error goes up."""
     import httpx2
 
-    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}, scopes={'mistral': {'model': '*'}}))
     package = type(glb).__module__.rpartition('.')[0]
     module = importlib.import_module(f'{package}.mistral')
     built = {}

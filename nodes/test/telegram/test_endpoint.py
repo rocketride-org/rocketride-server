@@ -38,17 +38,18 @@ if str(NODES_SRC) not in sys.path:
 def _make_endpoint(mode: str = 'polling', webhook_url: str = ''):
     """Build a telegram IEndpoint bypassing __init__.
 
-    Patches ``_get_telegram_config`` so we control mode / token / URL
-    without touching the engine's serviceConfig machinery.
+    Patches ``_get_telegram_config`` so we control mode / URL without
+    touching the engine's serviceConfig machinery; the bot token is the one
+    beginEndpoint would have taken from the connection.
     """
     from telegram.IEndpoint import IEndpoint  # noqa: E402
 
     ep = IEndpoint.__new__(IEndpoint)
     ep.target = MagicMock(name='target-endpoint')
     ep.endpoint = MagicMock(name='endpoint')
+    ep._bot_token = 'test-token-abcdef'
     ep._get_telegram_config = MagicMock(
         return_value={
-            'botToken': 'test-token-abcdef',
             'mode': mode,
             'webhookUrl': webhook_url,
         }

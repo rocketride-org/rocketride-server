@@ -50,8 +50,6 @@ def _config(model: str, provider=None) -> dict:
     return {
         'model': 'custom',
         'custom': custom,
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
 
@@ -61,7 +59,8 @@ def _driver(model: str, provider=None):
     module = _load('_llm_bedrock_arn_test', 'bedrock.py')
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
-    return module, module.Chat('llm_bedrock', resolveConfig(schema, _config(model, provider)), {})
+    config = resolveConfig(schema, _config(model, provider))
+    return module, module.Chat('llm_bedrock', config, {}, 'AKIDEXAMPLE', 'secret-example')
 
 
 def _object_for(chat, settings: dict):

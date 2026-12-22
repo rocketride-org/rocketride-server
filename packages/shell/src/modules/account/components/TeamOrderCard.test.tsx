@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { TeamInfo } from 'rocketride';
-import { TeamOrderCard } from './ProfilePanel';
+import { TeamOrderCard } from './TeamOrderCard';
 
 // =============================================================================
 // FIXTURES

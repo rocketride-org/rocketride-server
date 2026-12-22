@@ -75,7 +75,6 @@ from .exceptions import (
     ValidationException,
     MissingCredential,
     CONNECTIONS_LANDING_SECTION,
-    agent_connections_section,
 )
 
 __all__ = [
@@ -99,7 +98,6 @@ __all__ = [
     'DAPException',
     'MissingCredential',
     'CONNECTIONS_LANDING_SECTION',
-    'agent_connections_section',
     'TransportBase',
     'TransportWebSocket',
 ]

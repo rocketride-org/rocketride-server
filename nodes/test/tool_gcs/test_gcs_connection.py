@@ -95,7 +95,10 @@ def _iglobal(gcs, monkeypatch, server):
 
 
 def _server():
-    return StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': list(BUCKETS)}})
+    return StandInServer(
+        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google_cloud': {'bucketName': list(BUCKETS)}},
+    )
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypatch):
@@ -103,7 +106,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypat
     iglobal = _iglobal(gcs, monkeypatch, server)
 
     iglobal.beginGlobal()
-    assert server.fetches == [('google_storage', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['google_cloud'], 'one fetch, in beginGlobal'
     # KEY names no token_uri: Google's token endpoint is the one it signs in at
     assert gcs.keys == [
         (
@@ -297,10 +300,10 @@ def test_a_custom_endpoints_ca_is_trusted_by_both_sessions_beside_the_usual_root
 
     _with_credentials(monkeypatch, _Credentials())
     ca = private_ca('Cloud Storage connection test CA')
-    fields = {'serviceAccountKey': json.dumps(KEY), 'scopes': list(BUCKETS), 'caCertificate': ca}
+    fields = {'serviceAccountKey': json.dumps(KEY), 'storageCaCertificate': ca}
 
     iglobal = _iglobal(
-        gcs, monkeypatch, StandInServer({'google_storage': {**fields, 'customEndpoint': 'https://gcs.corp.example'}})
+        gcs, monkeypatch, StandInServer({'google_cloud': {**fields, 'storageEndpoint': 'https://gcs.corp.example'}})
     )
     iglobal.beginGlobal()
     [client] = _Client.built
@@ -313,7 +316,7 @@ def test_a_custom_endpoints_ca_is_trusted_by_both_sessions_beside_the_usual_root
     assert not Path(path).exists(), 'the CA file outlived the node'
 
     # Cloud Storage's own API: the CA is not used, and both sessions keep requests' own verification
-    iglobal = _iglobal(gcs, monkeypatch, StandInServer({'google_storage': fields}))
+    iglobal = _iglobal(gcs, monkeypatch, StandInServer({'google_cloud': fields}))
     iglobal.beginGlobal()
     try:
         session = _Client.built[-1]._http
@@ -351,7 +354,7 @@ def test_a_start_that_fails_building_the_client_closes_the_session(gcs, monkeypa
 
 def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):
     server = _server()
-    server.refuse('google_storage', 'not_chosen', 'No connection is chosen for this node')
+    server.refuse('google_cloud', 'not_chosen', 'No connection is chosen for this node')
     iglobal = _iglobal(gcs, monkeypatch, server)
 
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
@@ -369,7 +372,9 @@ def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs,
     from rocketlib.testing.credentials import StandInServer
 
     listed = ['docs', 'logs-*', 'bucket[A-z]', 'bucket[^0-9]']
-    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': listed}})
+    server = StandInServer(
+        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}, scopes={'google_cloud': {'bucketName': listed}}
+    )
     iglobal = _iglobal(gcs, monkeypatch, server)
     iglobal.beginGlobal()
     try:
@@ -393,7 +398,10 @@ def test_a_name_that_is_not_a_bucket_name_is_refused_before_the_list_is_read(gcs
     """
     from rocketlib.testing.credentials import StandInServer
 
-    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': ['*-public', '*']}})
+    server = StandInServer(
+        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google_cloud': {'bucketName': ['*-public', '*']}},
+    )
     iglobal = _iglobal(gcs, monkeypatch, server)
     iglobal.beginGlobal()
     try:
@@ -432,5 +440,27 @@ def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sen
         assert instance.download_file({'file_name': 'a.txt'}) == {
             'error': "Bucket 'other' is not one this connection may read."
         }
+    finally:
+        iglobal.endGlobal()
+
+
+def test_a_call_naming_no_bucket_reads_the_one_the_connection_allows(gcs, monkeypatch):
+    from rocketlib.testing.credentials import StandInServer
+
+    one = StandInServer(
+        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}, scopes={'google_cloud': {'bucketName': ['docs']}}
+    )
+    iglobal = _iglobal(gcs, monkeypatch, one)
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.only_bucket() == 'docs'
+    finally:
+        iglobal.endGlobal()
+
+    # Several, or a pattern: no one bucket to take
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.only_bucket() is None
     finally:
         iglobal.endGlobal()

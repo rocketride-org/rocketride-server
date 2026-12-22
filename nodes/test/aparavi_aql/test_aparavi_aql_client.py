@@ -17,6 +17,7 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 _NODES_DIR = str(Path(__file__).resolve().parents[2] / 'src' / 'nodes')
@@ -37,6 +38,10 @@ finally:
         sys.modules['rocketlib'] = _saved_rocketlib
 
 
+#: The Aparavi connection the server hands the node in these tests
+CONNECTION = {'url': 'https://aql.connection.example/', 'user': 'conn-user', 'password': ' conn pass '}
+
+
 def _ok_response() -> MagicMock:
     """A successful AQL response with one row."""
     resp = MagicMock()
@@ -44,11 +49,44 @@ def _ok_response() -> MagicMock:
     return resp
 
 
-def test_client_session_is_built_once_at_start_and_closed_at_end():
-    """Two queries reuse the session beginGlobal opened; endGlobal closes it."""
+def _serve(monkeypatch, fields=None, *, refusal=None) -> list:
+    """
+    Serve the node its Aparavi connection.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        fields: The connection's fields (``CONNECTION`` when omitted).
+        refusal: An exception the server raises instead of answering.
+
+    Returns:
+        The connection types the node asked for, in order.
+    """
+    asked: list = []
+
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        asked.append(type)
+        if refusal is not None:
+            raise refusal
+        return types.SimpleNamespace(type=type, fields=dict(fields if fields is not None else CONNECTION))
+
+    monkeypatch.setattr(
+        _iglobal_module.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False
+    )
+    return asked
+
+
+def _started(monkeypatch, url: str) -> object:
+    """A control started on an Aparavi connection to ``url`` with the login ``u`` / ``p``."""
+    _serve(monkeypatch, {'url': url, 'user': 'u', 'password': 'p'})
     glb = _iglobal_module.IGlobal()
-    glb.config = types.SimpleNamespace(url=' https://aql.example/ ', user='u', password='p')
+    glb.config = types.SimpleNamespace(db_description='')
     glb.beginGlobal()
+    return glb
+
+
+def test_client_session_is_built_once_at_start_and_closed_at_end(monkeypatch):
+    """Two queries reuse the session beginGlobal opened; endGlobal closes it."""
+    glb = _started(monkeypatch, ' https://aql.example/ ')
 
     session = glb.client._session
     assert isinstance(session, requests.Session)
@@ -73,7 +111,7 @@ def test_client_session_is_built_once_at_start_and_closed_at_end():
     assert glb.client is None
 
 
-def test_the_operators_outbound_ca_is_trusted_beside_the_system_store(tmp_path):
+def test_the_operators_outbound_ca_is_trusted_beside_the_system_store(monkeypatch, tmp_path):
     """An install behind a TLS-inspecting gateway names its CA once on the server; the pools trust it too."""
     import importlib.util
 
@@ -98,14 +136,53 @@ def test_the_operators_outbound_ca_is_trusted_beside_the_system_store(tmp_path):
     cert, _key = tls.make_cert(tmp_path)
     pem = Path(cert).read_text(encoding='ascii')
     set_current(Outbound(ca_pem=pem))
-    glb = _iglobal_module.IGlobal()
-    glb.config = types.SimpleNamespace(url='https://aql.example', user='u', password='p')
+    glb = None
     try:
-        glb.beginGlobal()
+        glb = _started(monkeypatch, 'https://aql.example')
         adapter = glb.client._session.get_adapter('https://aql.example/')
         context = adapter.poolmanager.connection_pool_kw['ssl_context']
         held = [c for c in context.get_ca_certs() if dict(x[0] for x in c['subject']).get('commonName') == '127.0.0.1']
         assert held, "the operator's CA is not among the pool's roots"
     finally:
         set_current(None)
+        if glb is not None:
+            glb.endGlobal()
+
+
+def _http_error(status: int, url: str) -> requests.HTTPError:
+    """The error ``raise_for_status`` raises: its text quotes the whole URL."""
+    response = requests.Response()
+    response.status_code = status
+    response.reason = 'Unauthorized'
+    response.url = url
+    return requests.HTTPError(f'{status} Client Error: Unauthorized for url: {url}', response=response)
+
+
+@pytest.mark.parametrize(
+    'raised, said',
+    [
+        (
+            _http_error(401, 'https://aql.example/server/api/v3/database/query'),
+            "Aparavi API answered HTTP 401: check the login and server of the node's Aparavi connection",
+        ),
+        (
+            requests.ConnectionError(
+                "HTTPSConnectionPool(host='aql.example', port=443): Max retries exceeded with url: "
+                '/server/api/v3/database/query'
+            ),
+            "Aparavi API could not be reached (ConnectionError): check the server of the node's Aparavi connection",
+        ),
+    ],
+    ids=['http-error', 'unreachable'],
+)
+def test_a_failed_query_names_the_connection_never_its_address(monkeypatch, raised, said):
+    """The error text reaches the LLM in the retry prompt and the tool's result: it names the connection only."""
+    glb = _started(monkeypatch, 'https://aql.example')
+    try:
+        with patch.object(glb.client._session, 'post', side_effect=raised):
+            with pytest.raises(RuntimeError) as failed:
+                glb.client.execute('SELECT name')
+        assert 'aql.example' not in str(failed.value)
+        assert str(failed.value) == said
+    finally:
         glb.endGlobal()

@@ -123,12 +123,14 @@ def _resp(body: dict, status: int = 200):
 
 def _instance(*, tier: str) -> IInstance:
     inst = IInstance()
-    cfg = {'access': tier}
+    cfg = {'outlookCalendarAccess': tier}
     access = resolve_microsoft_access(cfg, OUTLOOK_CALENDAR)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    inst.IGlobal = types.SimpleNamespace(
+        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+    )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
@@ -324,7 +326,11 @@ def _app_instance(acting: str = _ALICE) -> IInstance:
     inst = _instance(tier='readonly')
     inst.IGlobal = types.SimpleNamespace(
         auth=inst.IGlobal.auth,
-        cfg={'authType': 'service', 'userPrincipalName': acting},
+        cfg={'userPrincipalName': acting},
+        signin=None,
+        signed_in=False,
+        renew=lambda server: None,
+        server=None,
         access=inst.IGlobal.access,
     )
     return inst

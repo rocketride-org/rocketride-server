@@ -77,8 +77,6 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
-    # IGlobal refuses a missing webhook credential with the engine's own ConfigError, as the schema did
-    rocketlib.ConfigError = rocketlib.config.ConfigError
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -141,9 +139,19 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-def _begin(conn_config):
-    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
-    glb = global_mod.IGlobal()
+#: The n8n connection the node's server hands it unless a test names another
+_CONNECTION = {'url': 'http://n8n:5678'}
+
+
+def _begin(conn_config, connection=None):
+    """Start the node's IGlobal on a stored config, served its n8n connection (``_CONNECTION`` by default).
+
+    ``self.config`` resolves the stored config through the engine's schema.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer({'n8n': _CONNECTION if connection is None else connection})
+    glb = type('_Node', (global_mod.IGlobal,), {'server': served})()
     glb.glb = MagicMock(logicalType='rocketride.tool_n8n', connConfig=conn_config)
     glb.beginGlobal()
     return glb
@@ -170,7 +178,7 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
     monkeypatch.setenv('ROCKETRIDE_N8N_KEY', 'env-key')
 
-    glb = _begin({'baseUrl': 'http://n8n:5678', 'workflow': '   '})
+    glb = _begin({'workflow': '   '})
 
     assert _run_options(glb).default_workflow == ''
     assert glb.api_key == ''
@@ -183,9 +191,9 @@ def test_begin_global_reads_the_selected_branches():
             'mode': 'async',
             'async': {'asyncTimeout': 45},
             'webhookAuth': 'bearer',
-            'bearer': {'webhookToken': ' tok '},
             'sync': {'syncTimeout': 7},
-        }
+        },
+        {**_CONNECTION, 'webhookToken': ' tok '},
     )
     options = _run_options(glb)
     assert (options.mode, options.async_timeout) == ('async', 45)
@@ -194,20 +202,22 @@ def test_begin_global_reads_the_selected_branches():
 
 
 def test_begin_global_refuses_a_blank_webhook_credential():
-    # `required` lets a whitespace-only value through; the start-time guard names the field
+    # `required` lets a whitespace-only header name through, and the connection's token may be blank; the
+    # start-time guard names the field
     for auth, field in (('bearer', 'webhookToken'), ('header', 'webhookHeaderName')):
-        stored = {'webhookAuth': auth, auth: {field: '   '}}
         if auth == 'header':
-            stored[auth]['webhookHeaderValue'] = 'v'
+            stored, connection = {'webhookAuth': auth, auth: {field: '   '}}, {**_CONNECTION, 'webhookHeaderValue': 'v'}
+        else:
+            stored, connection = {'webhookAuth': auth}, {**_CONNECTION, field: '   '}
         with pytest.raises(ValueError, match=field):
-            _begin(stored)
+            _begin(stored, connection)
 
 
-def test_begin_global_refuses_a_base_url_that_strips_to_empty():
-    # minLength counts whitespace; the start-time guard refuses what strips to ''
-    for base_url in ('   ', '/'):
-        with pytest.raises(ValueError, match='baseUrl must not be blank'):
-            _begin({'baseUrl': base_url})
+def test_begin_global_refuses_a_connection_url_that_strips_to_empty():
+    # the start-time guard refuses what strips to ''
+    for url in ('   ', '/'):
+        with pytest.raises(ValueError, match="connection's URL is empty"):
+            _begin({}, {'url': url})
 
 
 # ---------------------------------------------------------------------------
@@ -441,7 +451,7 @@ class _FakeGlobal:
     api_key = 'key'
     webhook_auth = None
     http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
-    verify_tls = True  # TLS verification is the control's setting, never a call's
+    verify_tls = True  # TLS verification is the connection's, held on the control, never a call's
 
 
 #: The run options a test's call starts from (the call's settings).
@@ -473,7 +483,7 @@ def _make_instance(**overrides):
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match=r"the node's API Key \(X-N8N-API-KEY\)") as raised:
+    with pytest.raises(ValueError, match=r"the n8n connection's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
     # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
     assert 'ROCKETRIDE_' not in str(raised.value)
@@ -891,30 +901,8 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
 
 
 # ---------------------------------------------------------------------------
-# TLS verification is the control's setting: a call cannot turn it off
+# TLS verification is the n8n connection's: a call cannot turn it off
 # ---------------------------------------------------------------------------
-
-
-def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
-    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
-    assert _begin({}).verify_tls is True
-    assert _begin({'verifyTls': None}).verify_tls is True
-    assert _begin({'verifyTls': False}).verify_tls is False
-
-    # A config view that hands back None, as one the schema's default never filled would
-    class _NoneTls:
-        def __init__(self, view):
-            self._view = view
-
-        def __getattr__(self, name):
-            return None if name == 'verifyTls' else getattr(self._view, name)
-
-        def __getitem__(self, key):
-            return self._view[key]
-
-    real = global_mod.IGlobal.config
-    monkeypatch.setattr(global_mod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
-    assert _begin({}).verify_tls is True
 
 
 def test_a_call_cannot_change_tls_verification(monkeypatch):
@@ -939,8 +927,7 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
     inst = instance_mod.IInstance()
     inst.IGlobal = control
     inst._preflight_done = False
-    # A call's settings that say otherwise
-    _bind_settings(inst, resolved_config('rocketride.tool_n8n', {'verifyTls': True}).overlay({}))
+    _bind_settings(inst, resolved_config('rocketride.tool_n8n').overlay({}))
 
     assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
     assert inst.list_workflows({})['success'] is True

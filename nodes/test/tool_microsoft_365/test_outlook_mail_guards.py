@@ -131,12 +131,14 @@ def _resp(body: dict, status: int = 200):
 
 def _instance(*, tier: str, allow_hard_delete: bool = False) -> IInstance:
     inst = IInstance()
-    cfg = {'access': tier, 'allowHardDelete': allow_hard_delete}
+    cfg = {'outlookMailAccess': tier, 'allowHardDelete': allow_hard_delete}
     access = resolve_microsoft_access(cfg, OUTLOOK_MAIL)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    inst.IGlobal = types.SimpleNamespace(
+        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+    )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
@@ -144,7 +146,7 @@ def _instance(*, tier: str, allow_hard_delete: bool = False) -> IInstance:
 
 class TestModuleLevelGuards:
     def test_require_send_passes_for_modify_tier(self):
-        access = resolve_microsoft_access({'access': 'modify'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'modify'}, OUTLOOK_MAIL)
         _require_send(access)  # must not raise
 
 

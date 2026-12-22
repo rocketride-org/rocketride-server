@@ -294,12 +294,12 @@ describe('RocketRideClient Integration Tests', () => {
 		beforeEach(async () => {
 			await client.connect();
 
-			// The LLM node runs on a keyring connection made from the env key,
-			// chosen under the run's key (the token override is its project id)
+			// The LLM node runs on a keyring connection made from the env key, which it names
 			const token = privateToken('ts-chat');
-			disconnectLLM = await connectChatLLM(client, token);
+			const llm = await connectChatLLM(client);
+			disconnectLLM = llm.disconnect;
 			const result = await client.use({
-				pipeline: getChatPipeline(),
+				pipeline: getChatPipeline(llm.connection),
 				token,
 			});
 

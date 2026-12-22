@@ -83,12 +83,12 @@
 		"profiles": ["serverless-dense"],
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node (the node's config names none): its fields and secret fields,
-		// as rrext_credentials create takes them. Its collections cover the
+		// node (the node's config names none): what it allows and its secret
+		// fields, as rrext_credentials create takes them. Its collections cover the
 		// node's default collection, which the cases write to
 		//
 		"connection": {
-			"fields": { "scopes": ["rocketride"] },
+			"scopes": { "collection": ["rocketride"] },
 			"secretFields": { "apikey": "mock-pinecone-placeholder-for-tests" } // gitleaks:allow (a dummy key: the mocked SDK never reads it)
 		},
 		"cases": [
@@ -153,13 +153,6 @@
 			"base": "vector.apikey",
 			"required": true
 		},
-		"pinecone.scopes": {
-			"type": "array",
-			"title": "Collections",
-			"description": "The collections this connection may reach. With none listed it reaches none.",
-			"item": { "name": "collection", "type": "string", "title": "Collection" },
-			"default": []
-		},
 		"pinecone.collection": {
 			"type": "string",
 			"title": "Collection",
@@ -210,7 +203,7 @@
 		"type": "pinecone",
 		"label": "Pinecone",
 		"description": "A Pinecone project: its API key, and the collections (indexes) the connection may reach.",
-		"properties": ["pinecone.apikey", "pinecone.scopes"],
-		"scopes": [{ "field": "collection", "perCall": true }]
+		"properties": ["pinecone.apikey"],
+		"scopes": [{ "field": "collection", "segment": true }]
 	}
 }

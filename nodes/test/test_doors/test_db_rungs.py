@@ -30,10 +30,10 @@ The doors probe (``test_doors``) runs scripts against ``self.database``,
 (the door itself, ``.scope('')``, ``@me``, ``@team``, ``.team``, ``@org``,
 ``.org`` and a team by name), in every kind of run:
 
-- a request with a caller (a webhook) on every rung: ``@spec``, ``@me``, the
-  team, ``@org`` and ``@public``;
+- a request with a caller (a webhook) on every rung: the pipeline sent inline
+  (on ``@me``, the caller's own), ``@me``, the team, ``@org`` and ``@public``;
 - a run with no caller: a scan and a listener (``test_doors_source``), each
-  played on ``@spec`` and run-now on every published rung.
+  sent inline (played) and run-now on every published rung.
 
 Every write carries the run's nonce, the run and the selection. The test then
 reads the OSS targets itself, the SQLite file of each owner under
@@ -92,8 +92,9 @@ from .test_rungs import LOCAL_HOSTS, NODE_ID, STRIPPED_DB_NAMES, Report, Rig, _p
 
 # ==== Constants ==================================================================
 
-#: Every rung, in the server's order, and the published ones (each takes a run-now).
-RUNGS = ('spec', 'me', 'team', 'org', 'public')
+#: Every way the run is called, in the server's order (``sent``: the pipeline sent inline, which runs on @me as
+#: the caller's own), and the published rungs (each takes a run-now).
+RUNGS = ('sent', 'me', 'team', 'org', 'public')
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
 #: The callerless sources (``test_doors_source``): a scan, and a listener.
@@ -105,7 +106,7 @@ SOURCE_ID = 'source_1'
 #: Whose a run with no caller is, by the rung it was started from (§7.3): a
 #: person's Play and ``@me`` run-now the person's, a team deployment the
 #: team's, an ``@org`` deployment and an ``@public`` run-now the org's.
-CALLERLESS_OWNER = {'spec': 'user', 'me': 'user', 'team': 'team', 'org': 'org', 'public': 'org'}
+CALLERLESS_OWNER = {'sent': 'user', 'me': 'user', 'team': 'team', 'org': 'org', 'public': 'org'}
 
 #: What each scope selection reaches in a request with a caller, on every rung (§7.3, row 1).
 CALLER_SCOPES = {
@@ -254,7 +255,7 @@ class DoorsRig(Rig):
 
     ``main`` (webhook -> probe -> response) serves the requests with a caller.
     One callerless pipe per source kind and rung, each carrying its own
-    script, serves the runs with no caller: ``@spec`` plays it inline, every
+    script, serves the runs with no caller: ``sent`` plays it inline, every
     other rung runs its deployment now.
     """
 
@@ -392,7 +393,7 @@ class DoorsRig(Rig):
 
         Args:
             kind: ``scan`` or ``listen``.
-            rung: ``spec`` plays it inline; another rung runs its deployment now.
+            rung: ``sent`` plays it inline; another rung runs its deployment now.
 
         Returns:
             ``(report, results by label, the owner kind whose .node-storage the report landed in)``.
@@ -405,7 +406,7 @@ class DoorsRig(Rig):
         script, report_to = self.scripts[name]
 
         # Step 2: started with no caller: a Play of the pipe, or the deployment's run-now
-        if rung == 'spec':
+        if rung == 'sent':
             started = await self.client.use(pipeline=self.pipes[name])
         else:
             started = await self.client.deploy.run(self.projects[name], SOURCE_ID, self.audience(rung))
@@ -525,7 +526,7 @@ class DoorsRig(Rig):
                 ops.append({'op': 'db.execute', 'sql': f'DROP TABLE IF EXISTS {table}', 'scope': word})
             ops.append({'op': 'vector.drop', 'collection': self.collection, 'scope': word})
         try:
-            await self.call('spec', ops)
+            await self.call('sent', ops)
         except Exception:  # noqa: BLE001 - best effort; the tables carry the nonce
             pass
 
@@ -601,9 +602,9 @@ async def rig(tmp_path_factory):
     client, _ = await _connect()
     probe = DoorsRig(client, store, uuid.uuid4().hex[:12])
     try:
-        # Step 2: @spec first; its caller names the user, team, org and the
+        # Step 2: the sent pipeline first; its caller names the user, team, org and the
         # developer id, and the database door names its dialect
-        first = await probe.call('spec', [{'op': 'report'}, {'op': 'db.dialect'}])
+        first = await probe.call('sent', [{'op': 'report'}, {'op': 'db.dialect'}])
         caller = first.value(0)['caller']
         probe.user, probe.team, probe.org = caller['userId'], caller['teamId'], caller['orgId']
         probe.developer = caller['address'].split('.', 1)[0]
@@ -672,7 +673,7 @@ async def test_the_three_owner_kinds_of_local_are_three_files(rig):
     script = Script()
     for selection in ('door', '@team', '@org'):
         rig.marker_ops(script, run, selection, rig.selections()[selection])
-    results = script.results(await rig.call('spec', script.ops))
+    results = script.results(await rig.call('sent', script.ops))
     for selection in ('door', '@team', '@org'):
         _ok(results[('db.insert', selection)], selection)
 
@@ -749,13 +750,13 @@ async def test_every_scope_refusal_names_its_reason_and_writes_nothing(rig, case
     """Each refusal of §7.3 this server can stand up, on all three doors: its class, its words, nothing written."""
     run, word, cls, words = REFUSALS[case]
 
-    # Step 1: the outcome: a request naming the word on @spec, or the callerless run's own selection
+    # Step 1: the outcome: a request naming the word on the sent pipeline, or the callerless run's own selection
     if run == 'request':
         selection = 'refused'
         scope = word.format(nonce=rig.nonce, team=rig.team, user=rig.user, org=rig.org)
         script = Script()
         rig.marker_ops(script, case, selection, {'scope': scope})
-        results = script.results(await rig.call('spec', script.ops))
+        results = script.results(await rig.call('sent', script.ops))
         marker = rig.marker(case, selection)
     else:
         kind, rung = run.split('-', 1)
@@ -781,7 +782,7 @@ async def test_a_team_named_by_id(rig):
     """
     script = Script()
     rig.marker_ops(script, 'team-by-id', 'by-id', {'scope': f'=team/{rig.team}'})
-    results = script.results(await rig.call('spec', script.ops))
+    results = script.results(await rig.call('sent', script.ops))
     marker = rig.marker('team-by-id', 'by-id')
 
     for op in MARKER_OPS[:-1]:
@@ -901,7 +902,7 @@ async def test_the_database_door_keeps_its_transaction_and_reports_no_statement(
     missing = f'no_such_table_{rig.nonce}'
     select = f'SELECT marker FROM {table} WHERE marker = $1'
     report = await rig.call(
-        'spec',
+        'sent',
         [
             {'op': 'db.dialect'},
             {'op': 'db.execute', 'sql': f'CREATE TABLE IF NOT EXISTS {table} (marker TEXT NOT NULL)'},
@@ -1007,7 +1008,7 @@ async def test_a_bucket_store_without_a_broker_refuses_the_database_door():
         )
         if result.get('token'):
             await client.terminate(result['token'])
-        error = Report('spec', result).refusal(0)
+        error = Report('sent', result).refusal(0)
         assert error.startswith('DoorRefused: ') and 'broker' in error, error
     finally:
         await client.disconnect()

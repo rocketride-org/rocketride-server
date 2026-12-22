@@ -121,6 +121,7 @@
 			"default": "auto"
 		},
 		"scan_cropper.qualityTolerance": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "File size vs quality (dB)",
@@ -130,6 +131,7 @@
 			"maximum": 1.5
 		},
 		"scan_cropper.detectSize": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Detection size (px)",
@@ -143,6 +145,7 @@
 			"default": 4500
 		},
 		"scan_cropper.texture": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Page smoothness",
@@ -156,6 +159,7 @@
 			"default": 9.0
 		},
 		"scan_cropper.minArea": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Smallest photo to keep",
@@ -165,6 +169,7 @@
 			"maximum": 0.5
 		},
 		"scan_cropper.maxArea": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Largest photo to keep",
@@ -174,6 +179,7 @@
 			"maximum": 1.0
 		},
 		"scan_cropper.maxAspect": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Longest allowed shape",
@@ -183,6 +189,7 @@
 			"maximum": 20
 		},
 		"scan_cropper.minRelative": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Discard small leftovers",
@@ -196,6 +203,7 @@
 			"default": 0.2
 		},
 		"scan_cropper.maxDepth": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Separate touching photos",
@@ -213,6 +221,7 @@
 			"default": 6
 		},
 		"scan_cropper.skew": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Tilt allowance when separating (degrees)",
@@ -222,6 +231,7 @@
 			"maximum": 10
 		},
 		"scan_cropper.ratioTolerance": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Print shape tolerance (%)",

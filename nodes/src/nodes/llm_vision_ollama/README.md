@@ -6,7 +6,7 @@ A RocketRide image node that sends images to locally-hosted Ollama vision models
 
 Connects to open-source multimodal models (Llama 3.2 Vision, LLaVA, Moondream, MiniCPM-V, Qwen 2.5 VL, or any custom model) served by a local Ollama instance. No API key is required: models run entirely on your own hardware, making the node suitable for privacy-sensitive workloads. It accepts either a single image or a stream of image documents (e.g. from a frame grabber); metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint. The configured server base URL is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. Requests run with `temperature: 0`.
+Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint. The configured server base URL is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. A server URL with a user name or password in it is refused when the node starts. Requests run with `temperature: 0`.
 
 The node waits at most 30 seconds for each inference attempt; a timed-out or retryable failure is tried once more after a one-second pause. The 30-second limit ends the wait, not the attempt: the request keeps running in the background, and inside each attempt the OpenAI client library retries a timed-out, refused, rate-limited or server-error request up to twice more, so one attempt can send up to three requests and run well past 30 seconds. Every attempt shares the node's one HTTP client, closed when the pipeline ends. It allows 5 seconds to connect and 30 seconds for each read or write; those limits apply to each network operation, not to a whole request. The client trusts the system's certificate store, keeps no cookies, and ignores proxy settings in the server's environment. API errors are translated into actionable user-facing messages (see Troubleshooting).
 
@@ -22,7 +22,7 @@ The node waits at most 30 seconds for each inference attempt; a timed-out or ret
 Choose a known Ollama model from the **Model** selector, or **Custom model** for another
 multimodal model. Every model exposes the server URL and prompts; **Custom model** also
 exposes the model id, context limit and output limit (4,096 by default). The default
-model is **Llama 3.2 Vision 11B** (`llama3.2-vision:11b`) and the default server is
+model is **Gemma 4 12B** (`gemma4:12b`, about 8 GB) and the default server is
 `http://localhost:11434/v1`.
 
 The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which sends each request on the call's model with the call's output limit. A caller may choose the model and its limits; an LLM may not, through a tool call.
@@ -31,18 +31,36 @@ The model settings (the selector, a custom model id and its token limits), the s
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Llama 3.2 Vision 11B **(default)** | `llama3.2-vision:11b` | 128,000 | — |
+| Qwen4-35B-A3B | `qwen4:latest` | 1,000,000 | — |
+| Qwen3.8-27B | `qwen3.8:latest` | 256,000 | — |
+| MiniCPM-V 4.6 | `minicpm-v4.6` | 256,000 | — |
+| Gemma 4 12B **(default)** | `gemma4:12b` | 256,000 | — |
+| Gemma 4 31B | `gemma4:31b` | 256,000 | — |
+| Gemma 4 26B A4B | `gemma4:26b` | 256,000 | — |
+| Gemma 4 E4B | `gemma4:e4b` | 128,000 | — |
+| Gemma 4 E2B | `gemma4:e2b` | 128,000 | — |
+| MiniCPM-V 4.5 | `minicpm-v4.5` | 40,000 | — |
+| Llama 4 Scout | `llama4:latest` | 10,000,000 | — |
+| Qwen 2.5 VL 3B | `qwen2.5vl:3b` | 125,000 | — |
+| Qwen 2.5 VL 7B | `qwen2.5vl:7b` | 125,000 | — |
+| Llama 3.2 Vision 11B | `llama3.2-vision:11b` | 128,000 | — |
 | Llama 3.2 Vision 90B | `llama3.2-vision:90b` | 128,000 | — |
+| MiniCPM-V | `minicpm-v` | 32,000 | — |
+| Moondream 2 | `moondream` | 2,048 | — |
 | LLaVA 7B | `llava:7b` | 32,768 | — |
 | LLaVA 13B | `llava:13b` | 4,096 | — |
 | LLaVA 34B | `llava:34b` | 4,096 | — |
-| Moondream 2 | `moondream` | 2,048 | — |
-| MiniCPM-V | `minicpm-v` | 8,192 | — |
-| Qwen 2.5 VL 3B | `qwen2.5vl:3b` | 128,000 | — |
-| Qwen 2.5 VL 7B | `qwen2.5vl:7b` | 128,000 | — |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The custom context default is 16,385 tokens.
+The custom context default is 16,385 tokens. Qwen3.8-27B and Qwen4-35B-A3B think before they answer; the node sends
+temperature 0 and a 4,096-token output limit to every model, so give a thinking model a larger output limit through
+**Custom model** if its answers come back short.
+
+Deprecated models: `minicpm-v4.5`, `llama4:latest`, `qwen2.5vl:3b`, `qwen2.5vl:7b`, `llama3.2-vision:11b`,
+`llama3.2-vision:90b`, `minicpm-v`, `moondream`, `llava:7b`, `llava:13b` and `llava:34b`. Newer open models of the same
+size have replaced them. The settings form does not offer them for a new choice. A pipeline that already uses one
+keeps it, and the form shows it marked deprecated. Move such pipelines to a current model, for example `gemma4:12b` in
+place of `llama3.2-vision:11b` or `llava:13b`, or `minicpm-v4.6` in place of `moondream` or `minicpm-v`.
 
 ### Image to text
 
@@ -94,16 +112,19 @@ The node maps common API failures to clear messages:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_ollama.profile` | `string` | **Vision Model**<br/>Select the Ollama vision model to use | `"llama3_2-vision-11b"` |
-| `model` | `string` | **Model**<br/>Ollama vision model name |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Ollama vision model to use<br/>One of: `qwen4:latest`, `qwen3.8:latest`, `minicpm-v4.6`, `gemma4:12b`, `gemma4:31b`, `gemma4:26b`, `gemma4:e4b`, `gemma4:e2b`, `minicpm-v4.5`, `llama4:latest`, `qwen2.5vl:3b`, `qwen2.5vl:7b`, `llama3.2-vision:11b`, `llama3.2-vision:90b`, `minicpm-v`, `moondream`, `llava:7b`, `llava:13b`, `llava:34b`, `custom` | `"gemma4:12b"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16385` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `serverbase` | `string` | **LLM URL**<br/>Base url the model is hosted under. | `"http://localhost:11434/v1"` |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
 - `langchain-openai`
+- `openai`
+- `httpx`
 - `langchain-core`
 - `langchain`
 

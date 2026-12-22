@@ -56,14 +56,14 @@ def _node(monkeypatch, server, logical_type=_LOGICAL_TYPE, config=_CONFIG):
 
 
 def test_the_nebius_preset_fetches_its_nebius_key_for_the_nebius_api(monkeypatch):
-    server = StandInServer({'nebius': {'apikey': _KEY}})
+    server = StandInServer({'nebius': {'apikey': _KEY}}, scopes={'nebius': {'model': '*'}})
     node = _node(monkeypatch, server, 'rocketride.llm_nebius', {'model': 'meta-llama/Llama-3.3-70B-Instruct'})
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built
     node.endGlobal()
 
-    assert server.fetches == [('nebius', ())]
+    assert server.fetches == ['nebius']
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == node_chat.NEBIUS_URL
     assert llm.kwargs['http_client'].is_closed
@@ -72,7 +72,7 @@ def test_the_nebius_preset_fetches_its_nebius_key_for_the_nebius_api(monkeypatch
 
 
 def test_a_server_that_takes_no_key_is_sent_the_dummy_one(monkeypatch):
-    server = StandInServer({_TYPE: {'url': 'http://localhost:11434/v1'}})
+    server = StandInServer({_TYPE: {'url': 'http://localhost:11434/v1'}}, scopes={_TYPE: {'model': '*'}})
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
@@ -83,14 +83,16 @@ def test_a_server_that_takes_no_key_is_sent_the_dummy_one(monkeypatch):
 
 
 def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_the_end(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    server = StandInServer(
+        {_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}}, scopes={_TYPE: {'model': '*'}}
+    )
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built
     node.endGlobal()
 
-    assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
+    assert server.fetches == [_TYPE], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == 'http://localhost:11434/v1'
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
@@ -119,7 +121,7 @@ def test_both_clients_trust_the_connections_ca_beside_the_usual_roots_and_are_bu
     monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', recorded(node_chat.DefaultAsyncHttpxClient))
     ca = private_ca('OpenAI-compatible connection test CA')
     for fields in ({'url': 'https://llm.corp.example/v1', 'caCertificate': ca}, {'url': 'https://llm.corp.example/v1'}):
-        node = _node(monkeypatch, StandInServer({_TYPE: fields}))
+        node = _node(monkeypatch, StandInServer({_TYPE: fields}, scopes={_TYPE: {'model': '*'}}))
         node.beginGlobal()
         node.endGlobal()
 
@@ -132,7 +134,9 @@ def test_both_clients_trust_the_connections_ca_beside_the_usual_roots_and_are_bu
 
 def test_the_node_starts_with_no_model_and_each_call_names_its_own(monkeypatch):
     """A pipeline many callers share sets no model: the node starts on its connection alone, and one client serves every model a call names."""
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    server = StandInServer(
+        {_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}}, scopes={_TYPE: {'model': '*'}}
+    )
     node = _node(monkeypatch, server, config={})
 
     node.beginGlobal()
@@ -157,7 +161,10 @@ class _FailingChatOpenAI(_ChatOpenAI):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}}))
+    node = _node(
+        monkeypatch,
+        StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}}, scopes={_TYPE: {'model': '*'}}),
+    )
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
 
     with pytest.raises(RuntimeError, match='could not be built'):

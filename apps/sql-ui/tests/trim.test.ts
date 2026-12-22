@@ -249,9 +249,9 @@ describe('trimHistory — the 100-entry cap', () => {
 // =============================================================================
 
 describe('trimBag', () => {
-	it('drops the oldest entries across connections until it fits', () => {
+	it('drops the oldest entries across databases until it fits', () => {
 		const filler = 'z'.repeat(3000);
-		// Connection n1 holds the older half of the bag, n2 the newer half.
+		// Database n1 holds the older half of the bag, n2 the newer half.
 		const bag = {
 			'p:s:n1': series(60, { sql: filler }).map((e, i) => ({ ...e, at: 1000 + i })),
 			'p:s:n2': series(60, { sql: filler }).map((e, i) => ({ ...e, at: 2000 + i })),
@@ -260,7 +260,7 @@ describe('trimBag', () => {
 
 		const kept = trimBag(bag);
 		assert.equal(bagSize(kept) <= MAX_HISTORY_BAG_CHARS, true);
-		// Age decides, not which connection: the newer connection is untouched
+		// Age decides, not which database: the newer database is untouched
 		// while the older one still has entries to give.
 		assert.equal(kept['p:s:n2']?.length, 60);
 		assert.equal((kept['p:s:n1']?.length ?? 0) < 60, true);

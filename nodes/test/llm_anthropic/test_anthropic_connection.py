@@ -70,7 +70,7 @@ class _FailingChatAnthropic(_ChatAnthropic):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}}))
     monkeypatch.setattr(_chat_module(glb), '_ChatAnthropic', _FailingChatAnthropic)
 
     with pytest.raises(RuntimeError, match='could not be built'):

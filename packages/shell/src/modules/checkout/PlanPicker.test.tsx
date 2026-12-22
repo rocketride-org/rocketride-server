@@ -24,10 +24,10 @@ const plan = (interval: CheckoutPlan['interval'], description: string[]): Checko
 
 const plans = [plan('month', ['Monthly line']), plan('year', ['Monthly line', 'Annual bonus line'])];
 
-/** Inner markup of each div that is both aria-hidden and visibility:hidden, whatever its attribute or style order. */
+/** Inner markup of each div that is both aria-hidden and the hidden twin list (checkoutStyles: visibility:hidden), whatever its attribute order. */
 function hiddenLists(html: string): string[] {
 	const lists: string[] = [];
-	for (const open of html.matchAll(/<div\b(?=[^>]*\baria-hidden="true")(?=[^>]*\bvisibility:\s*hidden)[^>]*>/g)) {
+	for (const open of html.matchAll(/<div\b(?=[^>]*\baria-hidden="true")(?=[^>]*\bclass="[^"]*\bis-twin\b)[^>]*>/g)) {
 		const start = open.index + open[0].length;
 		// Walk div tags from the opening one to its matching close.
 		const tags = /<(\/?)div\b/g;

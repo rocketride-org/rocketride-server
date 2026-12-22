@@ -31,6 +31,25 @@ class _ConcreteAccount(AccountBase):
         return None
 
 
+@pytest.mark.asyncio
+async def test_org_names_reads_each_orgs_record_and_leaves_out_one_with_no_name():
+    """How a person is shown the organization that published an agent: its record's name, each org once."""
+    acct = _ConcreteAccount()
+    records = {'org-pub': {'name': 'Pub Analytics'}, 'org-blank': {'name': ' '}}
+    asked = []
+
+    async def get_organization(org_id):
+        asked.append(org_id)
+        return records.get(org_id)
+
+    acct.get_organization = get_organization
+
+    names = await acct.org_names(['org-pub', 'org-blank', 'org-gone', 'org-pub', ''])
+
+    assert names == {'org-pub': 'Pub Analytics'}
+    assert asked == ['org-pub', 'org-blank', 'org-gone']
+
+
 def _conn():
     """An anonymous conn stub: build_response/build_error capture their body/message."""
     conn = MagicMock()

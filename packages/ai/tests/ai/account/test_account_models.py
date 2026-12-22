@@ -66,6 +66,20 @@ def test_to_push_result_does_not_mutate_the_model():
 
 
 # =============================================================================
+# DESKTOP LAYOUT
+# =============================================================================
+
+
+def test_desktop_layout_is_sent_only_when_set():
+    """No stored groups: no desktopLayout key. Stored: sent as set, on connect and on push."""
+    assert 'desktopLayout' not in AccountInfo(userId='u1', auth='rr_k', userToken='rr_k').to_connect_result()
+    layout = {'version': 1, 'rev': 2, 'groups': []}
+    info = AccountInfo(userId='u1', auth='rr_k', userToken='rr_k', desktopLayout=layout)
+    assert info.to_connect_result()['desktopLayout'] == layout
+    assert info.to_push_result()['desktopLayout'] == layout
+
+
+# =============================================================================
 # TEAM ORDER (B39)
 # =============================================================================
 

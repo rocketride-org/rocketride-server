@@ -53,7 +53,7 @@ def test_default_tier_and_write():
 
 
 def test_readonly_blocks_write():
-    acc = resolve_microsoft_access({'access': 'readonly'}, EXCEL)
+    acc = resolve_microsoft_access({'excelAccess': 'readonly'}, EXCEL)
     assert not acc.can_write
     with pytest.raises(MicrosoftAccessError, match='read-only'):
         acc.require_write('update_range')
@@ -61,7 +61,7 @@ def test_readonly_blocks_write():
 
 def test_unknown_tier_fails_loud():
     with pytest.raises(MicrosoftAccessError):
-        resolve_microsoft_access({'access': 'admin'}, EXCEL)
+        resolve_microsoft_access({'excelAccess': 'admin'}, EXCEL)
 
 
 def test_gate_flag_default_off_and_non_bool_rejected():
@@ -79,7 +79,7 @@ def test_onedrive_write_tier_never_requires_directory_scope():
     acc = resolve_microsoft_access({}, ONEDRIVE)
     assert acc.scopes == ['Files.ReadWrite']
     assert 'User.ReadBasic.All' not in acc.scopes
-    assert resolve_microsoft_access({'access': 'readonly'}, ONEDRIVE).scopes == ['Files.Read']
+    assert resolve_microsoft_access({'onedriveAccess': 'readonly'}, ONEDRIVE).scopes == ['Files.Read']
 
 
 def test_scope_supersets():
@@ -102,7 +102,7 @@ def test_scope_supersets():
 def test_excel_readonly_tier_requests_files_readwrite():
     # Graph workbook endpoints accept only delegated Files.ReadWrite, even for
     # reads; readonly stays a node-side write gate, not a narrower scope.
-    ro = resolve_microsoft_access({'access': 'readonly'}, EXCEL)
+    ro = resolve_microsoft_access({'excelAccess': 'readonly'}, EXCEL)
     assert ro.scopes == ['Files.ReadWrite']
     assert ro.can_write is False
 
@@ -110,7 +110,7 @@ def test_excel_readonly_tier_requests_files_readwrite():
 # ==== The control's resolution: the start and the save-time check share it ====
 
 
-@pytest.mark.parametrize('config', [{}, {'access': '   '}])
+@pytest.mark.parametrize('config', [{}, {'outlookMailAccess': '   '}])
 def test_a_mapping_the_resolver_did_not_fill_with_no_tier_is_read_only(config):
     """
     A direct caller's plain mapping with an absent, None or blank tier is read only.
@@ -134,18 +134,19 @@ def _view(logical_type, stored):
 @pytest.mark.parametrize(
     ('logical_type', 'spec', 'default', 'stored'),
     [
-        ('rocketride.tool_excel', EXCEL, 'write', {}),
-        ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'modify', {'access': None}),
+        ('rocketride.tool_onedrive_app', ONEDRIVE, 'write', 'absent'),
+        ('rocketride.tool_outlook_mail_app', OUTLOOK_MAIL, 'modify', None),
     ],
-    ids=['excel-absent', 'mail-none'],
+    ids=['onedrive-absent', 'mail-none'],
 )
 def test_an_absent_or_none_tier_starts_with_the_schemas_default(logical_type, spec, default, stored):
     """The resolved view fills the default before the resolution reads it: write, or modify for mail."""
-    assert resolve_control_access(_view(logical_type, stored), spec).tier == default
+    config = {} if stored == 'absent' else {spec.setting: stored}
+    assert resolve_control_access(_view(logical_type, config), spec).tier == default
 
 
 def test_a_stored_readonly_tier_starts_read_only():
-    access = resolve_control_access(_view('rocketride.tool_excel', {'access': 'readonly'}), EXCEL)
+    access = resolve_control_access(_view('rocketride.tool_onedrive_app', {ONEDRIVE.setting: 'readonly'}), ONEDRIVE)
     assert (access.tier, access.can_write) == ('readonly', False)
 
 
@@ -154,14 +155,14 @@ def test_a_boolean_tier_never_starts():
     from rocketlib.config import ConfigError
 
     with pytest.raises((ConfigError, MicrosoftAccessError)):
-        resolve_control_access(_view('rocketride.tool_onedrive', {'access': False}), ONEDRIVE)
+        resolve_control_access(_view('rocketride.tool_onedrive_app', {'onedriveAccess': False}), ONEDRIVE)
 
 
 #: Each gate, where it lives, and its schema default (off)
 GATES = [
-    ('rocketride.tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
-    ('rocketride.tool_onedrive', ONEDRIVE, 'allowHardDelete'),
-    ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
+    ('rocketride.tool_onedrive_app', ONEDRIVE, 'allowPublicSharing'),
+    ('rocketride.tool_onedrive_app', ONEDRIVE, 'allowHardDelete'),
+    ('rocketride.tool_outlook_mail_app', OUTLOOK_MAIL, 'allowHardDelete'),
 ]
 
 
@@ -176,13 +177,13 @@ def test_a_gate_reads_through_the_resolved_view(logical_type, spec, gate):
 def test_a_tier_that_is_not_one_the_service_offers_is_refused_without_its_value(tier):
     """A falsy non-string tier is refused rather than read as absent, which would reach the widest default."""
     with pytest.raises(MicrosoftAccessError) as refused:
-        resolve_control_access({'access': tier}, OUTLOOK_MAIL)
+        resolve_control_access({'outlookMailAccess': tier}, OUTLOOK_MAIL)
     assert str(refused.value) == CONTROL_ACCESS_REFUSED
 
 
 def test_a_control_gate_is_on_only_for_an_explicit_true():
     """A gate the configuration holds as anything but True is off, never refused and never on."""
     flags = resolve_control_access(
-        {'access': 'write', 'allowHardDelete': 'true', 'allowPublicSharing': True}, ONEDRIVE
+        {'onedriveAccess': 'write', 'allowHardDelete': 'true', 'allowPublicSharing': True}, ONEDRIVE
     ).flags
     assert flags == {'allowHardDelete': False, 'allowPublicSharing': True}

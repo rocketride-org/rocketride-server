@@ -554,8 +554,8 @@ class TestChatOperations:
             await client.connect()
 
             llm_token = private_token('py-chat')
-            llm_connection = await connect_chat_llm(client, llm_token)
-            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -605,8 +605,8 @@ class TestChatOperations:
             await client.connect()
 
             llm_token = private_token('py-chat')
-            llm_connection = await connect_chat_llm(client, llm_token)
-            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question(expectJson=True)

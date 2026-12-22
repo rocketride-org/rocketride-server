@@ -162,6 +162,62 @@ class TestDefaults:
             view = resolveConfig(schema, {'api': branch, branch: {'endpoint': 'https://q.example.com'}, **stored})
             assert view.endpoint == 'https://q.example.com' and CREDENTIAL_KEY not in view
 
+    def test_the_connection_name_at_the_root_is_no_setting_and_the_view_never_serves_it(self):
+        # A node that takes a connection names it at its config's root; the server reads it, the node never does
+        try:
+            view = resolveConfig(QDRANT, {'score': 0.25, 'connection': 'Sales DB'})
+        except ConfigError as refused:
+            view = refused
+        assert isinstance(view, ConfigView), f'the connection name is refused: {view}'
+        assert 'connection' not in view and view.score == 0.25
+        with pytest.raises(ConfigError, match='unknown config key "cloud.connection"'):
+            resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'connection': 'Sales DB'}})
+
+    @pytest.mark.parametrize(
+        'declared',
+        [
+            {'name': 'connection', 'path': 'connection', 'type': 'string'},
+            {'name': 'connection', 'properties': [{'name': 'host', 'path': 'connection.host', 'type': 'string'}]},
+            {
+                'name': 'auth',
+                'path': 'auth',
+                'type': 'string',
+                'default': 'none',
+                'enum': {
+                    'none': {'properties': []},
+                    'connection': {'properties': [{'name': 'tenant', 'path': 'connection.tenant', 'type': 'string'}]},
+                },
+            },
+        ],
+        ids=['a root setting', 'a root group', 'a root branch with properties'],
+    )
+    def test_a_services_json_declaring_the_connection_key_at_the_root_is_refused(self, declared):
+        # The connection's name lives under that root key, so a setting there would read it; refused at load
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(declared)
+        for stored in ({}, {'score': 0.25}):
+            try:
+                resolveConfig(schema, stored)
+                refused = None
+            except ConfigError as error:
+                refused = str(error)
+            assert refused is not None and re.search(r'Qdrant declares "connection" at the root', refused), refused
+
+    def test_a_root_choice_named_connection_with_no_properties_stores_nothing_and_loads(self):
+        # An auth mode whose choice is "connection" (the node then names one) keeps no block under that key
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'login',
+                'path': 'login',
+                'type': 'string',
+                'default': 'none',
+                'enum': {'none': {'properties': []}, 'connection': {'title': 'A saved connection'}},
+            }
+        )
+        view = resolveConfig(schema, {'login': 'connection', 'connection': 'Sales DB'})
+        assert view.login == 'connection' and 'connection' not in view
+
     def test_the_credential_name_below_the_root_is_the_nodes_own(self):
         schema = copy.deepcopy(QDRANT)
         schema['properties'].append(

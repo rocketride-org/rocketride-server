@@ -118,9 +118,12 @@ class TestParseScope:
     """
 
     def test_roots_that_are_no_storage_place_are_refused(self):
-        for spelling in ('@spec/x', '@public/x', '=control/' + '1234abcd' * 4):
+        for spelling in ('@public/x', '=control/' + '1234abcd' * 4):
             with pytest.raises(ValueError, match='not a storage place'):
                 parse_scope(spelling)
+        # The retired @spec is no root at all
+        with pytest.raises(ValueError, match='is not a root'):
+            parse_scope('@spec/x')
 
 
 # ============================================================================

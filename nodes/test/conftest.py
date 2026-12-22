@@ -260,6 +260,7 @@ def pytest_configure(config):
 from ai.common.utils.hardware import HardwareSnapshot  # noqa: E402
 
 from .framework import discover_testable_nodes, gate, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
+from .framework.runner import connection_group  # noqa: E402
 
 
 @pytest_asyncio.fixture
@@ -429,6 +430,9 @@ def _params(config, test_key: str):
     Marks are applied here, not in `pytest_collection_modifyitems`, because xdist
     reads `xdist_group` during its own collection pass. Heavy tests share lanes
     (`hwN` groups) so that, under `--dist loadgroup`, each lane runs serially.
+    The tests of a node that takes a connection share one group per connection
+    type (`connection_group`), so two never add one name at once; a heavy one
+    keeps its lane.
     """
     plan = _plan(config)
     suite_timeout = _suite_timeout(config)
@@ -439,10 +443,13 @@ def _params(config, test_key: str):
             marks.append(pytest.mark.skip(reason=spec.skip))
         if spec.fail:
             marks.append(pytest.mark.hardware_unmet(reason=spec.fail, strict=spec.fail_strict))
+        group = connection_group(spec.config)
         if spec.heavy:
             marks.append(pytest.mark.xdist_group(f'hw{plan.lanes.get(spec.key, 0)}'))
             if spec.runnable:
                 marks.append(pytest.mark.requires_hardware(device=spec.device, need_gb=spec.need_gb))
+        elif group:
+            marks.append(pytest.mark.xdist_group(group))
         # Group timeouts only extend the suite limit; they never shorten it.
         if suite_timeout and spec.timeout and spec.timeout > suite_timeout:
             marks.append(pytest.mark.timeout(spec.timeout))

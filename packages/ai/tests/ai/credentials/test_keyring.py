@@ -38,13 +38,46 @@ import json
 
 import pytest
 
-from ai.credentials.keyring import secret_fields
+from ai.credentials.keyring import (
+    AccountRef,
+    KeyringAdmin,
+    KeyringBackend,
+    secret_fields,
+)
 
 
 SECRET = 'sk-REAL-keyring-secret'
 
 #: How the keyring keeps it: every secret field of the credential, sealed as one JSON object.
 SEALED = json.dumps({'apikey': SECRET})
+
+
+# ==== The seam ========================================================================
+
+
+#: Calls a keyring has none of: a node names its connection, so no store keeps a choice of one or what a pipeline needs
+CHOOSING_CALLS = {'choice', 'set_choice', 'choices_of', 'put_requirements', 'requirements'}
+
+#: Nor these: the server finds a connection by its name, never from a list of a type's rows (``usable``), and what a
+#: connection allows changes only through an update (``add_scopes``)
+LADDER_CALLS = {'usable', 'add_scopes'}
+
+
+def test_the_keyring_protocol_reads_connections_and_keeps_no_choice_or_requirement():
+    members = {name for name in vars(KeyringBackend) if not name.startswith('_')}
+    assert {'get', 'named', 'secret', 'connection_id'} <= members
+    assert members & CHOOSING_CALLS == set()
+
+
+def test_a_connection_is_found_by_name_and_changed_by_update_alone():
+    members = {name for protocol in (KeyringBackend, KeyringAdmin) for name in vars(protocol) if name[0] != '_'}
+    assert {'named', 'create', 'update', 'delete', 'list'} <= members
+    assert members & LADDER_CALLS == set()
+
+
+def test_an_account_ref_holds_a_map_never_a_list_of_names():
+    with pytest.raises(TypeError, match='map of setting name'):
+        AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, ['read'])
 
 
 # ==== The sealed form =================================================================

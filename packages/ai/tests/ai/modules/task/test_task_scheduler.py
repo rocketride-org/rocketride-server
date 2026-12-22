@@ -329,13 +329,13 @@ class TestStartRun:
         self, scheduler, account_stub, dispatch, monkeypatch
     ):
         # The unattended run's own connections refuse it the same way every tick, until a person
-        # chooses one: the schedule is paused with the refusal's sentence, never retried each tick,
+        # adds or fixes one: the schedule is paused with the refusal's sentence, never retried each tick,
         # and the deployment is not marked errored (a caller's run reads the caller's connections)
         from ai.modules.task.types import TaskError
 
         sentence = (
-            'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection chosen: choose a '
-            'Qdrant connection)'
+            'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection called "Docs" is '
+            'available to you)'
         )
         account_stub.deployments_schedule_set_paused = AsyncMock(
             return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})

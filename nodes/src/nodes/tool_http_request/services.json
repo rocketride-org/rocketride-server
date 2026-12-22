@@ -10,14 +10,15 @@
 	"prefix": "http",
 	"icon": "http.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_http_request",
-	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call, from the node config, or from its HTTP API connection.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
+	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call, or from the node's HTTP API connection.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
 	"tile": ["Tool: ${parameters.http_request.serverName}.http_request"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The authentication type is the selector; each
-	//		branch carries only the credential fields it sends, so switching the type
-	//		keeps the other branch's values and nothing is silently ignored.
+	//		Local property definitions. The authentication type is the selector: no
+	//		authentication, or an HTTP API connection whose fields (the http_request.api*
+	//		and caCertificate definitions, which only the credentials block below uses)
+	//		hold the credential. The node holds no credential of its own.
 	//
 	"propertyDefinitions": {
 		"http_request.serverName": {
@@ -72,6 +73,7 @@
 			]
 		},
 		"http_request.allowHEAD": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "HEAD",
 			"default": false,
@@ -81,6 +83,7 @@
 			]
 		},
 		"http_request.allowOPTIONS": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "OPTIONS",
 			"default": false,
@@ -106,38 +109,6 @@
 				"type": "object",
 				"properties": ["http_request.whitelistPattern"]
 			}
-		},
-		"http_request.authToken": {
-			"type": "string",
-			"title": "Bearer token",
-			"description": "Sent as \"Authorization: Bearer <token>\". Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
-			"secret": true,
-			"required": true
-		},
-		"http_request.authUsername": {
-			"type": "string",
-			"title": "Basic auth username",
-			"required": true
-		},
-		"http_request.authPassword": {
-			"type": "string",
-			"title": "Basic auth password",
-			"description": "Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. May be empty.",
-			"secret": true,
-			"optional": true
-		},
-		"http_request.authHeaderName": {
-			"type": "string",
-			"title": "API key header name",
-			"description": "Header that carries the key, e.g. X-API-Key.",
-			"required": true
-		},
-		"http_request.authHeaderValue": {
-			"type": "string",
-			"title": "API key value",
-			"description": "Value sent in the API key header. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
-			"secret": true,
-			"required": true
 		},
 		"http_request.apiUrl": {
 			"type": "string",
@@ -180,6 +151,13 @@
 			"title": "API key header",
 			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like)."
 		},
+		"http_request.apiHeaders": {
+			"type": "string",
+			"title": "Secret headers (optional)",
+			"description": "Further headers the API takes a key or token in, one per line as Name: value. Sent with every call beside the credential, only to the API URL above; a default header of the same name takes this value, and a call cannot set one. Not Authorization, the API key header, Host, or a connection-level or body header.",
+			"format": "textarea",
+			"secret": true
+		},
 		"http_request.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
@@ -198,10 +176,11 @@
 			"default": ""
 		},
 		"http_request.defaultHeaders": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"title": "Default headers",
-			"description": "Headers sent with every request, e.g. Accept or X-GitHub-Api-Version. A per-call header with the same name (case-insensitive) replaces the default. Authorization, Proxy-Authorization, Cookie, Host, Content-Type, Content-Length, Transfer-Encoding, and the API key header name of Authentication are not allowed here; credentials belong in the Authentication fields. Non-empty default headers require the same pinned https whitelist as Authentication. Blank rows are ignored.",
+			"description": "Headers sent with every request, for values that are not secret, e.g. Accept or X-GitHub-Api-Version. A key or token goes in the HTTP API connection: Authorization, Proxy-Authorization, Cookie, X-API-Key, Api-Key and X-Auth-Token are refused here, as are Host, Content-Type, Content-Length, Transfer-Encoding and the connection's API key header. A per-call header with the same name (case-insensitive) replaces the default. Without a connection, non-empty default headers require a URL whitelist whose every pattern pins one exact https host. Blank rows are ignored.",
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
@@ -212,6 +191,7 @@
 			}
 		},
 		"http_request.rateLimitPerSecond": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max requests per second",
 			"description": "Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. 0 keeps the default; all three limits at 0 disable rate limiting.",
@@ -219,6 +199,7 @@
 			"minimum": 0
 		},
 		"http_request.rateLimitPerMinute": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max requests per minute",
 			"description": "Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. 0 keeps the default; all three limits at 0 disable rate limiting.",
@@ -226,6 +207,7 @@
 			"minimum": 0
 		},
 		"http_request.maxConcurrentRequests": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max concurrent requests",
 			"description": "Maximum number of HTTP requests that can be in-flight simultaneously. 0 keeps the default; all three limits at 0 disable rate limiting.",
@@ -248,23 +230,11 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication",
-			"description": "Credential applied to every request this node sends, instead of passing tokens per call: written in this node's settings, or held in an HTTP API connection. When set in the node's settings, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's server and port, over its scheme (http or https), under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected.",
+			"description": "Credential applied to every request this node sends, instead of passing tokens per call. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's server and port, over its scheme (http or https), under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected. With none, the caller supplies auth per request.",
 			"default": "none",
 			"enum": {
 				"none": {
 					"title": "None (caller supplies auth per request)"
-				},
-				"bearer": {
-					"title": "Bearer token",
-					"properties": ["http_request.authToken"]
-				},
-				"basic": {
-					"title": "Basic (username + password)",
-					"properties": ["http_request.authUsername", "http_request.authPassword"]
-				},
-				"api_key": {
-					"title": "API key header",
-					"properties": ["http_request.authHeaderName", "http_request.authHeaderValue"]
 				},
 				"connection": {
 					"title": "HTTP API connection (Settings > Agent Connections)"
@@ -280,16 +250,16 @@
 	// Optional:
 	//		The connection mode (authType "connection" only): an HTTP API connection
 	//		the server holds. The node fetches it when it starts and sends its
-	//		credential itself, only to the connection's server and port, over its
+	//		credential and secret headers itself, only to the connection's server and port, over its
 	//		scheme (http or https), and under its path (ai.common.utils.ConnectionOrigin),
-	//		checked on every call before the credential is attached. Every other
-	//		authType, the default included, asks for no connection and runs as before.
+	//		checked on every call before the credential is attached. The default,
+	//		none, holds no credential and asks for no connection.
 	//
 	"credentials": {
 		"type": "http",
 		"label": "HTTP API",
-		"description": "An HTTP API the HTTP Request tool may call with a credential: its URL, http or https (the server, and optionally the path every request stays under), and how the credential is sent (a bearer token, a user name and password, or an API key header). The tool sends the credential only to that server and port, over the same scheme, under that path.",
-		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName", "http_request.caCertificate"],
+		"description": "An HTTP API the HTTP Request tool may call with a credential: its URL, http or https (the server, and optionally the path every request stays under), how the credential is sent (a bearer token, a user name and password, or an API key header), and any further secret headers. The tool sends the credential and the headers only to that server and port, over the same scheme, under that path.",
+		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName", "http_request.apiHeaders", "http_request.caCertificate"],
 		"when": { "authType": ["connection"] }
 	}
 }

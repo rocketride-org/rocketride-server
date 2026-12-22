@@ -45,7 +45,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link DiagramView} component. */
 export interface DiagramViewProps {
-	/** The connection whose schema the diagram shows. */
+	/** The database whose schema the diagram shows. */
 	endpoint: SqlEndpoint;
 }
 
@@ -240,7 +240,7 @@ const DiagramCanvas: React.FC<DiagramViewProps> = ({ endpoint }) => {
 // =============================================================================
 
 /**
- * The ER diagram document for one connection: the reverse-engineered schema
+ * The ER diagram document for one database: the reverse-engineered schema
  * as table nodes with per-column FK edges, elk auto-layout, and the stock
  * xyflow minimap/controls.
  */

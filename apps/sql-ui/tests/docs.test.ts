@@ -32,7 +32,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionUri, designUri, diagramUri, endpointKeyFromAnyUri, nextQueryDoc, tableDataUri } from '../src/docs';
+import { databaseUri, designUri, diagramUri, endpointKeyFromAnyUri, nextQueryDoc, tableDataUri } from '../src/docs';
 
 // =============================================================================
 // FIXTURES
@@ -74,7 +74,7 @@ describe('URI builders', () => {
 
 describe('endpointKeyFromAnyUri', () => {
 	it('returns the key for all five document schemes', () => {
-		assert.equal(endpointKeyFromAnyUri(connectionUri(KEY)), KEY);
+		assert.equal(endpointKeyFromAnyUri(databaseUri(KEY)), KEY);
 		assert.equal(endpointKeyFromAnyUri(diagramUri(KEY)), KEY);
 		assert.equal(endpointKeyFromAnyUri(nextQueryDoc(KEY).uri), KEY);
 		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, 'orders')), KEY);

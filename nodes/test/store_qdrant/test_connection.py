@@ -116,7 +116,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, driver, server = _begun(monkeypatch)
 
-    assert server.fetches == [('qdrant', ())]
+    assert server.fetches == ['qdrant']
     assert driver.QdrantClient.call_count == 1
     sent = driver.QdrantClient.call_args.kwargs
     assert sent['url'] == FIELDS['url']

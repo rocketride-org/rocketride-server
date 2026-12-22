@@ -16,7 +16,6 @@ library during test collection.
 
 import codecs
 import importlib.util
-import json
 import mimetypes
 import os
 import re
@@ -25,14 +24,6 @@ from unittest import mock
 import pytest
 
 _NODE_DIR = os.path.join(os.path.dirname(__file__), '../../src/nodes/discord')
-_SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
-
-
-def _load_services_json():
-    """Parse services.json, which is JSONC: its whole-line ``//`` comments are dropped first."""
-    with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
-        lines = handle.read().split('\n')
-    return json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
 
 
 def _load_text_utils():
@@ -672,6 +663,12 @@ class TestLooksLikeError:
         # answer text, and it was posted to Discord with sanitizeReplies on.
         assert looks_like_error('**LLM error** — ValueError: An error occurred with the API.') is True
         assert looks_like_error('  **LLM error**: Rate limit exceeded. Please try again later.') is True
+        # A refusal is a plain sentence with no exception name
+        assert (
+            looks_like_error("**LLM error** — OpenAI-Compatible API has no model. Set it in the node's settings.")
+            is True
+        )
+        assert looks_like_error('**LLM error** — Local LLM (yours) allows more than one model: choose one') is True
 
     def test_prose_that_opens_with_llm_error_and_a_dash_is_posted(self):
         # Pre-review of #2547: only the engine's ``**LLM error** — Name:`` form
@@ -1024,21 +1021,6 @@ class TestIsAimedAtSomeoneElse:
         # The referenced message could not be fetched: the bot's behavior is to
         # treat it as somebody else's conversation.
         assert self._aimed(is_reply=True, reply_target_is_bot=None) is True
-
-
-class TestServicesJsonSchema:
-    """Validate the shipped services.json contract."""
-
-    @pytest.fixture
-    def schema(self):
-        return _load_services_json()
-
-    def test_bot_token_is_an_optional_secret_a_connection_can_stand_in_for(self, schema):
-        # Optional: with Sign in with set to a Discord connection the node's own token stays empty
-        token = schema['propertyDefinitions']['discord.botToken']
-        assert token['secret'] is True
-        assert token.get('optional') is True and 'required' not in token
-        assert 'env' not in token
 
 
 if __name__ == '__main__':

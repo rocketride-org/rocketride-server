@@ -26,8 +26,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SIGNUP_DESKTOP, startChanges } from './firstUseApps';
 
-test('a builder keeps what sign-up put there and gains the dashboard', () => {
-	assert.deepEqual(startChanges('builder', [...SIGNUP_DESKTOP]), { add: ['rocketride.monitor'], remove: [] });
+test('a builder keeps what sign-up put there and gains Playground', () => {
+	assert.deepEqual(startChanges('builder', [...SIGNUP_DESKTOP]), { add: ['rocketride.playground'], remove: [] });
 });
 
 test('a user on an untouched desktop swaps the builder for their start app', () => {
@@ -37,5 +37,5 @@ test('a user on an untouched desktop swaps the builder for their start app', () 
 test('a desktop the user has changed is only ever added to', () => {
 	const mine = ['rocketride.pipeBuilder', 'acme.finance'];
 	assert.deepEqual(startChanges('user', mine), { add: ['rocketride.world'], remove: [] });
-	assert.deepEqual(startChanges('builder', mine), { add: ['rocketride.monitor'], remove: [] });
+	assert.deepEqual(startChanges('builder', mine), { add: ['rocketride.playground'], remove: [] });
 });

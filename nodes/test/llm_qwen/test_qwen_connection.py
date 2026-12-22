@@ -56,14 +56,16 @@ def _node(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_the_end(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}})
+    server = StandInServer(
+        {_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}}, scopes={_TYPE: {'model': '*'}}
+    )
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built
     node.endGlobal()
 
-    assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
+    assert server.fetches == [_TYPE], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
@@ -72,7 +74,10 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
 
 
 def test_a_connection_holding_the_full_endpoint_is_not_given_the_path_twice(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/'}})
+    server = StandInServer(
+        {_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/'}},
+        scopes={_TYPE: {'model': '*'}},
+    )
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
@@ -92,7 +97,12 @@ class _FailingChatOpenAI(_ChatOpenAI):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}}))
+    node = _node(
+        monkeypatch,
+        StandInServer(
+            {_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}}, scopes={_TYPE: {'model': '*'}}
+        ),
+    )
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
 
     with pytest.raises(RuntimeError, match='could not be built'):

@@ -31,7 +31,7 @@ from ai.web.metrics.metrics import metrics
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_mistral', 'mistral.py')
 
-_MODEL = 'mistral-large-latest'
+_MODEL = 'mistral-large-4-0'
 
 
 def _load_node_module():

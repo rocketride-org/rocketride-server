@@ -73,7 +73,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(node, monkeypa
     iglobal = _iglobal(node, monkeypatch, server)
 
     iglobal.beginGlobal()
-    assert server.fetches == [('v0', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['v0'], 'one fetch, in beginGlobal'
     [client] = _Client.built
     kwargs = dict(client.kwargs)
     # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils

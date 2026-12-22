@@ -166,7 +166,6 @@ class _FakeCredentialsApi:
     def __init__(self) -> None:
         self.types_calls = 0
         self.list_calls = []
-        self.context_calls = 0
 
     async def types(self) -> list:
         self.types_calls += 1
@@ -175,10 +174,6 @@ class _FakeCredentialsApi:
     async def list(self, *, type=None, scope=None, status=None) -> list:
         self.list_calls.append({'type': type, 'scope': scope, 'status': status})
         return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
-
-    async def context(self) -> dict:
-        self.context_calls += 1
-        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
 
 
 class _FakeUnderlyingClient:
@@ -305,6 +300,16 @@ def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
 
     for owner in (EngineClient, WsEngineClient, FakeEngineClient, RocketRideClient):
         assert _param_shape(owner.get_services) == [], owner.__name__
+
+
+def test_the_seam_reads_no_connections_context():
+    # Readiness is by name, from list alone: whose connection a name finds is the list's used
+    from ai.modules.mcp.engine import EngineClient, WsEngineClient
+
+    from .conftest import FakeEngineClient
+
+    for owner in (EngineClient, WsEngineClient, FakeEngineClient):
+        assert not hasattr(owner, 'credential_context'), owner.__name__
 
 
 async def test_validate_calls_sdk_with_pipeline_and_source():

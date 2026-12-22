@@ -237,7 +237,13 @@ def _trust(client: Any) -> Tuple[str, Any]:
 
 @pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
 def test_the_sdk_async_client_reads_nothing_from_the_environment_and_closes_with_the_node(monkeypatch, case):
-    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb = _iglobal(
+        monkeypatch,
+        case.folder,
+        case.logical_type,
+        StandInServer(case.credentials, scopes={kind: {'model': '*'} for kind in case.credentials}),
+        case.config,
+    )
 
     glb.beginGlobal()
     chat = getattr(glb, case.chat)
@@ -260,7 +266,11 @@ def test_the_sdk_async_client_reads_nothing_from_the_environment_and_closes_with
 
 def test_each_embedder_gets_an_async_client_of_its_own_and_closes_it(monkeypatch):
     glb = _iglobal(
-        monkeypatch, 'embedding_openai', 'rocketride.embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {}
+        monkeypatch,
+        'embedding_openai',
+        'rocketride.embedding_openai',
+        StandInServer({'openai': {'apikey': _KEY}}, scopes={'openai': {'model': '*'}}),
+        {},
     )
     wrapper_module = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
 
@@ -349,7 +359,13 @@ def _server_setting(monkeypatch, *, proxy: str = '', ca: str = '') -> None:
 
 def _built(monkeypatch, case: _Case) -> Tuple[Any, Any, List[Any]]:
     """The node begun on its connection: its IGlobal, its chat, and every HTTP client its SDK holds, sync first."""
-    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb = _iglobal(
+        monkeypatch,
+        case.folder,
+        case.logical_type,
+        StandInServer(case.credentials, scopes={kind: {'model': '*'} for kind in case.credentials}),
+        case.config,
+    )
     glb.beginGlobal()
     chat = getattr(glb, case.chat)
     sync_client, async_clients = case.clients(chat)

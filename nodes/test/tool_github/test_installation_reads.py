@@ -87,9 +87,8 @@ def test_installation_repos_without_a_repository_or_installation_id_is_a_result(
     assert github.calls == []
 
 
-@pytest.mark.parametrize('cfg', [{'token': 'ghp_pat'}, {'credentialMap': {'*': 'ghp_pat'}}])
-def test_installation_repos_needs_app_auth_and_sends_nothing_with_a_token(github, cfg):
-    with real_node(cfg) as inst:
+def test_installation_repos_needs_app_auth_and_sends_nothing_with_a_token(github):
+    with real_node({'pat': 'ghp_pat'}) as inst:
         result = dispatch(inst, 'installation_repos', {'repo': 'acme/api'})
     assert result['status'] is None
     assert result['message'].startswith('installation_repos needs GitHub App auth')
@@ -134,7 +133,7 @@ def _repos_call(github):
 
 def test_user_get_repos_sends_the_new_filters_without_type(github):
     github.routes[('GET', '/user/repos')] = response([{'full_name': 'me/r', 'private': True, 'node_id': 'x'}])
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         result = dispatch(
             inst,
             'user_get_repos',
@@ -155,7 +154,7 @@ def test_user_get_repos_sends_the_new_filters_without_type(github):
 
 def test_user_get_repos_keeps_type_owner_by_default(github):
     github.routes[('GET', '/user/repos')] = response([])
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         assert dispatch(inst, 'user_get_repos', {}) == []
         dispatch(inst, 'user_get_repos', {'type': 'all', 'sort': 'pushed', 'page': 2})
     first, second = github.requests_to('/user/repos')
@@ -165,7 +164,7 @@ def test_user_get_repos_keeps_type_owner_by_default(github):
 
 def test_user_get_repos_sort_works_with_a_username(github):
     github.routes[('GET', '/users/octocat/repos')] = response([])
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         dispatch(inst, 'user_get_repos', {'username': 'octocat', 'sort': 'full_name', 'per_page': 999})
     assert _repos_call(github).params == {'type': 'owner', 'sort': 'full_name', 'page': 1, 'per_page': 100}
 
@@ -182,7 +181,7 @@ def test_user_get_repos_sort_works_with_a_username(github):
     ],
 )
 def test_user_get_repos_inputs_are_checked_before_any_request(github, args, expected):
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         with pytest.raises(ValueError, match=expected.replace('(', r'\(')):
             dispatch(inst, 'user_get_repos', args)
     assert github.calls == []
@@ -199,14 +198,14 @@ def test_user_get_repos_inputs_are_checked_before_any_request(github, args, expe
 )
 def test_user_get_repos_paging_is_read_as_it_always_was(github, args, expected):
     github.routes[('GET', '/user/repos')] = response([])
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         dispatch(inst, 'user_get_repos', args)
     assert _repos_call(github).params == {'type': 'owner', **expected}
 
 
 def test_user_get_repos_type_is_passed_as_it_always_was(github):
     github.routes[('GET', '/user/repos')] = response([])
-    with real_node({'token': 'ghp_pat'}) as inst:
+    with real_node({'pat': 'ghp_pat'}) as inst:
         dispatch(inst, 'user_get_repos', {'type': None})
         dispatch(inst, 'user_get_repos', {'type': 'member'})
     first, second = github.requests_to('/user/repos')

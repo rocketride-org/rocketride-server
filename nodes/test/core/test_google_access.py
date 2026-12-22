@@ -110,7 +110,7 @@ def test_require_flag_raises_when_flag_absent():
 
 @pytest.mark.parametrize('spec', [GMAIL, DRIVE, SHEETS, DOCS, CALENDAR, SLIDES, PEOPLE])
 def test_every_spec_has_a_readonly_tier_that_cannot_write(spec):
-    access = resolve_google_access({'access': 'readonly'}, spec)
+    access = resolve_google_access({spec.setting: 'readonly'}, spec)
     assert access.can_write is False
 
 

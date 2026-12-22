@@ -106,11 +106,16 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     monkeypatch.setattr(gmod.guild_client, 'no_cookie_session', _stand_in_session)
 
-    # Start the caller: one session, Basic auth from the config, nothing read from the environment
+    # Start the caller: one session, Basic auth from its Guild connection, nothing read from the environment
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(
+        gmod.IGlobal, 'server', StandInServer({'guild': {'keyId': 'kid', 'keySecret': 'ksec'}}), raising=False
+    )
     glb = gmod.IGlobal()
     glb.glb = SimpleNamespace(
         logicalType='rocketride.tool_guild',
-        connConfig={'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'},
+        connConfig={'connection': 'Guild', 'owner': 'acme', 'workspace': 'ws'},
     )
     glb.beginGlobal()
     assert len(_Session.built) == 1
@@ -119,7 +124,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     assert http.trust_env is False
 
     # Two tool calls on two requests ride the same session; none builds another. TLS
-    # verification is the control's setting, so the calls need no settings of their own
+    # verification is the connection's, held on the control, so the calls need no settings of their own
     assert glb.verify_tls is True
     for session_id in ('sess-1', 'sess-2'):
         inst = imod.IInstance.__new__(imod.IInstance)

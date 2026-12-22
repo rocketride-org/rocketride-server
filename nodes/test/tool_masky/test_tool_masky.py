@@ -21,6 +21,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+# The credential stand-in is real: imported before the stubs below, so they never shadow it
+from rocketlib.testing.credentials import StandInServer
+
 from ._stubs import NODE_DIR, make_depends, make_requests, rocketlib_package, scoped_stubs
 
 with scoped_stubs():
@@ -31,7 +34,11 @@ with scoped_stubs():
     from tool_masky.masky_core import MaskyCancelled, MaskyError  # noqa: E402
     from tool_masky.masky_driver import MaskyDriver  # noqa: E402
 
+#: The Masky connection's API key in these tests
 KEY = 'mky_SECRET_KEY_123'  # gitleaks:allow -- fake key; tests assert it never appears in errors
+
+#: The node's stored config: it names its connection under the type's standard name
+ON_CONNECTION = {'connection': 'Masky'}
 
 
 def _resolved(partial: dict):
@@ -43,7 +50,7 @@ def _resolved(partial: dict):
 
     schema = getServiceSchema('rocketride.tool_masky')
     assert schema is not None, 'tool_masky is not registered with the engine'
-    return resolveConfig(schema, {'apikey': KEY, **partial})
+    return resolveConfig(schema, {**ON_CONNECTION, **partial})
 
 
 def _read_settings(partial: dict):
@@ -327,7 +334,7 @@ def _call(http, resp=None, exc=None):
 
 def test_auth_errors_401(http):
     e = _call(http, FakeResp(401, {'error': 'nope'}))
-    assert "the node's API Key" in str(e) and 'ROCKETRIDE_' not in str(e)
+    assert 'the API key of the Masky connection' in str(e) and 'ROCKETRIDE_' not in str(e)
     assert e.status == 401
     assert KEY not in str(e)
 
@@ -489,19 +496,6 @@ def test_client_post_timeout_warns_request_may_have_been_accepted(http):
 
 
 # ---------------------------------------------------------------------------
-# 7. resolve_api_key
-# ---------------------------------------------------------------------------
-
-
-def test_resolve_api_key_has_no_process_env_fallback(monkeypatch):
-    """The key arrives through the node config (its API Key setting) or its connection, never the process env."""
-    monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', ' envkey ')
-    assert core.resolve_api_key('') == ''
-    assert core.resolve_api_key('   ') == ''
-    assert core.resolve_api_key(None) == ''
-
-
-# ---------------------------------------------------------------------------
 # 8. read_settings
 # ---------------------------------------------------------------------------
 
@@ -544,36 +538,21 @@ def test_read_settings_accepts_finite_cap(raw, expected):
 # ---------------------------------------------------------------------------
 
 
-def test_config_warnings_say_nothing_of_a_key_holding_dollar_brace():
-    # Nothing fills a ${...} and nothing refuses one: Masky's own reply is what the author sees
-    assert _config_warnings({'apikey': '${ROCKETRIDE_MASKY_KEY}'}) == []
-
-
-def test_config_warnings_name_a_redacted_key():
-    msgs = _config_warnings({'apikey': '<REDACTED>'})
-    assert any("the node's API Key setting holds <REDACTED> in place of a key" in m for m in msgs)
-
-
 @pytest.mark.parametrize('action, warns', [('scene_video', True), ('talking_head', False)])
 def test_config_warnings_source_image_url_by_action(action, warns):
-    msgs = _config_warnings({'apikey': KEY, 'action': action, 'sourceImageUrl': 'file:///tmp/a.png'})
+    msgs = _config_warnings({'action': action, 'sourceImageUrl': 'file:///tmp/a.png'})
     assert any('Source image URL' in m for m in msgs) is warns
 
 
 def test_config_warnings_http_source_image_ok():
-    cfg = {'apikey': KEY, 'action': 'image', 'sourceImageUrl': 'https://x.example/a.png'}
+    cfg = {'action': 'image', 'sourceImageUrl': 'https://x.example/a.png'}
     assert _config_warnings(cfg) == []
 
 
 def test_config_warnings_long_speech_line():
-    msgs = _config_warnings({'apikey': KEY, 'speechLine': 'x' * 301})
+    msgs = _config_warnings({'speechLine': 'x' * 301})
     assert any('301' in m for m in msgs)
-    assert _config_warnings({'apikey': KEY, 'speechLine': 'x' * 300}) == []
-
-
-def test_config_warnings_never_raises_on_a_bad_base_url():
-    msgs = _config_warnings({'baseUrl': 'ftp://masky.ai/api'})
-    assert msgs and 'http:// or https://' in msgs[0]
+    assert _config_warnings({'speechLine': 'x' * 300}) == []
 
 
 # ---------------------------------------------------------------------------
@@ -581,9 +560,14 @@ def test_config_warnings_never_raises_on_a_bad_base_url():
 # ---------------------------------------------------------------------------
 
 
-def _iglobal(cfg):
-    """An IGlobal on the stored config ``cfg``; ``self.config`` resolves it through the engine's schema."""
-    ig = IGlobalMod.IGlobal()
+def _iglobal(cfg, served=None):
+    """
+    An IGlobal on the stored config ``cfg``, served its Masky connection by ``served`` (a stand-in holding ``KEY`` on
+    Masky's own API when None); ``self.config`` resolves ``cfg`` through the engine's schema.
+    """
+    # ``server`` is a property of the engine's base class: a class of the node's own shadows it
+    node = type('IGlobal', (IGlobalMod.IGlobal,), {'server': served or StandInServer({'masky': {'apikey': KEY}})})
+    ig = node()
     ig.glb = types.SimpleNamespace(logicalType='rocketride.tool_masky', connConfig=cfg)
     return ig
 
@@ -591,21 +575,18 @@ def _iglobal(cfg):
 def test_begin_global_fetches_pricing_once(stubs, http, monkeypatch):
     fetched = []
     monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: fetched.append('pricing'))
-    ig = _iglobal({'apikey': KEY})
+    ig = _iglobal(ON_CONNECTION)
     ig.beginGlobal()
     assert fetched == ['pricing']
 
 
-def test_begin_global_without_key_asks_for_a_connection_never_the_environment(stubs, monkeypatch):
-    """No key in the node: it asks for its Masky connection; there is no process-env fallback."""
-
-    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
-        raise RuntimeError('this node has no connection chosen')
-
-    monkeypatch.setattr(IGlobalMod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
+def test_begin_global_asks_for_its_connection_never_the_environment(stubs, monkeypatch):
+    """The key is the Masky connection's: there is no process-env fallback."""
+    served = StandInServer({'masky': {'apikey': KEY}})
+    served.refuse('masky', 'unavailable', 'this node has no connection chosen')
     monkeypatch.setenv('ROCKETRIDE_MASKY_KEY', KEY)
-    ig = _iglobal({})
-    with pytest.raises(ValueError, match='no Masky connection could be had') as refused:
+    ig = _iglobal(ON_CONNECTION, served)
+    with pytest.raises(ValueError, match='none could be had') as refused:
         ig.beginGlobal()
     assert KEY not in str(refused.value)
     assert ig.driver is None
@@ -613,9 +594,11 @@ def test_begin_global_without_key_asks_for_a_connection_never_the_environment(st
 
 def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
     """Two spellings of one endpoint name one account, so a caller keeps one saved conversation for both."""
-    # Step 1: one key, the base URL written with and without its trailing slash
-    plain = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api'})
-    slashed = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api/'})
+    # Step 1: one key, the connection's endpoint written with and without its trailing slash
+    plain = _iglobal(ON_CONNECTION, StandInServer({'masky': {'apikey': KEY, 'endpoint': 'https://masky.example/api'}}))
+    slashed = _iglobal(
+        ON_CONNECTION, StandInServer({'masky': {'apikey': KEY, 'endpoint': 'https://masky.example/api/'}})
+    )
     plain.beginGlobal()
     slashed.beginGlobal()
 
@@ -625,7 +608,7 @@ def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
 
 
 def test_end_global_clears_client_key_and_driver(stubs):
-    ig = _iglobal({'apikey': KEY})
+    ig = _iglobal(ON_CONNECTION)
     ig.beginGlobal()
     client = ig.driver._client
     assert client._api_key == KEY
@@ -636,7 +619,7 @@ def test_end_global_clears_client_key_and_driver(stubs):
 
 def test_client_session_is_built_once_at_start_and_closed_at_end(stubs, http):
     """The client's one session is opened at start, reused by two calls and closed at the end."""
-    ig = _iglobal({'apikey': KEY})
+    ig = _iglobal(ON_CONNECTION)
     ig.beginGlobal()
     client = ig.driver._client
     session = client._session
@@ -668,29 +651,8 @@ def _load_services():
     return json.loads('\n'.join(lines))
 
 
-def test_begin_global_takes_a_key_holding_dollar_brace_as_written(stubs, http, monkeypatch):
-    """A ${...} in the key is its text: the node starts, and Masky's own reply is what the author sees."""
-    ig = _iglobal({'apikey': '${ROCKETRIDE_MASKY_KEY}'})
-    try:
-        ig.beginGlobal()
-    except ValueError as refused:
-        pytest.fail(f'the key was refused: {refused}')
-    assert isinstance(ig.driver, MaskyDriver)
-
-
-def test_a_redacted_key_names_the_setting_never_the_key(stubs, http, monkeypatch):
-    """The refusal says where the key is written (the API Key setting, or a connection)."""
-    ig = _iglobal({'apikey': '<REDACTED>'})
-    with pytest.raises(ValueError) as refused:
-        ig.beginGlobal()
-    message = str(refused.value)
-    assert "the node's API Key setting holds <REDACTED> in place of a key" in message
-    assert 'Masky connection' in message
-    assert ig.driver is None and http['calls'] == []
-
-
 # ---------------------------------------------------------------------------
-# baseUrl: an http:// or https:// address with a host
+# The connection's endpoint: an http:// or https:// address with a host
 # ---------------------------------------------------------------------------
 
 
@@ -707,7 +669,7 @@ def test_a_redacted_key_names_the_setting_never_the_key(stubs, http, monkeypatch
     ],
 )
 def test_base_url_accepted(url):
-    assert _read_settings({'baseUrl': url})['base_url'] == url
+    assert IGlobalMod.validate_base_url(url) == url
 
 
 @pytest.mark.parametrize(
@@ -721,8 +683,8 @@ def test_base_url_accepted(url):
     ],
 )
 def test_base_url_refused(url):
-    with pytest.raises(ValueError, match='https://'):
-        _read_settings({'baseUrl': url})
+    with pytest.raises(ValueError, match="the Masky connection's endpoint must be an http:// or https://"):
+        IGlobalMod.validate_base_url(url)
 
 
 # ---------------------------------------------------------------------------
@@ -742,10 +704,13 @@ WIDENING = {
 }
 
 
-def _begun(stubs, monkeypatch, cfg=None, *, view=None):
-    """An IGlobal begun on the stored config ``cfg``, or on ``view`` as the configuration it reads, as it stands."""
+def _begun(stubs, monkeypatch, cfg=None, *, view=None, served=None):
+    """
+    An IGlobal begun on the stored config ``cfg``, or on ``view`` as the configuration it reads, as it stands, served
+    its Masky connection by ``served`` (see ``_iglobal``).
+    """
     monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: None)
-    ig = _iglobal({'apikey': KEY, **(cfg or {})})
+    ig = _iglobal({**ON_CONNECTION, **(cfg or {})}, served)
     if view is not None:
         ig._config_restricted = view
     ig.beginGlobal()
@@ -763,8 +728,8 @@ class _View(dict):
 
 
 def _view(**over):
-    """The configuration with only the key, the namespace and the base URL, plus ``over``: no schema default fills it."""
-    return _View({'apikey': KEY, 'serverName': 'masky', 'baseUrl': 'https://masky.ai/api', **over})
+    """The configuration with only the tool namespace, plus ``over``: no schema default fills it."""
+    return _View({'serverName': 'masky', **over})
 
 
 def test_the_gates_cap_and_share_page_are_not_call_parameters():
@@ -849,7 +814,7 @@ _PUBLIC_WARNING = "'allowPublicSharing'"
 
 
 def _public_warnings(cfg):
-    return [m for m in _config_warnings({'apikey': KEY, **cfg}) if _PUBLIC_WARNING in m]
+    return [m for m in _config_warnings(cfg) if _PUBLIC_WARNING in m]
 
 
 def test_config_warns_for_public_scene_video_without_switch():
@@ -981,7 +946,7 @@ def test_dropped_connection_on_a_write_warns_it_may_have_been_accepted(http, cal
 def test_a_cancelled_pipeline_stops_waiting_through_that_wiring(stubs, http, monkeypatch):
     sys.modules['rocketlib'].isCancelled = lambda: True
     ig = _iglobal(
-        {'apikey': KEY, 'defaultAvatar': 'A', 'timeoutSec': 10, 'pollIntervalSec': 1},
+        {**ON_CONNECTION, 'defaultAvatar': 'A', 'timeoutSec': 10, 'pollIntervalSec': 1},
     )
     ig.beginGlobal()
     http['queue'] = [

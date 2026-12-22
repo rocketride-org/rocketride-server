@@ -169,8 +169,8 @@ def test_scan_rejects_failed_model_conversion(tool, client, error_type):
     assert client.mock_calls == []
 
 
-def test_local_credentials_are_optional_in_editor():
-    """A property is required only when it says so; the password is a secret written in the setting."""
+def test_the_connections_login_is_optional_in_editor():
+    """A local server with no authentication needs no login: the connection's username and password are optional."""
     import json
     from pathlib import Path
 
@@ -178,10 +178,10 @@ def test_local_credentials_are_optional_in_editor():
     # The services file is JSON with // comment lines (the connection form's notes), which json.loads cannot read
     lines = [line for line in service.read_text(encoding='utf-8').splitlines() if not line.strip().startswith('//')]
     fields = json.loads('\n'.join(lines))['propertyDefinitions']
-    assert fields['tool_redis.username'].get('required') is not True
-    assert fields['tool_redis.password']['required'] is False
-    assert fields['tool_redis.password']['secret'] is True
-    assert 'env' not in fields['tool_redis.password']
+    assert fields['tool_redis_connection.username'].get('required') is not True
+    assert fields['tool_redis_connection.password'].get('required') is not True
+    assert fields['tool_redis_connection.password']['secret'] is True
+    assert 'env' not in fields['tool_redis_connection.password']
 
 
 def test_agent_omitted_optional_arguments_use_defaults(fake_store):

@@ -100,8 +100,6 @@ def _chat(monkeypatch, model: str):
     config = {
         'model': 'custom',
         'custom': {'customModel': model, 'modelTotalTokens': 200000, 'modelOutputTokens': 8192},
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
@@ -110,7 +108,7 @@ def _chat(monkeypatch, model: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module._ENDPOINT_URL = _STAND_IN['url']
-    return module.Chat('llm_bedrock', resolveConfig(schema, config), {})
+    return module.Chat('llm_bedrock', resolveConfig(schema, config), {}, 'AKIDEXAMPLE', 'secret-example')
 
 
 #: The running stand-in's URL, while a test has one

@@ -40,7 +40,7 @@ from ai.doors.scope import (
     scope_word,
     split_scope_word,
 )
-from ai.modules.task.task_control import TaskControl
+from ai.modules.task.task_control import DeploymentRef, TaskControl
 
 # ==== Who calls ==================================================================
 
@@ -70,8 +70,12 @@ BOB = _account('bob', 'org-2', [('team-sales', 'Sales')])
 ALICE_KEY = _account('alice', 'org-1', [('team-dev', 'Development')], endpoints=['acme.monitor.*'])
 
 
-def _control(rung, owner_kind, *, user='', team='', org='org-1', env_team='', caller=''):
-    """A control as the server records one: its rung, its owner (by kind) and its environment's team layer."""
+def _control(rung, owner_kind, *, sent=False, user='', team='', org='org-1', env_team='', caller=''):
+    """
+    A control as the server records one: its rung, its owner (by kind) and its environment's team layer.
+
+    ``sent``: a pipeline the caller sent (on @me, no deployment); otherwise a run of org-1's publication.
+    """
     return TaskControl(
         rung=rung,
         owner_kind=owner_kind,
@@ -80,13 +84,13 @@ def _control(rung, owner_kind, *, user='', team='', org='org-1', env_team='', ca
         orgId=org,
         env_team=env_team,
         caller_id=caller,
-        run_kind='dev' if rung == 'spec' else 'deploy',
+        deployment=None if sent else DeploymentRef(org, f'={owner_kind}/{user or team or org}', 'acme.monitor'),
     )
 
 
-#: Controls of org-1's publication of one pipe, on two rungs, as a caller reaches them.
+#: Controls of one pipe as a caller reaches them: their sent pipeline, and org-1's publication on the team rung.
 RUNGS = {
-    'spec': _control('spec', 'user', user='alice', team='team-ops', env_team='team-ops', caller='alice'),
+    'sent': _control('me', 'user', sent=True, user='alice', team='team-ops', env_team='team-ops', caller='alice'),
     'team': _control('team', 'team', user='alice', team='team-dev', env_team='team-ops', caller='alice'),
 }
 
@@ -144,11 +148,11 @@ def test_a_scoped_key_reaches_its_frozen_team_and_no_other():
 
 def test_a_caller_with_no_team_or_no_org_is_refused_those_scopes():
     loner = AccountInfo(userId='dan', organization=None)
-    assert resolve_door_scope(RUNGS['spec'], loner, None) == _scope('=user/dan', '')
+    assert resolve_door_scope(RUNGS['sent'], loner, None) == _scope('=user/dan', '')
     with pytest.raises(ScopeRefused, match='no default team'):
-        resolve_door_scope(RUNGS['spec'], loner, '@team')
+        resolve_door_scope(RUNGS['sent'], loner, '@team')
     with pytest.raises(ScopeRefused, match='belongs to no organization'):
-        resolve_door_scope(RUNGS['spec'], loner, '@org')
+        resolve_door_scope(RUNGS['sent'], loner, '@org')
 
 
 def test_a_caller_reaches_a_team_of_theirs_by_id():
@@ -173,16 +177,16 @@ def test_a_team_id_the_caller_is_no_member_of_is_refused():
 
 def test_a_caller_with_no_user_id_has_no_own_scope():
     with pytest.raises(ScopeRefused, match='no user'):
-        resolve_door_scope(RUNGS['spec'], AccountInfo(userId=''), None)
+        resolve_door_scope(RUNGS['sent'], AccountInfo(userId=''), None)
 
 
 # ==== A run with no caller =======================================================
 
 
 def test_a_persons_run_with_no_caller_is_that_persons():
-    # A scan on a Play (@spec) and a listener of an @me deployment (the billing stamp is its team layer)
+    # A scan on a Play (a sent pipeline, on @me) and a listener of an @me deployment (the billing stamp is its team layer)
     for control in (
-        _control('spec', 'user', user='alice', team='team-ops', env_team='team-ops', caller='alice'),
+        _control('me', 'user', sent=True, user='alice', team='team-ops', env_team='team-ops', caller='alice'),
         _control('me', 'user', user='alice', team='team-ops', env_team='team-ops'),
     ):
         assert resolve_door_scope(control, None, None) == _scope('=user/alice')
@@ -220,7 +224,7 @@ def test_an_org_deployment_with_no_caller_is_the_orgs():
 @pytest.mark.parametrize(
     'control',
     [
-        _control('spec', 'user', user='alice', env_team='team-ops', caller='alice'),
+        _control('me', 'user', sent=True, user='alice', env_team='team-ops', caller='alice'),
         _control('team', 'team', team='team-dev'),
         _control('org', 'org'),
     ],
@@ -269,7 +273,7 @@ def test_a_persons_teams_change_nothing_for_a_deployment_a_caller_or_a_team_name
         resolve_door_scope(_control('org', 'org'), None, '=team/team-dev', person_teams=['team-dev'])
     # A caller's own session decides for a request with a caller
     with pytest.raises(ScopeRefused, match='not a member'):
-        resolve_door_scope(RUNGS['spec'], ALICE, '=team/team-sales', person_teams=['team-sales'])
+        resolve_door_scope(RUNGS['sent'], ALICE, '=team/team-sales', person_teams=['team-sales'])
     # A team NAME on a person's callerless run stays refused
     with pytest.raises(ScopeRefused, match='no caller resolves no team name'):
         resolve_door_scope(ALICE_RUN, None, '@Development', person_teams=['team-dev'])
@@ -314,7 +318,7 @@ async def test_the_live_resolver_reads_nothing_for_another_word_a_caller_or_a_de
     with pytest.raises(ScopeRefused, match='no team name'):
         await resolve_door_scope_live(ALICE_RUN, None, '@Development', account=account)
     # With a caller, the caller's session decides
-    live = await resolve_door_scope_live(RUNGS['spec'], ALICE, '=team/team-dev', account=account)
+    live = await resolve_door_scope_live(RUNGS['sent'], ALICE, '=team/team-dev', account=account)
     assert live == _scope('=team/team-dev')
     # A team or org deployment's team id is decided without any person
     team_run = _control('team', 'team', team='team-dev', env_team='team-dev')
@@ -394,7 +398,7 @@ def test_what_is_no_scope_word_is_refused(word):
     with pytest.raises(ScopeRefused):
         scope_word(word)
     with pytest.raises(ScopeRefused):
-        resolve_door_scope(RUNGS['spec'], ALICE, word)
+        resolve_door_scope(RUNGS['sent'], ALICE, word)
 
 
 def test_the_words_parse_in_any_case():
@@ -431,4 +435,4 @@ def test_a_path_names_a_team_id_as_one_word():
     assert split_scope_word('=team') == ('=team', '')
     # What it splits off resolves as the word
     word, rest = split_scope_word('=team/team-dev/reports/x.txt')
-    assert (resolve_door_scope(RUNGS['spec'], ALICE, word), rest) == (_scope('=team/team-dev'), 'reports/x.txt')
+    assert (resolve_door_scope(RUNGS['sent'], ALICE, word), rest) == (_scope('=team/team-dev'), 'reports/x.txt')

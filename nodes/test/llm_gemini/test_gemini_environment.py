@@ -71,7 +71,7 @@ def node(monkeypatch):
     options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(answer)}
     monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'gemini': {'apikey': KEY}})
+    cls.server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType=LOGICAL_TYPE, physicalType='python',

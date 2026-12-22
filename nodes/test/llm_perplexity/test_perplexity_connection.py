@@ -65,7 +65,7 @@ class _FailingChatOpenAI(_ChatOpenAI):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY}}))
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY}}, scopes={_TYPE: {'model': '*'}}))
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
 
     with pytest.raises(RuntimeError, match='could not be built'):

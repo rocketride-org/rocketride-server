@@ -17,7 +17,6 @@ IInstance receives a FakeSheets service and a real GoogleAccess.
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 import types
 from pathlib import Path
@@ -120,6 +119,7 @@ for _name, _stub in _build_import_stubs().items():
         _added.append(_name)
 
 sheets_iinstance = importlib.import_module('nodes.tool_google_workspace.sheets.IInstance')
+sheets_client = importlib.import_module('nodes.tool_google_workspace.sheets.client')
 sheets_iglobal = importlib.import_module('nodes.tool_google_workspace.sheets.IGlobal')
 workspace_iinstance = importlib.import_module('nodes.tool_google_workspace.IInstance')
 workspace_iglobal = importlib.import_module('nodes.tool_google_workspace.IGlobal')
@@ -179,10 +179,12 @@ class FakeSheets:
 def _make(tier='write', results=None):
     """Build an IInstance wired to a FakeSheets and a real resolved GoogleAccess."""
     inst = sheets_iinstance.IInstance()
-    access = ga.resolve_google_access({'access': tier}, ga.SHEETS)
+    access = ga.resolve_google_access({'sheetsAccess': tier}, ga.SHEETS)
     service = FakeSheets(results or {})
     # The control serves the service of a tier; the binding resolved its access once
-    inst.IGlobal = types.SimpleNamespace(service=service, service_for=lambda tier: service)
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
     inst.__dict__['_google_access'] = access
     return inst
 
@@ -323,17 +325,18 @@ def test_check_connection_probe_swallows_expected_404():
     assert out['connection_ok'] is True
 
 
-def test_check_connection_reports_missing_user_oauth_scope(monkeypatch):
-    settings = {
-        'authType': 'user',
-        'userAuth': json.dumps({'scope': 'https://www.googleapis.com/auth/drive.file'}),
-    }
-    monkeypatch.setattr(sheets_iinstance.IInstance, 'settings', property(lambda self: settings))
+def test_check_connection_reports_a_scope_the_sign_in_does_not_grant():
     inst = _make(tier='write')
+    inst.IGlobal.credential = types.SimpleNamespace(scopes=frozenset({'https://www.googleapis.com/auth/drive.file'}))
     out = inst.check_connection({})
 
     assert out['connection_ok'] is False
     assert out['missingScopes'] == ['https://www.googleapis.com/auth/spreadsheets']
+
+
+# ---------------------------------------------------------------------------
+# services.json contract
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +514,18 @@ def test_batch_update_denied_on_readonly():
     inst = _make(tier='readonly')
     with pytest.raises(ga.GoogleAccessError):
         inst.batch_update({'spreadsheetId': 'ss1', 'requests': [{'x': 1}]})
+
+
+# ---------------------------------------------------------------------------
+# Scope report
+# ---------------------------------------------------------------------------
+
+
+def test_scope_report_covered_missing_and_absent():
+    required = ['https://www.googleapis.com/auth/spreadsheets']
+    assert sheets_client.scope_report(set(), required) == (True, [])
+    assert sheets_client.scope_report({'https://www.googleapis.com/auth/spreadsheets'}, required) == (True, [])
+    assert sheets_client.scope_report({'https://www.googleapis.com/auth/unrelated'}, required) == (False, required)
 
 
 # ---------------------------------------------------------------------------

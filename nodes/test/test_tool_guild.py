@@ -44,8 +44,12 @@ import sys
 import types
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
+from unittest import mock
 
 import pytest
+
+# The credential stand-in is real: imported before the engine stubs below, so they never shadow it
+from rocketlib.testing.credentials import StandInServer
 
 _NODE_DIR = Path(__file__).resolve().parent.parent / 'src' / 'nodes' / 'tool_guild'
 _CLIENT_PATH = _NODE_DIR / 'guild_client.py'
@@ -348,10 +352,10 @@ def test_extract_output_preserves_content_byte_exact():
 def test_call_requires_both_halves_of_the_key():
     for kid, secret in (('', 's'), ('k', ''), ('', '')):
         with pytest.raises(
-            ValueError, match='API key is required. Set the API Key ID and API Key Secret in the node'
+            ValueError, match='API key is required. Write the API Key ID and API Key Secret in the Guild connection'
         ) as e:
             gc.call(_http(kid, secret), 'https://app.guild.ai', 'GET', '/api/sessions/x')
-        # The node's fields, never a variable: no ROCKETRIDE_* name reaches a task
+        # The connection's fields, never a variable: no ROCKETRIDE_* name reaches a task
         assert 'ROCKETRIDE_' not in str(e.value)
 
 
@@ -519,6 +523,8 @@ def _build_engine_stubs():
 
     u.require_str = _require_str
     u.optional_int = lambda args, key, default=None, **k: int(args[key]) if args.get(key) is not None else default
+    # The engine's own reader of a connection's boolean field: TLS verification is read with it
+    u.parse_bool = importlib.import_module('ai.common.utils.config_utils').parse_bool
     sch = types.ModuleType('ai.common.schema')
 
     class _Answer:
@@ -921,34 +927,41 @@ def test_get_session_events_stops_at_max_event_limit():
 # ---------------------------------------------------------------------------
 
 
-_FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'}
+#: The node's stored config: it names its connection under the type's standard name, and where its agent lives
+_FULL_CONFIG = {'connection': 'Guild', 'owner': 'acme', 'workspace': 'ws'}
+
+#: The Guild connection the server hands the node in these tests: a trigger key, on Guild Cloud
+CONNECTION = {'keyId': 'kid', 'keySecret': 'ksec'}
 
 
-def _run_begin_global(cfg):
-    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
+def _served(fields=None):
+    """A stand-in server holding the node's Guild connection (``CONNECTION`` unless ``fields`` names another)."""
+    return StandInServer({'guild': CONNECTION if fields is None else fields})
+
+
+def _run_begin_global(cfg, served=None):
+    """
+    Start the node's IGlobal on a stored config, served its Guild connection by ``served`` (a stand-in holding
+    ``CONNECTION`` when None); ``self.config`` resolves the config through the engine's schema.
+    """
     g = _gmod.IGlobal()
     g.glb = types.SimpleNamespace(logicalType='rocketride.tool_guild', connConfig=cfg)
-    g.beginGlobal()
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    with mock.patch.object(_gmod.IGlobal, 'server', served or _served(), create=True):
+        g.beginGlobal()
     return g
 
 
 def test_begin_global_reads_config():
-    g = _run_begin_global(
-        {
-            **_FULL_CONFIG,
-            'baseUrl': 'https://self.example.com/',
-            'agent': 'bot',
-            'resultMode': 'wait',
-        }
-    )
-    assert g.base_url == 'https://self.example.com'  # trailing slash stripped
+    g = _run_begin_global({**_FULL_CONFIG, 'agent': 'bot', 'resultMode': 'wait'})
+    assert g.base_url == 'https://app.guild.ai'  # the connection names no endpoint: Guild Cloud
     assert (g.http.auth, g.owner, g.workspace) == (('kid', 'ksec'), 'acme', 'ws')
     assert g.http.trust_env is False  # the session reads nothing from the environment
     assert g.config.overlay(None).agent == 'bot'  # the call's default agent
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The credentials arrive through the node config (written in its settings) or a connection."""
+    """The key is the connection's, the owner and workspace the node's settings: none is read from the environment."""
     from rocketlib.config import ConfigError
 
     for name, val in [
@@ -961,13 +974,11 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
     with pytest.raises(ConfigError, match='"owner" is required'):
         _run_begin_global({})
 
-    # No key in the node: it asks for its Guild connection, never the environment's key
-    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
-        raise RuntimeError('this node has no connection chosen')
-
-    monkeypatch.setattr(_gmod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
-    with pytest.raises(ValueError, match='no Guild connection could be had') as refused:
-        _run_begin_global({'owner': 'acme', 'workspace': 'ws'})
+    # The key is its Guild connection's, never the environment's
+    served = _served()
+    served.refuse('guild', 'unavailable', 'this node has no connection chosen')
+    with pytest.raises(ValueError, match='none could be had') as refused:
+        _run_begin_global(_FULL_CONFIG, served)
     assert 'envid' not in str(refused.value) and 'envsecret' not in str(refused.value)
 
 
@@ -994,11 +1005,12 @@ class _View(dict):
             raise AttributeError(name) from None
 
 
-def _begin_on_view(**over):
-    """Start the node's IGlobal on a configuration view no schema default filled."""
+def _begin_on_view(served=None, **over):
+    """Start the node's IGlobal on a configuration view no schema default filled, served its Guild connection."""
     g = _gmod.IGlobal()
-    g._config_restricted = _View({'baseUrl': 'https://app.guild.ai', 'verifyTls': True, **_FULL_CONFIG, **over})
-    g.beginGlobal()
+    g._config_restricted = _View({**_FULL_CONFIG, **over})
+    with mock.patch.object(_gmod.IGlobal, 'server', served or _served(), create=True):
+        g.beginGlobal()
     return g
 
 
@@ -1016,22 +1028,15 @@ def test_begin_global_refuses_a_blank_owner_or_workspace():
             _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 
-def test_begin_global_requires_both_key_halves_owner_and_workspace():
-    """
-    Guild authenticates with HTTP Basic and addresses /api/workspaces/<owner>/<workspace>: owner and workspace are
-    required by the schema, and a key needs both halves (both empty is the connection mode; one alone fails the start).
-    """
+def test_begin_global_requires_owner_and_workspace():
+    """Guild addresses /api/workspaces/<owner>/<workspace>: both are required by the schema."""
     from rocketlib.config import ConfigError
 
     with pytest.raises(ConfigError) as raised:
-        _run_begin_global({'apiKeyId': 'x'})
+        _run_begin_global({'connection': 'Guild'})
     message = str(raised.value)
     for key in ('owner', 'workspace'):
         assert f'"{key}" is required' in message
-    for half in ({'apiKeyId': 'kid'}, {'apiKeySecret': 'ksec'}):
-        with pytest.raises(ValueError, match='set both the API Key ID and the API Key Secret') as refused:
-            _run_begin_global({'owner': 'acme', 'workspace': 'ws', **half})
-        assert 'ksec' not in str(refused.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1071,30 +1076,8 @@ def test_run_agent_tool_falls_back_to_default_agent(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# TLS verification is the control's setting: a call cannot turn it off.
+# TLS verification is the Guild connection's: a call cannot turn it off.
 # ---------------------------------------------------------------------------
-
-
-def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
-    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
-    assert _run_begin_global(dict(_FULL_CONFIG)).verify_tls is True
-    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': None}).verify_tls is True
-    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
-
-    # A config view that hands back None, as one the schema's default never filled would
-    class _NoneTls:
-        def __init__(self, view):
-            self._view = view
-
-        def __getattr__(self, name):
-            return None if name == 'verifyTls' else getattr(self._view, name)
-
-        def __getitem__(self, key):
-            return self._view[key]
-
-    real = _gmod.IGlobal.config
-    monkeypatch.setattr(_gmod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
-    assert _run_begin_global(dict(_FULL_CONFIG)).verify_tls is True
 
 
 def test_a_call_cannot_change_tls_verification(monkeypatch):
