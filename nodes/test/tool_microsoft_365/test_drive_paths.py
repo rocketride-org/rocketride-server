@@ -29,8 +29,8 @@ land in a Graph URL.
 A raw space in an unencoded ``root:/{path}:`` URL raises
 ``http.client.InvalidURL``; a raw ``#`` silently truncates the path and
 addresses the wrong item. Each service's PATH-branch helper (``wb()`` /
-``it()``) must ``urllib.parse.quote(value, safe='/')`` the path before
-interpolating it, while leaving item-id addressing untouched.
+``it()``) encodes each segment of the path (``ai.common.utils.url_path.path_of``)
+before interpolating it, while leaving item-id addressing untouched.
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ class TestOneDrivePathEncoding:
     def test_item_id_branch_still_uses_seg(self):
         # realistic personal-drive id shape (alnum + '!', 15+ chars)
         item_id = 'EC61DF107D0F1F05!s1a2b3c4d5e'
-        # _seg percent-encodes '!' -> %21; Graph accepts the encoded form
+        # path_segment percent-encodes '!' -> %21; Graph accepts the encoded form
         assert onedrive_client.it('/me', item_id) == '/me/drive/items/EC61DF107D0F1F05%21s1a2b3c4d5e'
 
     def test_bare_names_are_paths_not_ids(self):
@@ -194,7 +194,7 @@ class TestTheActingUserInThePath:
         """A "#" would cut the URL and leave /users/<another name>; encoded, it addresses nobody else."""
         crafted = 'victim@example-other.com#@example.com'
 
-        base = gc.user_base({'authType': 'service', 'userPrincipalName': crafted})
+        base = gc.user_base({'userPrincipalName': crafted}, False)
 
         assert base == '/users/victim@example-other.com%23@example.com'
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as sent:
@@ -209,7 +209,7 @@ class TestTheActingUserInThePath:
         """A guest's UPN holds "#EXT#", which belongs to the name and must arrive as part of it."""
         guest = 'name_other.com#EXT#@tenant.onmicrosoft.com'
 
-        base = gc.user_base({'authType': 'service', 'userPrincipalName': guest})
+        base = gc.user_base({'userPrincipalName': guest}, False)
 
         assert base == '/users/name_other.com%23EXT%23@tenant.onmicrosoft.com'
         assert urllib.parse.unquote(base) == f'/users/{guest}'
@@ -239,8 +239,51 @@ class TestTheActingUserInThePath:
         """
         assert gc.acting_user({'userPrincipalName': '  u@example.com  '}) == 'u@example.com'
         assert gc.acting_user({'userPrincipalName': 'u@example.com\n'}) == 'u@example.com'
-        assert gc.user_base({'authType': 'service', 'userPrincipalName': '  u@example.com  '}) == '/users/u@example.com'
+        assert gc.user_base({'userPrincipalName': '  u@example.com  '}, False) == '/users/u@example.com'
 
     def test_a_user_grant_addresses_itself_and_needs_no_name(self):
-        assert gc.user_base({'authType': 'user'}) == '/me'
+        assert gc.user_base({}, True) == '/me'
         assert gc.acting_user({'userPrincipalName': ''}) == ''
+
+
+class TestNoPathArgumentLeavesItsDrive:
+    """A file path or an item id a tool is given is one place in the acting user's drive, never a way out of it.
+
+    A ``..`` (or ``.``) segment, an empty one, a backslash, a %-escape or a control character is refused before
+    anything is sent: Graph, or a library on the way, may resolve ``..`` and reach another user's drive.
+    """
+
+    _OUT = [
+        '../../../../users/bob@corp.com/drive/root:/Payroll.xlsx',
+        'Docs/../../users/bob@corp.com/drive/root:/Payroll.xlsx',
+        'Docs/./a.xlsx',
+        'Docs//a.xlsx',
+        'Docs\..\a.xlsx',
+        'Docs/%2e%2e/a.xlsx',
+        'Docs%2Fa.xlsx',
+        'Docs/a\x00.xlsx',
+    ]
+
+    def _refused(self, build, value):
+        try:
+            build(value)
+        except ValueError:
+            return True
+        return False
+
+    def test_onedrive_refuses_a_path_or_an_id_that_leaves_its_place(self):
+        for value in [*self._OUT, '..']:
+            assert self._refused(lambda v: onedrive_client.it('/me', v), value), value
+            assert self._refused(onedrive_client.parent_ref, value), value
+
+    def test_excel_refuses_a_path_or_an_id_that_leaves_its_place(self):
+        for value in [*self._OUT, '..']:
+            assert self._refused(lambda v: excel_client.wb('/me', v), value), value
+
+    def test_word_refuses_a_path_or_an_id_that_leaves_its_place(self):
+        for value in [*self._OUT, '..']:
+            assert self._refused(lambda v: word_client.it('/me', v), value), value
+
+    def test_a_name_holding_a_hash_question_mark_or_semicolon_stays_inside_its_segment(self):
+        url = onedrive_client.it('/me', 'Notes/a#b?c;d.docx')
+        assert url == '/me/drive/root:/Notes/a%23b%3Fc%3Bd.docx:'

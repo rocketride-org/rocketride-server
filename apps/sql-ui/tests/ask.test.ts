@@ -90,8 +90,8 @@ describe('askSeed', () => {
 });
 
 describe('askRefusal', () => {
-	it('says why a direct connection cannot ask, and lets a pipeline ask', () => {
-		assert.equal(askRefusal({ ...ENDPOINT, key: 'sqlconn-c1:db_mysql_1' }, true), ASK_DIRECT_TEXT);
+	it('says why a direct database cannot ask, and lets a pipeline ask', () => {
+		assert.equal(askRefusal({ ...ENDPOINT, key: 'sqldb-c1:db_mysql_1' }, true), ASK_DIRECT_TEXT);
 		assert.equal(askRefusal(ENDPOINT, true), null);
 		assert.notEqual(askRefusal(ENDPOINT, false), null);
 	});

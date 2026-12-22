@@ -329,13 +329,13 @@ class TestStartRun:
         self, scheduler, account_stub, dispatch, monkeypatch
     ):
         # The unattended run's own connections refuse it the same way every tick, until a person
-        # chooses one: the schedule is paused with the refusal's sentence, never retried each tick,
+        # adds or fixes one: the schedule is paused with the refusal's sentence, never retried each tick,
         # and the deployment is not marked errored (a caller's run reads the caller's connections)
         from ai.modules.task.types import TaskError
 
         sentence = (
-            'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection chosen: choose a '
-            'Qdrant connection)'
+            'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection called "Docs" is '
+            'available to you)'
         )
         account_stub.deployments_schedule_set_paused = AsyncMock(
             return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})
@@ -502,6 +502,73 @@ class TestUnfitSchedule:
             await scheduler._start_run(_entry(scheduler))
         assert dispatch.await_count == 2
         account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('declared', [{'classType': ['target']}, {'classType': ['tool']}, {}])
+    async def test_a_schedule_on_a_component_that_is_no_source_is_paused_and_says_why(
+        self, scheduler, account_stub, dispatch, monkeypatch, declared
+    ):
+        """It failed at every firing, for good: nothing starts from a node that is no source."""
+        monkeypatch.setattr(sched_mod.services_catalog, 'get_service', AsyncMock(return_value=declared))
+        account_stub.deployments_schedule_set_paused = AsyncMock(
+            return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})
+        )
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.response_text')
+        logged = MagicMock()
+        monkeypatch.setattr(sched_mod, 'warning', logged)
+        recorded = AsyncMock()
+        monkeypatch.setattr(scheduler, '_record_refusal', recorded)
+
+        entry = _entry(scheduler)
+        await scheduler._start_run(entry)
+
+        # Nothing ran, and that one schedule is paused; the deployment is not marked errored
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+        assert entry.key not in scheduler._entries
+        # The reason is in the server log and in the deployment's failure list
+        reason = '"src-1" is not a source: only a source takes a schedule or a run-now'
+        assert reason in logged.call_args.args[0] and recorded.await_args.args[-1] == reason
+
+    @pytest.mark.asyncio
+    async def test_the_other_schedules_of_the_deployment_go_on(self, scheduler, account_stub, dispatch, monkeypatch):
+        """One component of two is no source: its schedule stops, the other still fires."""
+        kinds = {
+            'rocketride.response_text': {'classType': ['target']},
+            'rocketride.filesys': {'classType': ['source'], 'sourceKind': 'scan'},
+        }
+
+        async def get_service(name, account_info=None):
+            """A target and a file scan."""
+            return kinds.get(name)
+
+        monkeypatch.setattr(sched_mod.services_catalog, 'get_service', get_service)
+        every_minute = {'cron': '* * * * *', 'paused': False}
+        both = _dep(schedules={'src-1': dict(every_minute), 'src-2': dict(every_minute)})
+        account_stub.deployments_get.return_value = both
+        account_stub.deployments_artifact.return_value = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'components': [
+                {'id': 'src-1', 'provider': 'rocketride.response_text'},
+                {'id': 'src-2', 'provider': 'rocketride.filesys'},
+            ],
+        }
+        left = _dep(schedules={'src-1': {**every_minute, 'paused': True}, 'src-2': dict(every_minute)})
+        account_stub.deployments_schedule_set_paused = AsyncMock(return_value=left)
+        scheduler.sync('org-1', both)
+        entries = {key[2]: entry for key, entry in scheduler._entries.items()}
+
+        await scheduler._start_run(entries['src-1'])
+        assert [key[2] for key in scheduler._entries] == ['src-2']
+        # Only the schedule that does not fit was paused
+        assert [c.args[3] for c in account_stub.deployments_schedule_set_paused.await_args_list] == ['src-1']
+        dispatch.assert_not_awaited()
+        account_stub.deployments_get.return_value = left
+        await scheduler._start_run(entries['src-2'])
+        dispatch.assert_awaited_once()
 
 
 # ============================================================================

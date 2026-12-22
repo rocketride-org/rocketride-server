@@ -71,10 +71,11 @@ class OpenAIEmbeddingWrapper:
     connection and windows long inputs by the model's token limit), so the
     wrapper keeps one per model a call has asked for, built on first use. The
     model selector lists nine models, which bounds the cache. Every one of them
-    is built from the key of the node's connection.
+    is built from the key of the node's connection, and only for a model the
+    connection allows.
     """
 
-    def __init__(self, provider: str, config: Dict[str, Any], bag: Dict[str, Any], apikey: str):
+    def __init__(self, provider: str, config: Dict[str, Any], bag: Dict[str, Any], connection: Any):
         """
         Construct OpenAI embedding wrapper.
 
@@ -82,9 +83,11 @@ class OpenAIEmbeddingWrapper:
             provider: The node's logical type.
             config: The control's resolved config (``IGlobal.config``).
             bag: The endpoint bag.
-            apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
+            connection: The node's OpenAI connection (the Credential the IGlobal fetched): its key, and the
+                models it allows.
         """
-        self._apikey = apikey
+        self._connection = connection
+        self._apikey = connection.fields['apikey']
         self._lock = threading.Lock()  #: Guards the two maps below; held for a lookup, never for a request.
         self._building: Dict[str, threading.Lock] = {}  #: One build lock per model, so each is built once.
         self._models: Dict[str, Dict[str, Any]] = {}
@@ -104,15 +107,21 @@ class OpenAIEmbeddingWrapper:
 
         Returns:
             ``{'embedding': OpenAIEmbeddings, 'vectorSize': int, 'tokenSize': int}``.
+
+        Raises:
+            CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).
         """
-        # Step 1: a built model is a lookup; otherwise take that model's build lock
+        # Step 1: the model is one the connection allows, checked for every call before anything is built or sent
+        self._connection.require('model', model)
+
+        # Step 2: a built model is a lookup; otherwise take that model's build lock
         with self._lock:
             entry = self._models.get(model)
             if entry is not None:
                 return entry
             building = self._building.setdefault(model, threading.Lock())
 
-        # Step 2: build it once; a caller that waited here finds the first caller's entry
+        # Step 3: build it once; a caller that waited here finds the first caller's entry
         with building:
             with self._lock:
                 entry = self._models.get(model)
