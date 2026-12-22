@@ -84,7 +84,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: The declared ``sourceKind`` of a source its CALLERS drive: its work arrives
 #: through the server, one request at a time, each stamped with the control
-#: that sent it (a webhook, a chat, the Pipeline Tool). Every other kind drives
+#: that sent it (a webhook, a chat, the Tools endpoint). Every other kind drives
 #: itself (``listener``, ``scan``): it opens its own bindings from the IGlobal
 #: of the one control that started it, so its engine serves that control's
 #: owner only (``EngineContent.self_driven``). The kinds themselves are
@@ -714,7 +714,7 @@ class EngineContent:
         share one (and the engine-level work of a scan, answered only on an
         engine one control holds, is never refused for sharing). A ``request``
         source (:data:`CONST_REQUEST_SOURCE_KIND`: a webhook, a chat, the
-        Pipeline Tool) receives its work from the server, each request stamped
+        Tools endpoint) receives its work from the server, each request stamped
         with its control, and shares by shape. A service that declares no kind
         is a ``scan`` by ``interfaces.source_kind``, and any kind but
         ``request`` (one this module was not handed, '' for a spec without its

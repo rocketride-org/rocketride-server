@@ -88,7 +88,7 @@ test('scan and listener sources, and a source that declares no kind, never get i
 	}
 });
 
-test('a node that is not a source has none, even when its service says request (the Pipeline Tool)', () => {
+test('a node that is not a source has none, even when its service says request', () => {
 	assert.equal(startToolButton({ isSource: false, sourceKind: 'request', live: false, canStart: true }), null);
 });
 

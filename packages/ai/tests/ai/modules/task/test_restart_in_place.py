@@ -614,8 +614,8 @@ async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(
 
 
 def _tool_toned(tone: str = 'dry') -> Dict[str, Any]:
-    """The Pipeline Tool -> prompt pipeline whose prompt instructions are one written instruction for ``tone``."""
-    return sharing._tool_pipeline(instructions=[_instruction(tone)])
+    """The request tool -> prompt pipeline whose prompt instructions are one written instruction for ``tone``."""
+    return sharing._request_tool_pipeline(instructions=[_instruction(tone)])
 
 
 async def _start_toned(ts, *, source: str = 'webhook_1', tone: str = 'dry', base: Optional[Dict[str, Any]] = None):
@@ -695,11 +695,11 @@ async def test_a_submit_that_sends_an_env_on_a_request_source_runs_on_the_same_c
 
 
 @pytest.mark.asyncio
-async def test_a_restart_with_another_written_value_on_a_pipeline_tool_source_swaps_it_in_place(
+async def test_a_restart_with_another_written_value_on_a_request_tool_source_swaps_it_in_place(
     catalog, engines, deployments, released
 ):
-    """The Pipeline Tool declares ``request``: another written value changes its global key on the same engine."""
-    # A @spec control whose entry source is the Pipeline Tool, on an engine that is not self-driven
+    """A request tool declares ``request``: another written value changes its global key on the same engine."""
+    # A @spec control whose entry source is a request tool, on an engine that is not self-driven
     ts = _server()
     control = await _start_toned(ts, source='run', base=_tool_toned())
     engine, old_key = control.task, control.global_key

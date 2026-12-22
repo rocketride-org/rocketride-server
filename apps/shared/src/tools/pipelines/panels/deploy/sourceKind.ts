@@ -9,8 +9,8 @@
  * A source's kind is its service's declared `sourceKind` in the services
  * catalog (`ServiceSummary.sourceKind`), the one rule for a source's kind, which the server applies too:
  *
- * - `request`: its work arrives as calls (webhook, chat, dropper, tools, and the
- *   Pipeline Tool, which an agent calls). Nothing waits for it at fire time, so it takes no
+ * - `request`: its work arrives as calls (webhook, chat, dropper, tools).
+ *   Nothing waits for it at fire time, so it takes no
  *   schedule and no run-now. A schedule stored on one before the rule (or on
  *   a source whose provider changed since) will not fire; it can only be
  *   cleared.
