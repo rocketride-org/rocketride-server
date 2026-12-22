@@ -1351,6 +1351,41 @@ async def test_on_rrext_monitor_rejects_unknown_argument_keys(bad_key, expected_
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_monitor_answers_the_retired_team_key_with_the_rooted_address_hint():
+    """An older client's non-empty team= gets the rooted-address hint, not 'Unknown monitor argument'."""
+    from ai.modules.task.address import TEAM_OPTION_RETIRED
+    from ai.modules.task.types import TaskError
+
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'team': 'team-1', 'types': ['FLOW']}}
+
+    with pytest.raises(TaskError) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == 'team'
+    assert str(raised.value) == TEAM_OPTION_RETIRED
+    conn.set_monitor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_monitor_ignores_an_empty_team_key():
+    """An empty team= subscribes exactly as the call without it."""
+    base = {'projectId': 'proj-1', 'source': 'src-1', 'types': ['FLOW']}
+
+    plain = _make_conn(account_info=_account_info())
+    plain.set_monitor = AsyncMock()
+    await MonitorCommands.on_rrext_monitor(plain, {'arguments': dict(base)})
+
+    with_team = _make_conn(account_info=_account_info())
+    with_team.set_monitor = AsyncMock()
+    await MonitorCommands.on_rrext_monitor(with_team, {'arguments': {**base, 'team': ''}})
+
+    with_team.set_monitor.assert_awaited_once()
+    assert with_team.set_monitor.await_args == plain.set_monitor.await_args
+
+
+@pytest.mark.asyncio
 async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
     from ai.modules.task.types import SessionChanged, TaskPermissionDenied
 
