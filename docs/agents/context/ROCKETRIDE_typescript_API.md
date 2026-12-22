@@ -886,6 +886,7 @@ const detail = await stream.getTrace(traces.closed[0].beginSeq!);
 // type and tokens need pipelineTraceLevel 'full', and tokens are filled for invoke calls only.
 // The run log cuts an event over 64 KB, so here an agent's model calls often have truncated: true and
 // no tokens. For tokens, pass a monitor's live 'flow' events instead (only a payload over 1 MB is cut).
+// A call with no leave yet has end, seconds and result null; a leave cut for size has result null too.
 // A leave closes the newest open call of its component in the same request, so calls to one component
 // that overlap (parallel tool calls, parallel sub-agent model calls) can get each other's end, seconds and
 // tokens; per-component totals stay right.

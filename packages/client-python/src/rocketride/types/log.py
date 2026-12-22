@@ -217,7 +217,8 @@ class FlowCall(TypedDict):
     end: Optional[float]
     # ``end - start``; None while the call is open.
     seconds: Optional[float]
-    # ``continue``, ``skip`` or ``error``; None while the call is open.
+    # ``continue``, ``skip`` or ``error``; None while the call is open, or when its leave was cut
+    # for size (``truncated``).
     result: Optional[str]
     # The error text of a call whose result is ``error``.
     error: Optional[str]

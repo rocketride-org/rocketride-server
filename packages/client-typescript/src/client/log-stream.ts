@@ -1808,6 +1808,11 @@ export class LogEventStream {
 // HELPERS
 // =============================================================================
 
+/** A finite number (not NaN or Infinity, as JSON.parse gives for a number too big). */
+function finite(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value);
+}
+
 /** A plain object, or null. */
 function record(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -1834,7 +1839,8 @@ function record(value: unknown): Record<string, unknown> | null {
  *
  * @param events - Event messages, each `{ event, body }`.
  * @returns One row per entered call, in the order the calls were entered; a call with no leave
- *   yet has `end`, `seconds` and `result` null.
+ *   yet has `end`, `seconds` and `result` null. A leave without a finite `eventTime` closes its call
+ *   with `end` and `seconds` null.
  */
 export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknown }>): FlowCall[] {
 	const calls: FlowCall[] = [];
@@ -1853,10 +1859,10 @@ export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknow
 		let frames = openCalls.get(key);
 		if (!frames) openCalls.set(key, (frames = []));
 		const lane = typeof trace.lane === 'string' ? trace.lane : '';
-		if (op === 'enter' && typeof component === 'string' && typeof when === 'number') {
+		if (op === 'enter' && typeof component === 'string' && finite(when)) {
 			const param = record(data.param) ?? {};
 			const call: FlowCall = {
-				pipe: typeof body.id === 'number' ? body.id : null,
+				pipe: finite(body.id) ? body.id : null,
 				component,
 				lane,
 				type: typeof param.type === 'string' ? param.type : null,
@@ -1880,7 +1886,7 @@ export function flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknow
 			}
 			if (index < 0) continue;
 			const [match] = frames.splice(index, 1);
-			if (typeof when === 'number') {
+			if (finite(when)) {
 				match.end = when;
 				match.seconds = Math.max(0, when - match.start);
 			}

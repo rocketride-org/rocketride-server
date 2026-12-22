@@ -3645,7 +3645,7 @@ export interface FlowCall {
     end: number | null;
     /** `end - start`; null while the call is open. */
     seconds: number | null;
-    /** `continue`, `skip` or `error`; null while the call is open. */
+    /** `continue`, `skip` or `error`; null while the call is open, or when its leave was cut for size (`truncated`). */
     result: string | null;
     /** The error text of a call whose result is `error`. */
     error: string | null;
@@ -7777,7 +7777,8 @@ export declare class LogEventStream {
  *
  * @param events - Event messages, each `{ event, body }`.
  * @returns One row per entered call, in the order the calls were entered; a call with no leave
- *   yet has `end`, `seconds` and `result` null.
+ *   yet has `end`, `seconds` and `result` null. A leave without a finite `eventTime` closes its call
+ *   with `end` and `seconds` null.
  */
 export declare function flowCalls(events: ReadonlyArray<{
     event?: unknown;

@@ -2067,7 +2067,8 @@ def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]:
 
     Returns:
         One row per entered call, in the order the calls were entered; a call with no leave yet
-        has ``end``, ``seconds`` and ``result`` None.
+        has ``end``, ``seconds`` and ``result`` None. A leave without a finite
+        ``eventTime`` closes its call with ``end`` and ``seconds`` None.
     """
     calls: List[FlowCall] = []
     open_calls: Dict[Any, List[FlowCall]] = {}
@@ -2125,8 +2126,13 @@ def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]:
 
 
 def _is_number(value: Any) -> bool:
-    """True for an int or float that is not a bool, as a JSON number arrives."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """True for a finite int or float that is not a bool; an int too big for a float is not one."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _current_task() -> Optional['asyncio.Task']:

@@ -317,4 +317,10 @@ describe('flowCalls', () => {
 
 		expect(flowCalls(events)).toEqual([row('agent_1', 'questions', 10.0, 14.0, 'continue', { truncated: true }), row('llm_1', 'invoke', 10.5, 12.0, 'continue', { type: 'IInvokeLLM.Ask', tokens }), row('tool_1', 'invoke', 10.75, 12.5, 'error', { error: 'boom', truncated: true }), row('tool_1', 'invoke', 10.75, 11.0, 'continue'), row('llm_1', 'invoke', 13.0, null, null, { type: 'IInvokeLLM.Ask' })]);
 	});
+
+	it('skips a time too big for a number', () => {
+		// JSON.parse makes a long integer Infinity; it closes its call without a time, as flow_calls does
+		const events = JSON.parse(`[{"event":"apaevt_flow","body":{"op":"enter","component":"x","eventTime":1.5}},{"event":"apaevt_flow","body":{"op":"leave","component":"x","eventTime":1${'0'.repeat(400)}}}]`);
+		expect(flowCalls(events).map((c: { end: unknown; seconds: unknown }) => [c.end, c.seconds])).toEqual([[null, null]]);
+	});
 });
