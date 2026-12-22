@@ -37,8 +37,9 @@ Two questions, and no other:
                 }
 
             Each summary holds the node's display fields, and ``credentials``
-            (its credential type, label and scopes) or ``secrets`` (each
-            setting flagged secret, by path). Every summary also carries
+            (its credential type, label, scopes and the ``when`` under which
+            the node takes a connection) or ``secrets`` (each setting flagged
+            secret, by path). Every summary also carries
             ``sha256``, the digest of the node version the caller is served,
             so a client that keeps definitions asks again only for nodes
             whose digest changed: a rail node's is its row's
@@ -75,7 +76,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from rocketlib import PROTOCOL_CAPS, debug, getServiceDefinition, getServiceDefinitions, warning
 
-from ai.common.node_summary import as_dict, summary_of
+from ai.common.node_summary import as_dict, summary_of, with_when
 from ai.common.utils import decode_data_url
 
 from . import node_store
@@ -155,6 +156,8 @@ def _read_engine_listing() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[st
     for name, entry in (listed.get('services') or {}).items():
         if not isinstance(entry, dict):
             continue
+        # The credentials block as a client receives it: the engine's, with the definition's ``when``
+        entry = with_when(entry, as_dict(getServiceDefinition(str(name))))
         icon_path = entry.get('icon')
         if icon_path not in svg_by_path:
             svg_by_path[icon_path] = _read_icon(icon_path)

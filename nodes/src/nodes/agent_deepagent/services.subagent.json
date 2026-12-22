@@ -37,6 +37,7 @@
 			"description": "The orchestrator reads this description to decide when to delegate to this sub-agent. Keep it specific and action-oriented, this is the only signal the orchestrator uses to pick a sub-agent."
 		},
 		"system_prompt": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",

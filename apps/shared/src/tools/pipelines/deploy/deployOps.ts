@@ -241,6 +241,13 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 /** The drawer's sentence when the focused source's live run is not one Stop may act on. */
 export const STOP_OTHERS_RUN = "No Stop: the run is another member's call, or it has just ended. Stop here ends only your own run or the scheduled one.";
 
+/**
+ * The drawer's sentence on your personal row (`=user/<id>`) when the lookup names a run that is not one of the
+ * deployment's live runs. A pipeline you send from the Builder runs on `@me` too and answers the lookup before the
+ * run a schedule or a Run now started, so that run is yours; no other member calls a personal deployment.
+ */
+export const STOP_OWN_SENT_RUN = 'No Stop: the run found is your own run of this pipeline from the Builder, or it has just ended. Stop that run first; Stop is then offered here for the scheduled one.';
+
 /** The drawer's sentence when terminate refuses the run that was shown. */
 export const STOP_REFUSED = 'That run has already ended, or you may no longer stop it; nothing was stopped.';
 
@@ -273,8 +280,10 @@ export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'
 		if (code === 'TASK_NOT_REGISTERED' || code === 'TASK_PERMISSION_DENIED') return { note: STOP_OTHERS_RUN };
 		return { note: `Stop is not offered: ${err instanceof Error ? err.message : String(err)}` };
 	}
-	// An answer the task list did not show live has ended (or is ending): the live run is another member's call
-	return live.includes(controlId) ? { controlId } : { note: STOP_OTHERS_RUN };
+	if (live.includes(controlId)) return { controlId };
+	// An answer the task list did not show live has ended (or is ending): the live run is another member's call.
+	// On your personal row it is your own sent run of the pipeline, which answers before the scheduled one
+	return { note: teamId.startsWith('=user/') ? STOP_OWN_SENT_RUN : STOP_OTHERS_RUN };
 }
 
 // =============================================================================
@@ -287,6 +296,10 @@ export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'
 export const deploymentActions = {
 	setDisabled: (projectId: string, teamId: string, disabled: boolean) => (disabled ? needClient().deploy.disable(projectId, teamId) : needClient().deploy.enable(projectId, teamId)),
 	deployVersion: (projectId: string, teamId: string, version: number) => needClient().deploy.deploy(projectId, version, teamId),
+	/** The check before pointing a team at a version: what the version uses
+	 *  and what that audience lacks. Reads only; the Publish confirmation
+	 *  asks it for the chosen audience. */
+	uses: (projectId: string, teamId: string, version: number) => needClient().deploy.uses(teamId, { projectId, version }),
 	remove: (projectId: string, teamId: string) => needClient().deploy.remove(projectId, teamId),
 	/** Delete one deployed version from the server (plan 2.3); the server
 	 *  refuses by name while a rung pins it, it is in review, or it builds. */

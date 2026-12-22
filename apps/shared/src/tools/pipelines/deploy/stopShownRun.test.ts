@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { ConnectionManager } from 'shell';
 
-import { STOP_OTHERS_RUN, STOP_REFUSED, deploymentActions, fetchDeployment, stopTargetOf } from './deployOps';
+import { STOP_OTHERS_RUN, STOP_OWN_SENT_RUN, STOP_REFUSED, deploymentActions, fetchDeployment, stopTargetOf } from './deployOps';
 import { liveControlsOf, liveRunsOf } from './deployMapping';
 import { drawerLoader } from './drawerState';
 
@@ -127,6 +127,21 @@ test('the lookup is taken only when it names one of the live runs the task list 
 	const lookup = (controlId: string) => stopTargetOf({ getTaskToken: async () => controlId } as never, 'docs', ORG, 'web', liveControlsOf(rows, 'docs', ORG, 'web'));
 	assert.deepEqual(await lookup('c-sched'), { controlId: 'c-sched' });
 	for (const ended of ['c-mine', 'c-mail', 'c-dev']) assert.deepEqual(await lookup(ended), { note: STOP_OTHERS_RUN });
+});
+
+test('on your personal row, your own Builder run beside the scheduled one offers no Stop and says to stop it first', async () => {
+	// A pipeline you send runs on @me as your personal deployment's runs do, and answers the lookup first (c-play).
+	// The scheduled run c-sched is the row's live run; c-play is a dev run, which the row's live runs leave out
+	const ME = '=user/u1';
+	const rows = [
+		{ source: 'web', audience: '', runKind: 'dev', controlId: 'c-play', pipeline: PROJECT },
+		{ source: 'web', audience: ME, runKind: 'deploy', controlId: 'c-sched', pipeline: PROJECT },
+	];
+	const lookup = (controlId: string) => stopTargetOf({ getTaskToken: async () => controlId } as never, 'docs', ME, 'web', liveControlsOf(rows, 'docs', ME, 'web'));
+	assert.deepEqual(await lookup('c-play'), { note: STOP_OWN_SENT_RUN });
+	assert.match(STOP_OWN_SENT_RUN, /your own run of this pipeline from the Builder/);
+	// With the Builder run stopped the lookup answers the scheduled run, and Stop takes it
+	assert.deepEqual(await lookup('c-sched'), { controlId: 'c-sched' });
 });
 
 test('the lookup failing for another reason offers no Stop and names the reason', async () => {

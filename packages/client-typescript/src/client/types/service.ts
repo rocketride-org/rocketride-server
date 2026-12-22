@@ -22,6 +22,8 @@
  * SOFTWARE.
  */
 
+import type { ScopeShortfall } from './credentials.js';
+
 // ============================================================================
 // SERVICE DEFINITION TYPES
 // ============================================================================
@@ -62,8 +64,11 @@ export interface ServiceInputLane {
 
 /**
  * The credential a node runs on: its resolved `credentials` block. A node
- * with one takes its key from a connection of that credential type, chosen
- * for the node per pipeline, never from its own config.
+ * with one takes its key from a connection of that credential type, never
+ * from its own config. The node names the connection in its config
+ * (`"connection": "<name>"`); a run finds that name as the caller's own, else
+ * their home team's, else the organization's. A connection of that name that
+ * is disabled, or does not allow what the node asks for, refuses the run.
  */
 export interface ServiceCredentials {
 	/** The credential type a connection must be of (e.g. "postgres"). */
@@ -71,11 +76,18 @@ export interface ServiceCredentials {
 	/** The type's display name. */
 	label?: string;
 	/**
-	 * What a connection of the type must allow for this node, as the node
-	 * authored it: fixed scope names and `{ field: ... }` entries naming the
-	 * config setting whose value is the target.
+	 * The node's settings a connection of the type narrows, one
+	 * `{ field: '<setting>' }` each: the setting's value must be one the
+	 * connection allows. `segment: true` says the value goes into a URL as one
+	 * path segment, so it holds no `/` and a pattern's `*` never crosses one.
 	 */
-	scopes?: Array<string | Record<string, unknown>>;
+	scopes?: Array<{ field: string; segment?: boolean }>;
+	/**
+	 * When the block applies: each root setting named maps to the values that
+	 * make it apply (`null` is the setting absent or empty), and every setting
+	 * named must hold one; with no `when`, the node always takes a connection.
+	 */
+	when?: Record<string, Array<string | null>>;
 }
 
 /**
@@ -172,6 +184,13 @@ export interface ServiceSummary {
  * it in the full definition's `properties`. Besides the authored members
  * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
  * carries its `path`.
+ *
+ * A list `enum` entry is a bare value, a `[value, label]` pair, or a pair
+ * with its flags as a third member (`["echo", "Echo", { "deprecated": true }]`).
+ * A selector's `enum` maps each choice to its branch,
+ * `{ title?, deprecated?, properties? }`. A deprecated choice is accepted
+ * where it is stored and is never a default: a declared default that is one
+ * gives way to the first choice that is not.
  */
 export interface ServiceProperty {
 	/** The property's (short) name. */
@@ -184,6 +203,12 @@ export interface ServiceProperty {
 	 * Absent on a grouped subsection, whose children carry the dotted path.
 	 */
 	path?: string;
+	/**
+	 * Kept where it is in use and no longer offered: a form hides the
+	 * property unless a value is stored for it, and validation warns of it.
+	 * A deprecated property is never required.
+	 */
+	deprecated?: boolean;
 	/** The remaining authored members, passed through by the engine. */
 	[member: string]: unknown;
 }
@@ -275,69 +300,60 @@ export interface ValidationError {
 }
 
 /**
- * Why a node's credential is not bound, or was not looked up.
+ * Why a node cannot run on the connection it names: the reason a
+ * `TASK_AUTH_REQUIRED` refusal's `missing` entry and a validation's
+ * `credentials` entry carry.
  *
- * Not bound: `none_chosen` (a connection of the type is open to the caller,
- * none is chosen for the node), `no_connection_of_type` (none of the type is
- * open to them), `disabled` (the chosen connection is disabled or was
- * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
- * names an address its type no longer takes), `no_keyring` (the server keeps
- * no connections), `connection_mismatch` (the chosen connection is for another
- * account than the node's config names: it comes with `level` and `connection`),
- * `lists_no_target` (a per-call node's chosen connection lists no target of
- * its own to choose from per call: it comes with `level` and `connection`).
- * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`,
- * `pipeline_key_too_long`, `node_error` (the node's own credential settings
- * are refused in `errors`).
+ * - `no_connection_name`: the node's config names no connection.
+ * - `name_not_found`: no connection of the node's type has that name among
+ *   the caller's own, their home team's and the organization's.
+ * - `connection_disabled`: the connection the name found is disabled.
+ * - `sign_in_needed`: the connection the name found needs signing in again.
+ * - `not_allowed`: the connection the name found does not allow what the node asks for.
+ * - `connection_mismatch`: the connection is for another account than the node's config names.
+ * - `no_keyring`: the server keeps no connections.
+ * - `unavailable`: the run is another person's.
+ *
+ * A connection that is disabled, needs signing in or does not allow what the
+ * node asks for refuses the run: the next level's connection of that name is
+ * never used in its place.
  */
-export type CredentialBindingReason =
-	| 'none_chosen'
-	| 'no_connection_of_type'
-	| 'disabled'
-	| 'chosen_unusable'
-	| 'no_keyring'
-	| 'connection_mismatch'
-	| 'lists_no_target'
-	| 'no_project_id'
-	| 'single_component'
-	| 'signed_out'
-	| 'keyring_silent'
-	| 'session_changed'
-	| 'pipeline_key_too_long'
-	| 'node_error';
+export type CredentialBindingReason = 'no_connection_name' | 'name_not_found' | 'connection_disabled' | 'sign_in_needed' | 'not_allowed' | 'connection_mismatch' | 'no_keyring' | 'unavailable';
 
 /**
- * Whether one node that needs a credential has one bound for the caller, as
+ * Whether one node that needs a connection now (its `credentials` block
+ * applies) can run on the one its config names, for the caller, as
  * `validate()` found it: the lookup a start makes, stopped before any secret
- * is opened.
+ * is opened. Validation writes nothing.
  */
 export interface CredentialBinding {
 	/** The node's id. */
-	id: string;
-	/** The node's provider. */
-	provider: string;
+	node: string;
+	/** The node's title: the name the pipeline gives the component, else its service's title. */
+	title?: string;
 	/** The credential type it needs. */
 	type: string;
+	/** The type's display name. */
+	label: string;
+	/** The connection name its config gives, or null when it names none. */
+	name: string | null;
 	/**
-	 * `bound`: a connection is chosen and allows what the node asks for.
-	 * `insufficient`: one is chosen but does not allow all the node needs
-	 * (`missing`); a connection the caller cannot view that lists no target
-	 * for a per-call node is reported so too. `unbound`: none is usable
-	 * (`reason`; `lists_no_target` only for a connection the caller can
-	 * view). `unchecked`: not looked up (`reason`).
+	 * `bound`: the name finds an active connection that allows what the node asks for.
+	 * `insufficient`: it finds one that does not (`not_allowed`, `connection_mismatch`).
+	 * `unbound`: the node cannot run for another reason (`reason`).
+	 * `unchecked`: the server keeps no connections (`no_keyring`).
 	 */
 	status: 'bound' | 'unbound' | 'insufficient' | 'unchecked';
-	/** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
-	level?: 'user' | 'team' | 'org';
-	/** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
-	connection?: { id: string; name: string };
-	/** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
-	missing?: string[];
-	/** Why: present when unbound or unchecked. */
+	/** Why, when not bound. */
 	reason?: CredentialBindingReason;
-	/** A sentence saying why: present with `reason`. */
+	/** The node's own sentence, naming its connection and never the node, as a refusal's entry says it: present with `reason`. */
 	message?: string;
+	/** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+	level?: 'user' | 'team' | 'org';
+	/** The connection the name found, when the caller may see it. */
+	connection?: { id: string; name: string };
+	/** Each setting the node asks for a value of that the connection does not allow, with that value: present for `not_allowed`. */
+	missing?: ScopeShortfall[];
 }
 
 /**
@@ -353,9 +369,8 @@ export interface ValidationResult {
 	/** Validation warnings — pipeline may still execute. */
 	warnings: ValidationError[];
 	/**
-	 * Each node that needs a credential, bound or not for the caller, in the
-	 * pipeline's order: present when any node needs one. The errors say the
-	 * same of each unbound node, word for word.
+	 * Each node that needs a connection now, bound or not for the caller, in
+	 * the pipeline's order: present when any node needs one.
 	 */
 	credentials?: CredentialBinding[];
 	/** Additional fields from the engine response. */

@@ -45,12 +45,13 @@ _ENGINES = {
 #: the caller would otherwise get a bare "400 Client Error" with nothing to act
 #: on. None means the vendor documents no cap.
 #:
-#: Rime's is per-model and four to five times lower than the others, which is
-#: how a pipeline that worked on OpenAI breaks by switching vendor.
+#: A model id keys a cap of its own; None keys the vendor's cap for every other
+#: model. Rime's is four to five times lower than the others, which is how a
+#: pipeline that worked on OpenAI breaks by switching vendor.
 _INPUT_LIMITS = {
     'openai': {None: 4096},
     'elevenlabs': {None: 5000},
-    'rime': {'arcana': None, None: 1000},
+    'rime': {None: 1000},
 }
 
 
@@ -76,9 +77,10 @@ def _resolve_engine(logical_type: Any) -> str:
 class IGlobal(IGlobalBase):
     """Cloud TTS node global state.
 
-    Holds the resolved vendor and the control's HTTP client, nothing else:
-    the model and the voice are per-call parameters the instance reads from
-    its settings and hands to ``synthesize``. ``synthesize`` is safe to call
+    Holds the resolved vendor, the node's connection and the control's HTTP
+    client, nothing else: the model and the voice are per-call parameters the
+    instance reads from its settings and hands to ``synthesize``, which speaks
+    only a model the connection allows. ``synthesize`` is safe to call
     repeatedly.
 
     The node fetches its key when the pipeline starts.
@@ -86,6 +88,7 @@ class IGlobal(IGlobalBase):
 
     _engine: str
     _client: Any = None
+    _connection: Any = None
 
     def beginGlobal(self):
         """Resolve the vendor from the logicalType, fetch its connection and build the client from its key."""
@@ -95,8 +98,10 @@ class IGlobal(IGlobalBase):
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-        # Each vendor's credential type is its engine id (openai, elevenlabs, rime)
+        # Each vendor's credential type is its engine id (openai, elevenlabs, rime). The connection is kept:
+        # every call's model is checked against the models it allows
         creds = self.server.credentials(self._engine)
+        self._connection = creds
         self._client = _ENGINES[self._engine]['client'](creds.fields['apikey'])
 
     def synthesize(self, text: str, model: str, voice: str) -> Tuple[bytes, str]:
@@ -112,19 +117,21 @@ class IGlobal(IGlobalBase):
 
         Returns:
             The MP3 bytes and their MIME type.
+
+        Raises:
+            CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).
         """
+        # The model is one the node's connection allows, or nothing is sent
+        self._connection.require('model', model)
+
         label = _ENGINES[self._engine]['label']
         limit = _input_limit(self._engine, model)
         if limit is not None and len(text) > limit:
             # Caught here rather than at the vendor: the 400 that comes back
-            # says nothing about length, and on Rime the cap depends on the
-            # model, so name the way out too.
-            detail = ''
-            if self._engine == 'rime':
-                detail = ' The arcana model has no cap.'
+            # says nothing about length, so name the way out too.
             raise Exception(
                 f'{label} accepts {limit} characters per request and this record has {len(text)}. '
-                f'Split the text upstream (a chunker node) before this one.{detail}'
+                'Split the text upstream (a chunker node) before this one.'
             )
 
         synth = _ENGINES[self._engine]['synthesize']
@@ -136,6 +143,6 @@ class IGlobal(IGlobalBase):
 
     def endGlobal(self):
         """Close the control's HTTP client and let it go."""
-        client, self._client = self._client, None
+        client, self._client, self._connection = self._client, None, None
         if client is not None:
             client.close()

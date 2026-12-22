@@ -26,8 +26,8 @@
 """
 Firestore node - global (shared) state.
 
-The node holds no key of its own. It reaches Firestore with a Firestore
-connection (the ``firestore`` type): a Google Cloud service account's key,
+The node holds no key of its own. It reaches Firestore with a Google Cloud
+connection (the ``google_cloud`` type): a Google Cloud service account's key,
 kept in the keyring, which the node fetches when the pipeline starts and signs
 in with (the Datastore scope), as it once did with its own key.
 
@@ -245,7 +245,7 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Fetch the node's Firestore connection and open the client with its key.
+        Fetch the node's Google Cloud connection and open the client with its key.
 
         The resolver applied the database default. The collection is a
         per-call parameter: the tools read it from the instance's settings
@@ -269,7 +269,7 @@ class IGlobal(IGlobalBase):
         self.database = cfg.database.strip()
 
         # Step 1: the connection's key
-        fields = self.server.credentials('firestore').fields
+        fields = self.server.credentials('google_cloud').fields
 
         # Step 2: the project, before any client (the SDK would look one up in the environment): the node's
         # Project ID, or when it is blank the project the service account key names

@@ -93,8 +93,10 @@ READERS = {
 # ==== What runs ===============================================================
 
 #: Every kind of run that can be live at the address: name -> how it is stamped. ``caller`` '' is a schedule's.
+#: A pipeline the caller sends runs on ``me`` with no deployment, under the key their own run of their personal
+#: publication takes (``sent_key``): one control per caller and pipe, so ``sent`` and ``me`` are never live together.
 RUNS = {
-    'spec': dict(run_kind='dev', owner_kind='user', user_id=USER, team_id=TEAM, rung='spec'),
+    'sent': dict(run_kind='dev', owner_kind='user', user_id=USER, team_id=TEAM, rung='me'),
     'me': dict(run_kind='deploy', owner_kind='user', user_id=USER, team_id='', rung='me'),
     'team': dict(run_kind='deploy', owner_kind='team', user_id='', team_id=TEAM, rung='team'),
     'org, own': dict(run_kind='deploy', owner_kind='org', user_id=USER, team_id='', rung='org'),
@@ -172,7 +174,22 @@ async def _watched(server, controls, account, target) -> str:
 
 # ==== Tests ===================================================================
 
-ALL = tuple(RUNS)
+#: The caller's one control on @me: a pipeline they sent, or their run of their personal publication
+ON_ME = ('sent', 'me')
+
+#: Every run live, the caller's control on @me a pipeline they sent
+ALL = tuple(name for name in RUNS if name != 'me')
+
+#: Every run live, the caller's control on @me their run of their personal publication
+ALL_ME = tuple(name for name in RUNS if name != 'sent')
+
+
+def _sets_of_runs():
+    """Every set of runs that can be live together: never two controls of the caller's on @me."""
+    for size in range(len(RUNS) + 1):
+        for live in itertools.combinations(RUNS, size):
+            if not set(ON_ME) <= set(live):
+                yield live
 
 
 @pytest.mark.asyncio
@@ -204,12 +221,17 @@ ALL = tuple(RUNS)
         (('public, scheduled',), 'an admin', '@public', 'TaskError'),
         (ALL, 'another organization, its admin', '@public', 'TaskError'),
         # A run on another place never answers instead
-        (('spec', 'me', 'team', 'public, own'), 'the caller of the runs', f'=org/{ORG}', 'TaskError'),
-        (('spec', 'me', 'team', 'org, own', 'org, scheduled'), 'the caller of the runs', '@public', 'TaskError'),
-        # The forms that worked before
-        (ALL, 'the caller of the runs', None, 'spec'),
-        (ALL, 'the caller of the runs', '', 'spec'),
-        (ALL, 'the caller of the runs', f'=user/{USER}', 'me'),
+        (('sent', 'team', 'public, own'), 'the caller of the runs', f'=org/{ORG}', 'TaskError'),
+        (('me', 'team', 'public, own'), 'the caller of the runs', f'=org/{ORG}', 'TaskError'),
+        (('sent', 'team', 'org, own', 'org, scheduled'), 'the caller of the runs', '@public', 'TaskError'),
+        (('me', 'team', 'org, own', 'org, scheduled'), 'the caller of the runs', '@public', 'TaskError'),
+        # The forms that worked before. Your own row (=user/<uid>) is @me, where a pipeline you sent and your run of
+        # your personal publication are one control: the one you have answers
+        (ALL, 'the caller of the runs', None, 'sent'),
+        (ALL, 'the caller of the runs', '', 'sent'),
+        (ALL_ME, 'the caller of the runs', None, 'me'),
+        (ALL, 'the caller of the runs', f'=user/{USER}', 'sent'),
+        (ALL_ME, 'the caller of the runs', f'=user/{USER}', 'me'),
         (ALL, 'the caller of the runs', TEAM, 'team'),
         (ALL, 'the caller of the runs', f'=team/{TEAM}', 'team'),
         (ALL, 'a member without the right to watch', f'=team/{TEAM}', 'TaskPermissionDenied'),
@@ -237,25 +259,24 @@ async def test_a_place_with_no_run_says_so_and_names_the_place():
 async def test_it_reaches_no_run_that_watching_the_same_address_does_not_reach():
     """Every set of live runs, every reader, both places: the id is that of the run whose events arrive, or none comes."""
     reached, silent = set(), set()
-    for size in range(len(ALL) + 1):
-        for live in itertools.combinations(ALL, size):
-            server, controls = _live(*live)
-            for name, reader in READERS.items():
-                for team_id, root in ((f'=org/{ORG}', f'=org/{ORG}'), (f'=org/{ORG}', '@org'), ('@public', '@public')):
-                    token = await _token(server, controls, reader, team_id)
-                    if root == '@org' and 'another' in name:
-                        # Their @org is their own organization's place: nothing of this one answers on either
-                        assert token == 'TaskPermissionDenied'
-                        assert await _watched(server, controls, reader, f'@org/{ADDRESS}') not in controls
-                        continue
-                    watched = await _watched(server, controls, reader, f'{root}/{ADDRESS}')
-                    if token == 'PermissionError':
-                        # The credential carries no task right: whatever stands there, nothing of it arrives
-                        assert watched not in controls, (live, name, root)
-                        silent.add(watched)
-                        continue
-                    assert token == watched, (live, name, root)
-                    reached.add(token)
+    for live in _sets_of_runs():
+        server, controls = _live(*live)
+        for name, reader in READERS.items():
+            for team_id, root in ((f'=org/{ORG}', f'=org/{ORG}'), (f'=org/{ORG}', '@org'), ('@public', '@public')):
+                token = await _token(server, controls, reader, team_id)
+                if root == '@org' and 'another' in name:
+                    # Their @org is their own organization's place: nothing of this one answers on either
+                    assert token == 'TaskPermissionDenied'
+                    assert await _watched(server, controls, reader, f'@org/{ADDRESS}') not in controls
+                    continue
+                watched = await _watched(server, controls, reader, f'{root}/{ADDRESS}')
+                if token == 'PermissionError':
+                    # The credential carries no task right: whatever stands there, nothing of it arrives
+                    assert watched not in controls, (live, name, root)
+                    silent.add(watched)
+                    continue
+                assert token == watched, (live, name, root)
+                reached.add(token)
     # Every answer was met, and the subscription that stands and brings nothing too
     assert {'org, own', 'org, scheduled', 'public, own', 'TaskError', 'TaskPermissionDenied'} == reached
     assert 'nothing arrives' in silent
@@ -321,18 +342,19 @@ async def test_on_a_local_install_the_stores_row_finds_a_scheduled_run_too(monke
 @pytest.mark.parametrize(
     'live, reader, finds',
     [
-        (ALL, 'the caller of the runs', 'spec'),
-        (ALL[1:], 'the caller of the runs', 'me'),
-        (ALL[2:], 'the caller of the runs', 'team'),
-        (ALL[3:], 'the caller of the runs', 'org, own'),
-        (ALL[5:], 'the caller of the runs', 'public, own'),
+        # @me first: the caller's one control there, a pipeline they sent or their run of their personal publication
+        (ALL, 'the caller of the runs', 'sent'),
+        (ALL_ME, 'the caller of the runs', 'me'),
+        (ALL[1:], 'the caller of the runs', 'team'),
+        (ALL[2:], 'the caller of the runs', 'org, own'),
+        (ALL[4:], 'the caller of the runs', 'public, own'),
         # A run nobody called answers whoever may watch it
         (ALL, 'a member who may watch the team', 'team'),
-        (ALL[3:], 'an admin', 'org, scheduled'),
+        (ALL[2:], 'an admin', 'org, scheduled'),
     ],
 )
 async def test_without_a_team_id_the_first_place_with_a_run_answers(live, reader, finds):
-    """Not your dev run alone: with none live, the id is a deployment's."""
+    """Not a pipeline you sent alone: with none live, the id is a deployment's."""
     server, controls = _live(*live)
     assert await _token(server, controls, READERS[reader], None) == finds
 
@@ -362,25 +384,43 @@ def test_every_text_about_the_lookup_says_so():
         .split('async getTaskToken(')[0]
         .rsplit('/**', 1)[1],
     }
+    # Without teamId the first run that answers, a deployment's too, and on @me a pipeline you sent: there is no
+    # dev rung. Each text's whole statement of the walk: a negated or detached half fails.
+    rungs = "your own run of a pipeline you sent, your own deployment's, your teams' in team order, your organization's, then yours on the store"
+    walk = {
+        'the wire page': 'Without it, it walks your rungs in order (@me, each of your teams in team order, @org, @public) and answers with the first run found: on each rung your own run there (on @me, a pipeline you sent or your run of your personal publication)',
+        'the agents wire page': f"omitted = the first run that answers: {rungs}, so the id may be a deployment's",
+        'the Python page': f'Omit it and you get the first run that answers: {rungs}',
+        'the TypeScript page': f'Omit it and you get the first run that answers: {rungs}',
+        'the Python client': f"Omit it and the first run that answers is resolved: {rungs}, so it may be a deployment's",
+        'the TypeScript client': f"Omit it and the first run that answers is resolved: {rungs}, so it may be a deployment's",
+    }
     # A store row (@public) finds only your own run there, and a scheduled run only on a local install, where the
     # ids are one. Each text's whole statement, tied to @public: a negated or detached half fails.
     local = 'only on a local install, where you and the organization have one id'
     page = f"the store's (@public) finds the run on that place and no other (on the store's, your own run; one a schedule or a run-now started there is found {local})"
     client = f"of the store (@public) finds the run there; on the store's, only your own run, and a schedule's or a run-now's run there {local})"
     store = {
-        'the wire page': f'on @public, only your own run: one a schedule or a run-now started there is found {local})',
+        'the wire page': f'on @public only your own run (one a schedule or a run-now started there is found {local})',
         'the agents wire page': f"(on the store's, @public, only your own run; one a schedule or a run-now started there is found {local})",
         'the Python page': page,
         'the TypeScript page': page,
         'the Python client': client,
         'the TypeScript client': client,
     }
+    # Every text is read, and every one that falls short is named
+    wrong = []
     for where, text in texts.items():
-        text = ' '.join(text.replace('*', ' ').split())
-        assert 'first run that answers' in text and 'own dev run' not in text, where
-        assert 'full name' in text and "another publisher's store pipeline" in text, where
-        assert store[where] in text.replace('`', ''), where
-        assert 'not only' not in text, where
+        text = ' '.join(text.replace('*', ' ').split()).replace('`', '')
+        checks = {
+            'the walk': walk[where] in text,
+            'no dev run': 'dev run' not in text,
+            'the full name': 'full name' in text and "another publisher's store pipeline" in text,
+            'the store row': store[where] in text,
+            'no "not only"': 'not only' not in text,
+        }
+        wrong += [f'{where}: {check}' for check, holds in checks.items() if not holds]
+    assert not wrong, wrong
 
 
 # ==== The pipeline by its full name ===========================================
@@ -491,7 +531,7 @@ async def test_a_subscription_with_team_is_refused_and_nothing_is_watched(team, 
 async def test_an_empty_team_changes_nothing_and_team_id_keeps_its_meaning(empty):
     server, controls = _live(*ALL)
     reader = READERS['the caller of the runs']
-    for team_id, finds in ((None, 'spec'), (f'=team/{TEAM}', 'team')):
+    for team_id, finds in ((None, 'sent'), (f'=team/{TEAM}', 'team')):
         conn = _conn(TaskCommands, server, reader)
         arguments = {'projectId': 'docBrain', 'source': 'parsePDF', 'team': empty}
         body = (
