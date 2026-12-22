@@ -12,7 +12,7 @@
  * and every host (the shell app, the App Builder preview, the VS Code tool
  * mount) reads the same list. Every app the user runs can read that file,
  * so a record must hold no secret: an app keeps a login where it is stored
- * encrypted (SQL Explorer: a keyring connection) and saves only its id here.
+ * encrypted and saves only its id here.
  *
  * OWNERSHIP (one writer): exactly one realm loads the store with persistence
  * — the CONTROLLER realm, i.e. whichever document renders the sidebar list
@@ -70,17 +70,6 @@ export interface SavedConnectionsOptions<C extends SavedConnectionBase> {
 	 * @returns False to drop it.
 	 */
 	accept?: (record: C) => boolean;
-	/**
-	 * Runs once a commit's write has landed, with the list before and after
-	 * it and the owner realm's client (SQL Explorer: forget the keyring pairs
-	 * the commit retired). A failed write runs nothing; a failure here is the
-	 * app's to log.
-	 *
-	 * @param previous - The list before the commit.
-	 * @param next - The list the commit wrote.
-	 * @param client - The client the owner realm loaded with.
-	 */
-	afterCommit?: (previous: C[], next: C[], client: RocketRideClient) => Promise<void>;
 }
 
 /** One app's saved-connection list. */
@@ -103,12 +92,6 @@ export interface ISavedConnectionsStore<C extends SavedConnectionBase> {
 	 * durable may ignore it.
 	 */
 	upsert(conn: C): Promise<void>;
-	/**
-	 * Replace a record with its rewrite only while the list still holds it
-	 * exactly as the rewrite was made from it; true once written, false when
-	 * the stored record changed or is gone (nothing written).
-	 */
-	replaceIfUnchanged(original: C, next: C): Promise<boolean>;
 	/** Remove by id. */
 	remove(id: string): void;
 	/** Look a record up by id. */
@@ -165,24 +148,13 @@ function observed<T>(promise: Promise<T>): Promise<T> {
 }
 
 /**
- * Whether two records are the same in every field.
- *
- * @param a - A record.
- * @param b - Another record.
- * @returns True when they serialise alike.
- */
-function sameRecord<C>(a: C, b: C): boolean {
-	return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/**
  * Creates one app's saved-connection store.
  *
  * @param options - The file, the log prefix and sink, and the record filter.
  * @returns The store.
  */
 export function createSavedConnectionsStore<C extends SavedConnectionBase>(options: SavedConnectionsOptions<C>): ISavedConnectionsStore<C> {
-	const { storePath, logPrefix, log, accept, afterCommit } = options;
+	const { storePath, logPrefix, log, accept } = options;
 	// The file's folder; a file at the store root has none to create.
 	const slash = storePath.lastIndexOf('/');
 	const storeDir = slash > 0 ? storePath.slice(0, slash) : null;
@@ -194,8 +166,6 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	 * once the write landed, rejects when it failed.
 	 */
 	let persist: ((list: C[]) => Promise<void>) | null = null;
-	/** The owner realm's client (installed by load, beside the writer). */
-	let owner: RocketRideClient | null = null;
 	const listeners = new Set<() => void>();
 	/** Upserts that arrived before this realm's owner load finished. */
 	const pendingUpserts: PendingUpsert<C>[] = [];
@@ -224,12 +194,9 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
 			return observed(Promise.reject(new Error(NOT_OWNER)));
 		}
-		const previous = connections;
 		connections = next;
 		const written = observed(persist(next));
 		notify();
-		const client = owner;
-		if (afterCommit && client) void written.then(() => afterCommit(previous, next, client), () => undefined);
 		return written;
 	};
 
@@ -250,50 +217,6 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 
 	/** Looks a record up by id. */
 	const get = (id: string): C | undefined => connections.find((c) => c.id === id);
-
-	/**
-	 * Replaces a record with its rewrite only while the list still holds the
-	 * record exactly as the rewrite was made from it, and resolves once the
-	 * write is durable: the commit of a move (SQL Explorer: into a keyring
-	 * connection). A record edited or deleted meanwhile is left as it now is,
-	 * and nothing is written.
-	 *
-	 * The rewrite is applied at once and taken back when its write fails. This
-	 * store has one writer, and every write is the whole list cut from the
-	 * in-memory one, so the in-memory list must stay the one source: holding
-	 * the rewrite back until it is written would let a save committed
-	 * meanwhile cut its list without it, and whichever of the two writes landed
-	 * last would decide the file. Taking it back restores only this record, and
-	 * only while it is still the rewrite, so a newer edit is never undone. The
-	 * take-back writes nothing: the file still holds the bytes of the last
-	 * write that landed.
-	 *
-	 * @param original - The record as it was when the move began.
-	 * @param next - Its rewrite (the same id).
-	 * @returns True once written; false when the stored record changed or is
-	 *          gone, with nothing written.
-	 * @throws When this realm does not own the list, or the write failed (the
-	 *         in-memory record is then the original again).
-	 */
-	const replaceIfUnchanged = async (original: C, next: C): Promise<boolean> => {
-		// Step 1: only the owner writes, and only over the record the move began from
-		if (!persist) throw new Error(NOT_OWNER);
-		const stored = get(original.id);
-		if (!stored || !sameRecord(stored, original)) return false;
-
-		// Step 2: the rewrite, durable before it counts
-		try {
-			await commit(connections.map((c) => (c.id === next.id ? next : c)));
-			return true;
-		} catch (err) {
-			// The store still holds the original: so does the list again
-			if (get(next.id) === next) {
-				connections = connections.map((c) => (c === next ? original : c));
-				notify();
-			}
-			throw err;
-		}
-	};
 
 	const subscribe = (cb: () => void): (() => void) => {
 		listeners.add(cb);
@@ -335,7 +258,6 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			}
 			if (seq !== loadSeq) return;
 			connections = list;
-			owner = client;
 			persist = (next) => client.fsWriteJson(storePath, next).then(
 				() => undefined,
 				(err: unknown) => {
@@ -368,7 +290,6 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			status = 'idle';
 			connections = [];
 			persist = null;
-			owner = null;
 			for (const pending of pendingUpserts.splice(0)) pending.reject(new Error('the saved-connection list was closed before this save was written'));
 			notify();
 		},
@@ -390,7 +311,6 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 		list: () => connections,
 		status: () => status,
 		upsert,
-		replaceIfUnchanged,
 		remove(id) {
 			void commit(connections.filter((c) => c.id !== id));
 		},
