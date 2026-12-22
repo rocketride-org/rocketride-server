@@ -139,6 +139,6 @@ test('breakableLabel: a break never falls inside a surrogate pair (F81)', () => 
 	const label = 'a'.repeat(23) + '\u{1F600}' + 'b'.repeat(5);
 	const broken = breakableLabel(label);
 	assert.equal(broken, 'a'.repeat(23) + '\u{1F600}' + '​' + 'b'.repeat(5));
-	assert.equal(broken.replace(/​/g, ''), label);
+	assert.equal(broken.replace(/\u200b/g, ''), label);
 	assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(broken), false);
 });

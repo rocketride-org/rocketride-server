@@ -2834,11 +2834,10 @@ describe('RocketRideClient lifecycle operations', () => {
 	it('does not let a stale disconnect callback schedule work for a newer foreground generation', async () => {
 		jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
 		let replacement: Promise<LoginOutcome> | undefined;
-		let client!: RocketRideClient;
 		const onDisconnected = jest.fn(async () => {
 			replacement = loginOutcome(client.login('replacement-key'));
 		});
-		client = makeClient({ persist: true, onDisconnected });
+		const client = makeClient({ persist: true, onDisconnected });
 
 		const initial = loginOutcome(client.login('initial-key'));
 		await flushLifecycleMicrotasks();

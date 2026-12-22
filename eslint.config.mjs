@@ -64,9 +64,23 @@ export default tseslint.config(
 		},
 	},
 
+	// Hooks live in .ts files too (useTaskEvents.ts, useWorkspaceState.ts):
+	// the hook rules apply there, and their eslint-disable comments name a
+	// rule that must be defined
+	{
+		files: ['**/*.{ts,mts}'],
+		plugins: {
+			'react-hooks': reactHooksPlugin,
+		},
+		rules: {
+			'react-hooks/rules-of-hooks': 'error',
+			'react-hooks/exhaustive-deps': 'warn',
+		},
+	},
+
 	// TypeScript-specific rules
 	{
-		files: ['**/*.{ts,tsx}'],
+		files: ['**/*.{ts,tsx,mts}'],
 		rules: {
 			'@typescript-eslint/no-unused-vars': [
 				'warn',
@@ -238,6 +252,26 @@ export default tseslint.config(
 			}],
 		},
 	},
+	// The MCP trace viewer is the one exception: a vite single-file widget
+	// built outside the pnpm workspace and outside Module Federation. Its
+	// vite and tsconfig aliases map 'shell/src/' onto the installed shell's
+	// source, and its shim takes three leaves from there because the barrel
+	// would pull ~85 modules into the one HTML file.
+	{
+		files: ['packages/ai/src/ai/modules/mcp/apps/src/trace-viewer/{shell-shim.ts,main.tsx}'],
+		rules: {
+			'no-restricted-imports': ['error', {
+				paths: [
+					{ name: 'shared', message: "The shared root barrel is retired: use deep 'shared/<group>' specs." },
+					{ name: 'shell-ui', message: "Renamed: import from 'shell'." },
+				],
+				patterns: [
+					{ group: ['shell/*', '!shell/src', 'shell/src/*', '!shell/src/themes', '!shell/src/components', '!shell/src/types'], message: "The trace viewer reaches shell source only for the shim's leaves and the theme stylesheet." },
+				],
+			}],
+		},
+	},
+
 	// The shell package itself: NO 'shell' barrel. Inside the shell it is a
 	// boot-order hazard (self-import resolves through the MF share scope
 	// before the factory registers). Use relative imports / deep shared specs.

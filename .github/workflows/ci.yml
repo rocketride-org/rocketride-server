@@ -358,9 +358,10 @@ jobs:
       - run: ruff format --check
 
   # ---------------------------------------------------------------------------
-  #  ESLint — build scripts (scripts/ and every module's scripts/ tree).
-  #  Mirrors the local lefthook hook, like ruff-check above. The eslint
-  #  version is pinned by pnpm-lock.yaml.
+  #  ESLint — build scripts (scripts/ and every module's scripts/ tree), then
+  #  every TypeScript file (the shell import contract). Mirrors the local
+  #  lefthook hooks, like ruff-check above. The eslint version is pinned by
+  #  pnpm-lock.yaml.
   # ---------------------------------------------------------------------------
   eslint-scripts:
     name: ESLint (build scripts)
@@ -379,6 +380,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint:scripts
+      - run: pnpm run lint:ts
       - name: Test node packaging
         run: node --test nodes/scripts/tasks.test.js
       # Not in the hook: the unit tests of the builder's container checks

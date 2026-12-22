@@ -792,7 +792,7 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 	const setTheme = useCallback((themeId: string) => {
 		updatePrefs({ theme: themeId });
 		onThemeChange?.(themeId);
-		try { localStorage.setItem('rr:theme', themeId); } catch {}
+		try { localStorage.setItem('rr:theme', themeId); } catch { /* storage unavailable */ }
 	}, [updatePrefs, onThemeChange]);
 
 	// The look, for the shell's windows drawn outside this tree (the checkout)

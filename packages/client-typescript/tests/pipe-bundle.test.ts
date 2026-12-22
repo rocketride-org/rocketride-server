@@ -272,7 +272,7 @@ describe('packPipe', () => {
 				'icon.svg': '<svg/>',
 			});
 			expect(() => packPipe(path.join(folder, `num-${name.replace(/ /g, '-')}.pipe`))).toThrow(
-				new RegExp(literal.replace(/[-]/g, '\-'))
+				new RegExp(literal)
 			);
 		}
 

@@ -609,8 +609,7 @@ describe('RocketRideClient lifecycle operations', () => {
 
 	it('publishes one disconnected callback when a completed authenticated session is replaced by attach', async () => {
 		const callbacks: string[] = [];
-		let client!: RocketRideClient;
-		client = makeClient({
+		const client: RocketRideClient = makeClient({
 			onConnected: async () => { callbacks.push('connected'); },
 			onDisconnected: async () => {
 				callbacks.push('disconnected');
@@ -647,11 +646,10 @@ describe('RocketRideClient lifecycle operations', () => {
 	});
 
 	it('yields attach replacement when its disconnected callback detaches reentrantly', async () => {
-		let client!: RocketRideClient;
 		const onDisconnected = jest.fn(async () => {
 			await client.detach();
 		});
-		client = makeClient({ onDisconnected });
+		const client = makeClient({ onDisconnected });
 		const login = loginOutcome(client.login('attach-reentrant-key'));
 		await waitForLifecycle(() => LifecycleBrowserWebSocket.instances.length === 1, 'reentrant source socket');
 		const sourceSocket = LifecycleBrowserWebSocket.instances[0];
@@ -679,8 +677,7 @@ describe('RocketRideClient lifecycle operations', () => {
 		let releaseConnected!: () => void;
 		const connectedGate = new Promise<void>((resolve) => { releaseConnected = resolve; });
 		const callbacks: string[] = [];
-		let client!: RocketRideClient;
-		client = makeClient({
+		const client: RocketRideClient = makeClient({
 			onConnected: async () => {
 				callbacks.push('connected');
 				await connectedGate;

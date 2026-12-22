@@ -13,11 +13,13 @@ pre-commit:
     eslint-scripts:
       glob: '**/scripts/**/*.{js,cjs,mjs}'
       run: npx eslint {staged_files}
-    # Note: ESLint and Prettier are temporarily disabled in lefthook in order
-    #       to enable them later in both lefthook and CI workflow.
-    # eslint:
-    #   glob: '*.{js,ts,jsx,tsx,mjs,cjs}'
-    #   run: npx eslint {staged_files}
+    # TypeScript, where the shell import contract in eslint.config.mjs
+    # lives; mirrored by the lint:ts step of the eslint-scripts job in ci.yml
+    eslint-ts:
+      glob: '**/*.{ts,tsx,mts}'
+      run: npx eslint {staged_files}
+    # Note: Prettier is temporarily disabled in lefthook in order to enable
+    #       it later in both lefthook and CI workflow.
     # prettier:
     #   glob: '*.{js,ts,jsx,tsx,mjs,cjs,json,css,scss,html,md,yaml,yml}'
     #   run: npx prettier --check {staged_files}
