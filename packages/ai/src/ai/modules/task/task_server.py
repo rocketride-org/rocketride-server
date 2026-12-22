@@ -958,6 +958,16 @@ def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
     return RungPlan(later, plan.teams if 'team' in later else (), plan.root)
 
 
+#: How many times a start by bare name walks the ladder (``TaskServer.resolve_target``): a publication it chose that is
+#: disabled or removed before it answers makes it walk the ladder again, from ``@me``
+CONST_NAME_LOOKS = 3
+
+
+def _unpublished_under(error: TaskError) -> bool:
+    """Whether a refusal says the publication a call chose was disabled or removed before the call was answered."""
+    return error.code == TaskError.ENGINE_UNAVAILABLE and getattr(error, 'reason', None) == 'unpublished'
+
+
 class _DefaultUnread(Exception):
     """
     A walk reached a rung whose default source it has not read yet (``TaskServer._walk_by_default``).
@@ -2049,6 +2059,12 @@ class TaskServer(DAPBase):
         ``attach`` start no binding and are not gated; the open that follows
         is (``DataCommands._new_binding``, then the engine's ``spend.check``).
 
+        A ``start`` of a bare address whose publication is disabled or removed
+        before it is answered (``TASK_ENGINE_UNAVAILABLE``, reason
+        'unpublished') walks the ladder again from ``@me``, at most
+        ``CONST_NAME_LOOKS`` walks in all. No other refusal does, and a rooted
+        address, a version and a control id are walked once.
+
         Args:
             account_info: The request's account (required).
             target: The target text, or one already parsed.
@@ -2112,9 +2128,22 @@ class TaskServer(DAPBase):
                 resolution = await self._resolve_version(account_info, parsed, plan, require, mode, launch=launch)
 
             # Step 4: the walk: attach (registered controls only, live first),
-            # read (what a start would act on) or start (act on it)
+            # read (what a start would act on) or start (act on it). A start
+            # of a bare name whose publication was disabled or removed before
+            # it was answered (its run dropped, or its start refused when it
+            # registered) walks the ladder again, from @me, as a call made
+            # after the change would; a rooted name never falls through
             else:
-                resolution = await self._resolve_on(account_info, parsed, plan, require, mode, launch=launch)
+                looks = 1
+                while True:
+                    try:
+                        resolution = await self._resolve_on(account_info, parsed, plan, require, mode, launch=launch)
+                        break
+                    except TaskError as e:
+                        if mode != RESOLVE_START or plan.root or looks >= CONST_NAME_LOOKS or not _unpublished_under(e):
+                            raise
+                        self.debug_message(f'Call to {parsed.dotted!r} walks the rungs again: {e}')
+                    looks += 1
 
         # Step 5: a call asking for isolation puts the caller's own control that answered on an isolated
         # engine of the call's settings, in place; one it started is isolated already
@@ -2356,7 +2385,10 @@ class TaskServer(DAPBase):
         control or a publication, without acting. ``start`` acts on the
         first candidate that can serve, and the store gate stands on the
         control it returns. In both modes a pinned artifact without the
-        named source yields, and the next answers. In every mode a bare name
+        named source yields, and the next answers; so does the caller's
+        ``@me`` run of an earlier version when the version ``@me`` publishes
+        now has not the named source, and the rungs after ``@me`` answer
+        (``_past_me``). In every mode a bare name
         is the default source of the version each rung publishes
         (``_walk_by_default``).
 
@@ -2436,15 +2468,19 @@ class TaskServer(DAPBase):
             for candidate in candidates:
                 if isinstance(candidate, TaskError):
                     raise candidate
+                run = None
                 if isinstance(candidate, TaskControl):
                     # The publication a start would move this run to is the one described; the run is not moved
                     promoted = await self._promoted_pin(candidate, candidates, account_info)
                     if promoted is None:
                         return Resolution(target, candidate, None, False)
-                    candidate = promoted
+                    run, candidate = candidate, promoted
                 artifact = await self._read_pin(candidate, target.address)
                 if artifact is not None:
                     return Resolution(target, None, candidate, False, artifact)
+                if run is not None:
+                    # The rung's published version has not the source: the read goes on as the start below does
+                    candidates.extend(await self._past_me(run, target.address, account_info, require, rungs, plan))
             raise self._not_registered(target.dotted, rungs, plan)
 
         # Start acts on the first candidate that can serve, and the store gate
@@ -2466,6 +2502,9 @@ class TaskServer(DAPBase):
                     )
                     if control is not None:
                         return Resolution(target, control, promoted, started)
+                    candidates.extend(
+                        await self._past_me(candidate, target.address, account_info, require, rungs, plan)
+                    )
                     continue
                 control = self._check_engine_available(candidate)
                 await store_gate.require_access(control, account_info)
@@ -2476,6 +2515,42 @@ class TaskServer(DAPBase):
             if control is not None:
                 return Resolution(target, control, candidate, started)
         raise self._not_registered(target.dotted, rungs, plan)
+
+    async def _past_me(
+        self,
+        run: TaskControl,
+        parsed: Address,
+        account_info: AccountInfo,
+        require: Optional[str],
+        rungs: List[str],
+        plan: RungPlan,
+    ) -> List[Union[TaskControl, Pin, TaskError]]:
+        """
+        The candidates of the rungs after ``@me``, when the caller's ``@me`` run of an earlier version gave way.
+
+        ``_candidates`` answers with the caller's ``@me`` run alone. When the version ``@me`` publishes now has not
+        the source the address names, that run gives way (``_start_from_pin`` and ``_read_pin`` yield): ``@me`` no
+        longer serves the name, and the walk goes on to the rungs after it, as past a rung with no run. The run is
+        left as it is, for the requests open on it. A rooted ``@me/`` address has no rung after ``@me``.
+
+        Args:
+            run: The run that gave way.
+            parsed: The parsed address.
+            account_info: The request's account.
+            require: The permission the request needs.
+            rungs: Filled with the rungs the control walk tried.
+            plan: The rungs the target walks.
+
+        Returns:
+            The later rungs' candidates in the ladder's order; empty for a run on any other rung (its later rungs'
+            publications are among the candidates already) or when no rung follows ``@me``.
+        """
+        if run.rung != 'me':
+            return []
+        later = _rungs_after(plan, 'me', '')
+        if not later.rungs:
+            return []
+        return await self._candidates(parsed, account_info, require, rungs, later)
 
     async def _promoted_pin(
         self,
@@ -3593,8 +3668,10 @@ class TaskServer(DAPBase):
         change: it is the same publication.
 
         Repointed only while the rung still publishes ``pin.version``, read again here: a call that read the
-        pointer before it moved again repoints nothing (it is refused as superseded, and the next call reads the
-        pointer as it is). A failure of the new version's checks raises and leaves the control on its version.
+        pointer before it moved again repoints nothing. When it moved back to the version the control runs (a
+        rollback), the control answers as it is; when it moved to a third version, the call is refused as
+        superseded, and the next call reads the pointer as it is. A failure of the new version's checks raises and
+        leaves the control on its version.
         Logged as a restart is, with who, the control, and both versions.
 
         The control is repointed only while it still serves the deployment and the version it served when this
@@ -3611,7 +3688,8 @@ class TaskServer(DAPBase):
             account_info: The caller's account.
 
         Returns:
-            The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
+            The repointed control; the control as it is when the rung publishes its version again; or None when
+            the rung no longer publishes ``pin.version`` or the version's
             source, as its spec was built, drives itself, or another call moved the control to yet another
             version meanwhile.
 
@@ -3630,6 +3708,10 @@ class TaskServer(DAPBase):
             teams=(pin.deployment.team,) if pin.rung == 'team' else None,
         )
         current = next((p for p in pins.pins if p.rung == pin.rung and p.deployment == pin.deployment), None)
+        if current is not None and current.version == control.version:
+            # The rung went back to the run's own version (a rollback) after the call read the pointer: the run
+            # serves what the rung publishes, and answers as it is, unless it left the registry meanwhile
+            return control if self._task_control.get(control.key) is control else None
         if current is None or current.version != pin.version:
             return None
 
