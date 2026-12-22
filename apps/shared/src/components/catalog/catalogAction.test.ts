@@ -111,8 +111,10 @@ test('a member asks the workspace for a paid app that does not reach them', () =
 });
 
 test('an open request shows its day and the click does nothing', () => {
-	assert.equal(catalogActionLabel(paidApp, member(true), '2026-12-20T10:00:00Z'), 'Requested · 20 Dec');
-	assert.equal(catalogActionRoute(paidApp, member(true), '2026-12-20T10:00:00Z'), 'none');
+	// Noon on 20 December in the viewer's own time zone: the label shows the local day
+	const askedAt = new Date(2026, 11, 20, 12).toISOString();
+	assert.equal(catalogActionLabel(paidApp, member(true), askedAt), 'Requested · 20 Dec');
+	assert.equal(catalogActionRoute(paidApp, member(true), askedAt), 'none');
 });
 
 test('with requests off the member keeps Subscribe', () => {

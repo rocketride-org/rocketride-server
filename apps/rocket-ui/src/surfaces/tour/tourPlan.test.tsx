@@ -14,12 +14,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { installFakeDom, type FakeElement } from '../../../../../packages/shell/src/util/testDom';
 import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
 import type { RocketMode } from '../mode/rocketMode';
-import { APP_ID, BUILDER_KEY, CODER_KEY, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
+import { APP_ID, BUILDER_KEY, CODER_KEY, keysOnClose, keysOnRead, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
 import { BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS as SESSIONS, BUILDER_SESSIONS_CLOSED as RAIL, CODER_FINISH, CODER_STOPS, isOnScreen, setStartState, tourFor } from './tourStops';
 
 type FirstUse = Set<string>;
 const seenOf = (r: FirstUse): TourSeen => ({ app: r.has(APP_ID), builder: r.has(BUILDER_KEY), coder: r.has(CODER_KEY) });
-const close = (r: FirstUse, mode: RocketMode): void => keysOnClose(mode, seenOf(r)).forEach((key) => void r.add(key));
+/** The tour reads the record: what a read sets is written at once. */
+const read = (r: FirstUse): void => keysOnRead(seenOf(r)).forEach((key) => void r.add(key));
+const close = (r: FirstUse, mode: RocketMode): void => keysOnClose(mode).forEach((key) => void r.add(key));
 /** The account menu's "Tour": it clears the app's key. */
 const replay = (r: FirstUse): void => void r.delete(APP_ID);
 const due = (r: FirstUse): string => `builder:${tourDue('builder', seenOf(r))} coder:${tourDue('coder', seenOf(r))}`;
@@ -112,8 +114,25 @@ test("the menu's Tour replays the mode on screen at once, then it is seen again;
 test('an account from before the split: Coder counts as seen, and Builder shows once', () => {
 	const r: FirstUse = new Set([APP_ID]);
 	assert.equal(due(r), 'builder:true coder:false');
+	read(r);
 	close(r, 'builder');
 	assert.equal(due(r), 'builder:false coder:false');
+});
+
+test("an account from before the split keeps Coder seen when the menu's Tour replays Builder before its first Builder tour", () => {
+	const r: FirstUse = new Set([APP_ID]);
+	read(r);
+	replay(r);
+	close(r, 'builder');
+	assert.equal(due(r), 'builder:false coder:false');
+});
+
+test('a new account gets nothing on read: Coder stays unseen after its first Builder tour', () => {
+	const r: FirstUse = new Set();
+	read(r);
+	close(r, 'builder');
+	read(r);
+	assert.equal(due(r), 'builder:false coder:true');
 });
 
 test('the start-screen signal: none on view, then loading, then settled; a settled screen counts while another loads', async () => {

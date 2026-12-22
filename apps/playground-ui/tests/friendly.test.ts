@@ -9,6 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { holdsPlatformPlan } from 'shell';
 import { elapsedWords, failureSentence, fileCount, friendlyName, nameFromAddress, planHeld, relativeDate, titleFromFiles, titleFromQuestion, TITLE_MAX } from '../src/core/friendly';
 
 test('friendlyName: snake_case, camelCase, dashes and spacing become words', () => {
@@ -70,6 +71,15 @@ test('out of tokens, a Free admin is offered a plan; an admin on a server that s
 	const free = { appId: 'platform', status: '', plan: null };
 	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: planHeld(free) }), `${fact} Buy tokens or choose a plan in Settings, Billing.`);
 	assert.equal(failureSentence('OUT_OF_CREDITS', 'Sample agent', undefined, { admin: true, held: planHeld(undefined) }), `${fact} Buy tokens in Settings, Billing.`);
+});
+
+test('planHeld: no plan is a server that sells none; a present plan is held as the shell says', () => {
+	assert.equal(planHeld(undefined), true);
+	assert.equal(planHeld(null), true);
+	for (const status of ['', 'canceled', 'active', 'trialing', 'past_due']) {
+		const plan = { appId: 'platform', status, plan: status ? 'Builder' : null };
+		assert.equal(planHeld(plan), holdsPlatformPlan(plan), status || '(free)');
+	}
 });
 
 test('failureSentence: other failures', () => {

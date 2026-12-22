@@ -466,15 +466,19 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: true } : prev));
 		setJustAddedId(app.id);
 		window.setTimeout(() => setJustAddedId((id) => (id === app.id ? null : id)), 1800);
-		// The page says where it went, with a way to open it; an agent opens at once instead (below)
-		if (parts && !isAgentEntry(app)) showToast(`Added to ${firstGroupName(identity)}.`, { label: 'Open', onAction: () => openEntry(app) });
-		client.call('rrext_app', { subcommand: 'desktop_add', appId: app.id }).catch((err: unknown) => {
-			console.log('[CatalogPicker] desktop_add failed:', err);
-			patchApp(app.id, { onDesktop: false });
-			setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: false } : prev));
-			setJustAddedId((id) => (id === app.id ? null : id));
-			say(err instanceof CommandException ? err.message : `Couldn't add ${app.name}. Try again.`);
-		});
+		client.call('rrext_app', { subcommand: 'desktop_add', appId: app.id }).then(
+			() => {
+				// Once the server has it, the page says where it went, with a way to open it; an agent opens at once instead (below)
+				if (parts && !isAgentEntry(app)) showToast(`Added to ${firstGroupName(identity)}.`, { label: 'Open', onAction: () => openEntry(app) });
+			},
+			(err: unknown) => {
+				console.log('[CatalogPicker] desktop_add failed:', err);
+				patchApp(app.id, { onDesktop: false });
+				setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: false } : prev));
+				setJustAddedId((id) => (id === app.id ? null : id));
+				say(err instanceof CommandException ? err.message : `Couldn't add ${app.name}. Try again.`);
+			},
+		);
 		// An agent is there to be used, whether or not its desktop row is
 		// written: it opens at once, as Open would, and a refused add takes
 		// back only the desktop tile (above)

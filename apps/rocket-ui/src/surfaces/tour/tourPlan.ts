@@ -13,7 +13,9 @@
 //   CODER_KEY   the Coder tour has been seen.
 //
 // An account from before the split has only APP_ID set: it saw the one tour
-// there was, today's Coder tour, so it counts as having seen Coder.
+// there was, today's Coder tour, so it counts as having seen Coder. CODER_KEY
+// is written for it as soon as the record is read, before a menu replay can
+// clear APP_ID and erase the only sign of that history.
 
 import type { RocketMode } from '../mode/rocketMode';
 
@@ -49,10 +51,12 @@ export function tourWaitsForStart(mode: RocketMode, seen: TourSeen): boolean {
 	return mode === 'builder' && !isReplay(seen);
 }
 
+/** What reading the record sets at once: CODER_KEY for a record from before the split, nothing otherwise. */
+export function keysOnRead(seen: TourSeen): string[] {
+	return isLegacy(seen) ? [CODER_KEY] : [];
+}
+
 /** What closing a mode's tour sets, in order (APP_ID first). */
-export function keysOnClose(mode: RocketMode, seen: TourSeen): string[] {
-	const keys = [APP_ID, mode === 'coder' ? CODER_KEY : BUILDER_KEY];
-	// step: a record from before the split keeps Coder seen once BUILDER_KEY ends its legacy state
-	if (mode === 'builder' && isLegacy(seen)) keys.push(CODER_KEY);
-	return keys;
+export function keysOnClose(mode: RocketMode): string[] {
+	return [APP_ID, mode === 'coder' ? CODER_KEY : BUILDER_KEY];
 }

@@ -13,11 +13,11 @@ function entry(fields: Partial<ListingEntry> = {}): ListingEntry {
 	return { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', ...fields } as ListingEntry;
 }
 
-test('the key is publisher/name, folded to lower case, with unsafe characters dropped', () => {
+test('the key is publisher/name, case kept, with unsafe characters dropped', () => {
 	const cases: [Partial<ListingEntry>, string][] = [
 		[{}, 'acme/chat'],
 		[{ id: 'acme.notes', publisher: 'zeta' }, 'zeta/notes'],
-		[{ id: 'Acme.Chat_Bot', publisher: 'ACME' }, 'acme/chat_bot'],
+		[{ id: 'Acme.Chat_Bot', publisher: 'ACME' }, 'ACME/Chat_Bot'],
 		[{ id: 'chat', publisher: 'acme' }, 'acme/chat'],
 		[{ id: 'acme.my chat?x=1&y#z/é', publisher: 'ac me' }, 'acme/mychatx1yz'],
 		[{ id: 'acme.v1.2-beta' }, 'acme/v1.2-beta'],
@@ -25,10 +25,20 @@ test('the key is publisher/name, folded to lower case, with unsafe characters dr
 	for (const [fields, key] of cases) assert.equal(listingKey(entry(fields)), key);
 });
 
-test('listingMatches ignores a trailing slash, spaces and case', () => {
-	assert.ok(listingMatches(entry(), ' ACME/Chat/ '));
+test('listingMatches ignores a trailing slash and spaces, not case', () => {
+	assert.ok(listingMatches(entry(), ' acme/chat/ '));
+	assert.ok(!listingMatches(entry(), 'ACME/Chat'));
 	assert.ok(!listingMatches(entry(), 'acme/chats'));
 	assert.ok(!listingMatches(entry(), 'zeta/chat'));
+});
+
+test('two names that differ only in case each open their own listing; a mis-cased link finds the one entry', () => {
+	const lower = entry();
+	const upper = entry({ id: 'acme.Chat', moduleId: 'acme_Chat', name: 'Chat too' });
+	const read = { loading: false, failed: false };
+	assert.deepEqual(listingView(listingKey(upper), [lower, upper], read), { kind: 'entry', entry: upper });
+	assert.deepEqual(listingView(listingKey(lower), [upper, lower], read), { kind: 'entry', entry: lower });
+	assert.deepEqual(listingView(' ACME/CHAT/ ', [lower], read), { kind: 'entry', entry: lower });
 });
 
 test('a listing address shows the entry, placeholders while loading, the failure, or not found', () => {

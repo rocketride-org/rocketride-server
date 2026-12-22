@@ -100,6 +100,8 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 	const [summary, setSummary] = useState<{ appId: string; plan: CheckoutPlan; words: CheckoutSummary; open: boolean } | null>(null);
 	/** Pending timer that clears the post-purchase welcome status message. */
 	const statusClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	/** Number of the latest subscribe request; a summary read answers only while its number is still the latest. */
+	const subscribeRequest = useRef(0);
 
 	// Cancel the pending status-message clear if we unmount first (e.g. logout
 	// or navigation) so it doesn't emit after the component is gone.
@@ -109,9 +111,11 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 
 	// --- Listen for subscribe events -----------------------------------------
 	useEffect(() => {
-		return ConnectionManager.getInstance().on(
+		const off = ConnectionManager.getInstance().on(
 			'shell:subscribe',
 			({ app, plan, promo, team: forTeam }: { app: unknown; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string }) => {
+				// A newer request (or unmount) makes any summary read still in flight stale
+				const request = ++subscribeRequest.current;
 				const entry = app as AppManifestEntry;
 				// A past-due payment is fixed in Billing, not bought again (the server refuses it)
 				const cm = ConnectionManager.getInstance();
@@ -136,11 +140,16 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 					return;
 				}
 				void summaryFor(entry, forTeam).then((found) => {
+					if (request !== subscribeRequest.current) return;
 					setSummary(found ? { appId: entry.id, ...found, open: true } : null);
 					setCheckoutApp(entry);
 				});
 			},
 		);
+		return () => {
+			subscribeRequest.current += 1;
+			off();
+		};
 	}, []);
 
 	// --- Listen for unsubscribe events ---------------------------------------

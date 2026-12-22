@@ -33,7 +33,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { GuidedTour, useAppTour, useFirstUse } from 'shell';
 import { useRocketMode, type RocketMode } from '../mode/rocketMode';
-import { APP_ID, BUILDER_KEY, CODER_KEY, isReplay, keysOnClose, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
+import { APP_ID, BUILDER_KEY, CODER_KEY, isReplay, keysOnClose, keysOnRead, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
 import { BUILDER_CONNECT, BUILDER_PROMPT, OPEN_OVERLAY, isOnScreen, tourFor, useStartView, type ModeTour } from './tourStops';
 import { openConnect } from '../start/ConnectModelCard';
 
@@ -88,6 +88,12 @@ function BuilderTourOn(): React.ReactElement | null {
 	const due = ready && modeReady && tourDue(mode, seen);
 	const waits = tourWaitsForStart(mode, seen);
 
+	// step: a record from before the split gets CODER_KEY as soon as it is read, so a menu replay clearing APP_ID keeps Coder seen
+	useEffect(() => {
+		if (!ready) return;
+		for (const key of keysOnRead(seen)) markUsed(key);
+	}, [ready, seen, markUsed]);
+
 	const [tour, setTour] = useState<OpenTour | null>(null);
 	// The mode of the tour last closed, so an echo of its own writes cannot
 	// open it a second time. Cleared by the menu's next "Tour" (a mode switch
@@ -129,13 +135,13 @@ function BuilderTourOn(): React.ReactElement | null {
 	const onClose = useCallback(
 		(completed: boolean) => {
 			if (!tour) return;
-			for (const key of keysOnClose(tour.mode, seen)) markUsed(key);
+			for (const key of keysOnClose(tour.mode)) markUsed(key);
 			setTour(null);
 			setClosed(tour.mode);
 			// step: the Builder finish card's button leads straight to the connect card's key field, or the prompt box
 			if (completed && tour.mode === 'builder') window.setTimeout(focusStart, 0);
 		},
-		[tour, seen, markUsed]
+		[tour, markUsed]
 	);
 
 	if (!tour) return null;

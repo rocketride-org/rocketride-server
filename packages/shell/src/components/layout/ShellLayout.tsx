@@ -814,8 +814,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		<CompactNavProvider value={compactNav}>
 		<div style={styles.shell}>
 			<ConnectionErrorBanner />
-			{/* The home app hosts its own toasts; any other app (and Settings over it) uses this one */}
-			{activeAppId !== defaultAppId && <ToastHost />}
+			{/* The frame's toast host, for every app (the home app's Catalog page has no Desktop and so no host of
+			    its own). Mounted before the app, it is the one that draws; a Desktop's own host renders nothing. */}
+			<ToastHost />
 			{/* The consent banner, shell-owned: renders nothing with no key (no
 			    probe key) or when the embedding host owns the switch (VS Code,
 			    where the editor's telemetry setting governs), and waits for the

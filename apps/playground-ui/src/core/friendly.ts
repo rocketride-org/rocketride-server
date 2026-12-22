@@ -6,8 +6,12 @@
 /**
  * Plain words for what the Playground shows: friendly field names, relative
  * dates, conversation titles, and an agent name worked out from an address.
- * Pure functions, no imports, so node:test drives them directly.
+ * Pure functions, so node:test drives them directly; the plan test is the
+ * shell's own.
  */
+
+import { holdsPlatformPlan } from 'shell';
+import type { PlatformPlan } from 'shell';
 
 // =============================================================================
 // CONSTANTS
@@ -165,21 +169,18 @@ export interface FailureViewer {
 	held: boolean;
 }
 
-/** The plan statuses under which a workspace holds its plan (as the shell's holdsPlatformPlan). */
-const HELD_STATUSES = ['active', 'trialing', 'past_due'];
-
 /**
  * Whether the workspace holds a plan, for the out-of-tokens sentence. No
  * plan at all is a server that sells none: never offer one there. A plan
- * that is present but not held (the Free plan) is not held.
+ * that is present is held as the shell's holdsPlatformPlan says (the Free
+ * plan is not held).
  *
  * @param plan - The sign-in reply's platformPlan, if any.
- * @param holds - The host's own plan test, when it has one.
  * @returns True when no plan should be offered.
  */
-export function planHeld(plan: { status?: string } | null | undefined, holds?: (plan: unknown) => boolean): boolean {
+export function planHeld(plan: PlatformPlan | null | undefined): boolean {
 	if (!plan) return true;
-	return holds ? holds(plan) : HELD_STATUSES.includes(plan.status ?? '');
+	return holdsPlatformPlan(plan);
 }
 
 /**

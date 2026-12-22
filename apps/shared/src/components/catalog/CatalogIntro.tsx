@@ -143,10 +143,18 @@ export interface ICatalogIntroProps {
 export const CatalogIntro: React.FC<ICatalogIntroProps> = ({ closed, onClosedChange, onHidden, canShare = false }) => {
 	const titleRef = useRef<HTMLHeadingElement | null>(null);
 	const [sheet, setSheet] = useState(false);
+	/** Set by "Show the line again": its opener by the title is gone, so focus goes to the title. */
+	const focusTitle = useRef(false);
 
 	useEffect(() => {
 		titleRef.current?.focus({ preventScroll: true });
 	}, []);
+
+	useEffect(() => {
+		if (sheet || !focusTitle.current) return;
+		focusTitle.current = false;
+		titleRef.current?.focus({ preventScroll: true });
+	}, [sheet]);
 
 	const how = (cls: string) => (
 		<button type="button" className={`rr-dk-ct-link ${cls}`} onClick={() => setSheet(true)}>
@@ -181,6 +189,7 @@ export const CatalogIntro: React.FC<ICatalogIntroProps> = ({ closed, onClosedCha
 				<IntroSheet
 					closed={closed}
 					onShowAgain={() => {
+						focusTitle.current = true;
 						onClosedChange(false);
 						setSheet(false);
 					}}

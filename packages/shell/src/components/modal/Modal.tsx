@@ -42,9 +42,13 @@ import { useShellLook } from '../workspace/WorkspaceContext';
 /** The one canonical close glyph (U+2715 MULTIPLICATION X) used by every dialog. */
 export const CLOSE_GLYPH = '✕';
 
-/** Selector matching the tabbable elements inside a dialog (for focus + trap). */
+/**
+ * Selector matching the tabbable elements inside a dialog (for focus + trap).
+ * A negative tabindex takes any element out of the Tab order (the items of a
+ * roving-tabindex group other than its current one), so none of them match.
+ */
 export const FOCUSABLE_SELECTOR =
-	'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+	'a[href]:not([tabindex^="-"]), button:not([disabled]):not([tabindex^="-"]), textarea:not([disabled]):not([tabindex^="-"]), input:not([disabled]):not([tabindex^="-"]), select:not([disabled]):not([tabindex^="-"]), [tabindex]:not([tabindex^="-"])';
 
 /**
  * Stack of currently-open overlay layers (identity tokens), topmost last.
@@ -165,9 +169,9 @@ export function trapFocus(e: KeyboardEvent, container: HTMLElement): void {
 	const first = focusables[0];
 	const last = focusables[focusables.length - 1];
 	const active = document.activeElement;
-	// Shift+Tab off the first (or from outside the set) wraps to the last;
-	// Tab off the last wraps back to the first.
-	if (e.shiftKey && (active === first || !container.contains(active))) {
+	// Shift+Tab off the first, off the dialog box itself, or from outside the
+	// set wraps to the last; Tab off the last wraps back to the first.
+	if (e.shiftKey && (active === first || active === container || !container.contains(active))) {
 		e.preventDefault();
 		last.focus();
 	} else if (!e.shiftKey && active === last) {

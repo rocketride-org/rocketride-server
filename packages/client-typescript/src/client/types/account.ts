@@ -228,12 +228,17 @@ export interface InboxTeam {
 /**
  * One line of the signed-in person's inbox in the active workspace.
  * `key` is stable across reads; `at` is epoch seconds (server time).
- * `asked` is a member's open request for an app (admins only; `who` is the
- * asker's display name, `givenName` their first name when the server sends
- * it); `request` is the asker's own request once answered. A newer server
- * may send kinds not listed here; a reader skips a kind it does not know.
+ * `tokens` (admins only) is the workspace out of tokens or running low;
+ * `payment_failed` (admins only) is a subscription of the workspace past due;
+ * `team_added`, `team_version` and `team_removed` are a team (or the whole
+ * workspace) adding an app, moving an app on the reader's Desktop to a newer
+ * `version`, and taking an app off; `team_joined` is the reader added to a
+ * team; `asked` is a member's open request for an app (admins only; `who` is
+ * the asker's display name, `givenName` their first name when the server
+ * sends it); `request` is the asker's own request once answered. A newer
+ * server may send kinds not listed here; a reader skips a kind it does not know.
  */
-export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam } | { key: string; kind: 'asked'; at: number; who: string; givenName?: string | null; app: InboxApp; status: 'open' } | { key: string; kind: 'request'; at: number; status: 'granted' | 'declined'; app: InboxApp };
+export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'payment_failed'; at: number } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam } | { key: string; kind: 'team_version'; at: number; app: InboxApp; team: InboxTeam; version: number } | { key: string; kind: 'team_removed'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'asked'; at: number; who: string; givenName?: string | null; app: InboxApp; status: 'open' } | { key: string; kind: 'request'; at: number; status: 'granted' | 'declined'; app: InboxApp };
 
 /** The reply of `getInbox`: the lines, standing ones first, then newest first. */
 export interface InboxReply {

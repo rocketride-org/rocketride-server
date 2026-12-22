@@ -17,19 +17,20 @@ import { publisherOf, type ListingEntry } from './listingPublisher';
 // =============================================================================
 
 /**
- * One part of a key: lowercased, with only `[a-z0-9._-]` kept.
+ * One part of a key: its case kept (registry names that differ only in case
+ * are distinct entries), with only `[A-Za-z0-9._-]` kept.
  *
  * @param part - The raw part.
  * @returns The safe part.
  */
 function safePart(part: string): string {
-	return part.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+	return part.replace(/[^A-Za-z0-9._-]/g, '');
 }
 
 /**
  * The key of an entry's listing: its developer id, a slash, then the entry's
- * id after its first dot (the whole id when it has none), lowercased, with
- * only `[a-z0-9._-]` kept in each part.
+ * id after its first dot (the whole id when it has none), with only
+ * `[A-Za-z0-9._-]` kept in each part.
  *
  * @param e - The catalog entry.
  * @returns The key, for example `acme/chat` for `acme.chat`.
@@ -42,15 +43,25 @@ export function listingKey(e: ListingEntry): string {
 }
 
 /**
- * Whether an address's `app` value names this entry. Spaces around it, a
- * trailing slash and case are ignored.
+ * An address's `app` value with the spaces around it and a trailing slash dropped.
+ *
+ * @param key - The `app` value of the address.
+ * @returns The bare key.
+ */
+function bareKey(key: string): string {
+	return key.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Whether an address's `app` value names this entry exactly. Spaces around
+ * it and a trailing slash are ignored; case is not.
  *
  * @param e - The catalog entry.
  * @param key - The `app` value of the address.
  * @returns True when the key is the entry's.
  */
 export function listingMatches(e: ListingEntry, key: string): boolean {
-	return listingKey(e) === key.trim().toLowerCase().replace(/\/+$/, '');
+	return listingKey(e) === bareKey(key);
 }
 
 // =============================================================================
@@ -61,9 +72,10 @@ export function listingMatches(e: ListingEntry, key: string): boolean {
 export type ListingView<T> = { kind: 'entry'; entry: T } | { kind: 'loading' } | { kind: 'failed' } | { kind: 'missing' };
 
 /**
- * What a listing address shows, from the catalog read as it stands. An entry
- * that does not exist and one that is not the viewer's to see give the same
- * answer.
+ * What a listing address shows, from the catalog read as it stands. The entry
+ * whose key is the address exactly wins; with none, one that differs only in
+ * case is shown (a link typed by hand). An entry that does not exist and one
+ * that is not the viewer's to see give the same answer.
  *
  * @param key - The `app` value of the address.
  * @param entries - The catalog entries held.
@@ -71,7 +83,8 @@ export type ListingView<T> = { kind: 'entry'; entry: T } | { kind: 'loading' } |
  * @returns The view.
  */
 export function listingView<T extends ListingEntry>(key: string, entries: readonly T[], read: { loading: boolean; failed: boolean }): ListingView<T> {
-	const entry = entries.find((e) => listingMatches(e, key));
+	const folded = bareKey(key).toLowerCase();
+	const entry = entries.find((e) => listingMatches(e, key)) ?? entries.find((e) => listingKey(e).toLowerCase() === folded);
 	if (entry) return { kind: 'entry', entry };
 	if (read.loading) return { kind: 'loading' };
 	return read.failed ? { kind: 'failed' } : { kind: 'missing' };
