@@ -116,11 +116,15 @@ class FakeMapper:
 
     def __init__(self, order_log=None):
         self.events = []
+        self.statuses = []
         self.closed = False
         self._order_log = order_log
 
     def handle_event(self, event_name, body):
         self.events.append((event_name, body))
+
+    def handle_status(self, body):
+        self.statuses.append(body)
 
     def close_all(self):
         self.closed = True
@@ -295,6 +299,7 @@ class TestRunBridge:
         # task/flow/sse -> span mapper; status -> metrics; unrelated dropped
         assert [name for name, _ in mapper.events] == ['apaevt_task', 'apaevt_flow', 'apaevt_sse']
         assert metrics.statuses == [{'state': 3}]
+        assert mapper.statuses == [{'state': 3}]
         assert mapper.closed is True
 
     async def test_startup_connect_failure_returns_2(self, capsys):

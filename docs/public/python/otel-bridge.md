@@ -289,6 +289,10 @@ later arrives, never tracked twice. Details worth knowing:
   is a free-form string). The error *text* is treated as payload: by default the
   status description is a generic `component error` and the exception event carries
   no message; with `--include-content` the wire error text is exported (8 KB cap).
+- **Failed runs:** a status snapshot with a non-zero `exitCode` (a crash, an abnormal exit)
+  or a `failedCount` above 0 (a failed or cancelled object) sets the task span's status
+  `ERROR` and `error.type`, with `rocketride.task.exit_code` or `rocketride.objects.failed`.
+  With `--include-content` the description is the engine's `exitMessage`.
 - **Task restarts** close the current spans and open a fresh task span with
   `rocketride.task.restarted=true`.
 - **GenAI conventions:** component ids map to GenAI semantic conventions where the id
@@ -307,6 +311,8 @@ later arrives, never tracked twice. Details worth knowing:
 | `rocketride.run_id`              | all spans             | Wire correlation id of the run (`<token-prefix>.<source>`)          |
 | `rocketride.task.name`           | task spans            | Task name from the lifecycle event                                  |
 | `rocketride.task.restarted`      | task spans            | `true` when this span was opened by a task restart                  |
+| `rocketride.task.exit_code`      | task spans            | The run's non-zero exit code, from its status                       |
+| `rocketride.objects.failed`      | task spans            | Objects the run failed so far, from its status                      |
 | `rocketride.pipe_id`             | pipe/component spans  | Pipe index within the pipeline                                      |
 | `rocketride.object`              | pipe spans            | Name of the object flowing through this segment                     |
 | `rocketride.component`           | component spans       | Component id (e.g. `llm_openai_1`)                                  |

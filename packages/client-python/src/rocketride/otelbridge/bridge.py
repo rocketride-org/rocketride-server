@@ -27,7 +27,8 @@ This module connects a RocketRideClient to the engine's WebSocket monitor
 protocol and forwards the event stream to the OTel mappers:
 
     - apaevt_task / apaevt_flow / apaevt_sse  -> FlowSpanMapper.handle_event
-    - apaevt_status_update                    -> MetricsMapper.handle_status
+    - apaevt_status_update                    -> MetricsMapper.handle_status, and
+                                                 FlowSpanMapper.handle_status (a failed run)
 
 The bridge subscribes with the wildcard monitor key ``{'token': '*'}`` (the
 documented scope for an ingestion service) for the TASK, SUMMARY, FLOW and
@@ -176,7 +177,8 @@ async def run_bridge(
             connected; otherwise the bridge connects it.
         config: Resolved bridge configuration.
         mapper_factory: Optional zero-arg factory returning a span mapper
-            with ``handle_event(event_name, body)`` and ``close_all()``.
+            with ``handle_event(event_name, body)`` and ``close_all()``, and
+            optionally ``handle_status(body)`` for status snapshots.
             Injectable for tests; defaults to FlowSpanMapper on the real
             OTLP tracer.
         metrics_factory: Optional zero-arg factory returning a metrics
@@ -272,6 +274,10 @@ async def run_bridge(
             if event_name == _STATUS_EVENT:
                 if metrics is not None:
                     metrics.handle_status(body)
+                # A failed run's status marks its spans (FlowSpanMapper.handle_status)
+                span_status = getattr(mapper, 'handle_status', None)
+                if span_status is not None:
+                    span_status(body)
             elif event_name in _SPAN_EVENTS:
                 mapper.handle_event(event_name, body)
         except Exception as exc:
