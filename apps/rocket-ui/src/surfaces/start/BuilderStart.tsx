@@ -170,7 +170,7 @@ const styles: Record<string, CSSProperties> = {
 	},
 };
 
-/** A card that is a real <button>, so a click's modifier keys and the middle button can be read; a starter is drawn as a small ghost button. */
+/** A card's look, its border following the hover; a starter is drawn as a small ghost button. */
 const cardButtonStyle = (hovered: boolean, starter?: boolean): CSSProperties => ({
 	margin: 0,
 	borderWidth: 1,
@@ -261,6 +261,7 @@ const CardButton: React.FC<{ label?: string; onPress: (e: React.MouseEvent) => v
 	const [hovered, setHovered] = useState(false);
 	const middleDown = useRef(false);
 	return (
+		// raw <button>: the shell Button (and Card) hands onClick no MouseEvent and passes no onMouseDown or onMouseUp, so Cmd/Ctrl and the middle button cannot be read
 		<button
 			type="button"
 			aria-label={label}
@@ -604,6 +605,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</div>
 				)}
 				<div data-rr-tour="builder-prompt" style={boxStyle(focused)}>
+					{/* raw <textarea>: the shell has no multi-line text field */}
 					<textarea
 						ref={boxRef}
 						aria-label="Describe what you want to build"

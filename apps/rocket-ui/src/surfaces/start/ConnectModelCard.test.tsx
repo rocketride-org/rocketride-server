@@ -82,7 +82,7 @@ test('a provider that can answer is one press away, a connection its name finds 
 test("the tray asks for a key where a key alone connects, and nowhere says a connection must be chosen for the agent or asks for an admin", () => {
 	const tray = html({ providers: [ANTHROPIC, OPENAI_OFF], ready: [], unread: [] }, 'anthropic');
 	assert.match(tray, KEY_FIELD);
-	assert.match(tray, /<select[^>]*aria-label="Provider"/, 'the provider menu is labelled');
+	assert.match(tray, /<button[^>]*aria-haspopup="listbox"[^>]*aria-label="Provider"/, 'the provider menu is labelled');
 	assert.doesNotMatch(tray, /chosen|admin|Use your|Use workspace|does not use yet/i);
 	assert.ok(tray.includes('OpenAI is not ready: OpenAI · your team’s (disabled).'), "the found connection's line, with why it cannot serve");
 });
