@@ -529,7 +529,7 @@ question can appear in the database's query log; delete it first if that
 matters.
 
 **Ask never runs anything.** Run in that query is the editor's own Run, so
-the connection's safety level and the execute gate apply exactly as they do
+the database's safety level and the execute gate apply exactly as they do
 to a statement you typed. SQL the node marks invalid is never opened; the
 node's message is shown instead, as is its answer when it replies in words.
 If the call fails (no LLM is connected to the node, or the node has no
