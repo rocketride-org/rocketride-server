@@ -22,7 +22,7 @@
  * (`apply` — no writer installed, so any mutation attempted there is
  * refused). Mutations always execute in the controller realm — documents hand
  * their saves over as channel events (see bridge.ts), and a save that arrives
- * before the controller's load finishes is queued, not dropped.
+ * before the controller's load finishes waits for it, and fails if it fails.
  *
  * Each app creates ONE store at module scope: in an in-shell host the frame
  * and the devToolSidebar share that instance.
@@ -88,11 +88,14 @@ export interface ISavedConnectionsStore<C extends SavedConnectionBase> {
 	status(): SavedConnectionsStatus;
 	/**
 	 * Insert or replace by id (queued until the owner load). Resolves once the
-	 * store write landed; rejects when it failed, or when the load it was
-	 * queued behind did. A save that needs nothing durable may ignore it.
+	 * store write landed; rejects when it failed, or when the load it waits on
+	 * or the last one did. A save that needs nothing durable may ignore it.
 	 */
 	upsert(conn: C): Promise<void>;
-	/** Remove by id. */
+	/**
+	 * Remove by id. Only while the status is 'ready': during a load, or after
+	 * one failed, nothing is removed and the caller is not told (it is logged).
+	 */
 	remove(id: string): void;
 	/** Look a record up by id. */
 	get(id: string): C | undefined;
@@ -171,9 +174,16 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	const pendingUpserts: PendingUpsert<C>[] = [];
 	/** Monotonic load counter — an outdated in-flight load never wins. */
 	let loadSeq = 0;
+	/** Why the last load failed; null while one is in flight and once one landed. */
+	let loadFailure: { error: unknown } | null = null;
 
 	const notify = (): void => {
 		listeners.forEach((fn) => fn());
+	};
+
+	/** Fails every save still waiting on a load. */
+	const rejectPending = (err: unknown): void => {
+		for (const pending of pendingUpserts.splice(0)) pending.reject(err);
 	};
 
 	/**
@@ -203,12 +213,13 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	/**
 	 * Inserts or replaces a connection by id — the ONE mutation path for
 	 * saves, running in the owner realm. An upsert landing before the owner's
-	 * load has installed the writer is queued and applied (and persisted)
-	 * when it does — a racing save is deferred, never dropped and never
-	 * committed onto the empty bootstrap list.
+	 * load has installed the writer is queued, and applied (and persisted)
+	 * when it does — never committed onto the empty bootstrap list. It rejects
+	 * when that load fails, and at once when the last load already has.
 	 */
 	const upsert = (conn: C): Promise<void> => {
 		if (!persist) {
+			if (loadFailure) return observed(Promise.reject(loadFailure.error));
 			return observed(new Promise<void>((resolve, reject) => { pendingUpserts.push({ conn, resolve, reject }); }));
 		}
 		const at = connections.findIndex((c) => c.id === conn.id);
@@ -235,6 +246,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			// The previous load's writer goes first: a save made from here on
 			// waits for this load instead of writing through the old client.
 			persist = null;
+			loadFailure = null;
 			status = 'loading';
 			notify();
 			// Ensure the app-data folder exists (idempotent; failure surfaces on write).
@@ -254,7 +266,8 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 				if (!absent) {
 					if (seq !== loadSeq) return;
 					log(`${logPrefix} failed to load connections`, err);
-					for (const pending of pendingUpserts.splice(0)) pending.reject(err);
+					loadFailure = { error: err };
+					rejectPending(err);
 					status = 'idle';
 					notify();
 					return;
@@ -294,7 +307,8 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			status = 'idle';
 			connections = [];
 			persist = null;
-			for (const pending of pendingUpserts.splice(0)) pending.reject(new Error('the saved-connection list was closed before this save was written'));
+			loadFailure = null;
+			rejectPending(new Error('the saved-connection list was closed before this save was written'));
 			notify();
 		},
 
