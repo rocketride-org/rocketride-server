@@ -774,11 +774,25 @@ class EventMixin(DAPClient):
         reference the remove gave up comes back (unless its add was refused).
         A remove that gave up the replacement's own reference, or a refused
         add's, takes the found subscription's oldest one of that type instead.
+
+        An add that was in flight when the replacement began settled since:
+        a refused one's references are not put back (its caller was told it
+        failed), and an accepted one's come back marked landed.
         """
         if call is not None:
             self._take_back_monitor_add(key_str, types, call)
         found_keys = dict(prev_keys or {})
-        found_adds = {t: list(held) for t, held in (prev_adds or {}).items()}
+        found_adds: Dict[str, List[int]] = {}
+        for t, held in (prev_adds or {}).items():
+            kept = [c for c in held if c not in journal.refused]
+            dropped = len(held) - len(kept)
+            if dropped and t in found_keys:
+                found_keys[t] -= dropped
+                if found_keys[t] <= 0:
+                    del found_keys[t]
+            if kept:
+                found_adds[t] = kept
+        landed_now = prev_landed | journal.landed
         put_back: List[tuple] = []
         for t, given, given_landed in journal.removals:
             if given is not None and (given == call or given in journal.refused):
@@ -786,7 +800,7 @@ class EventMixin(DAPClient):
             if found_keys.get(t, 0) <= 0:
                 continue
             held = found_adds.get(t) or []
-            at = next((i for i, c in enumerate(held) if c in prev_landed), None)
+            at = next((i for i, c in enumerate(held) if c in landed_now), None)
             if at is None and not held:
                 at = -1  # A count with no owner list: an older reference, taken as landed
             if at is None and given is not None:
@@ -816,7 +830,7 @@ class EventMixin(DAPClient):
             held = found_adds.get(t)
             if held:
                 owners[t] = sorted(owners.get(t, []) + held)
-                self._monitor_adds_landed.update(c for c in held if c in prev_landed)
+                self._monitor_adds_landed.update(c for c in held if c in landed_now)
         if not owners:
             self._monitor_adds.pop(key_str, None)
 

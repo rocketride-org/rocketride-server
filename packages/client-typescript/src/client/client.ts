@@ -3558,12 +3558,25 @@ export class RocketRideClient extends DAPClient {
 	 * subscription had stood: a remove gives up the oldest landed reference, so where the found subscription
 	 * held a landed one of that type, the remove takes it, and the reference the remove gave up comes back
 	 * (unless its add was refused). A remove that gave up the replacement's own reference, or a refused add's,
-	 * takes the found subscription's oldest one of that type instead.
+	 * takes the found subscription's oldest one of that type instead. An add that was in flight when the
+	 * replacement began settled since: a refused one's references are not put back (its caller was told it
+	 * failed), and an accepted one's come back marked landed.
 	 */
 	private _replaySetEventsRefusal(keyStr: string, types: string[], id: number | undefined, prevKeys: Map<string, number> | undefined, prevAdds: Map<string, number[]> | undefined, prevLanded: Set<number>, journal: SetEventsJournal): void {
 		if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
 		const foundKeys = new Map(prevKeys ?? []);
-		const foundAdds = new Map(Array.from(prevAdds ?? [], ([t, held]) => [t, [...held]] as [string, number[]]));
+		const foundAdds = new Map<string, number[]>();
+		for (const [t, held] of prevAdds ?? []) {
+			const kept = held.filter((c) => !journal.refused.has(c));
+			const dropped = held.length - kept.length;
+			if (dropped > 0 && foundKeys.has(t)) {
+				const left = (foundKeys.get(t) ?? 0) - dropped;
+				if (left > 0) foundKeys.set(t, left);
+				else foundKeys.delete(t);
+			}
+			if (kept.length > 0) foundAdds.set(t, kept);
+		}
+		const landedNow = new Set([...prevLanded, ...journal.landed]);
 		const putBack: Array<{ type: string; given: number; landed: boolean }> = [];
 		for (const removal of journal.removals) {
 			const t = removal.type;
@@ -3571,7 +3584,7 @@ export class RocketRideClient extends DAPClient {
 			if (given !== undefined && (given === id || journal.refused.has(given))) given = undefined;
 			if ((foundKeys.get(t) ?? 0) <= 0) continue;
 			const held = foundAdds.get(t) ?? [];
-			const at = held.findIndex((c) => prevLanded.has(c));
+			const at = held.findIndex((c) => landedNow.has(c));
 			// A count with no owner list is an older reference, taken as landed
 			const foundLanded = at >= 0 || held.length === 0;
 			// The found subscription has only unanswered ones, and the remove's choice stands
@@ -3605,7 +3618,7 @@ export class RocketRideClient extends DAPClient {
 			const held = foundAdds.get(t);
 			if (held && held.length > 0) {
 				owners.set(t, [...(owners.get(t) ?? []), ...held].sort((a, b) => a - b));
-				for (const c of held) if (prevLanded.has(c)) this._monitorAddsLanded.add(c);
+				for (const c of held) if (landedNow.has(c)) this._monitorAddsLanded.add(c);
 			}
 		}
 		if (owners.size === 0) this._monitorAdds.delete(keyStr);
