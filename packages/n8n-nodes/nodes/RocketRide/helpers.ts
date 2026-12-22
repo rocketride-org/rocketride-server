@@ -41,7 +41,7 @@ export function coerceJsonObject(value: unknown): IDataObject {
  * `developerId.pipelineId.source`, optionally followed by `:<version>` (1, 2, ...).
  */
 const ADDRESS_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?(:[1-9][0-9]*)?$/;
-const RETIRED_AT_ROOTS = new Set(['team', 'user']);
+const RETIRED_AT_ROOTS = new Set(['team', 'user', 'spec']);
 const ID_ROOT_KINDS = new Set(['team', 'org']);
 const IDENTITY_FORBIDDEN = /[\\/~?#%\s]/;
 const TEAM_NAME_FORBIDDEN = /[\\/]/;
@@ -59,7 +59,7 @@ function hasControlChar(value: string): boolean {
 /**
  * Validate and encode a pipeline target for the `/webhook/` path:
  * `[<root>/]developerId.pipelineId[.source][:<version>]`, where `<root>` is
- * `@spec`, `@me`, `@org`, `@public`, `@<team>`, `=team/<tid>`, or `=org/<oid>`.
+ * `@me`, `@org`, `@public`, `@<team>`, `=team/<tid>`, or `=org/<oid>`.
  */
 function formatTargetPath(trimmed: string): string | null {
 	let prefix = '';
@@ -123,7 +123,7 @@ function formatTargetPath(trimmed: string): string | null {
  *
  * Accepts bare addresses (`developerId.pipelineId[.source]`), rooted targets
  * (`@<team>/<address>`, `=team/<tid>/<address>`, `@me/`, `@org/`, `=org/<oid>/`,
- * `@spec/`, `@public/`), and version-pinned targets (`<address>:<version>`).
+ * `@public/`), and version-pinned targets (`<address>:<version>`).
  *
  * Throws when `address` is set but is not a valid pipeline address.
  */

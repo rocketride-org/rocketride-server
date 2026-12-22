@@ -136,6 +136,7 @@ describe('webhookUrl', () => {
 			'acme.doc brain',
 			'@team/acme.docBrain',
 			'@user/acme.docBrain',
+			'@spec/acme.docBrain',
 			'=user/u1/acme.docBrain',
 			'=team/../acme.docBrain',
 			'=team/local/extra/acme.docBrain',
