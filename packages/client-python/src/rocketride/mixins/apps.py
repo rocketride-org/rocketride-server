@@ -55,8 +55,10 @@ class AppsMixin(DAPClient):
 
         Returns:
             Rail entries, each with its deployment ``state``, its
-            ``buildStatus`` ('ok' = servable bytes exist), and a ``rungs``
-            list naming the audiences currently serving that version.
+            ``buildStatus`` ('ok' = servable bytes exist), a ``rungs``
+            list naming the audiences currently serving that version, and
+            ``uses`` (a list of ``ConnectionUse``), what the version uses,
+            absent for a version that records nothing.
         """
         body = await self.call('rrext_deploy_app', subcommand='versions', appId=app_id)
         return body.get('versions', [])
@@ -170,7 +172,13 @@ class AppsMixin(DAPClient):
 
         Returns:
             Dict with the ``publish`` binding row ({audience, version, state,
-            artifactState, snapshot}).
+            artifactState, snapshot}); ``uses`` (a list of ``ConnectionUse``),
+            what the version uses; and ``unavailable``, the entries of ``uses``
+            no connection at the audience's levels provides, each an
+            ``UnavailableUse`` with its ``reason`` (a warning: the publish went
+            ahead; ``deploy.uses()`` asks the same before the publish). Both
+            absent for a version that records
+            nothing; ``unavailable`` also when the server could not check.
         """
         return await self.call(
             'rrext_deploy_app',

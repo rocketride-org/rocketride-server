@@ -27,10 +27,11 @@
 GitHub tool node - save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic checks are the node's own config
-readers (the PEM decodes, ``defaultRepo`` is ``owner/repo``, every
-``credentialMap`` row parses), so a bad row is reported while the user is still
-editing the node, with the same message the pipeline would fail with at start.
+resolver (``self.config``), and the semantic checks are the node's own option
+readers (``defaultRepo`` is ``owner/repo``, the retry settings are in range),
+so a bad value is reported while the user is still editing the node, with the
+same message the pipeline would fail with at start. The node's credential is
+its GitHub connection's, which only a start fetches, so saving checks none.
 The readers import the node's HTTP and JWT clients, which CONFIG mode does not
 install, so they are imported inside the check and a missing requirement skips
 it with a note instead of failing the save.
@@ -40,14 +41,14 @@ from rocketlib import IValidatorBase, warning
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the auth and options readers."""
+    """Schema check through the resolver, then the options readers."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, read auth and options.
+        Validate the stored config and, unless ``syntaxOnly``, read the options.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no credential parsing.
+            syntaxOnly (bool): True checks the shape only; no option readers.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
@@ -60,14 +61,13 @@ class IValidator(IValidatorBase):
             from . import node_config
         except ImportError:
             warning(
-                'Credential check skipped: the GitHub node requirements are not installed yet. '
+                'Settings check skipped: the GitHub node requirements are not installed yet. '
                 'It runs once the node has started and installed them.'
             )
             return
 
         # The call's options are params, which self.config refuses: their stored values are in the full view
         readers = (
-            (node_config.read_auth, config),
             (node_config.read_control_options, config),
             (node_config.read_options, self._resolved()),
         )

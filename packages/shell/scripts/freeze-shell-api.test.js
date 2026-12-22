@@ -36,6 +36,7 @@
 //   4. re-minting the in-progress version regenerates it from the current
 //      surface, which may lose a member only that version froze;
 //   5. a member a released version froze still cannot be lost.
+//   6. --check never advises a re-mint of a released version.
 //
 // Built-in runner; loads the script's typescript devDependency, as a freeze does:
 //     node --test packages/shell/scripts/freeze-shell-api.test.js
@@ -49,7 +50,13 @@ const assert = require('node:assert/strict');
 
 const ts = require(require.resolve('typescript', { paths: [path.resolve(__dirname, '..')] }));
 
-const { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint } = require('./freeze-shell-api');
+const {
+	declarationTexts,
+	conformanceSource,
+	remintFloorVersion,
+	recoverFailedRemint,
+	driftAdvice,
+} = require('./freeze-shell-api');
 
 /**
  * A bundle body: the given import lines ahead of one declaration that uses them.
@@ -197,4 +204,10 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test('drift advice offers the re-mint only while the version may be unreleased, never for a released one', () => {
+	assert.match(driftAdvice(16, false), /shell:remint/);
+	assert.match(driftAdvice(16, null), /shell:remint[^]*shell:freeze/);
+	assert.doesNotMatch(driftAdvice(16, true), /remint/);
 });

@@ -28,7 +28,9 @@ Teams-as-environments deployments over two DAP commands (dispatched by
 
   - ``rrext_deploy`` — the GENERIC, kind-agnostic rail door: ``add`` deploys
     any kind (pipe|app|node) as an IMMUTABLE, sha256-locked registry version;
-    ``versions``/``artifact``/``history``/``failures`` read the rail.
+    ``versions``/``artifact``/``history``/``failures`` read the rail; ``uses``
+    is the check before a publish (an app version's is asked on
+    ``rrext_deploy_app``).
   - ``rrext_deploy_pipe`` — PIPE-specific control: ``deploy`` points a TEAM at
     a published version. Teams ARE the environments (Staging, Production, ...):
     promotion and rollback are this same pointer move aimed at a different
@@ -54,6 +56,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from ._json_numbers import refuse_nonfinite
+from .types.client import PublicationUses
 from .types.deploy import (
     AppVerifyReport,
     DeployDeleteResult,
@@ -478,6 +481,58 @@ class DeployApi:
         """
         return await self._client.call(
             'rrext_deploy_pipe', subcommand='deploy', projectId=project_id, version=version, teamId=team_id
+        )
+
+    async def uses(
+        self,
+        target: str,
+        *,
+        project_id: str | None = None,
+        version: int | None = None,
+        pipeline: PipelineConfig | None = None,
+        app_id: str | None = None,
+    ) -> PublicationUses:
+        """
+        The check before a publish: what publishing to ``target`` would answer of the connections, changing nothing.
+
+        The answer is the publish's own: ``uses``, what the version uses, and ``unavailable``, the entries of
+        ``uses`` no connection at the target's levels provides, each with its ``reason``. Asked of a pipeline
+        version (``project_id`` and ``version``, as :meth:`deploy` publishes it), of a pipeline not yet a version
+        (``pipeline``, its body, as :meth:`add` with ``deploy_to`` would record it), or of an app version
+        (``app_id`` and ``version``, as ``publish_app`` publishes it). A caller who could not publish there is
+        refused as that publish refuses them. Mirrors the TypeScript ``client.deploy.uses``.
+
+        Args:
+            target: The audience: ``'@me'``, ``'@<team>'``, ``'=team/<tid>'``, ``'@org'`` or ``'@public'``.
+            project_id: The pipeline whose version is asked about.
+            version: The registry version, with ``project_id`` or ``app_id``.
+            pipeline: The body of a pipeline not yet a version.
+            app_id: The app whose version is asked about.
+
+        Returns:
+            ``{'uses', 'unavailable'}``: no ``unavailable`` when the server could not check; neither for a
+            version that records nothing.
+
+        Raises:
+            ValueError: Not exactly one of a pipeline version, a pipeline body and an app version is given, or
+                the pipeline holds NaN, inf or -inf (named by its path, before anything is sent).
+        """
+        of_version = version is not None and pipeline is None
+        of_pipe = of_version and project_id is not None and app_id is None
+        of_app = of_version and app_id is not None and project_id is None
+        of_body = pipeline is not None and project_id is None and version is None and app_id is None
+        if (of_pipe, of_app, of_body).count(True) != 1:
+            raise ValueError('Ask of one thing: project_id with version, pipeline, or app_id with version')
+        if app_id is not None:
+            return await self._client.call(
+                'rrext_deploy_app', subcommand='uses', target=target, appId=app_id, version=version
+            )
+        if pipeline is not None:
+            # json.dumps would send a non-finite setting as a NaN/Infinity literal: refused, by where it is
+            refuse_nonfinite(pipeline, subject='the pipeline')
+            return await self._client.call('rrext_deploy', subcommand='uses', teamId=target, pipeline=pipeline)
+        return await self._client.call(
+            'rrext_deploy', subcommand='uses', teamId=target, projectId=project_id, version=version
         )
 
     # =========================================================================

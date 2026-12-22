@@ -140,9 +140,13 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._pipelineTraceLevel = None
     t._run_kind = 'dev'
     t._owner_kind = 'user'
+    # Started by a request, not on the deploy rail, as an interactive run's engine is
+    t._run_trigger = ''
     t._status = status if status is not None else SimpleNamespace(name='', state=0, exitMessage='')
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
+    # No profile session open on it, as __init__ leaves it
+    t.profiling = None
     t._status_updated = False
     t.info = {}
     # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
@@ -153,6 +157,10 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -2963,6 +2971,78 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# _runs_own_source / _metrics_identity — who a self-driven engine's run is billed to
+# ---------------------------------------------------------------------------
+
+
+def test_a_private_listeners_run_is_busy_and_billed_to_its_owner(monkeypatch):
+    """A private listener engine runs its own source: 1.5 s of CPU with no request in flight is billed to its owner.
+
+    The engine's metrics are built as ``start_task`` builds them: ``own_source``
+    from ``_runs_own_source`` and the identity from ``_metrics_identity``.
+    After service-up one sample measures 1500 ms with no request in flight;
+    at 0.001 tokens per ms the owner (user-1, team-1, org-1) is debited 1.5
+    tokens of ``cpu_utilization``.
+    """
+    from ai.modules.task import task_engine, task_metrics
+
+    t = _task(pipeline={'schema': 2, 'components': [{'id': 'src-id', 'provider': 'telegram'}]})
+    t.self_driven = True
+    t.app_id = ''
+    import rocketlib
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
+    monkeypatch.setattr(
+        task_engine.node_store,
+        'served',
+        lambda provider: {'sourceKind': 'listener'} if provider == 'telegram' else None,
+    )
+    own_source = TaskEngine._runs_own_source(t)
+    assert own_source is True
+
+    fake_psutil = MagicMock()
+    fake_psutil.cpu_count = MagicMock(return_value=4)
+    monkeypatch.setattr(task_metrics, 'psutil', fake_psutil)
+    debit = AsyncMock(return_value=True)
+    account = MagicMock(apply_debit=debit)
+    account.get_billing_rates.return_value = {'cpu_compute': 0.001}
+    monkeypatch.setitem(sys.modules, 'ai.account', MagicMock(account=account))
+    status = SimpleNamespace(
+        metrics=SimpleNamespace(
+            cpu_percent=0.0,
+            cpu_memory_mb=0.0,
+            gpu_memory_mb=0.0,
+            gpu_percent=None,
+            peak_cpu_percent=0.0,
+            peak_cpu_memory_mb=0.0,
+            peak_gpu_memory_mb=0.0,
+            avg_cpu_percent=0.0,
+            avg_cpu_memory_mb=0.0,
+            avg_gpu_memory_mb=0.0,
+        ),
+        tokens=SimpleNamespace(
+            cpu_utilization=0.0, cpu_memory=0.0, gpu_memory=0.0, gpu_inference=0.0, custom={}, total=0.0
+        ),
+    )
+    metrics = task_metrics.TaskMetrics(
+        pid=1234,
+        task_status=status,
+        own_pipes=True,
+        own_source=own_source,
+        **TaskEngine._metrics_identity(t),
+    )
+    metrics.set_service_up(True)
+    metrics._sample_cpu_ms = 1500.0
+    metrics._accumulate_sample(0.25)  # no request in flight
+    asyncio.run(metrics._report_to_billing_system())
+
+    lines = {call.kwargs['description']: call.kwargs for call in debit.await_args_list}
+    assert lines['cpu_utilization']['amount'] == pytest.approx(1.5)
+    assert (lines['cpu_utilization']['org_id'], lines['cpu_utilization']['user_id']) == ('org-1', 'user-1')
+    assert lines['cpu_utilization']['team_id'] == 'team-1'
+
+
+# ---------------------------------------------------------------------------
 # _accumulate_analytics — run analytics in the status body
 # ---------------------------------------------------------------------------
 
@@ -3651,12 +3731,13 @@ def test_cap_trace_payload_leaves_unserializable_payloads_alone():
 # ---------------------------------------------------------------------------
 
 
-def _event_task(run_kind='dev'):
-    """A Task wired far enough to run on_event, with the handlers stubbed."""
+def _event_task(trigger='', shared=False):
+    """A Task wired far enough to run on_event, with the handlers stubbed (a private engine started by a request)."""
     from unittest.mock import AsyncMock
 
     t = _task()
-    t._run_kind = run_kind
+    t._run_trigger = trigger
+    t.shared = shared
     t._last_pipeline_event = 0.0
     t._status_trace = []
     # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
@@ -3683,8 +3764,8 @@ def _event_task(run_kind='dev'):
         'apaevt_trace',
     ],
 )
-async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(event_type):
-    """Pipeline work is activity: a dev task mid-turn is not idle (its controls read the stamp)."""
+async def test_on_event_engine_event_records_pipeline_activity_on_a_private_engine(event_type):
+    """Pipeline work is activity of a private engine off the deploy rail: mid-turn it is not idle."""
     t = _event_task()
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
@@ -3741,9 +3822,14 @@ async def test_on_event_debugger_passthrough_does_not_count_as_activity():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('event_type', ['apaevt_status_counts', 'apaevt_sse', 'apaevt_trace'])
-async def test_on_event_never_counts_as_activity_for_a_deploy_run(event_type):
-    """A deploy run's ttl is a wall-clock window, not an idle timeout."""
-    t = _event_task(run_kind='deploy')
+@pytest.mark.parametrize(
+    'engine',
+    [{'trigger': 'schedule'}, {'trigger': 'manual'}, {'shared': True}],
+    ids=['schedule', 'run-now', 'shared'],
+)
+async def test_on_event_is_no_activity_of_a_deploy_rail_or_a_shared_engine(event_type, engine):
+    """A deploy-rail run's ttl is its run window, and a shared engine counts its holders' requests only."""
+    t = _event_task(**engine)
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
 
@@ -3872,6 +3958,10 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._server.broadcast_task_event = AsyncMock()
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -4876,6 +4966,10 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     t._holds = {'starter-key': False, 'other-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     if exit_event is not None:
         await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
@@ -4911,6 +5005,10 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
     t._holds = {'other-key': False}
     t._first_holder = first_holder
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4934,6 +5032,10 @@ async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence
     t._holds = {}
     t._first_holder = ''
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4952,6 +5054,10 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
     t = _ending_task(1)
     t._server.broadcast_server_event = AsyncMock()
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4988,6 +5094,10 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     t._holds = {'starter-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await asyncio.wait_for(TaskEngine._terminated(t), 5)
@@ -5748,12 +5858,12 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
-@pytest.mark.parametrize(('kind', 'expected'), [('listener', False), ('scan', True)])
+@pytest.mark.parametrize(('kind', 'expected'), [('listener', True), ('scan', True)])
 async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, kind, expected):
-    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, by its kind.
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics of the engine a run launches bill its own source's run.
 
-    A private engine bills its whole run only when its entry source is a scan
-    (``own_source``): a listener is never billed its idle CPU, and a scan is.
+    A private self-driven engine bills its whole run (``own_source``),
+    a listener's as a scan's.
     """
     import ai.account
     import rocketlib

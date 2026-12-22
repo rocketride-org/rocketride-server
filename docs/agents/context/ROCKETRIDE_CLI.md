@@ -120,7 +120,12 @@ rocketride validate ingest.pipe --source <id>        # override the source compo
 Validates against the connected server without executing anything. Exit 0
 when every file passes; failures name the file and the problem. Run it
 after every edit to a `.pipe` file — it is the fastest health check there
-is.
+is. For each node whose connection cannot serve it, it prints
+`    connection: <node>: <sentence>` under the file (a node that names no
+connection, a name no connection of the node's type has for you, a
+disabled connection, one that does not allow the node's value; see
+ROCKETRIDE_PIPELINES.md "Connections"). A node whose connection is found
+and allows it prints nothing. The `--json` report does not carry these lines.
 
 A file holding a number the CLI cannot read back as written is reported
 invalid by both CLIs before the pipeline is sent (in `validate`, and for
@@ -146,6 +151,13 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
   `rocketride start --pipeline p.pipe --json --args a b`.
+
+A start (or upload) the server refuses because a node's connection cannot
+serve it prints the `Error:` line on stderr, then one line per node:
+`  <node>: <sentence>` (for example `  llm_1: no OpenAI connection called
+"OpenAI" is available to you`). The CLI has no connection commands: add and
+change connections in Settings > Agent Connections, or with
+`client.credentials` from the SDK.
 
 There is no live-monitor command: continuous monitoring belongs to the
 platform's event monitor and server monitor apps — the CLI is one-shot,

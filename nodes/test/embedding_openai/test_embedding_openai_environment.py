@@ -80,7 +80,7 @@ def node(monkeypatch):
         ),
     )
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'openai': {'apikey': KEY}})
+    cls.server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='embedding_1', name='embedding_1', logicalType='rocketride.embedding_openai', physicalType='python',

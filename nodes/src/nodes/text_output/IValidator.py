@@ -25,43 +25,28 @@
 Text Output save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), the syntax check is the share's own rules, and,
-unless only the syntax is asked for, a probe signs in and verifies the share.
+resolver (``self.config``), then the share's rules for the node's own settings
+(the store path, the anonymize switch). The server and login are the node's
+SMB share connection's, which only a start fetches, so saving never signs in.
 """
 
-from rocketlib import IValidatorBase, warning
+from rocketlib import IValidatorBase
 
 from .smb import SmbTarget
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the share's rules, then a probe of the share."""
+    """Schema check through the resolver, then the share's rules for the node's own settings."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, sign in and verify the share.
+        Validate the stored config and the node's own settings; nothing is connected.
 
         Args:
-            syntaxOnly (bool): if true, then do not connect, but only validate the syntax of parameters.
+            syntaxOnly (bool): The checks are the same either way: none connects.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
             ValueError: A setting is missing or not valid.
-            Exception: The probe was refused for a reason that is a configuration mistake.
         """
-        target = SmbTarget(self.config)
-        target.check_settings()
-        if syntaxOnly:
-            return
-        try:
-            target.probe()
-        except ValueError:
-            raise
-        except Exception as e:
-            if SmbTarget.is_smb_config_error(e):
-                raise
-            # Not bad config, so do not reject it. Validation also runs on
-            # the Platform host, which frequently has no route to the
-            # customer's SMB share, and failing here would reject
-            # configurations that are actually correct.
-            warning(f'Could not verify SMB target (config not rejected): {e}')
+        SmbTarget(self.config, {}).check_node_settings()

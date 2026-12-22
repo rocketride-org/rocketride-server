@@ -109,7 +109,7 @@ export interface IAgentHeaderProps {
 	aboutOpen: boolean;
 	/** Opens or closes About. */
 	onAboutChange: (open: boolean) => void;
-	/** Opens another way in as its own connection; omitted, there is no switcher. */
+	/** Opens another way in as its own recent agent; omitted, there is no switcher. */
 	onPickWay?: (source: AgentSource) => void;
 }
 
