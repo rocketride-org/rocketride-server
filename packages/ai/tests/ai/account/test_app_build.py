@@ -1456,6 +1456,76 @@ async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypat
     assert rail.entry['metadata']['build']['status'] == 'ok'
 
 
+@pytest.mark.asyncio
+async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeypatch, build_store, toolchain):
+    """A beat copied during ``bundle`` whose write is slow commits before the ``harvest`` stamp, not after it.
+
+    The store here does not serialize writes to the row (a phase stamp commits at once, a beat
+    slowly), so only the job's stamp lock keeps the row from reading ``bundle`` while the harvest runs,
+    which would make a crash there skip the ``.harvest-complete.json`` adoption.
+    """
+    import asyncio
+
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.02)
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+
+    main_task = asyncio.current_task()
+    beats = {'in_flight': False}
+    rows_seen_in_harvest: list = []
+
+    async def deployments_set_build(org_id, project_id, version, build):
+        heartbeat = asyncio.current_task() is not main_task
+
+        async def commit():
+            if heartbeat:
+                beats['in_flight'] = True
+                await asyncio.sleep(0.1)
+                beats['in_flight'] = False
+            rail.stamps.append(dict(build))
+            rail.entry['metadata']['build'] = dict(build)
+
+        await asyncio.shield(asyncio.ensure_future(commit()))
+        return dict(rail.entry)
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    class _BundleEndsMidBeat(_FakeExec):
+        async def __call__(self, argv, cwd, timeout, on_line=None):
+            if 'build' in argv:
+                # The bundle ends while a beat that copied phase 'bundle' is still committing.
+                # Bounded, so a heartbeat that never fires fails the asserts below instead of hanging.
+                for _ in range(400):
+                    if beats['in_flight']:
+                        break
+                    await asyncio.sleep(0.005)
+                assert beats['in_flight'], 'no heartbeat write was in flight as the bundle ended'
+            return await super().__call__(argv, cwd, timeout, on_line)
+
+    monkeypatch.setattr(app_build, '_exec', _BundleEndsMidBeat())
+
+    # The row as the harvest reads it once its stamp is made and the slow beat has had time to land
+    worker = AppBuildWorker(server=None)
+    real_set_phase = app_build._BuildFeed.set_phase
+
+    async def set_phase(feed, phase):
+        await real_set_phase(feed, phase)
+        if phase == 'harvest':
+            await asyncio.sleep(0.15)
+            rows_seen_in_harvest.append(dict(rail.entry['metadata']['build']))
+
+    monkeypatch.setattr(app_build._BuildFeed, 'set_phase', set_phase)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+
+    phases = [s['phase'] for s in rail.stamps]
+    first_harvest = phases.index('harvest')
+    assert 'bundle' in phases[:first_harvest]
+    assert set(phases[first_harvest:]) == {'harvest'}, phases
+    assert [row['phase'] for row in rows_seen_in_harvest] == ['harvest']
+    assert rail.stamps[-1]['status'] == 'ok'
+
+
 def _reaped_pid() -> int:
     """The pid of a child that has already exited and been reaped."""
     import subprocess

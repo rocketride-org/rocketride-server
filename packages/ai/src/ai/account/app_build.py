@@ -79,6 +79,7 @@ import sys
 import tempfile
 import time
 import uuid
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from rocketlib import debug, error
@@ -1040,6 +1041,11 @@ class AppBuildWorker:
         self._host = socket.gethostname()
         self._worker_id = uuid.uuid4().hex
         self._process_started_at = _process_create_time(os.getpid())
+        # One lock per job's row: every stamp of a job copies its build and writes it under it, so the last
+        # write always carries the newest state (_stamp_lock)
+        self._stamp_locks: 'weakref.WeakValueDictionary[Tuple[str, str, int], asyncio.Lock]' = (
+            weakref.WeakValueDictionary()
+        )
 
     def _owner_record(self, now: Optional[float] = None) -> Dict[str, Any]:
         """Identity + lease heartbeat written to ``metadata.build.owner`` while building."""
@@ -1169,10 +1175,14 @@ class AppBuildWorker:
                 await asyncio.wait_for(stop.wait(), timeout=_OWNER_HEARTBEAT_SECONDS)
             except asyncio.TimeoutError:
                 pass
-            if stop.is_set() or build.get('status') != 'building':
-                return
-            build['owner'] = self._owner_record()
-            await self._stamp(org_id, app_id, version, build)
+            # The check, the copy and the write under the job's stamp lock: a phase or outcome stamp the job
+            # makes meanwhile lands after this beat, never under it
+            async with self._stamp_lock(org_id, app_id, version):
+                if stop.is_set() or build.get('status') != 'building':
+                    return
+                build['owner'] = self._owner_record()
+                await self._persist_stamp(org_id, app_id, version, build)
+            await self._announce_stamp(org_id, app_id)
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -1808,18 +1818,45 @@ class AppBuildWorker:
 
     # ── stamps, log, notifications ────────────────────────────────────────
 
+    def _stamp_lock(self, org_id: str, app_id: str, version: int) -> asyncio.Lock:
+        """The lock a job's stamps (phase, outcome and heartbeat) copy and write its build under.
+
+        A store backend need not serialize writes to one row (the OSS meta
+        store does, per project): without this lock a heartbeat that copied
+        ``phase: 'bundle'`` could commit after the ``harvest`` stamp, and the
+        row would read ``bundle`` while the harvest runs. The lock lives as
+        long as a stamp holds or waits on it.
+        """
+        key = (org_id, app_id, version)
+        lock = self._stamp_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._stamp_locks[key] = lock
+        return lock
+
     async def _stamp(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> None:
         """Persist the build blob + broadcast the org-scoped deploy event.
 
+        The copy and the write happen under the job's stamp lock
+        (``_stamp_lock``), so stamps land in the order they were made.
         Clients treat the event as cache invalidation and re-fetch versions
         rows (which carry the build fields) — no payload rides the event.
         """
+        async with self._stamp_lock(org_id, app_id, version):
+            await self._persist_stamp(org_id, app_id, version, build)
+        await self._announce_stamp(org_id, app_id)
+
+    async def _persist_stamp(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> None:
+        """Write a copy of the build blob to the row (the caller holds the job's stamp lock)."""
         from ai.account import account
 
         try:
             await account.deployments_set_build(org_id, app_id, version, dict(build))
         except Exception as exc:
             error(f'[app_build] {app_id} v{version}: build stamp failed: {exc}')
+
+    async def _announce_stamp(self, org_id: str, app_id: str) -> None:
+        """Broadcast the org-scoped deploy event for a stamp just written."""
         if self._server is not None:
             try:
                 from ai.modules.task.deploy_events import broadcast_app_changed

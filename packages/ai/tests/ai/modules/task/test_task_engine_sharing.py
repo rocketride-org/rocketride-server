@@ -4122,6 +4122,44 @@ async def test_use_skips_control_terminated_during_wait_for_running_without_leak
 
 
 @pytest.mark.asyncio
+async def test_use_refuses_control_removed_while_wait_for_running_ends_normally(catalog, engines, monkeypatch):
+    """A control removed while its engine came up is refused after the wait, not handed back as reused.
+
+    The wait itself ends normally here, and ``remove_task`` has finished (``stopping`` is back to 0), so
+    neither ``wait_for_running`` nor ``_refuse_stopping`` refuses: only the registry check after
+    ``_bring_up`` in ``_reuse`` (R04-C04-05-b1) does.
+    """
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    removed = []
+
+    async def remove_mid_wait(*, start=False):
+        removed.append(await ts.remove_task(first.key))
+        return None
+
+    monkeypatch.setattr(first.task, 'wait_for_running', remove_mid_wait)
+    req = {'command': 'execute', 'arguments': {'pipeline': _pipeline(), 'useExisting': True}}
+    answers = []
+
+    with pytest.raises(TaskError) as refused:
+        answers.append(
+            await ts.start_task(
+                req,
+                MagicMock(),
+                client_id='user-a',
+                user_id='user-a',
+                team_id='team-1',
+                org_id='org-1',
+                developer_id='acme',
+                wait_for_running=True,
+            )
+        )
+    assert removed == [first] and not first.stopping
+    assert isinstance(refused.value, PermissionError) and refused.value.code == TaskError.PERMISSION_DENIED
+    assert answers == [] and first.key not in ts._task_control
+
+
+@pytest.mark.asyncio
 async def test_ttl_does_not_release_control_while_open_pipe_is_within_reap_timeout(catalog, engines, clock):
     """An open pipe holds a short-ttl control alive between writes up to CONST_DATA_PIPE_TIMEOUT (R04-C04-08-b1)."""
     from ai.modules.task.commands.cmd_data import DataCommands

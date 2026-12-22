@@ -7329,7 +7329,8 @@ class TaskServer(DAPBase):
 
                 Raises:
                     TaskPermissionDenied: The control was removed while this
-                        call's spec was checked (``_put_in_place`` refuses the same way).
+                        call's spec was checked (``_put_in_place`` refuses the same way),
+                        or while its engine came up.
                     TaskError: TASK_STOPPED when a stop began ending the control, before or while its engine
                         came up.
                     OutOfCreditsError: The engine would be built and the
