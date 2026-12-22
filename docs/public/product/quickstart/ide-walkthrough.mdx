@@ -39,7 +39,9 @@ visually.
 Every pipeline starts with a **source node** and returns results through a **response node**:
 
 1. Add a **Chat** source node: an interactive conversational interface.
-2. Add an **LLM** node and pick a provider (OpenAI, Anthropic, Google, …).
+2. Add an **LLM** node and pick a provider (OpenAI, Anthropic, Google, …). Its `connection`
+   field names the connection it runs on: the provider's standard name (`OpenAI`,
+   `Anthropic`, …) unless yours has another name.
 3. Add a **Return Answers** (`response_answers`) response node.
 4. Connect the Chat source's `questions` output lane to the LLM's `questions` input lane, and connect the LLM's `answers` output lane to **Return Answers**.
 
@@ -48,11 +50,13 @@ answer and sends it back to the chat interface.
 
 ## 5. Run it
 
-Press the **<LuPlay className="rr-inline-icon" /> Run button** on the source node (or validate the
-pipeline) so the server records the LLM node's credential requirement. If no connection is chosen
-yet, open **Settings > Agent Connections** to pick a connection for the LLM node, then press
-**<LuPlay className="rr-inline-icon" /> Run** again. Open the chat interface, send a message, and
-watch the LLM respond in real time. Use the **Server Monitor** page to trace call trees, token
+Set up the connection before the first run: in **Settings > Agent Connections**, add a
+connection of the LLM's provider with your API key, with the name the LLM node's `connection`
+field gives. The screen offers the type's standard name; keep it if the node uses it. A run
+whose LLM node names a connection you don't have is refused, naming the node.
+
+Then press the **<LuPlay className="rr-inline-icon" /> Run button** on the source node. Open the
+chat interface, send a message, and watch the LLM respond in real time. Use the **Server Monitor** page to trace call trees, token
 usage, and memory consumption.
 
 Save the `.pipe` file, you'll run it from code in the next walkthrough.
