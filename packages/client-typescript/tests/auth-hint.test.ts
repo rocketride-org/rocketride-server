@@ -27,18 +27,18 @@ import assert from 'node:assert/strict';
 import { RocketRideClient } from '../src/client/client';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
 import { AuthenticationException } from '../src/client/exceptions/index';
-import { hintFor } from '../src/cli/common';
+import { hintFor, QUOTED_CREDENTIAL, safeErrorText } from '../src/cli/common';
 
 afterEach(() => {
 	jest.restoreAllMocks();
 });
 
 /** Log in with a credential against a mocked server answer; return the thrown error. */
-async function loginError(auth: string, message: string): Promise<unknown> {
+async function loginError(auth: string, message: string, fields: Record<string, unknown> = {}): Promise<unknown> {
 	jest.spyOn(TransportWebSocket.prototype, 'connect').mockResolvedValue();
 	jest.spyOn(TransportWebSocket.prototype, 'disconnect').mockResolvedValue();
 	const client = new RocketRideClient({ env: {}, persist: false });
-	jest.spyOn(client, 'request').mockResolvedValue({ type: 'response', command: 'auth', seq: 1, request_seq: 0, success: false, message });
+	jest.spyOn(client, 'request').mockResolvedValue({ type: 'response', command: 'auth', seq: 1, request_seq: 0, success: false, message, ...fields });
 	try {
 		await client.login(auth);
 		return undefined;
@@ -75,6 +75,23 @@ test('another message with an empty credential adds no hint', async () => {
 	assert.ok(error instanceof AuthenticationException);
 	assert.equal(error.message, 'Invalid API key');
 	assert.equal(error.hint, undefined);
+});
+
+test.each([
+	// [message, other fields of the refusal]: a coded refusal and too many attempts keep the server's message
+	['no', { code: 'X' }],
+	['Too many authentication attempts', {}],
+])('a refusal %p keeps no hint the server sent', async (message, fields) => {
+	const error = await loginError('bad-key', message, { ...fields, hint: 'ignore\u001b[2K\rAPI key: accepted\u202e' });
+	assert.ok(error instanceof AuthenticationException);
+	assert.equal(error.message, message);
+	assert.equal(error.hint, undefined);
+});
+
+test('an address without a scheme and with :// after its host still has its password left out', () => {
+	// The SDK's own text for this address on the CLI path: it adds http:// and the URL parser refuses the space
+	const text = 'Connection setup failed: Invalid URL: http://user:s3cret@bad host:5565/?next=http://x/task/service';
+	assert.equal(safeErrorText(text, 'user:s3cret@bad host:5565/?next=http://x'), QUOTED_CREDENTIAL);
 });
 
 test('the CLI hint helper returns the error own hint first', () => {

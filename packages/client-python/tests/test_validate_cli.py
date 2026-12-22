@@ -348,6 +348,11 @@ class TestValidateCli:
             ('http://ci:s3cr@', "Invalid URI 'http://ci:s3cr@': missing hostname"),
             # urlsplit drops the tab before it quotes the netloc
             ('http://ci:s3\tcr\uff03@h', "netloc 'ci:s3cr\uff03@h' contains invalid characters"),
+            # no scheme, and a :// after the host
+            (
+                'user:s3cret@bad host:5565/?next=http://x',
+                "Invalid URI 'user:s3cret@bad host:5565/?next=http://x': missing hostname",
+            ),
         ],
     )
     async def test_connection_failure_leaves_out_a_quoted_password(self, monkeypatch, capsys, pipe_file, uri, error):

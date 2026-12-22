@@ -643,7 +643,7 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		client = await Promise.race([connectClient(options), new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
 	} catch (err) {
 		// As every other command prints it, but on one line: the refusal quotes the server's own words
-		return out.fail(serverText(safeErrorText(err instanceof Error ? err.message : String(err), uri)), hintFor(err, uri));
+		return out.fail(serverText(safeErrorText(err instanceof Error ? err.message : String(err), uri)), serverText(hintFor(err, uri)));
 	}
 	if (!client) return out.fail(`The server answered the probe but not the sign-in within ${STATUS_TIMEOUT_MS / 1000} seconds`, "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages");
 	out.line('API key: accepted');

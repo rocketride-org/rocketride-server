@@ -1002,7 +1002,7 @@ async def run_status(args) -> int:
             )
         except Exception as err:
             # As every other command prints it, but on one line: the refusal quotes the server's own words
-            return out.fail(_server_text(safe_error_text(str(err), uri)), hint_for(err, uri))
+            return out.fail(_server_text(safe_error_text(str(err), uri)), _server_text(hint_for(err, uri)))
         out.line('API key: accepted')
 
         # step: who the key signs in as, from the sign-in's own answer

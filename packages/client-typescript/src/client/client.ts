@@ -1508,7 +1508,9 @@ export class RocketRideClient extends DAPClient {
 				const sent = String(authArguments.auth ?? '').trim();
 				// An empty or null message reads as no message, as in the Python SDK
 				const message = response.message || 'Authentication failed';
-				const refusal: Record<string, unknown> = { ...(response as unknown as Record<string, unknown>), message };
+				// A hint is the SDK's own text, as in Python: one the server sent is not kept
+				const { hint: _serverHint, ...answer } = response as unknown as Record<string, unknown>;
+				const refusal: Record<string, unknown> = { ...answer, message };
 				if (message === NO_AUTH_MESSAGE && !sent) {
 					throw new AuthenticationException({ ...refusal, hint: NO_AUTH_HINT });
 				}

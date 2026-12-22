@@ -102,13 +102,13 @@
 		}
 	},
 	{
-		"name": "list-schemeless-address-with-a-scheme-mark-after-its-host",
-		"why": "An address without a scheme and with :// after its @ still has its user name and password left out of the error that quotes it.",
-		"argv": ["list", "--uri", "user:s3cret@bad host:5565/?next=http://x", "--apikey", "k", "--json"],
+		"name": "app-create-password-with-a-slash",
+		"why": "app create never connects, so it refuses an address whose @ comes after a / before it builds the download address from it.",
+		"argv": ["app", "create", "clock", "--no-install", "--uri", "http://ci:pw/x@127.0.0.1:9", "--json"],
 		"no_connect": true,
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out" } }
+			"json": { "error": { "message": "The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password", "hint": "percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)" } }
 		}
 	},
 	{
