@@ -31,6 +31,7 @@ import type { ShellApiV13 } from '../contract/versions/v13';
 import type { ShellApiV14 } from '../contract/versions/v14';
 import type { ShellApiV15 } from '../contract/versions/v15';
 import type { ShellApiV16 } from '../contract/versions/v16';
+import type { ShellApiV17 } from '../contract/versions/v17';
 import type { DAPException as Frozen_DAPException } from '../contract/versions/v0';
 import type { DAPException as Current_DAPException } from './api';
 import type { RocketRideException as Frozen_RocketRideException } from '../contract/versions/v0';
@@ -1239,6 +1240,8 @@ const _floor_v15: ShellApiV15 = {} as ShellApiShape;
 void _floor_v15;
 const _floor_v16: ShellApiV16 = {} as ShellApiShape;
 void _floor_v16;
+const _floor_v17: ShellApiV17 = {} as ShellApiShape;
+void _floor_v17;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):
