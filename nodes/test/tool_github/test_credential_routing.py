@@ -813,9 +813,9 @@ def test_an_empty_default_repo_does_not_break_a_pat(github):
 
 
 def test_a_malformed_default_repo_is_refused_before_it_can_pick_a_credential(github):
-    """The defaultRepo is a call's setting: the call that reads it is refused before any tool runs."""
-    with real_node({'pat': 'tok-owner', 'defaultRepo': 'acme'}) as inst:
-        with pytest.raises(ValueError, match='defaultRepo must be a repository in owner/repo form'):
+    """The defaultRepo's pattern refuses it while the config resolves: no node is built and no tool runs."""
+    with pytest.raises(ValueError, match='"defaultRepo" must be a repository in owner/repo form'):
+        with real_node({'pat': 'tok-owner', 'defaultRepo': 'acme'}) as inst:
             dispatch(inst, 'repo_get', {})
     assert github.calls == []
 

@@ -188,7 +188,8 @@ curl -X POST "http://localhost:5565/webhook/rocketride.photos.source_1?maxEdge=1
   a repeated key is refused.
 - An empty value (`?flag=`) on an integer, number or boolean parameter sets
   nothing: the pipeline's configured value applies. On a text parameter it
-  is the empty string.
+  is the empty string, which the setting may refuse. Leave the key out to get
+  the configured value.
 - `teamId`, `runKind`, `auth` and `token` are not parameters. The address
   rides the path and the key the `Authorization` header; a request that
   carries one of these names is refused.
