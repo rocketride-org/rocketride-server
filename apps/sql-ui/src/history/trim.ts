@@ -38,9 +38,9 @@ import type { HistoryEntry } from './types';
 // LIMITS
 // =============================================================================
 
-/** The per-connection bounds applied before every persist. */
+/** The per-database bounds applied before every persist. */
 export interface HistoryLimits {
-	/** Entries kept per connection, PINNED ENTRIES INCLUDED. */
+	/** Entries kept per database, PINNED ENTRIES INCLUDED. */
 	maxEntries: number;
 	/** Longest statement text kept; longer text is cut and marked. */
 	maxSqlChars: number;
@@ -55,11 +55,11 @@ export const DEFAULT_HISTORY_LIMITS: HistoryLimits = {
 	maxErrorChars: 1024,
 };
 
-/** Ceiling on the whole multi-connection bag, measured as serialised JSON. */
+/** Ceiling on the whole multi-database bag, measured as serialised JSON. */
 export const MAX_HISTORY_BAG_CHARS = 256 * 1024;
 
 // =============================================================================
-// PER-CONNECTION TRIM
+// PER-DATABASE TRIM
 // =============================================================================
 
 /**
@@ -138,7 +138,7 @@ function boundEntry(entry: HistoryEntry, limits: HistoryLimits): HistoryEntry {
 }
 
 /**
- * Bring one connection's history inside every bound.
+ * Bring one database's history inside every bound.
  *
  * Order of work, and why:
  *  1. collapse consecutive repeats of the same statement, carrying the newer
@@ -154,7 +154,7 @@ function boundEntry(entry: HistoryEntry, limits: HistoryLimits): HistoryEntry {
  *     buys priority, not immunity: an unbounded pinned list is the same
  *     problem under a nicer name.
  *
- * @param entries - The connection's entries, newest first.
+ * @param entries - The database's entries, newest first.
  * @param limits - The bounds to apply (defaults to the approved bounds).
  * @returns A new, bounded array (newest first).
  */
@@ -212,7 +212,7 @@ export function trimHistory(
 // WHOLE-BAG TRIM
 // =============================================================================
 
-/** History for every connection, keyed by endpoint key. */
+/** History for every database, keyed by endpoint key. */
 export type HistoryBag = Record<string, HistoryEntry[]>;
 
 /**
@@ -227,12 +227,12 @@ export function bagSize(bag: HistoryBag): number {
 }
 
 /**
- * Bring the whole multi-connection bag under a byte budget by dropping the
+ * Bring the whole multi-database bag under a byte budget by dropping the
  * globally OLDEST entry until it fits — unpinned entries first, across every
- * connection, then pinned ones. Connections left empty are removed entirely,
+ * database, then pinned ones. Databases left empty are removed entirely,
  * which reads the same as never having recorded (unknown keys are empty).
  *
- * @param bag - History for every connection.
+ * @param bag - History for every database.
  * @param maxChars - The budget (defaults to {@link MAX_HISTORY_BAG_CHARS}).
  * @returns A new bag within budget.
  */

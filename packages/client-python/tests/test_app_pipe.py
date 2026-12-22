@@ -62,7 +62,7 @@ class _Client(ExecutionMixin, ServicesMixin):
 
     async def request(self, message, timeout=None):
         self.calls.append((message['command'], message['arguments']))
-        return {'success': True, 'body': {'token': 'ctl-1', 'resolved': '@spec'}}
+        return {'success': True, 'body': {'token': 'ctl-1', 'resolved': '@me'}}
 
     @staticmethod
     def did_fail(response):
@@ -103,6 +103,16 @@ def test_validate_sends_app_in_place_of_a_pipeline():
     assert (result['errors'], result['warnings']) == ([], [])
 
 
+def test_validate_sends_app_id_beside_a_pipeline_so_its_connections_are_keyed_in_the_apps_namespace():
+    client = _Client()
+    pipeline = {'schema': 2, 'components': [], 'project_id': 'p'}
+    _run(client.validate(pipeline, app_id='store.viewer'))
+    assert client.calls == [('rrext_validate', {'pipeline': pipeline, 'appId': 'store.viewer'})]
+    # Without it, none is sent: the server keys under the session's developer id
+    _run(client.validate(pipeline))
+    assert 'appId' not in client.calls[1][1]
+
+
 @pytest.mark.parametrize(
     'call, message',
     [
@@ -121,6 +131,7 @@ def test_validate_sends_app_in_place_of_a_pipeline():
         (lambda c: c.submit(app=APP, app_id='store.viewer'), 'takes no app_id'),
         (lambda c: c.validate({'schema': 2, 'components': []}, app=APP), 'exactly one of pipeline or app'),
         (lambda c: c.validate(), 'exactly one of pipeline or app'),
+        (lambda c: c.validate(app=APP, app_id='store.viewer'), 'takes no app_id'),
         (lambda c: c.use(app={'pipe': APP['pipe']}), "needs 'appId' and 'version'"),
         (lambda c: c.submit(app={'pipe': APP['pipe'], 'appId': APP['appId']}), "needs 'appId' and 'version'"),
         (lambda c: c.validate(app={**APP, 'version': True}), "needs 'appId' and 'version'"),

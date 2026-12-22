@@ -10,26 +10,37 @@ authentication across its components.
 
 ## Credential isolation
 
-For the nodes that take their credentials from a connection (the LLM,
-embedding and vector store nodes, among others), API keys are not part of the
-pipeline definition. Each key is a connection, added in Settings > Agent
-Connections and stored encrypted, and a connection is chosen **per node**: a
-node gets only the connection chosen for it, and no connection grants access to
-more than one provider. The pipeline names no key:
+API keys, tokens, passwords and sign-in grants are not part of the pipeline
+definition. Each is a field of a **connection**, added in Settings > Agent
+Connections and sealed in the server's keyring. A node that takes one names its
+connection in its config; in the pipeline file, the node holds the name and no
+key:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_openai",
   "config": {
-    "model": "gpt-4o"
+    "connection": "OpenAI",
+    "model": "gpt-6.2-sol"
   }
 }
 ```
 
-A node's key belongs in its connection. A node that still declares its own
-key field holds what is written in that field, in the pipeline itself, so
-treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
+- A connection resolves **per node**: a node gets only the connection it names,
+  and no connection grants access to more than one provider.
+- The name is looked up for the person who runs the pipeline: their own
+  connection, else their home team's, else the workspace's. A person from another
+  organization never uses yours.
+- A connection allows only what it lists (which models, collections or
+  databases), and the node refuses anything else, a value passed with a request
+  included.
+- A database connection hands the node its write login only when its **May
+  write** field is on.
+- No call to the server returns a secret.
+
+A node's own settings never hold a key, and a pipeline that holds one in a node
+setting is refused. See [Agent Connections](/concepts/how-agents-run#agent-connections).
 A `${...}` placeholder in a pipeline is never filled in from an environment
 at run time: it is text like any other in its setting (see the placeholder rule under
 [Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
@@ -71,8 +82,7 @@ the three RocketRide database nodes reach their database through the server's
 doors, and the server runs every statement.
 
   Separately from what a task's environment holds, the built-in nodes never
-  read it for a credential: a node takes its key from its connection or its
-  settings.
+  read it for a credential: a node takes its key from the connection it names.
   The object store and its secret, the engine's address, its API key and the
   fetch-URL signing key stay in the engine: a task's files and state go
   through it.
@@ -232,9 +242,8 @@ Nothing fills it: not the server, not the engine, not a client, and the
 server takes no environment from a client to fill it from. Its setting takes it
 as it takes any other text (a setting that must be a number refuses it), so the
 placeholder reads the same for every caller. A secret belongs in the
-node's connection, and any other value is written in the node's setting. The
-values kept as your organisation's, team's or user's variables stay where
-they are; no pipeline reads them.
+node's connection, and any other value is written in the node's setting. No
+pipeline reads an organisation's, team's or user's variables.
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -425,21 +434,17 @@ tokens until `MCP_EXPECTED_AUDIENCE` is set; see
 ## Pipeline file security
 
 A `.pipe` file is plain JSON, and what a node's setting holds is stored in it
-in plain text. Keep keys out of it: choose a connection for the node, and the
-pipeline names no key at all. A key written into a node's own setting (for
-quick local testing) is stored in plain text — treat that file as a secret.
-Nothing in a pipeline is filled in from an environment at run time: a `${...}`
-placeholder stays as written.
+in plain text. It holds no key: a node names its connection
+(`"connection": "<name>"`), and the key stays in the keyring. Nothing in a
+pipeline is filled in from an environment at run time: a `${...}` placeholder
+stays as written.
 
-Do not commit `.pipe` files containing embedded credentials to version control.
-Add them to `.gitignore`:
-
-```gitignore
-*.pipe
-```
+A key someone typed into a node's setting by hand is still in the file: the
+server refuses such a pipeline at validate and start, but the file already holds
+the key. Check a pipeline file for keys before you commit or share it.
 
 In CI/CD, keep keys in connections on the server the pipeline runs on; the
-pipeline file then holds none.
+pipeline file names the connection and holds no key.
 
 ## Dependency scanning
 

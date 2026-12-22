@@ -12,8 +12,8 @@ thread with a running event loop, so this module starts one persistent loop
 in a daemon thread and submits every SDK call to it via
 ``run_coroutine_threadsafe``. The connection itself is opened lazily on the
 first tool call (a pipeline may never invoke the tool) and closed in
-``endGlobal``. A node on the "connection" profile connects with its LaserData
-connection's connection string instead, held on the instance.
+``endGlobal``. The connection string is the node's LaserData connection's,
+fetched when the control starts and held on the instance.
 """
 
 from __future__ import annotations
@@ -25,13 +25,10 @@ import threading
 import time
 from typing import Any, Coroutine
 
-from rocketlib import IGlobalBase, debug, error, warning
+from rocketlib import IGlobalBase, debug, warning
 
-#: The credential type the connection profile asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'laserdata'
-
-#: The profile whose connection string is the node's LaserData connection's (services.json "when")
-CONNECTION_PROFILE = 'connection'
 
 # Bound the instance applies to the agent's per-call recall limit (the schema
 # bounds the configured default the same way).
@@ -69,12 +66,11 @@ class IGlobal(IGlobalBase):
     _pending_lock: threading.Lock = threading.Lock()
 
     def beginGlobal(self) -> None:
-        """Read the resolved config and start the bridge loop (once per pipe).
+        """Fetch the LaserData connection, read the resolved config and start the bridge loop (once per pipe).
 
         Raises:
-            ValueError: On the connection profile, no LaserData connection could
-                be had (the server's words) or it holds no connection string; on
-                the local and cloud profiles, the node's own is empty.
+            ValueError: No LaserData connection could be had (the server's
+                words) or it holds no connection string.
         """
         # Install the node-local laser-sdk dependency before it is imported
         # (lazily, on the first connect).
@@ -82,26 +78,12 @@ class IGlobal(IGlobalBase):
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-        # The resolved config: the selected deployment's connection string
-        # flattened beside the shared leaves, bounds and types validated
-        cfg = self.config
-
-        # The same rule as the services.json "when": only the connection profile
-        # asks the server; the local and cloud profiles read the node's own
-        # connection string, as before, and there is no process-env fallback
-        on_connection = cfg.get('profile') == CONNECTION_PROFILE
-        if on_connection:
-            connection_string = self._fetch_connection()
-        else:
-            connection_string = str(cfg.connection_string or '').strip()
-            if not connection_string:
-                error('laserdata: connection_string is required (user:password@host:port)')
-                raise ValueError('laserdata: connection_string is required')
-        self.connection_string = connection_string
+        # The connection string is the connection's only; there is no process-env fallback
+        self.connection_string = self._fetch_connection()
 
         # The Iggy stream the memory topics live in; the SDK requires a default
         # stream pinned at connect before laser.memory() can be used.
-        self.stream = cfg.stream.strip()
+        self.stream = self.config.stream.strip()
 
         self._closing = False
         self._pending = set()
@@ -125,8 +107,7 @@ class IGlobal(IGlobalBase):
         """
         The node's LaserData connection, fetched from the server for this control: its connection string.
 
-        The node's own local and cloud connection strings are not read beside
-        it; the namespace, stream and recall settings stay the node's.
+        The namespace, stream and recall settings stay the node's.
 
         Returns:
             The connection's connection string (``user:password@host:port``), stripped.

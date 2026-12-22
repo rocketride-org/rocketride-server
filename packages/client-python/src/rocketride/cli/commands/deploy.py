@@ -458,7 +458,8 @@ async def run_deploy(args) -> int:
             answer = await client.interfaces(args.address)
             if not out.json_requested:
                 rung = answer.get('rung')
-                where = f'@team {answer.get("teamId")}' if rung == 'team' else f'@{rung}'
+                # The team as the server names it to this reader; an older server sends only its id
+                where = (answer.get('handle') or answer.get('teamId')) if rung == 'team' else f'@{rung}'
                 version = answer.get('version')
                 out.line(
                     f'{answer.get("address")}  {"v" + str(version) if version is not None else "(your run)"}  {where}'

@@ -50,8 +50,9 @@ _RUN_PIPELINE_SCHEMA = {
         'ttl': {'type': 'number', 'description': 'Idle time-to-live in seconds, fractions allowed; 0 = no timeout'},
         'use_existing': {
             'type': 'boolean',
-            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) instead of starting one; refused '
-            'when that run has a different configuration (pipeline, threads or roots)',
+            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) '
+            'as it runs, rather than putting this pipeline on it; refused when that run has a different '
+            'configuration (pipeline or roots)',
         },
         'source': {'type': 'string', 'description': 'Optional source label forwarded to use()'},
         'threads': {'type': 'integer', 'description': 'Optional thread count forwarded to use()'},
@@ -71,8 +72,9 @@ _RUN_DROPPER_PIPE_SCHEMA = {
         'ttl': {'type': 'number', 'description': 'Idle time-to-live in seconds, fractions allowed; 0 = no timeout'},
         'use_existing': {
             'type': 'boolean',
-            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) instead of starting one; refused '
-            'when that run has a different configuration (pipeline, threads or roots)',
+            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) '
+            'as it runs, rather than putting this pipeline on it; refused when that run has a different '
+            'configuration (pipeline or roots)',
         },
         'source': {'type': 'string', 'description': 'Optional source label forwarded to use()'},
         'threads': {'type': 'integer', 'description': 'Optional thread count forwarded to use()'},
@@ -140,8 +142,9 @@ async def _start_task(client, args: Dict[str, Any], tool_name: str):
 
     Returns:
         ``(started, None)`` with the ``use()`` answer, or ``(None, envelope)``:
-        ``BadRequest`` for a missing pipeline or a use_existing attach to a
-        run of another configuration, ``Timeout`` when the start ran past its budget.
+        ``BadRequest`` for a missing pipeline, or when the caller's run that
+        answered runs another configuration (a use_existing attach, or a debug
+        run answering as it runs), ``Timeout`` when the start ran past its budget.
     """
     # Inline-only by design: a server-side filepath read would let any MCP
     # caller read files off the server's disk. Pipelines are small JSON — the
@@ -166,17 +169,25 @@ async def _start_task(client, args: Dict[str, Any], tool_name: str):
         )
     started = started or {}
 
-    # use_existing attaches to the caller's live run of this project_id whatever
-    # its configuration, and the server names the pipeline in ``ignored`` when
-    # that run's spec (pipeline, threads or roots) differs from the one passed:
-    # the caller's pipeline would not run as passed. Refused; the attach took
-    # no hold, so nothing is left to end
+    # The server names the pipeline in ``ignored`` when the caller's run that
+    # answered kept another spec (pipeline or roots): the caller's pipeline
+    # did not run as passed. That is a use_existing attach, or the caller's
+    # debug run (as the builder's Play starts), which answers every call of
+    # theirs for the pipeline as it runs until it is stopped. Refused; the
+    # answer took no hold, so nothing is left to end
     if 'pipeline' in (started.get('ignored') or ()):
+        live = f'{started.get("address")} (address {started.get("token")})'
+        if args.get('use_existing'):
+            return None, _bad(
+                f'your run already live at {live} has a different configuration (pipeline or roots); use_existing '
+                'attached to it, so the pipeline you passed did not run',
+                f'call {tool_name} without use_existing to put your pipeline on that run in place; if that run is '
+                "a debug run (as the builder's Play starts), it keeps answering as it runs until you terminate it",
+            )
         return None, _bad(
-            f'the run already live at {started.get("address")} (address {started.get("token")}) has a different '
-            'configuration (pipeline, threads or roots); use_existing attached to it, so the pipeline you passed '
-            'did not run',
-            f'call {tool_name} without use_existing to start your pipeline beside it, or terminate that run first',
+            f"your debug run at {live} (as the builder's Play starts) runs a different configuration and answers "
+            'every call of yours for this pipeline as it runs, so the pipeline you passed did not run',
+            f'terminate that run first, then call {tool_name} again',
         )
     return started, None
 

@@ -211,7 +211,7 @@ checks. Absent/`true` = strict, the default.
 ## Account & checkout messages
 
 - `{ type: 'account:setDevTeam', teamId }` — set the caller's development team
-  for the active org (dev-run billing + environment layer). Per-org selection.
+  for the active org (billing and environment layer of the pipelines they send). Per-org selection.
 - `{ type: 'checkout:getStripeKey', requestId }` → host replies
   `{ type: 'checkout:stripeKey', key, requestId, reason? }`. The publishable key
   is fetched at runtime from the connected server's public probe (never baked

@@ -47,13 +47,14 @@ Architecture:
 import time
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Tuple
 from rocketride import EVENT_TYPE
-from rocketlib import validatePipeline
+from rocketlib import ConfigError, resolveConfig, validatePipeline
+from rocketlib.config import deprecation_warnings
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.node_config import resolve_node_config
+from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import RUN_VIEW_OWN, home_team, run_view
-from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..address import in_endpoint_scope
 from ..component_checks import (
     NO_SOURCE_NODE_RULES,
     no_source_problem,
@@ -64,14 +65,7 @@ from ..component_checks import (
     start_sources,
 )
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
-from ..task_credentials import (
-    CredentialCheck,
-    app_key_for,
-    check_credentials,
-    pipeline_key_for,
-    pipeline_requirements,
-    record_requirements,
-)
+from ..task_credentials import CredentialCheck, check_credentials
 from ..types import SessionChanged, TaskError, session_standing, standing_holds
 from ..pipeline import (
     format_marker_problem,
@@ -81,7 +75,7 @@ from ..pipeline import (
     without_notes,
 )
 from .. import node_store, services_catalog
-from .cmd_monitor import owner_key, owner_wildcard_key
+from .cmd_monitor import control_key, owner_key, owner_wildcard_key
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -162,13 +156,44 @@ def _no_source_warning(pipeline: Dict[str, Any]) -> str:
     return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
 
 
+def _deprecation_warnings(components: Any) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` warning per deprecated setting a component's config uses, in the pipeline's order.
+
+    A deprecated field, group or choice still works where it is in use: it is named here
+    (``rocketlib.config.deprecation_warnings``), never refused. A component whose config does not resolve is left
+    to ``component_problems``, which names that on the errors list.
+
+    Args:
+        components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.
+
+    Returns:
+        The warnings, each naming its component by id (its provider when it has none).
+    """
+    warnings: List[Dict[str, Any]] = []
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
+            continue
+        provider, config = component.get('provider'), component.get('config')
+        schema = node_schema(provider) if isinstance(provider, str) and provider else None
+        if schema is None or not isinstance(config if config is not None else {}, dict):
+            continue
+        try:
+            view = resolveConfig(schema, config or {}, provider=provider)
+        except ConfigError:
+            continue
+        for sentence in deprecation_warnings(view):
+            warnings.append({'id': component.get('id') or provider, 'message': sentence})
+    return warnings
+
+
 def _session_identity(info: Any) -> Tuple[str, str]:
     """
     Whose a session is, as validation reads it: ``(user id, org id)``.
 
     The same reading is taken when a validation begins and again when it
-    checks the connection still has that session, so requirements read for
-    one person are never recorded for another.
+    checks the connection still has that session, so connections looked up
+    for one person are never answered to another.
 
     Args:
         info: The connection's ``_account_info``, or None.
@@ -183,13 +208,13 @@ def _session_identity(info: Any) -> Tuple[str, str]:
     return str(getattr(info, 'userId', '') or ''), str(org_id or '')
 
 
-def _ladder_team(info: Any) -> str:
+def _home_team(info: Any) -> str:
     """
-    The team level of the ladder a session's run reads its connection choices from.
+    The team level a session's run looks its connection names up in: the person's home team.
 
-    As ``cmd_task`` sets a dev run's environment team: the person's home
-    team, else their dev team. Read when a validation begins and again each
-    time it checks the session is still the one it began for.
+    As ``cmd_task`` sets a sent run's team layer: the home team, else the dev
+    team. Read when a validation begins and again each time it checks the
+    session is still the one it began for.
 
     Args:
         info: The connection's ``_account_info``, or None.
@@ -318,12 +343,13 @@ class MiscCommands(DAPConn):
         A whole pipeline without its format marker (the root ``schema: 2``)
         is refused before anything reads it; the single-component form is
         not a pipeline and carries none. The reply returns the config as
-        submitted, never the engine's echo of it, which carries the secrets
-        sealed in a block. A pipe named by app reference was not sent by the
+        submitted, never the engine's echo of it, which is the engine's
+        working copy. A pipe named by app reference was not sent by the
         caller, so its reply carries the diagnostics only (``errors``,
         ``warnings``), and its credential errors name components and
         settings, never a value. Diagnostics are reported as the validators
-        give them.
+        give them. A deprecated field, group or choice a config uses is
+        accepted and named on the warnings list, except in an app's own pipe.
 
         Source resolution follows the same logic as execute:
         1. Explicit ``source`` argument (if provided)
@@ -350,8 +376,8 @@ class MiscCommands(DAPConn):
                       version}`` in place of ``pipeline``: an app's own pipe,
                       loaded as a by-reference run loads it (R252,
                       ``app_pipe.resolve_app_pipe``, its refusals included);
-                      its connections are checked, and its requirements
-                      recorded, under ``app:<appId>/<project_id>``
+                      its connections are checked for the caller as any
+                      pipeline's are
 
         Returns:
             Dict[str, Any]: DAP response containing:
@@ -366,28 +392,25 @@ class MiscCommands(DAPConn):
             pipeline = args.get('pipeline', {})
 
             # Whose session this validation is, read before the first await:
-            # the credential checks and the requirements below are that
-            # identity's or not made at all. The ladder's team is the one a
-            # run of theirs reads (cmd_task: their home team, else the dev team)
+            # the connections below are looked up for that identity or not at
+            # all. The team level is the one a run of theirs reads (cmd_task:
+            # their home team, else the dev team)
             info = getattr(self, '_account_info', None)
             identity = _session_identity(info)
-            ladder_team = _ladder_team(info)
+            team = _home_team(info)
             # And what the session may do (R324): a refresh that takes a right away is a change, a plain one is not
             standing = session_standing(info)
 
             # An app's own pipe, named by reference (R252): loaded exactly as
-            # a run loads it, from a version the server serves the caller,
-            # and its requirements kept under the app's key, the org's. The
-            # load awaits the registry and the store, and was entitled to the
-            # session above: one replaced meanwhile is refused, the pipe
-            # neither returned nor its requirements recorded
-            app_key, app_org = '', ''
+            # a run loads it, from a version the server serves the caller.
+            # The load awaits the registry and the store, and was entitled to
+            # the session above: one replaced meanwhile is refused, the pipe
+            # not returned
             by_reference = args.get(APP_ARGUMENT) is not None
             if by_reference:
-                pipeline, ref = await resolve_app_pipe(self, args)
-                if not self._validating_still(identity, ladder_team, standing):
+                pipeline, _ref = await resolve_app_pipe(self, args)
+                if not self._validating_still(identity, team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
-                app_key, app_org = app_key_for(ref.app_id, ref.project_id), ref.org_id
             # Accept the wrapped .pipe file form too — the config is
             # whatever sits under its 'pipeline' key; everything below
             # (source inference included) walks the flat config.
@@ -437,9 +460,8 @@ class MiscCommands(DAPConn):
                 components = [pipeline['component']]
                 # The reply's component is the one the caller sent, never the
                 # engine's echo of it (the echo is the engine's working copy:
-                # it adds a source's mode and type, and an older engine moved
-                # secrets out of it, so a caller that stored the echo would not
-                # hold what it sent). The caller sent it, so answering it back
+                # it adds a source's mode and type, so a caller that stored the
+                # echo would not hold what it sent). The caller sent it, so answering it back
                 # repeats nothing it did not already hold.
                 if isinstance(data, dict) and 'component' in data:
                     data = {**data, 'component': pipeline['component']}
@@ -500,6 +522,12 @@ class MiscCommands(DAPConn):
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
+            # A deprecated setting a config uses is accepted, and named on the warnings list. Not for an app's
+            # own pipe: a choice's title would say what the publisher's pipe holds
+            deprecated = [] if by_reference else _deprecation_warnings(components)
+            if deprecated:
+                data = dict(data)
+                data['warnings'] = list(data.get('warnings') or []) + deprecated
             # Both payload forms are checked as one pipeline, the single
             # component moved into the list (and only there, so a check that
             # walks the whole pipeline names it once, by its id)
@@ -523,22 +551,17 @@ class MiscCommands(DAPConn):
                 data['errors'] = list(data.get('errors') or []) + field_errors
 
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
-            # the person's connection for each node (V4) and what it allows.
-            # Added to the reply after the last await below
-            credentials = await self._credential_check(pipeline, identity, ladder_team, key=app_key, standing=standing)
-
-            # What the pipeline's credentialed nodes need, recorded for the
-            # Agent Connections screens under the key its dev run reads its
-            # choices under; the single-component form names no pipeline
-            if 'components' in pipeline:
-                await self._record_validated_requirements(pipeline, identity, key=app_key, served_org=app_org)
+            # the connection each node's name finds for the person, and what
+            # it allows. Both payload forms alike; nothing is written. Added to
+            # the reply after the last await below
+            credentials = await self._credential_check(pipeline, identity, team, standing=standing)
 
             # The last await is behind: the credential findings were read from
             # the validating person's keyring, under their home team, so a
             # session that is no longer that person, org and team is answered
             # the .pipe's own checks only, never what that keyring held
-            if not self._validating_still(identity, ladder_team, standing):
-                credentials = await self._credential_check(pipeline, None, unchecked='session_changed')
+            if not self._validating_still(identity, team, standing):
+                credentials = await self._credential_check(pipeline, None)
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
@@ -548,24 +571,23 @@ class MiscCommands(DAPConn):
             if credentials.warnings or env_warnings:
                 data = dict(data)
                 data['warnings'] = list(data.get('warnings') or []) + list(credentials.warnings or []) + env_warnings
-            # Each credentialed node's binding, for this caller: bound (with
-            # the connection and its level), unbound (and why), short of
-            # scopes, or not looked up (and why). A keyring lookup only, the
-            # one above, which a start makes too; no secret is opened (R344
-            # group 4a). Beside the errors, which are what they were; a
-            # pipeline with no credentialed node is answered as it always was.
-            # A connection is named in them only where the caller's own list
-            # shows it: check_credentials judges that by levels_seen, the list's
-            # own reach (a dev team the caller administers included), the one rule
+            # Each node that needs a connection, for this caller: bound (with
+            # the connection and its level), unbound (and why), insufficient,
+            # or not looked up (and why). A keyring lookup only, the one
+            # above, which a start makes too; no secret is opened. Beside the
+            # errors; a pipeline with no credentialed node is answered as it
+            # always was. A connection is identified in them only where the
+            # caller's own list shows it: check_credentials judges that by
+            # levels_seen, the list's own reach, the one rule
             if credentials.bindings:
                 data = dict(data)
                 data['credentials'] = credentials.bindings
 
             # An app's own pipe (R252) goes back only to the session it was
             # loaded for: one replaced during any await since the load (the
-            # keyring, the requirements) is refused here,
-            # after the last await, so the reply never carries the pipe to it
-            if app_key and not self._validating_still(identity, ladder_team, standing):
+            # keyring) is refused here, after the last await, so the reply
+            # never carries the pipe to it
+            if by_reference and not self._validating_still(identity, team, standing):
                 raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
 
             # A pipe named by app reference is the publisher's, loaded here
@@ -596,7 +618,7 @@ class MiscCommands(DAPConn):
         Whether the connection's session is still the one a validation began for: the same person, org and home team.
 
         A refresh of the same person's session can move their home team
-        (their team order), and the ladder's team level is that team, so the
+        (their team order), and the lookup's team level is that team, so the
         team is compared too, read as the validation read it at its start.
         So are the session's rights when the validation took them (R324): a
         refresh that took one away is not the session the keyring was read
@@ -604,7 +626,7 @@ class MiscCommands(DAPConn):
 
         Args:
             identity: ``(user id, org id)`` the validation began for.
-            team_id: The ladder's team it began with (:func:`_ladder_team`).
+            team_id: The home team it began with (:func:`_home_team`).
             standing: ``session_standing`` as the validation began, or None
                 when the rights are not compared.
 
@@ -614,7 +636,7 @@ class MiscCommands(DAPConn):
         info = getattr(self, '_account_info', None)
         if standing is not None and not standing_holds(self, standing):
             return False
-        return _session_identity(info) == identity and _ladder_team(info) == team_id
+        return _session_identity(info) == identity and _home_team(info) == team_id
 
     async def _credential_check(
         self,
@@ -622,45 +644,35 @@ class MiscCommands(DAPConn):
         identity: Optional[Tuple[str, str]],
         team_id: str = '',
         *,
-        key: str = '',
-        unchecked: Optional[str] = None,
         standing: Optional[Tuple[Any, ...]] = None,
     ) -> CredentialCheck:
         """
         A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
 
-        Both payload forms are checked from the ``.pipe`` alone (rule 6, V1
-        to V3). The person's connections (V4, and what each allows) are read
-        only for a full pipeline that names its ``project_id`` (the key its
-        dev run reads its choices under), and only while the session is still the person, org
-        and home team the validation began for, asked before and after each
-        keyring lookup: a session that changed since, the last lookup's
-        answer included, is not answered about that keyring.
+        Both payload forms are checked alike, from the ``.pipe`` (rule 6, V1
+        to V3), and the connection each node's name finds is looked up for
+        the person, with no project id or developer id needed. The lookups are
+        made only while the session is still the person, org and home team
+        the validation began for, asked before and after each one: a session
+        that changed since, the last lookup's answer included, is not
+        answered about that keyring. Nothing is written.
 
         Args:
             submitted: The pipeline as submitted, or the single-component form.
             identity: ``(user id, org id)`` of the session the validation
                 began for; None for the ``.pipe``'s own checks alone, no keyring read.
-            team_id: That person's home team, the ladder's team level.
-            key: The key an app's own pipe (``app``, R252) reads its
-                choices under (``task_credentials.app_key_for``); '' for a
-                pipeline the call sent, whose dev key is derived here.
-            unchecked: Why no keyring is read at all, for the bindings
-                (``session_changed``), when the caller knows it.
+            team_id: That person's home team.
             standing: The session's ``session_standing`` as the validation
                 began (R324): a session that lost a right since is not
                 answered about the keyring either. None compares no rights.
 
         Returns:
             The errors (``{id, message}``), the warnings (``{message}``), and
-            each credentialed node's binding (R344 group 4a).
+            each credentialed node's entry.
         """
         full = 'components' in submitted
         components = submitted.get('components') if full else [submitted.get('component') or {}]
         user_id, org_id = identity or ('', '')
-        project_id = submitted.get('project_id')
-        if not key and full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
-            key = pipeline_key_for(project_id)
 
         def current() -> bool:
             """Whether the connection's session is still the person, org and home team the validation began for."""
@@ -671,71 +683,10 @@ class MiscCommands(DAPConn):
             org_id=org_id,
             user_id=user_id,
             team_id=team_id,
-            key=key,
             current=current,
-            single=not full,
-            unchecked=unchecked,
             # The validating person: a connection their own list does not show is named by its level alone
             told=getattr(self, '_account_info', None),
         )
-
-    async def _record_validated_requirements(
-        self, pipeline: Dict[str, Any], identity: Tuple[str, str], *, key: str = '', served_org: str = ''
-    ) -> None:
-        """
-        Record a validated dev pipeline's credential requirements in the keyring.
-
-        Only for a signed-in caller with an org, and a pipeline that names
-        its ``project_id``: the key is the one its dev run reads its choices
-        under (``task_credentials.pipeline_key_for``). They are recorded for
-        the caller, who alone is shown them (``rrext_credentials``
-        ``agents``): a dev pipeline is one person's unpublished work. The
-        caller is the identity the validation began for; a connection that
-        signed in as another person or org since (``task_conn`` replaces
-        ``_account_info`` while a request waits) records nothing, for
-        either. The requirements are read from the ``.pipe`` alone: a scope
-        field is a literal (rule 6). Never raises: a validation does not fail
-        over what the connections screens list.
-
-        An app's own pipe (``app``, R252) passes its ``key``
-        (``task_credentials.app_key_for``): its rows are the org's, a function
-        of the app versions actually served (``served_requirements``), so the
-        validation writes none of its own and asks for that recompute once per
-        key per process, as a run of it does (R76 gap 1, R301).
-
-        Args:
-            pipeline: The pipeline as submitted.
-            identity: ``(user id, org id)`` of the session the validation
-                began for (:func:`_session_identity`).
-            key: The app pipe's key; '' for a pipeline the call sent (its dev key).
-            served_org: The org that publishes the app pipe (``AppPipeRef.org_id``):
-                another org's public app is recomputed from what ITS publisher
-                serves, as a run of it is; '' for the caller's own.
-        """
-        try:
-            user_id, org_id = identity
-            project_id = pipeline.get('project_id')
-            if (
-                not org_id
-                or not user_id
-                or not isinstance(project_id, str)
-                or not SEGMENT_PATTERN.fullmatch(project_id)
-            ):
-                return
-            # The validation began for that identity: recorded for it while
-            # the session is still its own, never for the one now in place
-            if _session_identity(getattr(self, '_account_info', None)) != identity:
-                self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
-                return
-            await record_requirements(
-                org_id,
-                key or pipeline_key_for(project_id),
-                pipeline_requirements(pipeline),
-                user_id,
-                served_org=served_org if key else '',
-            )
-        except Exception as e:
-            self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
     async def on_rrext_resolve_config(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1083,6 +1034,8 @@ class MiscCommands(DAPConn):
                 control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
             )
             project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
+            # A subscription by token is held under the control's own key
+            token_key = control_key(control)
             for cid, conn in conn_items:
                 if not hasattr(conn, '_monitors'):
                     continue
@@ -1092,7 +1045,8 @@ class MiscCommands(DAPConn):
                     project_key in conn._monitors
                     or project_wildcard_key in conn._monitors
                     or '*' in conn._monitors
-                    or any(k.rsplit('.', 1)[0] == project_key for k in conn._monitors)
+                    or token_key in conn._monitors
+                    or any(k.rsplit('.', 1)[0] in (project_key, token_key) for k in conn._monitors)
                 ):
                     conn_tasks.setdefault(cid, []).append(task_name)
 

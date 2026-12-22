@@ -25,7 +25,7 @@ HEADERS = {
     'X-RateLimit-Reset': '2000000000',
     'X-RateLimit-Resource': 'core',
 }
-AUTH_FAILED = 'GitHub authentication failed. Check the node credentials and installation access.'
+AUTH_FAILED = 'GitHub authentication failed. Check the GitHub connection and its installation access.'
 REQUEST_FAILED = 'GitHub request failed or returned invalid JSON. Check connectivity and retry.'
 
 

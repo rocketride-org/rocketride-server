@@ -92,3 +92,23 @@ def no_default_source_remembered_across_tests():
     task_server._default_sources.clear()
     yield
     task_server._default_sources.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_stored_node_versions_from_other_suites(request, monkeypatch):
+    """
+    Resolve no stored node version for a start, whatever the run's one store holds.
+
+    An engine's key carries the digest of every node version its run resolves, and the store is one per
+    test run: suites that seed platform nodes into it would change the key a test here computes, by the
+    order the files ran in. A test of node versions supplies its own ``resolve_kinds``; the node store's
+    own tests read the real one.
+    """
+    if request.module.__name__.rsplit('.', 1)[-1] == 'test_node_store':
+        return
+    from ai.modules.task import node_store
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        return {}, {}
+
+    monkeypatch.setattr(node_store, 'resolve_kinds', resolve_kinds)

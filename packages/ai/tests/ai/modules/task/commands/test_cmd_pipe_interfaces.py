@@ -30,6 +30,7 @@ the spec the control held when the answer began.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -52,10 +53,12 @@ class _Control:
 
     address = 'acme.docBrain.chat_1'
 
-    def __init__(self, rung: str = 'spec') -> None:
+    def __init__(self, rung: str = 'spec', version=None) -> None:
         self.pipeline = OLD
         self.rung = rung
         self.owner_id = 'team-1'
+        # The publication version it serves (None for a pipeline its caller sent)
+        self.version = version
         # The nodes its spec resolved at its start: none from the rail
         self.nodes = {}
         self.platform_nodes = {}
@@ -71,6 +74,7 @@ def _catalog_reads(monkeypatch, control: _Control) -> list:
         control.pipeline = NEW
         control.rung = 'spec'
         control.owner_id = 'someone-else'
+        control.version = None
         return {'chat_1': {'kind': 'chat'}}
 
     async def sources(pipeline, developer_id, pipe_id, lookup):
@@ -80,6 +84,17 @@ def _catalog_reads(monkeypatch, control: _Control) -> list:
     monkeypatch.setattr(interfaces_module, 'pipe_interfaces', interfaces)
     monkeypatch.setattr(interfaces_module, 'pipe_sources', sources)
     return seen
+
+
+def _renames(monkeypatch, team: dict, name: str) -> None:
+    """The first catalog read also lands a new name for ``team`` in the reader's session."""
+    read = interfaces_module.pipe_interfaces
+
+    async def interfaces(*args):
+        team['name'] = name
+        return await read(*args)
+
+    monkeypatch.setattr(interfaces_module, 'pipe_interfaces', interfaces)
 
 
 @pytest.mark.asyncio
@@ -102,6 +117,25 @@ async def test_a_live_team_runs_answer_names_the_team_it_began_with(monkeypatch)
     control = _Control(rung='team')
     _catalog_reads(monkeypatch, control)
 
-    body = await DeployPipeCommands._interfaces_of_control(MagicMock(), control)
+    # The reader's own names for teams are read with them: a refresh of the session renames the team meanwhile
+    conn = DeployPipeCommands.__new__(DeployPipeCommands)
+    team = {'id': 'team-1', 'name': 'Development'}
+    conn._account_info = SimpleNamespace(userId='user-1', organization={'id': 'org-1', 'teams': [team]})
+    _renames(monkeypatch, team, 'Renamed')
+    body = await conn._interfaces_of_control(control)
 
-    assert (body['rung'], body['teamId']) == ('team', 'team-1')
+    assert (body['rung'], body['teamId'], body['handle']) == ('team', '=team/team-1', '@Development')
+
+
+@pytest.mark.asyncio
+async def test_a_live_publication_runs_answer_names_the_version_it_serves(monkeypatch):
+    """A live control of a publication reports the version it serves, read with the spec; a sent run's is None."""
+    control = _Control(rung='team', version=3)
+    _catalog_reads(monkeypatch, control)
+
+    conn = DeployPipeCommands.__new__(DeployPipeCommands)
+    team = {'id': 'team-1', 'name': 'Development'}
+    conn._account_info = SimpleNamespace(userId='user-1', organization={'id': 'org-1', 'teams': [team]})
+    body = await conn._interfaces_of_control(control)
+
+    assert (body['rung'], body['version'], body['teamId']) == ('team', 3, '=team/team-1')

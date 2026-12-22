@@ -42,7 +42,7 @@ from rocketride.types.data import PIPELINE_RESULT
 from rocketride.types.deploy import DeployArtifact
 from rocketride.types.events import TASK_EVENT_END
 from rocketride.types.log import LogStreamEntry
-from rocketride.types.pipeline import PipelineConfig
+from rocketride.types.pipeline import SUBMIT_RESULT, PipelineConfig
 from rocketride.types.service import SERVICE_SECTION
 
 
@@ -142,3 +142,9 @@ def test_affected_typeddicts_work_with_pydantic_type_adapter():
         SERVICE_SECTION,
     ):
         assert TypeAdapter(td) is not None
+
+
+def test_a_submit_results_connections_are_optional():
+    """pipeline: SUBMIT_RESULT (total=False): ``credentials`` is absent for a run with no credentialed node."""
+    assert 'credentials' in SUBMIT_RESULT.__optional_keys__
+    assert SUBMIT_RESULT.__required_keys__ == frozenset()
