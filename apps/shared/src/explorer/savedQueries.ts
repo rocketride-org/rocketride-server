@@ -65,6 +65,8 @@ export interface SavedQueriesOptions<F extends string> {
 	textField: F;
 	/** What the editor holds, as the sentences name it, e.g. `statement`. */
 	noun: string;
+	/** What a drawer belongs to, as the refusals name it; `connection` unless the app says otherwise. */
+	holder?: string;
 	/** The line comment marker a suggested name skips, e.g. `--`. */
 	comment: string;
 	/** What the size cap counts: this connection's drawer (a delete there frees space), or every connection. */
@@ -114,7 +116,7 @@ function plainName(name: string): string {
  * @returns The store.
  */
 export function createSavedQueriesStore<F extends string>(options: SavedQueriesOptions<F>): ISavedQueriesStore<F> {
-	const { prefKey, textField, noun, comment, sizeAcross } = options;
+	const { prefKey, textField, noun, comment, sizeAcross, holder = 'connection' } = options;
 	const entry = (id: string, name: string, text: string, at: number): SavedQuery<F> => ({ id, name, [textField]: text, at }) as SavedQuery<F>;
 
 	const isSavedQuery = (value: unknown): value is SavedQuery<F> => isRecord(value) && typeof value.id === 'string' && value.id !== '' && typeof value.name === 'string' && typeof value[textField] === 'string' && typeof value.at === 'number';
@@ -156,10 +158,10 @@ export function createSavedQueriesStore<F extends string>(options: SavedQueriesO
 			// Only entries the drawer can show count, so each delete there frees a place.
 			const shown = list.filter(isShown).length;
 			if (shown > MAX_SAVED_QUERIES) {
-				return `Not saved: this connection keeps ${shown} saved queries, past the ${MAX_SAVED_QUERIES} shown. Delete ${shown - MAX_SAVED_QUERIES + 1} to save another.`;
+				return `Not saved: this ${holder} keeps ${shown} saved queries, past the ${MAX_SAVED_QUERIES} shown. Delete ${shown - MAX_SAVED_QUERIES + 1} to save another.`;
 			}
 			if (shown === MAX_SAVED_QUERIES) {
-				return `Not saved: this connection already keeps ${MAX_SAVED_QUERIES} saved queries. Delete one to save another.`;
+				return `Not saved: this ${holder} already keeps ${MAX_SAVED_QUERIES} saved queries. Delete one to save another.`;
 			}
 			next = [entry(edit.query.id, name, text, edit.query.at), ...list];
 		}
@@ -170,8 +172,8 @@ export function createSavedQueriesStore<F extends string>(options: SavedQueriesO
 		const size = sized(result);
 		if (size > MAX_SAVED_BAG_CHARS && size > sized(bag)) {
 			const cap = MAX_SAVED_BAG_CHARS / 1024;
-			if (sizeAcross === 'all') return `Not saved: saved queries are full (${cap} KB across all connections). Delete some to save more.`;
-			return `${edit.action === 'rename' ? 'Not renamed' : 'Not saved'}: this connection's saved queries are full (${cap} KB). Delete some to save more.`;
+			if (sizeAcross === 'all') return `Not saved: saved queries are full (${cap} KB across all ${holder}s). Delete some to save more.`;
+			return `${edit.action === 'rename' ? 'Not renamed' : 'Not saved'}: this ${holder}'s saved queries are full (${cap} KB). Delete some to save more.`;
 		}
 		return result;
 	};
