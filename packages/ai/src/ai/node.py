@@ -412,17 +412,20 @@ def _write_requirement_files(nodes_dir: str, module: str, files: Dict[str, Any])
     Raises:
         TaskRequirementsError: The folder name or a path would leave the node's folder.
     """
+    # Each refusal is warned as well, as the run's other refusals are: the server reads why from the warning
     if not module or module in ('.', '..') or any(char in module for char in '/\\:'):
-        raise TaskRequirementsError(
-            f'Refusing to run: the task file names a node folder that is not a name ({module!r})'
-        )
+        message = f'Refusing to run: the task file names a node folder that is not a name ({module!r})'
+        warning(message)
+        raise TaskRequirementsError(message)
     folder = os.path.join(nodes_dir, module)
     for relative, text in files.items():
         parts = str(relative).split('/')
         if any(part in ('', '.', '..') or '\\' in part or ':' in part for part in parts):
-            raise TaskRequirementsError(
+            message = (
                 f'Refusing to run: the task file carries a requirement file outside its node ({module}: {relative!r})'
             )
+            warning(message)
+            raise TaskRequirementsError(message)
         path = os.path.join(folder, *parts)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # newline='': the text as it sits on the rail, its line ends included

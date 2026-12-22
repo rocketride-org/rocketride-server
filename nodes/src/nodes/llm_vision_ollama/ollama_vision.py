@@ -30,9 +30,15 @@ from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.utils import close_async_client, openai_ignores_the_environment
+from ai.common.utils import close_async_client, openai_ignores_the_environment, refuse_login
 from ai.common.utils.outbound import httpx_kwargs
 from rocketlib import warning
+
+#: What a person does with a login in the node's server address: the node has no connection to keep one
+OLLAMA_TAKES_NO_LOGIN = (
+    'remove it. The Ollama node signs in to no server; for a server that needs a key, use the OpenAI-Compatible API '
+    'node with its connection'
+)
 
 #: Seconds the chat waits for one attempt before it gives up on it. The wait
 #: ends, not the attempt: its request keeps running on its thread, and the
@@ -70,6 +76,8 @@ class Chat(ChatBase):
         config = self._config
 
         serverbase = config['serverbase']
+        # A login in the server address would sit in the pipeline in clear, so it is refused
+        refuse_login(serverbase, 'Ollama: the LLM URL', OLLAMA_TAKES_NO_LOGIN)
         # Normalize serverbase to end with /v1
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'
