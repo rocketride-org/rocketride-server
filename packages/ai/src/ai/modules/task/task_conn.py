@@ -680,10 +680,11 @@ class TaskConn(
             # and the client then sends a placeholder here. An empty credential still
             # fails, and a header the server refuses is reported like any refused
             # credential, then the message's key decides. A header that is the message's
-            # own key is not checked twice
+            # own key is not checked twice, and a browser sign-in code (cd_) in the message
+            # always decides, since the header cannot carry it
             result = None
             sent = credential.removeprefix('Bearer ').strip() if isinstance(credential, str) else ''
-            if sent and self.handshake_auth and self.handshake_auth != sent:
+            if sent and not sent.startswith('cd_') and self.handshake_auth and self.handshake_auth != sent:
                 result = await self._server._server.authenticate_credential(self.handshake_auth)
                 if isinstance(result, tuple):
                     await self._report_auth_failed(result[0], f'Authorization header: {result[1]}')

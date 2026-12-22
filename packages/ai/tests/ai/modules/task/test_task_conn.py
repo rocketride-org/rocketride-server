@@ -296,17 +296,19 @@ async def test_on_auth_handshake_key_wins_over_the_message():
     A key on the handshake's Authorization header signs in, whatever the auth message carries.
 
     A header the server refuses is reported as a failed sign-in and leaves the message's key to decide, and a
-    client that sent the key itself keeps its session credential.
+    client that sent the key itself keeps its session credential. A browser sign-in code in the message is never
+    overridden by the header.
     """
     for header, sent, user_token, failed in [
         ('rr_real', 'placeholder', '', []),
         ('rr_stale', 'rr_real', 'rr_session', ['Authorization header: Invalid API key']),
+        ('rr_real', 'cd_code', 'rr_session', []),
     ]:
         server = _auth_server()
         account = server._server.authenticate_credential.return_value
         account.to_connect_result = MagicMock(return_value={'userToken': 'rr_session'})
         server._server.authenticate_credential = AsyncMock(
-            side_effect=lambda credential: account if credential == 'rr_real' else (401, 'Invalid API key')
+            side_effect=lambda credential: account if credential in ('rr_real', 'cd_code') else (401, 'Invalid API key')
         )
         conn = _make_conn(authenticated=False, server=server)
         conn.handshake_auth = header
