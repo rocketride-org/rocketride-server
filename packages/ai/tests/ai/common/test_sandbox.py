@@ -2769,3 +2769,15 @@ def test_multithreaded_script_exceeding_wall_cpu_completes_inside_timeout():
     assert res['timed_out'] is False, res
     assert res['exit_code'] == 0, res
     assert res['result']['cpu'] > timeout + 3
+
+
+def test_worker_does_not_wait_on_another_processs_install_lock():
+    """A worker skips the depends() installs its parent finished, so a held install.lock costs the script nothing."""
+    import depends
+
+    lock_path = os.path.join(depends.engine_cache_dir(), 'install.lock')
+    with depends.FileLock(lock_path, poll_interval=0.1):
+        res = execute_sandboxed('result = 1 + 1', timeout=5)
+    assert res['timed_out'] is False, res
+    assert 'Waiting' not in res['stdout'], res
+    assert res['result'] == 2, res

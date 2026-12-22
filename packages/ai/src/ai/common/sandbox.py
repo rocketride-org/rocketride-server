@@ -1683,11 +1683,16 @@ def _sandboxed_showwarning(
 warnings.showwarning = _sandboxed_showwarning
 
 
+# Importing ``ai.common.sandbox`` runs the ``ai`` packages' ``depends()`` calls, which take the engine's
+# install.lock. The parent has already installed those files, so the worker is told which ones are done
+# and never waits on another process's install with the script's wall clock running.
 _WORKER_BOOTSTRAP = (
     'import json, sys; '
     'd = json.loads(sys.stdin.buffer.read()); '
     'sys.path[:] = d["path"]; '
     'sys.argv = ["sandbox"] + (["--shared-host"] if d.get("shared_host") else []); '
+    'done = d.get("depends_done"); '
+    'done and __import__("depends")._processed.update(done); '
     'from ai.common.sandbox import _worker_main; '
     '_worker_main(d)'
 )
@@ -1837,6 +1842,13 @@ def _limit_cpu_time_windows(seconds: int) -> bool:
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
+def _depends_done() -> list[str]:
+    """Requirement files this process's ``depends()`` has installed, for the worker to skip."""
+    module = sys.modules.get('depends')
+    processed = getattr(module, '_processed', None)
+    return sorted(p for p in processed if isinstance(p, str)) if isinstance(processed, set) else []
+
+
 def _worker_main(payload: Dict[str, Any]) -> None:
     """Entry point invoked inside the isolated worker subprocess."""
     global _WARNING_STREAM
@@ -1963,6 +1975,7 @@ def execute_sandboxed(
             'sentinel': sentinel,
             'timeout': effective_timeout,
             'cpu_count': os.cpu_count() or 1,
+            'depends_done': _depends_done(),
         }
     ).encode('utf-8')
 
