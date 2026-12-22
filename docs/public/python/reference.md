@@ -69,7 +69,7 @@ Context manager: `async with RocketRideClient(...) as client:` — entering call
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `chat` | `async def chat(self, *, token: str, question: Question, on_sse=None) -> PIPELINE_RESULT` | `PIPELINE_RESULT` | Sends the `Question` to the pipeline and returns the result. `on_sse` streams server-sent events (e.g. token-by-token output). See [Chat](/clients/python/chat). |
+| `chat` | `async def chat(self, *, token: str, question: Question, on_sse=None, pipeline_trace_level: PipelineTraceLevel = None) -> PIPELINE_RESULT` | `PIPELINE_RESULT` | Sends the `Question` to the pipeline and returns the result. `on_sse` streams server-sent events (e.g. token-by-token output). `pipeline_trace_level` is this question's trace level (None uses the control's own); any level but `'none'` makes the run, an agent's model and tool calls included, emit `flow` events, which `flow_calls()` pairs into rows. See [Chat](/clients/python/chat). |
 
 ### Store (file access)
 
@@ -266,6 +266,10 @@ fixes and deploys a NEW version. `@me`/`@team` bindings need no approval.
 ### Run logs (`client.log`)
 
 See [Run Logs](/clients/python/logs) for the continuum model and the DVR session.
+
+| Function | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `flow_calls` | `def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]` | `List[FlowCall]` | Module function (`from rocketride import flow_calls`). Pairs `apaevt_flow` enter and leave events (a monitor's `flow` events, or `get_trace()`'s `events`) into one `FlowCall` row per component call: `pipe`, `component`, `lane`, `type`, `start`, `end`, `seconds`, `result`, `error`, `tokens`, `truncated`. See [Run Logs](/clients/python/logs#flow_calls). |
 
 ## DataPipe
 

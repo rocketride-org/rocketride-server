@@ -68,7 +68,7 @@ supports `await using` (`Symbol.asyncDispose`).
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `chat` | `chat(options: { token: string; question: Question; onSSE? }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). See [Chat](/clients/typescript/chat). |
+| `chat` | `chat(options: { token: string; question: Question; onSSE?; pipelineTraceLevel?: PipelineTraceLevel }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). `pipelineTraceLevel` is this question's trace level (omitted, the control's own applies); any level but `'none'` makes the run, an agent's model and tool calls included, emit `flow` events, which `flowCalls()` pairs into rows. See [Chat](/clients/typescript/chat). |
 
 ### Convenience
 
@@ -290,6 +290,10 @@ store serves only public bindings whose deployment is `ready`.
 
 See [Run Logs](/clients/typescript/logs) for the continuum model and the DVR
 session.
+
+| Function | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `flowCalls` | `flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknown }>): FlowCall[]` | `FlowCall[]` | Exported function (`import { flowCalls } from 'rocketride'`). Pairs `apaevt_flow` enter and leave events (a monitor's `flow` events, or `getTrace()`'s `events`) into one `FlowCall` row per component call: `pipe`, `component`, `lane`, `type`, `start`, `end`, `seconds`, `result`, `error`, `tokens`, `truncated`. See [Run Logs](/clients/typescript/logs#flowcalls). |
 
 ### Additional client surface
 

@@ -91,6 +91,25 @@ ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
 arriving events to the session via `ingest_live(event)`; while pinned, arrival
 paces delivery.
 
+## `flow_calls()`
+
+`flow_calls(events)` (`from rocketride import flow_calls`) pairs a run's `apaevt_flow`
+enter and leave events into one row per component call, with its time, result and
+tokens. Pass `get_trace()`'s `events`, or a monitor's `flow` events as they arrive.
+Trace the run with `pipeline_trace_level` on `chat()` or `pipe()`; any level
+but `'none'` emits the events, and `'full'` adds `type` and `tokens`. An agent's model
+and tool calls are rows with lane `invoke`.
+
+```python
+calls = flow_calls(detail['events'])
+```
+
+The run log cuts an event over 64 KB, so from `get_trace()` an agent's model calls
+often come back with `truncated: True` and no `tokens`; read the monitor's live `flow`
+events for tokens, where only a payload over 1 MB is cut. Calls to one component that
+overlap in one request (parallel tool calls) can get each other's `end`, `seconds` and
+`tokens`; per-component totals stay right.
+
 ## `streams()`
 
 The continuum of one source in each scope you may read, each with its chapters: a
