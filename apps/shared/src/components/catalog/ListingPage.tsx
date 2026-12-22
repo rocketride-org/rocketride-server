@@ -242,7 +242,7 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 	const [addPane, setAddPane] = useState<ConnectionPaneRequest | null>(null);
 	useEffect(() => setAddPane(null), [app.id]);
 
-	const more =useMemo(() => (signedOut ? [] : moreFrom(e, entries as readonly ListingEntry[])), [e, entries, signedOut]);
+	const more = useMemo(() => (signedOut ? [] : moreFrom(e, entries as readonly ListingEntry[])), [e, entries, signedOut]);
 	const facts = factParts(e, workspaceName);
 	const about = aboutPublisherFor(e, { reportTo, viewerDeveloperId });
 
