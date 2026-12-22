@@ -21,13 +21,14 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from contract_checks import cli, engine_env
 from contract_checks.engine_env import DoesNotResolve
-from contract_checks.trees import REPO_ROOT, SCANNED_TREES, Tree
+from contract_checks.trees import REPO_ROOT, SCANNED_TREES, FromPyproject, Tree
 
 _NO_SOLUTION = (
     'Failed to compile constraints: crewai==1.15.52 ... we can conclude that your requirements are unsatisfiable.'
@@ -1249,18 +1250,33 @@ def test_a_component_whose_folder_goes_away_while_the_run_installs_is_a_failure(
     assert code == 1
 
 
-def test_the_client_python_tree_names_what_its_pyproject_declares_for_run_time():
-    """The client's packages come from a file with pyproject's dependencies and [otel] extra alone: no test-only one."""
+def test_the_client_python_tree_installs_what_its_pyproject_declares_for_run_time(tmp_path, monkeypatch):
+    """The run writes pyproject's dependencies and [otel] extra alone (no test-only one) and every component holds them."""
     (tree,) = [tree for tree in SCANNED_TREES if tree.name == 'client-python']
-    (named,) = tree.requirements
-    lines = [line.strip() for line in named.read_text(encoding='utf-8').splitlines()]
-    pyproject = tomllib.loads((REPO_ROOT / 'packages' / 'client-python' / 'pyproject.toml').read_text(encoding='utf-8'))
-    project = pyproject['project']
+    target = tmp_path / 'requirements-client-python.txt'
+    tree = replace(tree, from_pyproject=replace(tree.from_pyproject, target=target))
+    project = tomllib.loads(tree.from_pyproject.pyproject.read_text(encoding='utf-8'))['project']
 
-    assert [line for line in lines if line and not line.startswith('#')] == [
-        *project['dependencies'],
-        *project['optional-dependencies']['otel'],
-    ]
+    scan = cli._scanned_requirements([tree])
+
+    assert scan[target.resolve()] == [tree.root.resolve()]
+    lines = [line for line in target.read_text(encoding='utf-8').splitlines() if not line.startswith('#')]
+    assert lines == [*project['dependencies'], *project['optional-dependencies']['otel']]
+
+
+def test_the_file_from_pyproject_follows_it_and_is_left_alone_when_it_matches(tmp_path):
+    """A second process of the run finds the file as it was; a changed pyproject changes it."""
+    pyproject = tmp_path / 'pyproject.toml'
+    pyproject.write_text('[project]\ndependencies = ["a>=1"]\n[project.optional-dependencies]\nx = ["b"]\n')
+    source = FromPyproject(pyproject=pyproject, extras=('x',), target=tmp_path / 'out' / 'requirements.txt')
+
+    first = source.write().stat()
+    assert source.target.read_text(encoding='utf-8').splitlines()[1:] == ['a>=1', 'b']
+    assert source.write().stat().st_mtime_ns == first.st_mtime_ns
+
+    pyproject.write_text('[project]\ndependencies = ["a>=2"]\n[project.optional-dependencies]\nx = ["b"]\n')
+    assert source.write().read_text(encoding='utf-8').splitlines()[1:] == ['a>=2', 'b']
+    assert [path.name for path in source.target.parent.iterdir()] == ['requirements.txt']
 
 
 @pytest.mark.parametrize('second_refused', [False, True], ids=['second-installed', 'second-refused'])

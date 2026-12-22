@@ -487,7 +487,8 @@ def _scanned_requirements(trees) -> dict[Path, list[Path]]:
 
     Each maps to the folders it applies to (see :func:`_owns`): each
     ``requirement*.txt`` under a tree's root, by the folder it was found in,
-    and each file a tree names (``Tree.requirements``), by the tree's root.
+    and each file a tree names (``Tree.requirements``) or has written
+    (``Tree.from_pyproject``, written here), by the tree's root.
     """
     found: dict[Path, list[Path]] = {}
     for tree in trees:
@@ -496,7 +497,10 @@ def _scanned_requirements(trees) -> dict[Path, list[Path]]:
         for req in sorted(tree.root.rglob('requirement*.txt')):
             if req.is_file():
                 found.setdefault(req.resolve(), []).append(req.parent.resolve())
-        for req in tree.requirements:
+        named = list(tree.requirements)
+        if tree.from_pyproject is not None:
+            named.append(tree.from_pyproject.write())
+        for req in named:
             if req.is_file():
                 found.setdefault(req.resolve(), []).append(tree.root.resolve())
     return found
