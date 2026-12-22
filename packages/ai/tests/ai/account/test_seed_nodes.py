@@ -865,6 +865,64 @@ def test_a_seeder_paused_inside_its_mint_never_marks_it_complete_after_a_newer_m
     asyncio.run(run())
 
 
+def test_a_newer_seed_that_failed_does_not_block_an_older_mints_ok(env):
+    """Seeder A pauses at its 'ok' write; B's newer seed fails its copy; A still marks its mint 'ok'."""
+    _boot()
+    name = 'rocketride.echo'
+
+    def server():
+        account = Account.__new__(Account)
+        account._deployments_backend = None
+        return account
+
+    async def run():
+        seeder_a, seeder_b = server(), server()
+        rows = await seeder_a.deployments_versions('local', name)
+        artifact = await seeder_a.deployments_artifact('local', name, max(int(r['version']) for r in rows))
+        at_ok = asyncio.Event()
+        resume = asyncio.Event()
+
+        class _PausedLease:
+            """Seeder A's lease: held, but A stalls at its second fence, the one on 'ok'."""
+
+            calls = 0
+
+            async def ensure_held(self):
+                type(self).calls += 1
+                if type(self).calls == 2:
+                    at_ok.set()
+                    await resume.wait()
+
+        async def no_files(_registered):
+            return None
+
+        async def broken_files(_registered):
+            raise RuntimeError('copy failed')
+
+        actor = {'userId': 'system'}
+        a = asyncio.create_task(
+            seed_nodes.mint_seed_version(
+                seeder_a, 'local', name, artifact, {}, actor, 'digest-a', no_files, 'node', lease=_PausedLease()
+            )
+        )
+        await asyncio.wait_for(at_ok.wait(), 5)
+        with pytest.raises(RuntimeError, match='copy failed'):
+            await seed_nodes.mint_seed_version(
+                seeder_b, 'local', name, artifact, {}, actor, 'digest-b', broken_files, 'node'
+            )
+        resume.set()
+        mine = await asyncio.wait_for(a, 5)
+
+        builds = {
+            int(r['version']): r['metadata']['build']['status']
+            for r in await seeder_b.deployments_versions('local', name)
+        }
+        assert builds[int(mine['version'])] == 'ok', 'a failed newer seed blocked the complete mint'
+        assert builds[int(mine['version']) + 1] == 'failed'
+
+    asyncio.run(run())
+
+
 def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
     """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
     Store.reset()

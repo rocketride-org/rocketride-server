@@ -383,12 +383,22 @@ async def mint_seed_version(
     build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
 
     async def ok_guard(meta: Optional[Dict[str, Any]]) -> None:
-        """The fence on 'ok', inside the registry's write: the lease is held and no newer seed was minted."""
+        """The fence on 'ok', inside the registry's write: the lease is held and no newer live seed was minted.
+
+        A newer seed that failed does not count: it carries ``seeded`` too, but
+        refusing on it would leave this complete mint at 'seeding'.
+        """
         if active_lease is not None:
             await active_lease.ensure_held()
         for row in (meta or {}).get('versions', ()):
             row_build = (row.get('metadata') or {}).get('build') if isinstance(row.get('metadata'), dict) else None
-            if int(row.get('version', 0)) > mine and isinstance(row_build, dict) and row_build.get('seeded'):
+            if (
+                int(row.get('version', 0)) > mine
+                and isinstance(row_build, dict)
+                and row_build.get('seeded')
+                and row_build.get('status') != 'failed'
+                and row.get('state') != 'failed'
+            ):
                 raise SeedLeaseLostError(f'{name}: seed v{row.get("version")} was minted after v{mine}')
 
     # An expired lease holder must never mark a stale mint complete
