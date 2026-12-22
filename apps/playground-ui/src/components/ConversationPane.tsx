@@ -22,7 +22,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useConnections, useShellConnection, useShellEvent } from 'shell';
+import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, getShellApi, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
 import type { ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { AgentHeader } from './AgentHeader';
@@ -31,12 +31,17 @@ import { BottomBar } from './BottomBar';
 import { playgroundBodies } from './Bodies';
 import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
+import { planHeld } from '../core/friendly';
+import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
 import { openingNeed } from '../core/refusal';
 import { askOnOpen, failureOf, openingFor } from '../core/send';
 import type { Opening, SendFailure } from '../core/send';
 import { useConversation } from '../core/useConversation';
+
+// The shell's plan test, probed: an older host may not carry it
+const holdsPlan = (getShellApi() as { holdsPlatformPlan?: (plan: unknown) => boolean }).holdsPlatformPlan;
 
 // =============================================================================
 // STYLES
@@ -180,7 +185,17 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	const editable = useMemo(() => new Set(connections.filter((connection) => connection.canEdit).map((connection) => connection.id)), [connections]);
 	const editableNow = useRef(editable);
 	editableNow.current = editable;
-	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId })), [simple, agent, editable]);
+	// Who reads a failure: an admin is told where to buy tokens, a member is not.
+	// No platformPlan means a server that sells no plans: never offer one there.
+	const authUser = useAuthUser();
+	const who = useMemo<FailureViewer>(
+		() => ({
+			admin: authUser?.organization?.permissions?.includes('org.admin') ?? false,
+			held: planHeld(authUser?.platformPlan, holdsPlan),
+		}),
+		[authUser]
+	);
+	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who), [simple, agent, editable, who]);
 
 	/**
 	 * Starts the agent's run, and asks what its start refused for, in the server's order: the connection

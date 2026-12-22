@@ -34,7 +34,7 @@ import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
 import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, containerIdOf } from 'shell';
-import { AgentIcon } from 'shared/tools/agent/AgentIcon';
+import { LiveAgentMascot } from 'shared/tools/agent/LiveAgentMascot';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
@@ -75,12 +75,18 @@ import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
 import { ModeSlider } from './surfaces/mode/ModeSlider';
 import { useRocketMode } from './surfaces/mode/rocketMode';
+import { builderStartScreen } from './surfaces/start/BuilderStart';
+import { appPrefsStore } from './surfaces/devtools/devToolPins';
+import { openSessionInGroup, openStartupSession } from './surfaces/startup/startupSession';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
 registerRocketHostOps();
 registerRocketFsOps();
 registerRocketAppDevOps();
+
+/** The status bar's centred Coder / Builder switch: one stable element, so the host-chrome slot registers it once. */
+const MODE_SWITCH = <ModeSlider />;
 
 // =============================================================================
 // STYLES
@@ -109,16 +115,47 @@ const styles = {
 		minWidth: 0,
 		overflow: 'hidden',
 	} as CSSProperties,
+	// the status bar's app slot: the buttons keep their width; the notice and the error give way (statusPendingText)
 	statusPending: {
 		display: 'flex',
 		alignItems: 'center',
-		gap: 10,
+		flex: 1,
+		minWidth: 0,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
+	// a 0 width that grows: it takes only what is left, so it never widens the bar's left column or moves the switch
+	statusPendingText: {
+		width: 0,
+		flexGrow: 1,
+		minWidth: 0,
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+		whiteSpace: 'nowrap',
+	} as CSSProperties,
+	// Commit all / Discard all: never shrink; a grid, since flexbox gap needs Chrome 84 / Safari 14.1
+	statusPendingActions: {
+		display: 'grid',
+		gridAutoFlow: 'column',
+		columnGap: 10,
+		flexShrink: 0,
+		marginLeft: 10,
+	} as CSSProperties,
+	statusPendingError: { color: 'var(--rr-color-error)', marginLeft: 10 } as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
+	} as CSSProperties,
+	// Builder's empty pane: a grid, since flexbox gap needs Chrome 84 / Safari 14.1
+	welcomeBuilder: {
+		display: 'grid',
+		flex: 1,
+		alignContent: 'center',
+		justifyItems: 'center',
+		rowGap: 12,
+		color: 'var(--rr-text-secondary)',
+		fontFamily: 'var(--rr-font-family)',
+		fontSize: 14,
 	} as CSSProperties,
 	welcome: {
 		display: 'flex',
@@ -262,23 +299,25 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar content: the Coder / Builder switch, always; and, once
-	// something is pending, what that state means and the two ways out.
+	// The status-bar app slot: once something is pending, what that state means and the two ways out (the
+	// mode switch is the bar's centre, MODE_SWITCH). The notice and the error carry their whole text in a title.
+	const pendingNotice = `${pendingCount} uncommitted change${pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.`;
 	const statusNode = useMemo(() => (
 		<div style={styles.statusPending}>
-			<ModeSlider />
 			{ready && pendingCount > 0 && (
 				<>
-					<span>
-						{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
+					<span style={styles.statusPendingText} title={pendingNotice}>
+						{pendingNotice}
 					</span>
-					<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
-					<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
-					{pendingError && <span style={styles.statusError}>{pendingError}</span>}
+					<span style={styles.statusPendingActions}>
+						<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+						<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					</span>
+					{pendingError && <span style={{ ...styles.statusPendingText, ...styles.statusPendingError }} title={pendingError}>{pendingError}</span>}
 				</>
 			)}
 		</div>
-	), [ready, pendingCount, pendingError, commitAllPending]);
+	), [ready, pendingCount, pendingNotice, pendingError, commitAllPending]);
 
 	// --- Initialise workspace + Documents on mount ----------------------------
 
@@ -303,7 +342,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// in front of the workspace never loses it
 		setScopeLoss(peekScopeSwitchLoss());
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
-		setAgentHost(createRocketAgentHost(client, ws, report));
+		// (plus Builder mode's start screen, drawn by an empty conversation)
+		setAgentHost({ ...createRocketAgentHost(client, ws, report), startScreen: builderStartScreen(activeAppId) });
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
 		setManualCommit(ws.policy.getMode() === 'manual');
@@ -334,14 +374,9 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			}
 		}
 
-		// step: an empty restored workspace opens straight into a fresh Agent
-		// conversation — the startup surface. Only when NO tabs were restored:
-		// an existing session's tabs come back exactly as left.
-		const restored = docs.getState();
-		if (Object.keys(restored.editors).length === 0) {
-			const session = AgentSession.newSession();
-			docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
-		}
+		// step: STARTUP SESSION — "no session exists" opens a fresh Agent conversation (the start screen in
+		// Builder mode); see openStartupSession for the rule in each mode
+		if (!(await openStartupSession(docs, appPrefsStore(activeAppId), () => AgentSession.newSession(), () => cancelled))) return;
 
 		setReady(true);
 		} catch (err) {
@@ -437,7 +472,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		if (modeReady && !builder && manualCommit) offerModuleOnce(SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY);
 	}, [modeReady, builder, manualCommit, offerModuleOnce]);
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
-		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true };
+		// The Agent's icon is the live mascot: it follows the agent-status store itself, so the rail never
+		// redraws it to change state. zoom 1.35 draws the planet ~27px (the ring tips spill into the button's
+		// padding) inside the same 20px slot as its neighbours, so the layout does not change. The first glyph
+		// mounted announces the agent's state; the title is the tour's selector
+		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <LiveAgentMascot size={20} zoom={1.35} />, isDefault: true };
 		const containers = new Map<string, SidebarViewContainer>([
 			['explorer', { id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode }],
 			['scm', { id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) }],
@@ -479,7 +518,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		);
 	}
 	return (
-		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode}>
+		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
@@ -523,6 +562,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
  */
 const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs }) => {
 	const state = docs.useStore();
+	// Builder hides the Explorer, so its empty pane points at a new Agent session instead
+	const builderMode = useRocketMode().mode === 'builder';
+
+	/** Opens a fresh Agent conversation in an empty pane's group: in Builder mode its empty view is the start screen. */
+	const openNewSession = useCallback((groupId: string) => openSessionInGroup(docs, groupId, () => AgentSession.newSession()), [docs]);
 
 	// --- Ctrl+S handler -------------------------------------------------------
 
@@ -598,10 +642,20 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 							    when its tab is closed. */}
 							<div style={styles.content}>
 								{group.editorIds.length === 0 ? (
-									<div style={styles.welcome}>
-										<div style={{ fontSize: 16, fontWeight: 600 }}>Rocket Builder</div>
-										<div>Open a project from the Explorer or create a new one to get started.</div>
-									</div>
+									builderMode ? (
+										<div style={styles.welcomeBuilder}>
+											<div style={{ fontSize: 16, fontWeight: 600, color: 'var(--rr-text-primary)' }}>Nothing open</div>
+											<div>Start a new session to build something.</div>
+											<Button variant="primary" onClick={() => openNewSession(groupId)}>
+												New session
+											</Button>
+										</div>
+									) : (
+										<div style={styles.welcome}>
+											<div style={{ fontSize: 16, fontWeight: 600 }}>RocketRide</div>
+											<div>Open a project from the Explorer or create a new one to get started.</div>
+										</div>
+									)
 								) : (
 									group.editorIds.map((editorId, idx) => {
 										const editor = state.editors[editorId];

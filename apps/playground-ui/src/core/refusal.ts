@@ -65,8 +65,6 @@ export function failureSentence(data: Pick<AnswerBodyData, 'code' | 'error' | 'm
 	const consent = consentActionOf(data);
 	if (consent) return data.waiting ? `${consentSentence(consent.question, agentName)} ${data.waiting}` : consentSentence(consent.question, agentName);
 	if (data.code === TASK_AUTH_REQUIRED && connectionNodesOf(data).length > 0) return `${agentName} could not answer:`;
-	if (data.code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the store, then send again.`;
-	if (data.code === 'OUT_OF_CREDITS') return `Your organization is out of credits, so ${agentName} couldn't run. An organization admin can add credits.`;
 	if (data.code === 'TASK_NOT_REGISTERED' || data.code === 'permission_denied') return "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
 	return `${agentName} couldn't answer: ${data.error ?? 'the request failed'}`;
 }
