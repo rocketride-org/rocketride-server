@@ -1,5 +1,7 @@
 ---
-title: Deployments
+title: "Deployments (Python SDK)"
+sidebar_label: Deployments
+description: "Deploy pipelines from Python: immutable versions, teams as environments, schedules, run-now and the failure history."
 sidebar_position: 4
 ---
 
@@ -109,10 +111,48 @@ Scheduled runs execute **as the team** (no stored user credential); their logs l
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
 `client.log` with `team_id`. `deploy.run(project_id, source_id, team_id)` triggers
 one deployed source **now** (the same trusted, actor-free team dispatch the
-scheduler uses) returning `{token, version}`, and `deploy.set_source_config` sets
+scheduler uses) returning `{token, address, version}`, and `deploy.set_source_config` sets
 per-source execution settings for deploy runs (trace level, debug output). A manual
 run has no run window (the schedule's `ttl` applies to scheduled fires only): it
 runs until the pipeline finishes or its token is terminated.
+
+### Run a deployed source now with `deploy.run()`
+
+A complete program that starts one deployed source now and then takes a
+snapshot of the source's deploy stream in the team's run log: the traces open
+and recently closed at that moment. The snapshot is not limited to this run: it
+can include earlier runs and miss traces this run writes later. To follow the
+new run, keep reading the session. The deployment must be enabled, and the
+source must be a scan or listener source: a request source (webhook, chat,
+dropper, tools) is refused by name.
+
+```python
+import asyncio
+import os
+
+from rocketride import RocketRideClient
+
+
+async def main():
+    async with RocketRideClient(uri='https://api.rocketride.ai', auth=os.environ['ROCKETRIDE_APIKEY']) as client:
+        project_id = 'proj-1'
+        source_id = 'files_1'
+        # A row's teamId from deploy.list() (=team/<tid> or your own =user/<uid>), passed back unchanged. The log reader refuses @public, so this example does not cover a public deployment.
+        team_id = '=team/team-1'
+
+        run = await client.deploy.run(project_id, source_id, team_id)
+        print(f"started version {run['version']} at {run['address']}")
+
+        # A snapshot of the team's deploy stream for this source, not only this run.
+        session = client.log.open_event_stream(project_id, source_id, team_id=team_id)
+        await session.seek('live')
+        traces = await session.get_traces(5)
+        print(f"{len(traces['open'])} traces in flight, {len(traces['closed'])} recently closed")
+        session.close_event_stream()
+
+
+asyncio.run(main())
+```
 
 ## States
 

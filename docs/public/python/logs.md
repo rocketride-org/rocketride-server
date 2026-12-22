@@ -1,6 +1,7 @@
 ---
-title: Run Logs (client.log)
+title: "Run Logs (Python SDK)"
 sidebar_label: Run Logs
+description: "Read RocketRide run logs from Python with client.log: the DVR event stream, get_traces() and get_trace(), chapters, reads and deletes."
 sidebar_position: 8
 ---
 

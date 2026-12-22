@@ -100,6 +100,7 @@ All constructor options, timeouts, and reconnection behavior:
 - [Overview & quickstart](https://docs.rocketride.ai/clients/python)
 - [Running pipelines](https://docs.rocketride.ai/clients/python/pipelines) · [Sending data](https://docs.rocketride.ai/clients/python/data) · [Chat](https://docs.rocketride.ai/clients/python/chat)
 - [Deployments](https://docs.rocketride.ai/clients/python/deploy) · [File storage](https://docs.rocketride.ai/clients/python/storage) · [Run logs](https://docs.rocketride.ai/clients/python/logs)
+- Worked example: run a deployed source now with [`deploy.run()`](https://docs.rocketride.ai/clients/python/deploy#run-a-deployed-source-now-with-deployrun).
 - [Error handling](https://docs.rocketride.ai/clients/python/errors) · [API reference](https://docs.rocketride.ai/clients/python/reference) · [Examples](https://docs.rocketride.ai/clients/python/examples)
 
 ## Links
