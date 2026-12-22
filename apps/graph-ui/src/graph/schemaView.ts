@@ -52,6 +52,8 @@ export interface SchemaRelationship {
 export interface SchemaView {
 	labels: SchemaLabel[];
 	relationshipTypes: SchemaRelationship[];
+	/** Relationship entries in the answer, those with an unlabelled end included. */
+	relationshipRows: number;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -65,7 +67,7 @@ const isName = (value: unknown): value is string => typeof value === 'string' &&
  * @returns The schema; empty for an answer of another shape.
  */
 export function parseSchema(answer: unknown): SchemaView {
-	if (!isObject(answer)) return { labels: [], relationshipTypes: [] };
+	if (!isObject(answer)) return { labels: [], relationshipTypes: [], relationshipRows: 0 };
 	const nodes = isObject(answer.nodes) ? answer.nodes : {};
 	const labels: SchemaLabel[] = [];
 	for (const name of Array.isArray(answer.labels) ? answer.labels : []) {
@@ -75,8 +77,10 @@ export function parseSchema(answer: unknown): SchemaView {
 		labels.push({ name, properties });
 	}
 	const byType = new Map<string, string[]>();
+	let relationshipRows = 0;
 	for (const rel of Array.isArray(answer.relationships) ? answer.relationships : []) {
 		if (!isObject(rel) || !isName(rel.type)) continue;
+		relationshipRows += 1;
 		const ends = byType.get(rel.type) ?? [];
 		if (isName(rel.start) && isName(rel.end)) {
 			const pair = `${rel.start} -> ${rel.end}`;
@@ -84,5 +88,5 @@ export function parseSchema(answer: unknown): SchemaView {
 		}
 		byType.set(rel.type, ends);
 	}
-	return { labels, relationshipTypes: [...byType].map(([type, ends]) => ({ type, ends })) };
+	return { labels, relationshipTypes: [...byType].map(([type, ends]) => ({ type, ends })), relationshipRows };
 }
