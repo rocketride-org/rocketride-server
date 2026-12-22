@@ -281,22 +281,29 @@ def test_a_summary_from_a_definition_is_the_engines_expansion_of_it():
     assert isinstance(summary['capabilities'], int)
 
 
-def _moded(name: str, when) -> dict:
-    """A declaring definition with a root ``authMode`` setting (settings / connection), its block's ``when`` set."""
+def _probe(name: str, **block) -> dict:
+    """
+    A definition that declares a form (``apikey`` secret, ``account`` shown) and has four root settings, its block
+    given the members of ``block``: ``authMode`` (an enum), ``region`` (a parameter), ``host`` (text) and
+    ``verify`` (a boolean).
+    """
     definition = _declaring(name)
     definition['propertyDefinitions'] = {
         **definition['propertyDefinitions'],
+        f'{name}.account': {'type': 'string', 'title': 'Account'},
         f'{name}.authMode': {
             'type': 'string',
             'title': 'Sign in with',
             'default': 'settings',
             'enum': [['settings', 'These settings'], ['connection', 'A connection']],
         },
+        f'{name}.region': {'type': 'string', 'title': 'Region', 'param': True},
+        f'{name}.host': {'type': 'string', 'title': 'Host'},
+        f'{name}.verify': {'type': 'boolean', 'title': 'Verify', 'default': True},
     }
-    # A per-call parameter at the root: a when may not name it, since a call could switch the mode
-    definition['propertyDefinitions'][f'{name}.region'] = {'type': 'string', 'title': 'Region', 'param': True}
-    definition['properties'] = [f'{name}.authMode', f'{name}.region']
-    definition['credentials'] = {**definition['credentials'], 'when': when}
+    definition['properties'] = [f'{name}.authMode', f'{name}.region', f'{name}.host', f'{name}.verify']
+    definition['credentials'] = {**definition['credentials'], 'properties': [f'{name}.apikey', f'{name}.account']}
+    definition['credentials'].update(block)
     return definition
 
 
@@ -305,81 +312,157 @@ def _checked(definition: dict) -> None:
     node_summary.refuse_bad_credentials(definition, node_summary.entry_of(definition))
 
 
-def test_a_when_on_a_root_setting_and_its_value_is_taken():
-    definition = _moded('summary_probe_when', {'authMode': ['connection', None]})
-    _checked(definition)
-    assert node_summary.summary_from_definition(definition, None)['credentials']['type'] == 'summaryprobe'
+def _seed_verdict(definition: dict):
+    """What the seed says of the block (``seed_nodes.node_summary_of``): None when it is taken, else its sentence."""
+    import json
+
+    from ai.account.seed_nodes import node_summary_of
+
+    entry = {'moduleId': 'probe', 'services': 'services.json'}
+    try:
+        node_summary_of(entry, {'services.json': json.dumps(definition).encode('utf-8')})
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
-@pytest.mark.parametrize(
-    'definition',
-    [{'protocol': 'x://'}, {'protocol': 'x://', 'credentials': {'type': 'openai', 'scopes': ['read', {'oops': 1}]}}],
-    ids=['no_block', 'no_when_and_no_field_scope'],
-)
-def test_a_block_with_nothing_the_schema_rules_check_is_taken(definition):
-    # A fixed name and an entry of the wrong shape are the full check's, which needs the credential type
-    node_summary.refuse_bad_credentials(definition, {})
+async def _validate_verdict(definition: dict, monkeypatch):
+    """
+    What a validation says of the block once the node is on the rail: None when it is taken, else its sentence.
+
+    The node is served as the rail serves it (``node_store.expanded``, then ``node_store.using``), the server
+    holds its declaration as a read of the rail leaves it, and the block is read through the door every
+    validation and start reads it through (``node_credential``), whose refusal a validation words with
+    ``declared_wrongly``.
+    """
+    from collections import OrderedDict
+
+    from ai.credentials.credential_types import forget_credential_types
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import declared_wrongly, node_credential
+
+    provider = node_summary.provider_of(definition)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    monkeypatch.setattr(node_store, '_declarations', [declaration_of(definition)])
+    node = {'nodeId': provider, 'sha256': provider, 'services': {'services.json': definition}, 'icons': {}}
+    forget_credential_types()
+    try:
+        served = {**node, **(await node_store.expanded(node))}
+        with node_store.using({provider: served}):
+            node_credential(provider, {})
+    except ValueError as exc:
+        return declared_wrongly(provider, exc)
+    finally:
+        forget_credential_types()
+    return None
 
 
-@pytest.mark.parametrize(
-    'when, says',
-    [
-        ({'noSuchSetting': ['connection']}, '"noSuchSetting", which is no setting of the node'),
-        ({'authMode': ['bogusMode']}, "'bogusMode', which is not one of its values"),
-        ({'region': ['eu']}, '"region", which is a parameter'),
-    ],
-    ids=['unknown_setting', 'value_outside_the_enum', 'a_parameter'],
-)
-def test_a_when_that_breaks_a_server_rule_is_refused_naming_the_node(when, says):
-    """The engine takes the block (it checks the shape); the rules that need the schema refuse it, as a run would."""
+#: Blocks a validation takes. A scope may name a parameter (since #4551 a node checks each value it uses).
+TAKEN = [
+    pytest.param({}, id='type_alone'),
+    pytest.param({'when': {'authMode': ['connection', None]}}, id='when_on_a_root_enum_setting'),
+    pytest.param({'when': {'verify': [None]}}, id='when_null_on_a_boolean'),
+    pytest.param({'scopes': [{'field': 'host'}]}, id='scope_on_a_setting'),
+    pytest.param({'scopes': [{'field': 'region'}]}, id='scope_on_a_parameter'),
+    pytest.param({'scopes': [{'field': 'host', 'segment': True}]}, id='scope_as_a_segment'),
+    pytest.param({'matches': {'account': 'host'}}, id='matches_a_shown_field'),
+]
+
+#: Blocks the engine takes (it checks the shape) and every validation refuses, with what the refusal says.
+REFUSED = [
+    pytest.param(
+        {'when': {'noSuch': ['x']}},
+        '"credentials.when" names "noSuch", which is no setting of the node',
+        id='when_on_no_setting',
+    ),
+    pytest.param(
+        {'when': {'authMode': ['bogus']}},
+        '"credentials.when" gives "authMode" \'bogus\', which is not one of its values',
+        id='when_outside_the_enum',
+    ),
+    pytest.param(
+        {'when': {'region': ['eu']}},
+        '"credentials.when" names "region", which is a parameter',
+        id='when_on_a_parameter',
+    ),
+    pytest.param(
+        {'when': {'verify': ['yes']}},
+        '"verify" is a boolean setting, which never holds one',
+        id='when_text_on_a_boolean',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'noSuch'}]},
+        'a scope names "noSuch", which is no setting of the node',
+        id='scope_on_no_setting',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'authMode', 'map': {'settings': ['a'], 'connection': ['b']}}]},
+        'The scope of "authMode" has the unknown member "map"',
+        id='scope_with_a_map',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'region', 'perCall': True}]},
+        'The scope of "region" has the unknown member "perCall"',
+        id='scope_per_call',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host'}, {'field': 'host'}]}, 'The scope of "host" is declared twice', id='scope_twice'
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host', 'segment': 'yes'}]},
+        'The scope of "host": "segment" is true or false',
+        id='segment_not_a_boolean',
+    ),
+    pytest.param(
+        {'scopes': ['read']},
+        'A "credentials.scopes" entry is {"field": "<setting>"}, not \'read\'',
+        id='scope_a_bare_word',
+    ),
+    pytest.param(
+        {'matches': {'nosuch': 'host'}},
+        '"credentials.matches" names "nosuch", which is no field of the summaryprobe type',
+        id='matches_no_field',
+    ),
+    pytest.param(
+        {'matches': {'apikey': 'host'}},
+        '"credentials.matches" names "apikey", a secret field',
+        id='matches_a_secret_field',
+    ),
+    pytest.param(
+        {'needs': ['pgvector']},
+        '"credentials.needs" names pgvector, which only a postgres connection has',
+        id='needs_another_type',
+    ),
+]
+
+
+@pytest.mark.parametrize('block', TAKEN)
+def test_a_block_a_validation_takes_is_taken(block):
+    _checked(_probe('summary_probe_taken', **block))
+
+
+def test_a_definition_with_no_block_is_taken_without_the_engine():
+    node_summary.refuse_bad_credentials({'protocol': 'x://'}, {})
+
+
+@pytest.mark.parametrize('block, says', REFUSED)
+def test_a_block_a_validation_refuses_is_refused_naming_the_node(block, says):
+    """The engine takes the block; the server's parser refuses it, in the words a validation gives."""
+    definition = _probe('summary_probe_refused', **block)
+    # The engine takes it
+    node_summary.engine_entry(definition)
     with pytest.raises(ValueError) as refused:
-        _checked(_moded('summary_probe_badwhen', when))
-    assert str(refused.value).startswith(
-        'The services.json of summary_probe_badwhen declares its credential wrongly: "credentials.when"'
-    )
+        _checked(definition)
+    assert str(refused.value).startswith('The services.json of summary_probe_refused declares its credential wrongly: ')
     assert says in str(refused.value)
 
 
-def _scoped(name: str, scopes: list) -> dict:
-    """A moded definition, with no when and a text setting ``host``, whose block declares ``scopes``."""
-    definition = _moded(name, None)
-    del definition['credentials']['when']
-    definition['propertyDefinitions'][f'{name}.host'] = {'type': 'string', 'title': 'Host'}
-    definition['properties'].append(f'{name}.host')
-    definition['credentials']['scopes'] = scopes
-    return definition
+@pytest.mark.asyncio
+@pytest.mark.parametrize('block', [*TAKEN, *(pytest.param(case.values[0], id=case.id) for case in REFUSED)])
+async def test_the_seed_and_a_validation_give_one_verdict_on_a_block(block, monkeypatch):
+    definition = _probe('summary_probe_verdict', **block)
 
-
-@pytest.mark.parametrize(
-    'scopes',
-    [
-        [{'field': 'authMode', 'map': {'settings': ['a'], 'connection': ['b']}}],
-        [{'field': 'region', 'perCall': True}],
-        [{'field': 'authMode'}],
-    ],
-    ids=['a_map_covering_the_enum', 'a_per_call_parameter', 'a_setting'],
-)
-def test_a_scope_on_a_field_of_the_node_is_taken(scopes):
-    _checked(_scoped('summary_probe_scope', scopes))
-
-
-@pytest.mark.parametrize(
-    'scopes, says',
-    [
-        ([{'field': 'noSuchField'}], 'a scope names "noSuchField", which is no field of the node'),
-        ([{'field': 'region'}], 'a scope names "region", which is a parameter: a scope field must be configuration'),
-        (
-            ['read', {'field': 'authMode', 'map': {'settings': ['a']}}],
-            'the scope map of "authMode" lists nothing for connection',
-        ),
-        ([{'field': 'host', 'map': {'x': ['a']}}], 'a scope maps "host", which is not an enum'),
-    ],
-    ids=['no_such_field', 'a_parameter', 'a_map_missing_a_value', 'a_map_on_no_enum'],
-)
-def test_a_scope_that_breaks_a_server_rule_is_refused_naming_the_node(scopes, says):
-    with pytest.raises(ValueError) as refused:
-        _checked(_scoped('summary_probe_badscope', scopes))
-    assert str(refused.value) == f'The services.json of summary_probe_badscope declares its credential wrongly: {says}'
+    assert _seed_verdict(definition) == await _validate_verdict(definition, monkeypatch)
 
 
 def test_a_definition_the_engine_refuses_raises_the_engines_sentence():

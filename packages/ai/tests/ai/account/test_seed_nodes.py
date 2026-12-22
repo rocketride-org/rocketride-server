@@ -503,10 +503,17 @@ def _echo_with(block):
     return json.dumps(definition)
 
 
+#: Blocks the engine takes and every validation refuses (``task_credentials.credential_decl``), with what it says.
 BAD_BLOCKS = [
     pytest.param({'when': {'noSuchSetting': ['connection']}}, 'no setting of the node', id='when_on_no_setting'),
     pytest.param({'when': {'authMode': ['bogusMode']}}, 'not one of its values', id='when_outside_the_enum'),
-    pytest.param({'scopes': [{'field': 'noSuchField'}]}, 'no field of the node', id='scope_on_no_field'),
+    pytest.param({'scopes': [{'field': 'noSuchField'}]}, 'which is no setting of the node', id='scope_on_no_setting'),
+    pytest.param(
+        {'scopes': [{'field': 'authMode', 'perCall': True}]}, 'has the unknown member "perCall"', id='scope_per_call'
+    ),
+    pytest.param(
+        {'matches': {'apikey': 'authMode'}}, 'a secret field of the seedecho type', id='matches_a_secret_field'
+    ),
 ]
 
 

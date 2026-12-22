@@ -45,6 +45,8 @@ class IGlobal(IGlobalBase):
     max_validation_attempts: int = 5
     db_description: str = ''
     table: str = ''
+    # The node writes through its door and takes no connection, so the write check of DatabaseInstanceBase passes
+    may_write: bool = True
 
     def beginGlobal(self) -> None:
         """Read the node's settings from its configuration; nothing is connected or reflected."""

@@ -36,7 +36,6 @@ from ai.credentials.credential_types import (
     CredentialType,
     CredentialTypeError,
     CredentialTypes,
-    allowed_scopes,
     credential_types,
     forget_credential_types,
     held_fields,
@@ -78,16 +77,17 @@ def test_the_snapshot_holds_only_the_members_of_a_form():
         assert set(schema) <= {'type', 'label', 'description', 'properties', 'oneOf'}, name
 
 
-def test_a_shipped_type_reads_its_fields_secrets_requirements_and_scopes():
+def test_a_shipped_type_reads_its_fields_secrets_and_requirements():
     types = fixture_types()
     qdrant = types.get('qdrant')
-    assert qdrant.fields == ('url', 'apikey', 'scopes', 'caCertificate')
+    assert qdrant.fields == ('url', 'apikey', 'caCertificate')
     assert (qdrant.secret, qdrant.required, qdrant.untrimmed) == ({'apikey'}, {'url'}, {'caCertificate'})
-    assert qdrant.scoped and qdrant.label == 'Qdrant'
+    assert qdrant.label == 'Qdrant'
     postgres = types.get('postgres')
     # A password keeps its whitespace ("trim": false); a PEM field is many lines ("format": "textarea")
     assert {'password', 'readPassword', 'sslpassword', 'sslrootcert', 'sslcert', 'sslkey'} == postgres.untrimmed
-    assert not types.get('openai').scoped
+    # "May write" is a plain field of a two-login type, beside its logins
+    assert 'mayWrite' in postgres.fields and 'mayWrite' not in postgres.secret
 
 
 # ==== A type that cannot be read ========================================================
@@ -115,12 +115,10 @@ def test_label_and_description_are_text_a_description_of_several_lines_joined():
     assert (ctype.label, ctype.description) == ('Test', 'One line. Another.')
 
 
-def test_a_field_at_scopes_makes_a_type_one_with_scopes_and_must_be_a_list_of_names():
-    assert parse_type('acme', bearer(scoped=True)).scoped
-    assert not parse_type('acme', bearer()).scoped
-    _refused(_form(field('apikey'), field('scopes')), match='scopes field is a list of names')
-    item = {'name': 'scope', 'path': 'scopes[].scope', 'type': 'number'}
-    _refused(_form(field('apikey'), {**field('scopes', 'array'), 'item': item}), match='scopes field')
+@pytest.mark.parametrize('scopes', [field('scopes', 'array'), field('scopes')], ids=['list', 'text'])
+def test_a_field_at_scopes_is_refused_what_a_connection_allows_is_kept_beside_its_fields(scopes):
+    error = _refused(_form(field('apikey'), scopes))
+    assert 'scopes is no field of a connection' in str(error)
 
 
 # ==== Only the form is read =============================================================
@@ -224,10 +222,8 @@ def test_a_type_keeps_the_default_each_field_declares_and_none_for_one_without()
 # ==== The sending fields ================================================================
 
 
-def test_the_sending_fields_are_every_non_secret_field_but_scopes():
-    ctype = parse_type(
-        'acme', _form(field('url'), field('apikey'), field('region'), field('scopes', 'array'), field('token'))
-    )
+def test_the_sending_fields_are_every_non_secret_field():
+    ctype = parse_type('acme', _form(field('url'), field('apikey'), field('region'), field('token')))
     assert sending_fields(ctype) == {'url', 'region'}
     assert sending_fields(fixture_types().get('openai')) == frozenset()
     assert sending_fields(fixture_types().get('s3')) == {
@@ -236,6 +232,14 @@ def test_the_sending_fields_are_every_non_secret_field_but_scopes():
         'accessKeyId',
         'caCertificate',
     }
+
+
+def test_a_field_that_says_where_no_key_goes_is_no_sending_field():
+    # May write decides which login a node is handed, never where a key goes: changing it needs no key again
+    ctype = parse_type(
+        'acme', _form(field('host'), field('apikey'), {**field('mayWrite', 'boolean'), 'sending': False})
+    )
+    assert sending_fields(ctype) == {'host'}
 
 
 # ==== oneOf and what a connection holds =================================================
@@ -281,11 +285,6 @@ def test_a_connection_holds_exactly_one_group():
 
 def test_held_fields_are_those_holding_something():
     assert held_fields({'a': 'x', 'b': '', 'c': None, 'd': [], 'e': {}, 'f': 0, 'g': False}) == {'a', 'f', 'g'}
-
-
-def test_a_connection_of_a_type_without_scopes_allows_nothing_whatever_its_row_holds():
-    assert allowed_scopes(parse_type('acme', bearer()), ['read']) == frozenset()
-    assert allowed_scopes(parse_type('acme', bearer(scoped=True)), ['read', 'docs']) == {'read', 'docs'}
 
 
 # ==== The table ===========================================================================
@@ -452,7 +451,7 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
 
     # The registry fills: the object held all along reads it, and it is kept from then on
     registry.update(fixture_schemas())
-    assert held.get('qdrant').scoped and 'qdrant' in load_credential_types()
+    assert held.get('qdrant').label == 'Qdrant' and 'qdrant' in load_credential_types()
     kept = len(asked)
     assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
     assert len(asked) == kept
@@ -467,7 +466,7 @@ def test_every_ca_field_the_engine_resolves_is_marked_and_nothing_else_is():
         for prop in schema.get('properties') or []:
             if prop.get('role') == 'ca':
                 marked.add((name, prop['name']))
-            if prop.get('name') in ('caCertificate', 'sslrootcert'):
+            if prop.get('name') in ('caCertificate', 'sslrootcert', 'storageCaCertificate'):
                 named.add((name, prop['name']))
         assert ca_field_paths(schema) == [path for kind, path in sorted(marked) if kind == name]
-    assert marked == named and len(marked) == 23
+    assert marked == named and len(marked) == 24

@@ -63,6 +63,7 @@ from ai.common.utils import (
     require_str,
     require_str_list,
 )
+from ai.common.utils.url_path import path_segment
 from nodes.core.microsoft_access import MicrosoftAccessError
 
 from .. import graph_client
@@ -73,7 +74,6 @@ from .client import (
     MAX_TOP,
     MESSAGE_SELECT,
     SERVICE,
-    _seg,
     clean_attachment_meta,
     clean_folder,
     clean_message,
@@ -130,13 +130,13 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
 
     def _msg(self, message_id: str) -> str:
-        return f'{self._base()}/messages/{_seg(message_id)}'
+        return f'{self._base()}/messages/{path_segment(message_id)}'
 
     def _folder_path(self, folder_id: str) -> str:
-        return f'{self._base()}/mailFolders/{_seg(folder_id)}'
+        return f'{self._base()}/mailFolders/{path_segment(folder_id)}'
 
     # =======================================================================
     # DIAGNOSTICS
@@ -546,7 +546,7 @@ class IInstance(MicrosoftToolInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_outlook_mail')
         message_id = require_str(args, 'message_id', tool_name='outlook_mail_get_attachment')
         attachment_id = require_str(args, 'attachment_id', tool_name='outlook_mail_get_attachment')
-        data = request(self._auth(), 'GET', f'{self._msg(message_id)}/attachments/{_seg(attachment_id)}')
+        data = request(self._auth(), 'GET', f'{self._msg(message_id)}/attachments/{path_segment(attachment_id)}')
         return {
             'name': data.get('name'),
             'contentType': data.get('contentType'),

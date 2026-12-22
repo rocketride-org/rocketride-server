@@ -41,7 +41,7 @@ import { useFlowGraph } from '../context/FlowGraphContext';
 import { IService, IServiceCapabilities } from '../types';
 import { templates as templateCatalog } from '../templates';
 import { commonStyles, constantMarkers, validateConfig } from 'shell';
-import type { ITemplate } from '../templates/types';
+import type { ITemplate, ITemplateSettings } from '../templates/types';
 import { Icon } from '../util/Icon';
 import { hasConfigurableSchema } from '../util/helpers';
 import TemplatePickerDialog from './TemplatePickerDialog';
@@ -148,7 +148,7 @@ const styles = {
 // =============================================================================
 
 interface IEmptyCanvasPromptProps {
-	instantiateTemplate: (template: ITemplate, resolvedProviders: Record<string, string>) => void;
+	instantiateTemplate: (template: ITemplate, resolvedProviders: Record<string, string>, settings: ITemplateSettings) => void;
 	/** Called after a source node is added so the host can fitView + show config toast. */
 	onNodeAdded: (nodeId: string, formDataValid: boolean) => void;
 }

@@ -40,7 +40,8 @@ rule:
   label, description   both are required, non-empty, and a description says
                        nothing about a proxy: the Add connection form shows
                        them, and nothing else names the type for a person.
-  undefined-property   a name the block lists that the file does not define.
+  undefined-property   a name the block lists that neither the file nor a shared
+                       definitions file (core/services.common.*.json) defines.
   nested-field         a form's fields are top-level fields: a name defined
                        only inside a group, or a field that is a group or a
                        selector once its base is followed, is refused, as the
@@ -728,7 +729,9 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     for value in own.values():
         defined_inside(value.get('properties') if isinstance(value, dict) else None)
         defined_inside(value.get('enum') if isinstance(value, dict) else None)
-    missing = [one for one in listed if one not in own]
+    # A name a shared definitions file defines (core/services.common.*.json) is defined for every form that lists
+    # it: the nodes of one kind of key list the same shared fields, so their forms are one
+    missing = [one for one in listed if one not in own and one not in context.survives]
     deep = [one for one in missing if one in inside]
     if deep:
         out.append(
@@ -955,14 +958,6 @@ def env_declarations(parsed: dict) -> list[Finding]:
     return out
 
 
-#: Arrays still written with ``"items"``, each with the reason it cannot move yet. Their elements are not checked.
-ITEMS_KEPT = {
-    # A field of its item is a secret (the token in each row, masked in the form), and the engine refuses a secret
-    # inside an array item (services.cpp, expandProperty) once the item is resolved
-    ('tool_github/services.json', 'github.credentialMap'),
-}
-
-
 def unresolved_items(parsed: dict) -> list[Finding]:
     """
     Every array field whose item is written ``"items"`` and names properties, which the engine leaves unresolved.
@@ -985,12 +980,7 @@ def unresolved_items(parsed: dict) -> list[Finding]:
         # propertyDefinitions), so a branch or definition called "items" or "default" is walked as one
         if isinstance(node, dict):
             items = node.get('items')
-            if (
-                not names
-                and isinstance(items, dict)
-                and isinstance(items.get('properties'), list)
-                and (name, where) not in ITEMS_KEPT
-            ):
+            if not names and isinstance(items, dict) and isinstance(items.get('properties'), list):
                 out.append(
                     Finding(
                         'items-unresolved',

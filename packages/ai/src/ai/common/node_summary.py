@@ -55,8 +55,9 @@ SUMMARY_FIELDS = (
     'sourceKind',
 )
 
-#: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes
-_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes')
+#: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes,
+#: and the ``when`` under which the block applies
+_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes', 'when')
 
 #: The members of a credentials block that declare its connection's form, as the engine reads them
 FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
@@ -125,8 +126,8 @@ def summary_of(entry: Dict[str, Any], icon_svg: Optional[str]) -> Dict[str, Any]
 
     Returns:
         The ``SUMMARY_FIELDS`` the entry has; ``iconSvg`` when there is an icon; ``credentials``
-        (``type``, ``label``, ``scopes``) when the entry has a resolved credentials block, otherwise
-        ``secrets`` (:func:`secret_fields`) when the node has any.
+        (``type``, ``label``, ``scopes``, ``when``, each the block has) when the entry has a resolved
+        credentials block, otherwise ``secrets`` (:func:`secret_fields`) when the node has any.
     """
     summary: Dict[str, Any] = {key: copy.deepcopy(entry[key]) for key in SUMMARY_FIELDS if key in entry}
     if icon_svg:
@@ -202,7 +203,8 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
 
     Returns:
         The resolved entry: the display fields, the expanded ``properties``, ``params``, ``capabilities``
-        and the resolved ``credentials`` block.
+        and the resolved ``credentials`` block, with the ``when`` of the definition it lists
+        (:func:`with_when`).
 
     Raises:
         Exception: The engine refuses the definition; the message is the engine's.
@@ -212,12 +214,38 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
     from rocketlib import getServiceDefinition, getServiceDefinitions
 
     provider = provider_of(definition)
-    custom = [] if getServiceDefinition(provider) is not None else [definition]
+    own = getServiceDefinition(provider)
+    custom = [] if own is not None else [definition]
     services = as_dict(getServiceDefinitions(custom, True)).get('services') or {}
     for name, entry in services.items():
         if str(name).lower() == provider and isinstance(entry, dict):
-            return entry
+            return with_when(entry, as_dict(own) if own is not None else definition)
     raise NotOffered(f'the engine lists no service {provider!r} for the definition')
+
+
+def with_when(entry: Dict[str, Any], definition: Any) -> Dict[str, Any]:
+    """
+    An engine-resolved entry whose ``credentials`` block carries the ``when`` its definition authors.
+
+    The engine resolves a node's credentials block to its type, the type's
+    form and the node's scopes; the block's ``when`` (the root settings under
+    which the node takes a connection) is the server's to read. A client
+    decides from it whether a node needs a connection without a round trip,
+    so every entry and summary a client receives carries it.
+
+    Args:
+        entry: The entry the engine lists for the definition.
+        definition: The definition as authored.
+
+    Returns:
+        The entry with ``credentials.when`` added when both have a credentials block and the authored one has a
+        ``when``; otherwise the entry as it is. The entry given is not changed.
+    """
+    block = definition.get('credentials') if isinstance(definition, dict) else None
+    resolved = entry.get('credentials')
+    if not isinstance(block, dict) or 'when' not in block or not isinstance(resolved, dict):
+        return entry
+    return {**entry, 'credentials': {**resolved, 'when': copy.deepcopy(block['when'])}}
 
 
 def entry_of(definition: Dict[str, Any]) -> Dict[str, Any]:
@@ -225,64 +253,44 @@ def entry_of(definition: Dict[str, Any]) -> Dict[str, Any]:
     return engine_entry({key: value for key, value in definition.items() if key != 'icon'})
 
 
-def _scope_fields(declared: Any) -> List[Dict[str, Any]]:
-    """
-    The fields a credentials block's scopes read, as ``task_credentials._check_field`` takes them.
-
-    Only well-formed field scopes: a fixed name, and any entry of the wrong shape, are left to the full check
-    a run makes, which needs the credential type.
-    """
-    fields: List[Dict[str, Any]] = []
-    for scope in declared if isinstance(declared, list) else []:
-        if not isinstance(scope, dict) or not isinstance(scope.get('field'), str) or not scope['field']:
-            continue
-        per_call = scope.get('perCall', False)
-        if not isinstance(per_call, bool):
-            continue
-        if 'map' not in scope:
-            fields.append({'field': scope['field'], 'per_call': per_call})
-        elif isinstance(scope['map'], dict) and scope['map']:
-            fields.append({'field': scope['field'], 'needs_enum': [str(value) for value in scope['map']]})
-    return fields
-
-
 def refuse_bad_credentials(definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
     """
-    Refuse a credentials block the engine takes but that breaks a rule needing only the node's schema.
+    Refuse a credentials block the engine takes but every validate and start of a pipeline naming the node refuses.
 
-    The engine checks the block's shape. The rules below are the server's (``task_credentials``), which every
-    validate and start of a pipeline naming the node applies:
+    The engine checks the block's shape. The rest is the server's block parser (``task_credentials.credential_decl``),
+    which a validation and a start run for every node with a block (``node_credential``), with the node's schema.
+    It is called here as they call it, on what they would read for this node once it is on the rail:
 
-    - the ``when``: each key a root setting that is no parameter, each text one its setting's enum lists
-      (``read_when``);
-    - each scope's field: a field of the node that is no parameter, nor under a parameter selector, unless
-      the scope is per call; a scope map's field an enum whose values the map covers (``_check_field``).
-
-    The type and the fixed scope names are not checked here: they need the server's credential type table,
-    and a node may declare a type of its own that the server learns only once the node is stored.
+    - the schema: the ``properties``, ``params`` and ``capabilities`` of the entry the engine lists for the
+      definition (``node_store._expand`` keeps the same members as the node's schema);
+    - the credential types: the engine's, settled with this definition's own declaration (:func:`declaration_of`),
+      as the server settles the rail's declarations (``credential_types.load_credential_types``). A node the engine
+      has itself declares its type in the engine, and the server reads no declaration of it either.
 
     Args:
         definition: The definition as authored.
         entry: The entry the engine lists for it (:func:`entry_of`).
 
     Raises:
-        ValueError: A rule is broken, in the words of the server's check (``task_credentials.declared_wrongly``).
+        ValueError: The parser refuses the block, in the words a validation gives
+            (``task_credentials.declared_wrongly``).
     """
-    block = definition.get('credentials')
-    if not isinstance(block, dict):
+    if 'credentials' not in definition:
         return
-    # Imported here: the credentials module imports the egress types, which this module's importers need not load
-    from ai.modules.task.task_credentials import _check_field, declared_wrongly, read_when
+    # Imported here: the credentials modules import the egress types, which this module's importers need not load
+    from rocketlib import getServiceDefinition
 
-    # The schema a run checks the block against (node_store._expand reads the same members of the entry)
+    from ai.credentials.credential_types import CredentialTypes, _ask_engine
+    from ai.modules.task.task_credentials import credential_decl, declared_wrongly
+
+    provider = provider_of(definition)
+    declaration = declaration_of(definition)
+    answer = _ask_engine([] if declaration is None or getServiceDefinition(provider) is not None else [declaration])
     schema = {name: entry[name] for name in ('properties', 'params', 'capabilities') if name in entry}
     try:
-        if 'when' in block:
-            read_when(block['when'], schema)
-        for field in _scope_fields(block.get('scopes')):
-            _check_field(schema=schema, **field)
+        credential_decl(definition, schema, CredentialTypes.from_mapping(answer), answer)
     except ValueError as exc:
-        raise ValueError(declared_wrongly(provider_of(definition), exc)) from None
+        raise ValueError(declared_wrongly(provider, exc)) from None
 
 
 class NotOffered(ValueError):
