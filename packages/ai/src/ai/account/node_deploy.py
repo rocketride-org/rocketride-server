@@ -37,7 +37,7 @@ import stat
 import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import json5
 from rocketlib import warning
@@ -122,6 +122,13 @@ _ICON_STYLE = {
     'font-weight',
     'text-anchor',
 }
+
+# The most elements an icon may draw once every <use> and url(#...) reference in it is followed: a few
+# nested <use> groups otherwise draw millions of copies from a few hundred bytes and hang the canvas
+MAX_ICON_DRAWN_ELEMENTS = 10_000
+# What a reference to a gradient draws: nothing of its own, so it is not counted
+_ICON_PAINTS = {'lineargradient', 'radialgradient'}
+_ICON_REFERENCE = re.compile(r'url\(\s*[\'"]?\s*#([^\s\'")]+)', re.IGNORECASE)
 
 
 def module_of(node_id: str) -> str:
@@ -368,7 +375,8 @@ def _is_services(name: str) -> bool:
 
 def _check_icon(what: str, svg: str) -> None:
     """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
-    body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
+    # The XML declaration alone: <?xml-stylesheet ...?> and any other processing instruction stay, and are refused
+    body = re.sub(r'^\s*<\?xml(?:\s[^>]*)?\?>', '', svg)
     # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA, a comment
     if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<!--', body, re.IGNORECASE):
         raise NodePackageInvalid(f'{what} holds markup other than SVG elements')
@@ -394,6 +402,42 @@ def _check_icon(what: str, svg: str) -> None:
                 or re.search(r'url\((?!\s*[\'"]?\s*#)', value, re.IGNORECASE)
             ):
                 raise NodePackageInvalid(f'{what} sets {local}="{value[:40]}", which an icon may not')
+    _check_icon_drawn(what, root)
+
+
+def _check_icon_drawn(what: str, root: ElementTree.Element) -> None:
+    """Refuse an icon that draws more than MAX_ICON_DRAWN_ELEMENTS once its references are followed, or loops."""
+    by_id = {element.get('id'): element for element in root.iter() if element.get('id')}
+    drawn: Dict[int, int] = {}
+    following: Set[int] = set()
+
+    def count(element: ElementTree.Element) -> int:
+        key = id(element)
+        if key in drawn:
+            return drawn[key]
+        if key in following:
+            raise NodePackageInvalid(f'{what} refers to itself through its references')
+        following.add(key)
+        total = 1 + sum(count(child) for child in element)
+        for attribute, value in element.attrib.items():
+            local = attribute.rsplit('}', 1)[-1].lower()
+            names = [value[1:]] if local == 'href' and value.startswith('#') else _ICON_REFERENCE.findall(value)
+            for name in names:
+                target = by_id.get(name)
+                if target is not None and target.tag.rsplit('}', 1)[-1].lower() not in _ICON_PAINTS:
+                    total += count(target)
+        following.discard(key)
+        if total > MAX_ICON_DRAWN_ELEMENTS:
+            raise NodePackageInvalid(
+                f'{what} draws more than {MAX_ICON_DRAWN_ELEMENTS} elements once its references are followed'
+            )
+        drawn[key] = total
+        return total
+
+    try:
+        count(root)
+    except RecursionError:
+        raise NodePackageInvalid(f'{what} nests deeper than an icon may') from None
 
 
 def _drawing_style(style: str) -> bool:

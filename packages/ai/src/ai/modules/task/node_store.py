@@ -66,6 +66,7 @@ from rocketlib import debug, warning
 
 from ai.account import account
 from ai.common.node_summary import engine_entry
+from ai.modules.task.types import TaskError
 
 #: How many expanded node versions are kept in this process, the least recently used dropped first. Workspaces
 #: fetch one node at a time where its digest changed, so the bound holds every version the active callers are served
@@ -508,7 +509,9 @@ async def run_requirements(pipeline: Dict[str, Any], nodes: Iterable[Dict[str, A
         and a node with no requirement file has none.
 
     Raises:
-        Exception: A version's or a source folder's files cannot be read, or one is not UTF-8 text.
+        TaskError: TASK_ENGINE_START_FAILED naming the node and version whose files cannot be read (its
+            package lost from the store, a file that is not UTF-8 text), never the store's own path.
+        Exception: A source folder's files cannot be read, or one is not UTF-8 text.
     """
     # The sources first: their answer stands for every folder they define, also when it is "none", and
     # the rail's version of such a folder is not read at all
@@ -517,7 +520,17 @@ async def run_requirements(pipeline: Dict[str, Any], nodes: Iterable[Dict[str, A
     for node in nodes:
         module = str(node.get('module') or '')
         if module and module not in read:
-            read[module] = await requirement_files(node)
+            try:
+                read[module] = await requirement_files(node)
+            except Exception as e:
+                # The store's failure names its own path; the owner is told which node and version
+                warning(f'NODE_UNREADABLE: {node.get("nodeId")} v{node.get("version")}: {e!r}')
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The pipeline cannot start: node {node.get("nodeId")} v{node.get("version")} '
+                    'could not be read from the store',
+                    engineKey='',
+                ) from e
     return {module: files for module, files in read.items() if files}
 
 

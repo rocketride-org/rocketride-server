@@ -65,12 +65,58 @@ const UNKNOWN_SVG =
 const NON_COLORS = new Set(['none', 'transparent', 'currentcolor', 'inherit', '']);
 
 /**
+ * The most elements an icon may draw once every `<use>` and `url(#...)`
+ * reference is followed (the server's MAX_ICON_DRAWN_ELEMENTS): a few nested
+ * `<use>` groups otherwise draw millions of copies and hang the canvas.
+ */
+const MAX_DRAWN_ELEMENTS = 10_000;
+/** A reference to a gradient draws nothing of its own, so it is not counted. */
+const PAINT_SERVERS = new Set(['lineargradient', 'radialgradient']);
+const URL_REFERENCE = /url\(\s*['"]?\s*#([^\s'")]+)/gi;
+
+/** Whether an icon draws no more than MAX_DRAWN_ELEMENTS, with its references followed and none looping. */
+function drawsWithinLimit(root: Element, all: Element[]): boolean {
+	const byId = new Map<string, Element>();
+	for (const el of all) if (el.id && !byId.has(el.id)) byId.set(el.id, el);
+	const drawn = new Map<Element, number>();
+	const following = new Set<Element>();
+	const count = (el: Element): number => {
+		const known = drawn.get(el);
+		if (known !== undefined) return known;
+		if (following.has(el)) return Infinity;
+		following.add(el);
+		let total = 1;
+		for (const child of Array.from(el.children)) total += count(child);
+		for (const attr of Array.from(el.attributes)) {
+			const name = attr.name.toLowerCase();
+			const isRef = (name === 'href' || name === 'xlink:href') && attr.value.startsWith('#');
+			const refs = isRef ? [attr.value.slice(1)] : Array.from(attr.value.matchAll(URL_REFERENCE), (m) => m[1]);
+			for (const ref of refs) {
+				const target = byId.get(ref);
+				if (target && !PAINT_SERVERS.has(target.localName.toLowerCase())) total += count(target);
+			}
+			if (total > MAX_DRAWN_ELEMENTS) break;
+		}
+		following.delete(el);
+		drawn.set(el, total);
+		return total;
+	};
+	try {
+		return count(root) <= MAX_DRAWN_ELEMENTS;
+	} catch {
+		// Nested deeper than the call stack: not an icon
+		return false;
+	}
+}
+
+/**
  * Sanitizes and theme-enables one raw SVG text.
  *
  * Parses the text as SVG, removes scripting-capable content (script,
  * foreignObject, event-handler attributes, javascript: URLs), applies the
  * auto-currentColor rewrite when the icon is monochrome, and returns the
- * serialized result. Returns null when the text does not parse as SVG —
+ * serialized result. Returns null when the text does not parse as SVG, or
+ * draws more than MAX_DRAWN_ELEMENTS through its references —
  * a bad icon must never break rendering (callers fall back to unknown).
  *
  * @param text - Raw SVG text as served in the services icon table.
@@ -89,6 +135,7 @@ function processSvg(text: string): string | null {
 	// step: strip scripting-capable elements and attributes
 	doc.querySelectorAll('script, foreignObject').forEach((el) => el.remove());
 	const all = [root, ...Array.from(root.querySelectorAll('*'))];
+	if (!drawsWithinLimit(root, all)) return null;
 	for (const el of all) {
 		for (const attr of Array.from(el.attributes)) {
 			const name = attr.name.toLowerCase();

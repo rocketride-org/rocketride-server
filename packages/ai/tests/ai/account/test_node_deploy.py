@@ -29,6 +29,12 @@ from ai.modules.task.commands.cmd_deploy import DeployCommands
 
 # HTML parsing turns the instruction into a comment and lets the img out of the svg
 PI_BREAKOUT = '<svg xmlns="http://www.w3.org/2000/svg"><?x ><img/src/onerror=alert(document.domain)>?></svg>'
+# Five levels of ten <use> of the level below: 100,000 drawn copies from a few hundred bytes
+USE_BOMB = (
+    '<svg><defs><path id="a0" d="M0 0"/>'
+    + ''.join(f'<g id="a{n}">' + f'<use href="#a{n - 1}"/>' * 10 + '</g>' for n in range(1, 6))
+    + '</defs><use href="#a5"/></svg>'
+)
 
 
 def _conn(teams=None, developer_id='acme'):
@@ -467,6 +473,12 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         ),
         (lambda: _package(files={'echo.svg': '<svg><use href="javascript:alert(1)"/></svg>'}), 'sets href'),
         (lambda: _package(files={'echo.svg': PI_BREAKOUT}), 'other than SVG elements'),
+        (
+            lambda: _package(files={'echo.svg': '<?xml-stylesheet href="https://evil.example/a.css"?><svg/>'}),
+            'other than SVG elements',
+        ),
+        (lambda: _package(files={'echo.svg': USE_BOMB}), 'draws more than 10000 elements'),
+        (lambda: _package(files={'echo.svg': '<svg><g id="a"><use href="#a"/></g></svg>'}), 'refers to itself'),
         (lambda: _package(files={'echo.svg': '<svg><style>body{display:none}</style></svg>'}), 'holds <style>'),
         (lambda: _package(files={'echo.svg': '<svg><rect fill="url(https://evil.example/x)"/></svg>'}), 'sets fill'),
         (lambda: _package(files={'echo.svg': '<!DOCTYPE svg [<!ENTITY a "a">]><svg/>'}), 'other than SVG elements'),
@@ -581,6 +593,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'icon-foreign-object',
         'icon-javascript-url',
         'icon-processing-instruction',
+        'icon-xml-stylesheet',
+        'icon-use-amplification',
+        'icon-use-loop',
         'icon-style',
         'icon-outside-url',
         'icon-doctype',
