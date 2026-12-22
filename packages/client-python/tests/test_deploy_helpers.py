@@ -228,25 +228,45 @@ def test_connect_deploy_passes_a_set_key_through():
     assert out.failures == []
 
 
+CLOCK_PACKAGE = json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}})
+
+
+def _deploy(tmp_path, package=CLOCK_PACKAGE, **overrides):
+    """`app deploy` args for a clock app folder written into tmp_path."""
+    (tmp_path / 'clock-ui').mkdir()
+    (tmp_path / 'clock-ui' / 'package.json').write_text(package, encoding='utf-8')
+    defaults = {
+        'uri': 'https://deploy.test',
+        'apikey': 'k',
+        'comment': None,
+        'verbose': False,
+        'publish': None,
+        'json': None,
+    }
+    return SimpleNamespace(
+        app_subcommand='deploy', folder='clock-ui', workspace=str(tmp_path), **{**defaults, **overrides}
+    )
+
+
+def _deploy_client(**overrides):
+    """A client that deploys acme.clock as registry version 5, builds it and publishes it to @me."""
+    artifact = {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}
+    calls = {
+        'developer_status': mock.AsyncMock(return_value={'developerId': 'acme'}),
+        'deploy': SimpleNamespace(add_app=mock.AsyncMock(return_value={'artifact': artifact})),
+        'wait_for_app_build': mock.AsyncMock(return_value={'registryVersion': 5, 'buildStatus': 'ok'}),
+        'publish_app': mock.AsyncMock(return_value={'publish': {'audience': '@me', 'version': 5}}),
+    }
+    return SimpleNamespace(**{**calls, **overrides})
+
+
 @pytest.mark.parametrize('apikey', ['', '  '])
 def test_app_deploy_stops_early_on_a_blank_key(apikey, tmp_path, capsys):
     from rocketride.cli.commands import app
     from rocketride.cli.utils.env import NO_DEPLOY_APIKEY_MESSAGE
 
-    app_dir = tmp_path / 'clock-ui'
-    app_dir.mkdir()
-    (app_dir / 'package.json').write_text(json.dumps({'appManifest': {'id': 'clock'}}))
-    args = SimpleNamespace(
-        app_subcommand='deploy',
-        uri='https://deploy.test',
-        apikey=apikey,
-        folder='clock-ui',
-        workspace=str(tmp_path),
-        publish=None,
-        json=None,
-    )
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock()) as connect:
-        assert asyncio.run(app.run_app(args)) == 1
+        assert asyncio.run(app.run_app(_deploy(tmp_path, apikey=apikey))) == 1
     connect.assert_not_called()
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
 
@@ -263,57 +283,18 @@ def test_app_deploy_stops_early_on_a_blank_key(apikey, tmp_path, capsys):
 def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys):
     from rocketride.cli.commands import app
 
-    app_dir = tmp_path / 'apps' / 'clock-ui'
-    app_dir.mkdir(parents=True)
-    (app_dir / 'package.json').write_text(json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}}))
-    client = SimpleNamespace(
-        developer_status=mock.AsyncMock(return_value={'developerId': 'acme'}),
-        deploy=SimpleNamespace(
-            add_app=mock.AsyncMock(
-                return_value={'artifact': {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}}
-            )
-        ),
-        wait_for_app_build=mock.AsyncMock(return_value={'registryVersion': 5, 'buildStatus': 'ok'}),
-        publish_app=mock.AsyncMock(return_value={'publish': {'audience': '@me', 'version': 5}}),
-    )
-    args = SimpleNamespace(
-        app_subcommand='deploy',
-        uri=uri,
-        apikey='k',
-        folder='apps/clock-ui',
-        workspace=str(tmp_path),
-        comment=None,
-        verbose=False,
-        publish='me',
-        json=str(tmp_path / 'out.json'),
-    )
-    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
+    args = _deploy(tmp_path, uri=uri, publish='me', json=str(tmp_path / 'out.json'))
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=_deploy_client())):
         assert asyncio.run(app.run_app(args)) == 0
     assert f'Open: {link}?appid=acme.clock' in capsys.readouterr().out
-    result = json.loads((tmp_path / 'out.json').read_text())
-    assert result['url'] == f'{link}?appid=acme.clock'
+    assert json.loads((tmp_path / 'out.json').read_text())['url'] == f'{link}?appid=acme.clock'
 
 
 def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
     from rocketride.cli.commands import app
 
-    app_dir = tmp_path / 'clock-ui'
-    app_dir.mkdir()
-    (app_dir / 'package.json').write_text('\ufeff{"appManifest": {"id": "clock"}}', encoding='utf-8')
-    args = SimpleNamespace(
-        app_subcommand='deploy',
-        uri='https://deploy.test',
-        apikey='k',
-        folder='clock-ui',
-        workspace=str(tmp_path),
-        comment=None,
-        verbose=False,
-        publish=None,
-        json=None,
-    )
-    connect = mock.AsyncMock()
-    with mock.patch.object(app, 'connect_client', new=connect):
-        assert asyncio.run(app.run_app(args)) == 1
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock()) as connect:
+        assert asyncio.run(app.run_app(_deploy(tmp_path, package='\ufeff' + CLOCK_PACKAGE))) == 1
     assert "Could not read the app's package.json: Unexpected UTF-8 BOM" in capsys.readouterr().err
     connect.assert_not_called()
 
@@ -329,33 +310,10 @@ def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
 def test_app_deploy_stopped_in_the_build_wait_says_the_version_is_not_published(stop, message, tmp_path, capsys):
     from rocketride.cli.commands import app
 
-    app_dir = tmp_path / 'clock-ui'
-    app_dir.mkdir()
-    (app_dir / 'package.json').write_text(json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}}))
-    client = SimpleNamespace(
-        developer_status=mock.AsyncMock(return_value={'developerId': 'acme'}),
-        deploy=SimpleNamespace(
-            add_app=mock.AsyncMock(
-                return_value={'artifact': {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}}
-            )
-        ),
-        wait_for_app_build=mock.AsyncMock(side_effect=stop),
-        publish_app=mock.AsyncMock(),
-    )
-    args = SimpleNamespace(
-        app_subcommand='deploy',
-        uri='https://deploy.test',
-        apikey='k',
-        folder='clock-ui',
-        workspace=str(tmp_path),
-        comment=None,
-        verbose=False,
-        publish='me',
-        json='-',
-    )
+    client = _deploy_client(wait_for_app_build=mock.AsyncMock(side_effect=stop))
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
         with contextlib.suppress(asyncio.CancelledError):
-            asyncio.run(app.run_app(args))
+            asyncio.run(app.run_app(_deploy(tmp_path, publish='me', json='-')))
     client.publish_app.assert_not_called()
     captured = capsys.readouterr()
     hint = 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me'

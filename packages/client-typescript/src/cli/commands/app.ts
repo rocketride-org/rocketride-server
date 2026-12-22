@@ -193,14 +193,11 @@ async function waitForBuild(client: RocketRideClient, appId: string, registryVer
 	}
 }
 
-/** Which verb is publishing, so a hint names the step that verb takes again. */
-export type PublishVia = 'deploy' | 'publish';
-
 /**
  * Waits for a version's server build, publishes it to the target and prints the link that opens it;
  * shared by `app deploy --publish` and `app publish`. Every failure throws with a hint naming the state left behind.
  */
-export async function publishWhenBuilt(client: RocketRideClient, fullId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: PublishVia }): Promise<{ publish: Record<string, unknown>; url: string }> {
+export async function publishWhenBuilt(client: RocketRideClient, fullId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: 'deploy' | 'publish' }): Promise<{ publish: Record<string, unknown>; url: string }> {
 	const flag = step.via === 'deploy' ? '--publish' : '--to';
 	const typed = /\s/.test(target) ? `"${target}"` : target;
 	const notPublished = `${fullId} v${registryVersion} is deployed but not published; ${step.via === 'deploy' ? `run this deploy again with --publish ${typed}` : `publish it with: rocketride app publish ${fullId} ${registryVersion} --to ${typed}`}`;
