@@ -35,7 +35,6 @@ keyring write runs once it has committed.
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
@@ -45,7 +44,7 @@ import ai.account
 from ai.account.server_bus import MemoryServerBus, install_server_bus
 from ai.modules.task.commands.cmd_credentials import CredentialsCommands
 from ai.modules.task.task_server import TaskServer
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 from . import test_global_key as global_key
 from . import test_task_engine_sharing as sharing
@@ -356,63 +355,70 @@ async def test_the_process_that_took_the_event_ends_its_control_once_and_skips_i
     assert len(released) == 1
 
 
-async def test_a_late_message_never_ends_a_run_the_person_started_after_the_event(
+async def test_a_message_ends_a_run_begun_before_it_was_heard_and_keeps_one_begun_after(
     catalog, engines, released, bus, monkeypatch
 ):
-    """Failing first: a message heard late ended a run the person started after it (added back to the team meanwhile).
-
-    The message carries when the event happened: a control whose check began before it ends, one begun after is kept.
+    """The message carries no time: it is stamped when heard. A control whose check began before that ends; a start
+    of the person on the row whose check begins after it (added back meanwhile) is registered and kept.
     """
     other = await _process()
     before = await _start(other, _pipeline())
-    after = await _start(other, _pipeline(project_id='other'))
     _on_row(before)
-    _on_row(after)
-    # The first control's start began its checks two minutes ago, before the event a minute ago
-    before.spec_checked_at = time.monotonic() - 120
     stopped = _stops(other, monkeypatch)
 
-    payload = {'user_id': 'user-a', 'row_id': 'row-1', 'at': f'{time.time() - 60:.6f}'}
+    payload = {'user_id': 'user-a', 'row_id': 'row-1'}
     await asyncio.to_thread(bus.publish, 'credentials.unreachable', payload, sender='p' * 32)
     await _settle(other)
-
     assert stopped == [(before.key, UNREACHABLE)]
+
+    # Added back, the person starts again: its start finds the row after the message was heard
+    limit_of = other._concurrency_limit_of
+
+    async def found_the_row(control):
+        _on_row(control)
+        return await limit_of(control)
+
+    other._concurrency_limit_of = found_the_row
+    # A later tick of the monotonic clock than the stamp (it ticks every 15.6 ms on Windows)
+    await asyncio.sleep(0.05)
+    try:
+        after = await _start(other, _pipeline(project_id='after'))
+    except TaskError as refused:
+        after = refused
+    await _settle(other)
+
+    assert not isinstance(after, TaskError), after
     assert other._task_control[after.key] is after
+    assert (after.key, UNREACHABLE) not in stopped
 
 
-async def test_a_message_heard_twice_never_ends_a_run_started_since(catalog, engines, released, bus, monkeypatch):
-    """A duplicate heard after the person, added back, started again: their new run started after the event is kept."""
+async def test_a_duplicate_message_ends_only_what_the_first_ended_and_a_late_one_ends_a_run_begun_before_it(
+    catalog, engines, released, bus, monkeypatch
+):
+    """A second copy heard at once ends nothing new: the person's control already ended, another person's control
+    on the row runs on. A copy heard after the person, added back, started again ends that run too, since it began
+    before the copy was heard: the accepted cost of a message with no time, and the run starts again.
+    """
     other = await _process()
     control = await _start(other, _pipeline())
+    theirs = await _start(other, _pipeline(), user='user-b')
     _on_row(control)
-    # Its start began its checks ten seconds ago, before the event five seconds ago
-    control.spec_checked_at = time.monotonic() - 10
+    _on_row(theirs)
     stopped = _stops(other, monkeypatch)
-    payload = {'user_id': 'user-a', 'row_id': 'row-1', 'at': f'{time.time() - 5:.6f}'}
-    await asyncio.to_thread(bus.publish, 'credentials.unreachable', payload, sender='p' * 32)
-    await _settle(other)
-    assert stopped == [(control.key, UNREACHABLE)]
+    payload = {'user_id': 'user-a', 'row_id': 'row-1'}
 
-    # Added back, the person starts again; the same message arrives a second time
+    for _ in range(2):
+        await asyncio.to_thread(bus.publish, 'credentials.unreachable', payload, sender='p' * 32)
+        await _settle(other)
+
+    assert {key for key, _ in stopped} == {control.key}
+    assert other._task_control[theirs.key] is theirs
+
+    # Added back, the person starts again; a late copy is heard after that start began
     again = await _start(other, _pipeline(project_id='again'))
     _on_row(again)
     await asyncio.to_thread(bus.publish, 'credentials.unreachable', payload, sender='p' * 32)
     await _settle(other)
 
-    assert (again.key, UNREACHABLE) not in stopped
-    assert other._task_control[again.key] is again
-
-
-async def test_a_message_whose_time_is_not_a_number_ends_nothing(catalog, engines, released, bus, monkeypatch):
-    """The bus checks the shape only: a time that does not read as a finite number is dropped, and said."""
-    other = await _process()
-    control = await _start(other, _pipeline())
-    _on_row(control)
-    stopped = _stops(other, monkeypatch)
-
-    payload = {'user_id': 'user-a', 'row_id': 'row-1', 'at': 'nan'}
-    await asyncio.to_thread(bus.publish, 'credentials.unreachable', payload, sender='p' * 32)
-    await _settle(other)
-
-    assert stopped == []
-    assert other._task_control[control.key] is control
+    assert (again.key, UNREACHABLE) in stopped
+    assert (theirs.key, UNREACHABLE) not in stopped

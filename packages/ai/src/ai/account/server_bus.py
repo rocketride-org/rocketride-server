@@ -113,13 +113,10 @@ from ai.constants import (
 TOPIC_CREDENTIALS_CHANGED = 'credentials.changed'
 
 #: A person can no longer reach a keyring row that stays as it is (removed from the team or the org that owns it):
-#: every process ends that person's live runs whose own start found the row, and none started after the event
+#: every process ends that person's live runs whose own start found the row and began before the message was heard
 #: (``TaskServer.reach_lost``). One message per row. Payload: ``{'user_id': <the person's id>, 'row_id': <the row's
-#: id>, 'at': <when the event happened, wall-clock seconds since the epoch, as decimal text>}``.
+#: id>}``.
 TOPIC_CREDENTIALS_UNREACHABLE = 'credentials.unreachable'
-
-#: The most characters of the ``at`` field of ``TOPIC_CREDENTIALS_UNREACHABLE``: a wall-clock time as decimal text.
-REACH_LOST_AT_LENGTH = 32
 
 #: A connection owner's consent grant was revoked: every process ends the live runs it runs that rested on it
 #: (``TaskServer.consent_revoked``). Payload: ``{'org_id': <the owner's org>, 'owner_kind': 'user' | 'team' | 'org',
@@ -169,11 +166,7 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
     {
         TOPIC_CREDENTIALS_CHANGED: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'revoked': 1}),
         TOPIC_CREDENTIALS_UNREACHABLE: MappingProxyType(
-            {
-                'user_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
-                'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
-                'at': REACH_LOST_AT_LENGTH,
-            }
+            {'user_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
         ),
         TOPIC_CONSENT_REVOKED: MappingProxyType(
             {

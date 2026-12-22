@@ -74,7 +74,6 @@ Central orchestration server managing:
 
 import itertools
 import json
-import math
 import time
 import errno
 import heapq
@@ -120,7 +119,6 @@ from ai.constants import (
     CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
-    CONST_SERVER_BUS_CLOCK_MARGIN,
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
@@ -5229,11 +5227,11 @@ class TaskServer(DAPBase):
             True when one of the control's own resolved credentials names such a row. A row another caller's fetch
             chose (``caller_rows``) is not the control's own and is not read.
         """
-        checked = control.spec_checked_at
-        return any(
-            lost.get(credential.account.row_id, -math.inf) >= checked
-            for credential in (control.credentials or {}).values()
-        )
+        for credential in (control.credentials or {}).values():
+            stamp = lost.get(credential.account.row_id)
+            if stamp is not None and stamp >= control.spec_checked_at:
+                return True
+        return False
 
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float) -> None:
         """
@@ -5497,12 +5495,10 @@ class TaskServer(DAPBase):
         A run the person starts after it (added back meanwhile) is kept.
 
         Then every other server process is told, one message per row on the server bus
-        (``TOPIC_CREDENTIALS_UNREACHABLE``), carrying the event's wall-clock time: each ends its own runs of the
-        person on the row whose check began before that moment, so a message heard late or twice never ends a run
-        started after the event. Processes compare their clocks only there, and the line is drawn
-        ``CONST_SERVER_BUS_CLOCK_MARGIN`` later, toward ending: a run the person started within it after the event
-        (added back that fast) ends too, and starts again. A send that fails is logged by its error type, and each
-        other process's runs then keep going until they end. Never raises for the bus.
+        (``TOPIC_CREDENTIALS_UNREACHABLE``), carrying no time: each stamps the event when it hears it and ends its
+        own runs of the person on the row whose check began before that (:meth:`_on_bus_reach_lost`). A send that
+        fails is logged by its error type, and each other process's runs then keep going until they end. Never
+        raises for the bus.
 
         Args:
             user_id: The person.
@@ -5518,17 +5514,16 @@ class TaskServer(DAPBase):
         # Step 1: each id as the bus checks it, before anything is done; an empty list does nothing
         if isinstance(row_ids, str):
             raise ValueError('reach_lost: row_ids is a sequence of row ids, not one string')
-        at = f'{time.time():.6f}'
         named = tuple(row_ids)
         for row_id in named:
-            payload = {'user_id': user_id, 'row_id': row_id, 'at': at}
+            payload = {'user_id': user_id, 'row_id': row_id}
             problem = check_message(TOPIC_CREDENTIALS_UNREACHABLE, payload, self.bus_sender_id())
             if problem is not None:
                 raise ValueError(f'reach_lost: {problem}')
         rows = tuple(dict.fromkeys(named))
         if not rows:
             return 0
-        payloads = [{'user_id': user_id, 'row_id': row_id, 'at': at} for row_id in rows]
+        payloads = [{'user_id': user_id, 'row_id': row_id} for row_id in rows]
 
         # Step 2: this process's runs of the person on the rows
         ended = self._end_unreachable(user_id, rows, time.monotonic())
@@ -6281,14 +6276,15 @@ class TaskServer(DAPBase):
         A server process heard that a person can no longer reach a row: this process ends its own runs of them on it.
 
         Runs on the bus's thread: the work is handed to the server's loop and not waited for. The message was
-        validated by the bus (exactly its three bounded fields); its time must read as a finite number, else it is
-        dropped with a warning that quotes nothing. One this process sent itself is skipped: its runs were reached
-        before it was published.
+        validated by the bus (exactly its two bounded fields). One this process sent itself is skipped: its runs were
+        reached before it was published.
 
-        On the loop, the event's wall-clock time, read ``CONST_SERVER_BUS_CLOCK_MARGIN`` later toward ending, is
-        read as this process's monotonic time (never later than now), and the same walk as the process that took the
-        event runs with it (:meth:`_end_unreachable`): the bus keeps no order and may deliver late or twice, and a run
-        the person started after the event and that margin (added back meanwhile) is kept. Never raises.
+        On the loop, the event is stamped when it is heard (``time.monotonic()``), as for a publisher who left or a
+        consent revoked, and the same walk as the process that took the event runs with it
+        (:meth:`_end_unreachable`). A message heard late ends a run of that person on that row that began before it
+        was heard, including one they started after being added back; that run starts again on its next request,
+        the same as for a consent revoked and granted again. A duplicate message does the same and is harmless.
+        Never raises.
 
         Args:
             message: The bus's message on ``TOPIC_CREDENTIALS_UNREACHABLE``.
@@ -6299,29 +6295,19 @@ class TaskServer(DAPBase):
         loop = self._bus_loop
         if loop is None:
             return
-
-        # Step 2: the event's wall-clock time
-        try:
-            at = float(message.payload['at'])
-        except ValueError:
-            at = math.nan
-        if not math.isfinite(at):
-            warning('A connection a person can no longer reach arrived from another server process with no valid time')
-            return
         user_id, row_id = message.payload['user_id'], message.payload['row_id']
 
         def apply() -> None:
-            """On the loop: the event's moment here, then the walk; a failure is a warning."""
-            lost_at = time.monotonic() - max(0.0, time.time() - at - CONST_SERVER_BUS_CLOCK_MARGIN)
+            """On the loop: the walk, stamped now; a failure is a warning."""
             try:
-                self._end_unreachable(user_id, (row_id,), lost_at)
+                self._end_unreachable(user_id, (row_id,), time.monotonic())
             except Exception as e:  # noqa: BLE001 - a bus message never raises into the loop
                 warning(
                     'A connection a person can no longer reach, heard from another server process, could not end the '
                     f'runs here: {type(e).__name__}'
                 )
 
-        # Step 3: onto the server's loop
+        # Step 2: onto the server's loop
         try:
             loop.call_soon_threadsafe(apply)
         except RuntimeError as e:
