@@ -35,16 +35,7 @@ interface PrefsHostOpMap extends ShellOpMap {
 	'shell.settings.attach': ShellOpSpec<{ partition: string }, void>;
 }
 
-/**
- * The write ops. Each starts the partition's read and writes at once: the
- * store holds the write until the read lands (seeded from defaults it would
- * flush a defaults-plus-one-key slice over the saved file) and drops it if the
- * server or user changes meanwhile. Written after awaiting the read, it would
- * be taken for the next one's.
- *
- * @param store - The manager.
- * @returns The `shell.setPref` and `shell.updateSetting` implementations.
- */
+/** The write ops. Each writes at once, never after awaiting the read: the store holds the write, and drops it if the server or user changes. */
 export function prefsWriteOps(store: WorkspaceStore): Required<Pick<OpImplTable<PrefsHostOpMap>, 'shell.setPref' | 'shell.updateSetting'>> {
 	return {
 		'shell.setPref': async (p) => {
