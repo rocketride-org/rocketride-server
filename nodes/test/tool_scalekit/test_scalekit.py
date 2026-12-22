@@ -166,7 +166,7 @@ def test_batches(server):
 @pytest.mark.parametrize('operation', ['execute', 'tools_list', 'connections_list'])
 def test_reconnect(server, status, operation):
     server.accounts = [{**ACCOUNT, 'status': status}]
-    result = server.client().run(operation, ARGS)
+    result = server.client(enableAuthorizationLinks=True).run(operation, ARGS)
     if operation == 'connections_list':
         result = result['accounts'][0]
     else:
@@ -180,11 +180,11 @@ def test_reconnect(server, status, operation):
 def test_missing_account_link_error(server):
     server.accounts = []
     server.replies['/api/v1/connected_accounts/magic_link'] = [httpx.Response(403, json={})]
-    assert 'reconnect needed' in server.client().run('execute', ARGS)['error']
+    assert 'reconnect needed' in server.client(enableAuthorizationLinks=True).run('execute', ARGS)['error']
 
 
 def test_link(server):
-    assert server.client().run('authorization_link', ARGS)['expires_at'] == 'soon'
+    assert server.client(enableAuthorizationLinks=True).run('authorization_link', ARGS)['expires_at'] == 'soon'
 
 
 @pytest.mark.parametrize('search,count', [('', 1), ('LIST', 1), ('inbox', 1), ('other', 0)])
@@ -238,3 +238,39 @@ def test_no_other_retry(server, status, body):
     assert server.client().run('execute', ARGS) == {'success': False, 'error': 'failure [redacted] [redacted]'}
     server.sleep.assert_not_called()
     assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize('name', ['send_thread_reply', 'SEND_GET', 'list_send', 'fetchSend', 'send_search'])
+def test_send_beats_read_substrings(server, name):
+    client = server.client()
+    assert not client.permitted(name)
+    assert not client.run('execute', {**ARGS, 'tool_name': name})['success']
+    assert not server.calls
+    assert server.client(readOnly=False).permitted(name)
+
+
+@pytest.mark.parametrize('operation', ['connections_list', 'execute', 'tools_list', 'authorization_link'])
+@pytest.mark.parametrize('override', [True, False])
+def test_no_links_by_default_or_for_other_users(server, operation, override):
+    user = 'bob' if override else 'alice'
+    server.accounts = [{**ACCOUNT, 'identifier': user, 'status': 'EXPIRED'}]
+    client = server.client(enableAuthorizationLinks=override, allowIdentifierOverride=override)
+    result = client.run(operation, {**ARGS, 'identifier': user})
+    if operation == 'connections_list':
+        result = result['accounts'][0]
+    assert 'error' in result
+    assert 'link' not in result
+    assert all(not call.url.path.endswith('/magic_link') for call in server.calls)
+
+
+def test_redact_in_flight_token_after_refresh(server, monkeypatch):
+    client = server.client()
+    client.access_token()
+
+    def refresh_during_request(method, path, headers, **kwargs):
+        assert headers['Authorization'] == 'Bearer token-1'
+        client.token = 'token-2'
+        return httpx.Response(403, json={'message': 'error token-1 token-2'})
+
+    monkeypatch.setattr(server.http, 'request', refresh_during_request)
+    assert client.run('connections_list', {})['error'] == 'error [redacted] [redacted]'

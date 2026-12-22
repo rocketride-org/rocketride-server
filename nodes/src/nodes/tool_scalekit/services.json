@@ -29,7 +29,8 @@
 		"scalekit.allowIdentifierOverride",
 		"scalekit.toolAllow",
 		"scalekit.toolDeny",
-		"scalekit.readOnly"
+		"scalekit.readOnly",
+		"scalekit.enableAuthorizationLinks"
 	],
 	"propertyDefinitions": {
 		"scalekit.environmentUrl": {
@@ -96,8 +97,24 @@
 		"scalekit.readOnly": {
 			"type": "boolean",
 			"title": "Read only",
-			"description": "Restrict tools by name to get, list, search, fetch or read.",
+			"description": "Block names containing send and require get, list, search, fetch or read.",
 			"default": true,
+			"enum": [
+				[
+					true,
+					"Yes"
+				],
+				[
+					false,
+					"No"
+				]
+			]
+		},
+		"scalekit.enableAuthorizationLinks": {
+			"type": "boolean",
+			"title": "Enable authorization links",
+			"description": "Expose sensitive links for the configured user in tool results, including reconnect results. Enable only for trusted, private agent sessions. The model can see these links.",
+			"default": false,
 			"enum": [
 				[
 					true,

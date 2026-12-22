@@ -13,17 +13,19 @@ The node exposes four agent functions and has no data lanes. Start with the acco
 | `scalekit_connections_list` | List allowed accounts, IDs and status. |
 | `scalekit_tools_list` | Supply `connection_name` and optional `search` to filter names and descriptions. |
 | `scalekit_execute` | Supply `connection_name`, `tool_name` and a `tool_input` object. Returns data and an execution ID. |
-| `scalekit_authorization_link` | Supply `connection_name` to get a link and its expiry. Show it only to the signed-in user. |
+| `scalekit_authorization_link` | Supply `connection_name` to get a link and its expiry. Requires explicit enablement and the configured user. |
 
 ## Configuration
 
 Set **Identifier** to your application's user ID and **Connections** to a comma-separated list of connection names. Leave identifier overrides off to pin every call to that user. Enabling overrides grants the agent access to other users.
 
-Allowed and denied tool names use case-insensitive comma-separated globs. Deny wins and defaults to blocking names containing delete or remove. Read only defaults on and looks for get, list, search, fetch or read anywhere in the name. This heuristic can miss writes such as mark_as_read. Use an explicit allowlist of reviewed names and restrict upstream permissions.
+Allowed and denied tool names use case-insensitive comma-separated globs. Deny wins and defaults to blocking names containing delete or remove. Read only defaults on, rejects names containing send and looks for get, list, search, fetch or read anywhere in the name. This heuristic can miss writes such as mark_as_read. Use an explicit allowlist of reviewed names and restrict upstream permissions.
 
 ## Authentication
 
-Create a Scalekit connection in Agent Connections with the environment HTTPS origin, client ID and client secret. Select it on this node. A person completes app authorization in a browser. Inactive accounts report reconnect needed and include a five-minute link when available.
+Create a Scalekit connection in Agent Connections with the environment HTTPS origin, client ID and client secret. Select it on this node. A person completes app authorization in a browser. Inactive accounts report reconnect needed without requesting a link by default.
+
+**Enable authorization links** only in a trusted private session where the application has verified the configured user. The node cannot verify who is signed in. When enabled, both the explicit link tool and reconnect results (including account listings) can expose a five-minute URL to the model and conversation history. Leave this off for shared sessions or untrusted models. With identifier overrides enabled, another user’s link is refused and reconnect results for that user omit links. With overrides off, the configured identifier always wins.
 
 ## Notes
 

@@ -41,6 +41,7 @@ class AgentKit:
             raise ValueError('connections must contain a connection name')
         self.allow = csv(cfg.get('toolAllow', '*').lower())
         self.deny = csv(cfg.get('toolDeny', '*delete*,*remove*').lower())
+        self.links_enabled = cfg.get('enableAuthorizationLinks') is True
         self.read_only = cfg.get('readOnly') is not False
         self.client_id = required(fields.get('clientId'), 'clientId')
         self.secret = required(fields.get('clientSecret'), 'clientSecret')
@@ -53,6 +54,7 @@ class AgentKit:
         return (
             any(fnmatchcase(name, p) for p in self.allow)
             and not any(fnmatchcase(name, p) for p in self.deny)
+            and (not self.read_only or 'send' not in name)
             and (not self.read_only or any(word in name for word in ('get', 'list', 'search', 'fetch', 'read')))
         )
 
@@ -76,7 +78,8 @@ class AgentKit:
 
     def request(self, method, path, **kwargs):
         for attempt in range(3):
-            headers = {} if path == '/oauth/token' else {'Authorization': f'Bearer {self.access_token()}'}
+            sent_token = None if path == '/oauth/token' else self.access_token()
+            headers = {} if sent_token is None else {'Authorization': f'Bearer {sent_token}'}
             response = self.http.request(method, path, headers=headers, **kwargs)
             try:
                 body = response.json()
@@ -98,7 +101,7 @@ class AgentKit:
             message = str(
                 body.get('message') or body.get('error_description') or f'Scalekit HTTP {response.status_code}'
             )
-            for secret in (self.secret, self.token):
+            for secret in (self.secret, sent_token, self.token):
                 if secret:
                     message = message.replace(secret, '[redacted]')
             raise ValueError(message)
@@ -140,6 +143,8 @@ class AgentKit:
     def reconnect(self, user, account):
         name = account['connection_name']
         account['error'] = f'{name}: reconnect needed ({account["status"]})'
+        if not self.links_enabled or user != self.identifier:
+            return account
         try:
             account.update(self.link(user, name))
         except (httpx.HTTPError, KeyError, ValueError):
@@ -180,6 +185,8 @@ class AgentKit:
         if name not in self.connections:
             raise ValueError('Connection is not allowed')
         if operation == 'authorization_link':
+            if not self.links_enabled or user != self.identifier:
+                raise ValueError('Authorization links require explicit enablement and the configured identifier')
             return {'success': True, **self.link(user, name)}
         if operation == 'execute':
             tool = required(args.get('tool_name'), 'tool_name')

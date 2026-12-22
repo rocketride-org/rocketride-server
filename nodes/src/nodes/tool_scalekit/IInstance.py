@@ -84,8 +84,8 @@ class IInstance(IInstanceBase):
     @tool_function(
         input_schema=schema(['connection_name'], connection_name=_CONNECTION),
         output_schema=_RESULT,
-        description='Generate a short-lived authorization link for the signed-in user only.',
+        description='If enabled, return a sensitive link in agent context for the configured user only. Other identifiers are refused when overrides are enabled.',
     )
     def scalekit_authorization_link(self, args):
-        """Generate a short-lived authorization link for the signed-in user only."""
+        """If enabled, return a sensitive link in agent context for the configured user only. Other identifiers are refused when overrides are enabled."""
         return self._call('authorization_link', args)
