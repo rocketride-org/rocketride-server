@@ -315,7 +315,7 @@ const RefusalLines: React.FC<{ lines: IRefusalLine[]; onOpenPane: (request: Conn
  * @param who - Who is reading (default: a member).
  * @returns The sentence.
  */
-function sentenceOf(data: AnswerBodyData, agentName: string, who: FailureViewer | undefined): string {
+export function sentenceOf(data: AnswerBodyData, agentName: string, who: FailureViewer | undefined): string {
 	if (data.code === 'OUT_OF_CREDITS' || data.code === 'SUBSCRIPTION_REQUIRED') return accountFailureSentence(data.code, agentName, data.error, who);
 	return failureSentence(data, agentName);
 }
