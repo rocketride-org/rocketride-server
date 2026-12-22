@@ -20,64 +20,193 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// RESOLVER — saved connection -> endpoint (plan 3.6)
+// RESOLVER — saved database -> endpoint (plan 3.6)
 //
-// A PIPELINE-BOUND connection already is its endpoint: the address and the
-// node it saved. A DIRECT connection has no pipe of its own, so this module
-// starts one for it — a two-node spec (a `tools` source hosting the
-// configured database node) through `client.use()`, which answers the id
-// of the caller's @spec control in the token slot. The node holds no login:
-// before each start the record's keyring connection is chosen for it at the
-// person's own level, under the key the temp pipeline's run reads its
-// choices under. The project id names the record AND the connection
-// (`sqlconn-<id>-<connection id>`, directPipe.ts), so a live control the
-// start attaches to was started with that connection, whoever started it
-// (R315). That control id is what
-// every tool call on the direct endpoint is made on (the slot `client.tool()`
-// sends its `address` in); it is remembered per endpoint key
-// along with the start procedure (revival) and a holder count, so the temp
-// pipeline is torn down when its last document closes and revived if its
-// idle ttl ended it between two statements.
+// A PIPELINE-BOUND database already is its endpoint: the address and the
+// node it saved. A DIRECT database has no pipe of its own, so this module
+// starts one for it — a two-node spec (a `tools` source hosting the database
+// node, which names the record's keyring connection; directPipe.ts) through
+// `client.use()`, which answers the id of the caller's own control in the
+// token slot. The server looks the name up for the person when the run
+// starts, and the reply says, for the database node, which connection it got
+// and whose it is. A run whose connection is not of the owner the record was
+// saved with (the person deleted their own and the name now finds their
+// team's, say) is not used: it is stopped when this call started it, and the
+// open is refused with what changed, so the person continues on that
+// connection or picks another. That control id is what every tool call on
+// the direct endpoint is made on (the slot `client.tool()` sends its
+// `address` in); it is remembered per endpoint key along with the start
+// procedure (revival) and a holder count, so the temp pipeline is torn down
+// when its last document closes and revived if its idle ttl ended it between
+// two statements.
 // =============================================================================
 
-import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
-import type { RocketRideClient } from 'rocketride';
+import type { ConsentQuestion, MissingCredential, RocketRideClient } from 'rocketride';
+import { consentQuestionOf, refusalDialogOf, TASK_AUTH_REQUIRED } from 'shared/tools/pipelines/authRequired';
 import type { SqlEndpoint } from './types';
-import type { SavedSqlConnection } from './savedConnections';
-import { getSavedConnection } from './savedConnections';
-import { isOldProfileForm, withoutLogin } from './keyring';
-import { DIRECT_PROJECT_PREFIX, TOOLS_PROVIDER, TOOLS_SOURCE_ID, directAgentKey, directNodeId, directProjectId } from './directPipe';
-import type { DirectPair } from './directPipe';
+import type { ConnectionLevel, SavedDatabase } from './savedDatabases';
+import { getSavedDatabase } from './savedDatabases';
+import { DIRECT_PROJECT_PREFIX, databaseSettingOf, directAppId, directNodeId, directPipeline } from './directPipe';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
 
-/** Idle ttl of a direct connection's temp pipeline (seconds). */
+/** Idle ttl of a direct database's temp pipeline (seconds). */
 const DIRECT_TTL_SECONDS = 15 * 60;
 
+/** The code of an open refused because the record's connection name now finds another owner's connection. */
+export const LEVEL_CHANGED = 'SQL_CONNECTION_LEVEL_CHANGED';
+
+/** The levels a start reply may name. */
+const LEVELS: readonly ConnectionLevel[] = ['user', 'team', 'org'];
+
 // =============================================================================
-// THE APP THE TEMP PIPELINES RUN FOR
+// TYPES
+// =============================================================================
+
+/** The connection one node of a run uses, as the start reply names it. */
+export interface RunConnection {
+	/** The connection's id. */
+	id: string;
+	/** Its name. */
+	name: string;
+	/** Whose it is. */
+	level: ConnectionLevel;
+}
+
+/** What changed between a record and the run started for it: whose connection its name finds. */
+export interface LevelChange {
+	/** Whose the connection was when the record was saved. */
+	saved: ConnectionLevel;
+	/** The connection the run got. */
+	found: RunConnection;
+}
+
+// =============================================================================
+// WORDS
 // =============================================================================
 
 /**
- * The shell's active app id in this realm, passed as `appId` when a temp
- * pipeline starts: the run is attributed to that app and lives in its
- * namespace, so a user whose organization has no developer id can open a
- * direct connection. Undefined until the realm's root says which app is
- * active; a temp pipeline then starts with no `appId`, as it always did.
- */
-let activeAppId: string | undefined;
-
-/**
- * Names the app this realm's temp pipelines run for: the app the user has
- * open in the shell. Called by the mount that knows it (`useWorkspace()`);
- * a realm that cannot know it never calls this.
+ * Whose a connection is, in the words the server's refusals use.
  *
- * @param appId - The shell's active app id, or undefined to send none.
+ * @param level - The connection's level.
+ * @returns `yours`, `your team's` or `the organization's`.
  */
-export function setDirectAppId(appId: string | undefined): void {
-	activeAppId = appId || undefined;
+export function whoseWords(level: ConnectionLevel): string {
+	if (level === 'user') return 'yours';
+	return level === 'team' ? 'your team\'s' : 'the organization\'s';
+}
+
+/**
+ * What a level change reads as: the name, whose it finds now, and whose it
+ * found when the record was saved.
+ *
+ * @param label - The record's label.
+ * @param change - The change.
+ * @returns One short paragraph.
+ */
+export function levelChangeText(label: string, change: LevelChange): string {
+	return `The name "${change.found.name}" now finds ${whoseWords(change.found.level)} connection; when ${label} was saved it found ${whoseWords(change.saved)}. Nothing was run.`;
+}
+
+// =============================================================================
+// REFUSALS
+// =============================================================================
+
+/**
+ * Why the database node's connection cannot serve it: the node's entry of a
+ * `TASK_AUTH_REQUIRED` refusal, as the server sent it but for its node. Its
+ * reason code (`name_not_found`, `connection_disabled`, `not_allowed`, ...),
+ * connection type and sentence are always there.
+ */
+export type MissingConnection = Omit<Partial<MissingCredential>, 'node' | 'reason' | 'type' | 'text'> & { reason: string; type: string; text: string };
+
+/** Why a saved database did not open, as plain data that crosses the tool channel. */
+export interface OpenRefusal {
+	/** What to show: the server's sentence for the node when it gave one, else the error's words. */
+	message: string;
+	/** The refusal's code, when it has one. */
+	code?: string;
+	/** For `TASK_AUTH_REQUIRED`: the database node's entry. */
+	missing?: MissingConnection;
+	/** For {@link LEVEL_CHANGED}: whose connection the name finds now. */
+	levelChange?: LevelChange;
+	/** For a `TASK_AUTH_REQUIRED` refusal that waits only for its uses' answers: the question the consent dialog asks. */
+	consent?: ConsentQuestion;
+}
+
+/**
+ * Whether a value is a plain object.
+ *
+ * @param value - Any value.
+ * @returns True for a non-array object.
+ */
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The entry of a refusal's `missing` for one node: that node's, else the
+ * first well-formed one, kept whole but for its node. The SDK carries a
+ * list; an open refusal that crossed the tool channel carries the one entry.
+ *
+ * @param missing - The refusal's `missing` (anything).
+ * @param nodeId - The database node's id, when known.
+ * @returns The entry, or undefined when it holds none.
+ */
+function missingEntryOf(missing: unknown, nodeId: string | undefined): MissingConnection | undefined {
+	const list = Array.isArray(missing) ? missing : isObject(missing) ? [missing] : [];
+	const entries: Array<MissingConnection & { node?: unknown }> = [];
+	for (const raw of list) {
+		if (!isObject(raw) || typeof raw.reason !== 'string' || typeof raw.type !== 'string' || typeof raw.text !== 'string') continue;
+		entries.push({ ...raw, reason: raw.reason, type: raw.type, text: raw.text });
+	}
+	const picked = entries.find((entry) => entry.node === nodeId) ?? entries[0];
+	if (!picked) return undefined;
+	const { node: _node, ...entry } = picked;
+	return entry;
+}
+
+/**
+ * A level change as an error or a channel reply carries it, when well formed.
+ *
+ * @param value - The carried value.
+ * @returns The change, or undefined.
+ */
+function levelChangeOf(value: unknown): LevelChange | undefined {
+	if (!isObject(value) || !LEVELS.includes(value.saved as ConnectionLevel) || !isObject(value.found)) return undefined;
+	const { id, name, level } = value.found;
+	if (typeof id !== 'string' || typeof name !== 'string' || !LEVELS.includes(level as ConnectionLevel)) return undefined;
+	return { saved: value.saved as ConnectionLevel, found: { id, name, level: level as ConnectionLevel } };
+}
+
+/**
+ * Why an open failed, read from what it threw: the refusal's code, the
+ * database node's entry of a `TASK_AUTH_REQUIRED` refusal (the SDK's
+ * `missing`, else the packet it keeps), the question of such a refusal that
+ * waits only for its uses' answers (the shared `refusalDialogOf` decides), or
+ * a level change.
+ *
+ * @param err - What the open threw.
+ * @param nodeId - The database node's id, when known.
+ * @returns The refusal as plain data.
+ */
+export function openRefusalOf(err: unknown, nodeId?: string): OpenRefusal {
+	const words = err instanceof Error ? err.message : String(err);
+	if (!isObject(err)) return { message: words };
+	const carrier = err as { code?: unknown; missing?: unknown; dapResult?: { missing?: unknown }; levelChange?: unknown };
+	const code = typeof carrier.code === 'string' ? carrier.code : undefined;
+	const missing = code === TASK_AUTH_REQUIRED ? missingEntryOf(carrier.missing, nodeId) ?? missingEntryOf(carrier.dapResult?.missing, nodeId) : undefined;
+	const consent = refusalDialogOf(err) === 'consent' ? consentQuestionOf(err) : null;
+	const levelChange = code === LEVEL_CHANGED ? levelChangeOf(carrier.levelChange) : undefined;
+	return {
+		message: missing?.text ?? words,
+		...(code ? { code } : {}),
+		...(missing ? { missing } : {}),
+		...(consent ? { consent } : {}),
+		...(levelChange ? { levelChange } : {}),
+	};
 }
 
 // =============================================================================
@@ -85,32 +214,32 @@ export function setDirectAppId(appId: string | undefined): void {
 // =============================================================================
 
 /**
- * The endpoint key a saved connection resolves to — derivable BEFORE anything
+ * The endpoint key a saved database resolves to — derivable BEFORE anything
  * starts, so documents and history can be keyed by it. A direct record's key
  * names the record, never its connection: its documents and history stay its
  * own when it moves to another connection.
  *
- * @param conn - The saved connection.
- * @returns `${address}:${nodeId}` for a pipeline-bound connection,
- *          `sqlconn-<id>:<provider>_1` for a direct one.
+ * @param db - The saved database.
+ * @returns `${address}:${nodeId}` for a pipeline-bound database,
+ *          `sqldb-<id>:<provider>_1` for a direct one.
  */
-export function endpointKeyForConnection(conn: SavedSqlConnection): string {
-	if (conn.mode === 'pipeline') return `${conn.address}:${conn.nodeId}`;
-	return `${DIRECT_PROJECT_PREFIX}${conn.id}:${directNodeId(conn.provider)}`;
+export function endpointKeyForDatabase(db: SavedDatabase): string {
+	if (db.mode === 'pipeline') return `${db.address}:${db.nodeId}`;
+	return `${DIRECT_PROJECT_PREFIX}${db.id}:${directNodeId(db.provider)}`;
 }
 
 /**
- * Whether an endpoint key names a direct connection's temp pipeline.
+ * Whether an endpoint key names a direct database's temp pipeline.
  *
  * @param key - An endpoint key.
- * @returns True for a direct connection.
+ * @returns True for a direct database.
  */
 export function isDirectEndpointKey(key: string): boolean {
 	return key.startsWith(DIRECT_PROJECT_PREFIX);
 }
 
 // =============================================================================
-// DIRECT CONNECTION STATE (per realm)
+// DIRECT DATABASE STATE (per realm)
 // =============================================================================
 
 /** Direct endpoint key -> the address its temp pipeline answers on. */
@@ -119,14 +248,30 @@ const addresses = new Map<string, string>();
 const revivals = new Map<string, () => Promise<void>>();
 /** Direct endpoint key -> open documents holding it. */
 const holders = new Map<string, number>();
+/** Direct endpoint key -> the open documents told when a revival finds its name moved to another owner. */
+const levelWatchers = new Map<string, Set<(err: Error) => void>>();
+
 /**
- * Direct endpoint key -> the project id its live temp pipeline was started
- * under, which names its connection. A live control keeps the credentials it
- * resolved when it started, so a start for a record now naming another
- * connection stops this realm's control of the old one at once; the ttl ends
- * one started elsewhere, which no start can reach (its project id differs).
+ * Watches a direct endpoint for a level change found while it is open: a
+ * revival (its run ended and started again between two statements) whose
+ * fresh start got another owner's connection is refused with
+ * {@link LEVEL_CHANGED}, and the document holding it is told, so it can offer
+ * what the open-time stop offers. Nothing is told in a realm that does not
+ * revive (a dev-tool frame: the controller owns the revival).
+ *
+ * @param key - The endpoint key.
+ * @param listener - Told the refusal (its `code` and `levelChange`).
+ * @returns Stops watching.
  */
-const startedAs = new Map<string, string>();
+export function watchLevelChange(key: string, listener: (err: Error) => void): () => void {
+	const watchers = levelWatchers.get(key) ?? new Set();
+	watchers.add(listener);
+	levelWatchers.set(key, watchers);
+	return () => {
+		watchers.delete(listener);
+		if (watchers.size === 0 && levelWatchers.get(key) === watchers) levelWatchers.delete(key);
+	};
+}
 
 /**
  * Whether a `use()` reply attached to a live control that runs something
@@ -142,6 +287,25 @@ function attachedToOtherSettings(started: Record<string, unknown>): boolean {
 }
 
 /**
+ * The connection a `use()` reply says a node of the run uses: its
+ * `credentials` maps each node that takes a connection to its id, name and
+ * whose it is.
+ *
+ * @param started - The reply.
+ * @param nodeId - The node.
+ * @returns The connection, or undefined when the reply names none for the node.
+ */
+function connectionOfNode(started: Record<string, unknown>, nodeId: string): RunConnection | undefined {
+	const bound = started.credentials;
+	if (!bound || typeof bound !== 'object') return undefined;
+	const entry = (bound as Record<string, unknown>)[nodeId];
+	if (!entry || typeof entry !== 'object') return undefined;
+	const { id, name, level } = entry as Record<string, unknown>;
+	if (typeof id !== 'string' || typeof name !== 'string' || !LEVELS.includes(level as ConnectionLevel)) return undefined;
+	return { id, name, level: level as ConnectionLevel };
+}
+
+/**
  * The revival procedure of a direct endpoint, when one is registered.
  *
  * @param key - The endpoint key.
@@ -154,7 +318,7 @@ export function revivalFor(key: string): (() => Promise<void>) | undefined {
 /**
  * The control id a direct endpoint's temp pipeline answers on RIGHT NOW.
  *
- * A revival (by this document or another holding the same connection)
+ * A revival (by this document or another holding the same database)
  * replaces the id after the idle ttl ended the control, so a session reads
  * it here before every call instead of keeping the id it was created with.
  *
@@ -173,8 +337,8 @@ export function directAddressFor(key: string): string | undefined {
 /**
  * The endpoint a node's Explore button opens (plan 3.6): the tool document
  * `tool:rocketride.sql/<address>/<nodeId>` binds to the running control's
- * address and the database node, with no saved connection behind it. Same
- * key shape as a pipeline-bound connection, so history and the schema tree
+ * address and the database node, with no saved database behind it. Same
+ * key shape as a pipeline-bound database, so history and the schema tree
  * key on it the same way.
  *
  * @param address - The running control's address.
@@ -192,126 +356,85 @@ export function endpointForOpenTool(address: string, nodeId: string): SqlEndpoin
 }
 
 /**
- * The endpoint of a saved connection, without starting anything.
+ * The endpoint of a saved database, without starting anything.
  *
- * @param conn - The saved connection.
- * @returns The endpoint; a direct connection's `address` is the control id
+ * @param db - The saved database.
+ * @returns The endpoint; a direct database's `address` is the control id
  *          its temp pipeline last answered with, or '' before it was started.
  */
-export function endpointForConnection(conn: SavedSqlConnection): SqlEndpoint {
-	if (conn.mode === 'pipeline') {
+export function endpointForDatabase(db: SavedDatabase): SqlEndpoint {
+	if (db.mode === 'pipeline') {
 		return {
-			key: endpointKeyForConnection(conn),
-			address: conn.address,
-			pipelineName: conn.pipelineName,
-			nodeId: conn.nodeId,
-			nodeName: conn.name,
-			...(conn.provider ? { provider: conn.provider } : {}),
+			key: endpointKeyForDatabase(db),
+			address: db.address,
+			pipelineName: db.pipelineName,
+			nodeId: db.nodeId,
+			nodeName: db.name,
+			...(db.provider ? { provider: db.provider } : {}),
 		};
 	}
-	const key = endpointKeyForConnection(conn);
+	const key = endpointKeyForDatabase(db);
 	return {
 		key,
 		address: addresses.get(key) ?? '',
-		pipelineName: `SQL: ${conn.name}`,
-		nodeId: directNodeId(conn.provider),
-		nodeName: conn.name,
-		provider: conn.provider,
+		pipelineName: `SQL: ${db.name}`,
+		nodeId: directNodeId(db.provider),
+		nodeName: db.name,
+		provider: db.provider,
 	};
 }
 
 /**
- * Resolve a saved connection to a usable endpoint. A direct connection's
- * temp pipeline is started here (or re-attached with `useExisting`, under a
- * project id that names its connection), and the address it answers on
- * becomes the endpoint's address. A control attached to that runs other
- * settings than the record's is stopped and started once more; attached to
- * such a control again, the start is refused.
+ * Resolve a saved database to a usable endpoint. A direct database's
+ * temp pipeline is started here (or re-attached with `useExisting`, under
+ * the record's project id), and the address it answers on becomes the
+ * endpoint's address. A control attached to that runs other settings than
+ * the record's (its connection name or database edited) is stopped and
+ * started once more; attached to such a control again, the start is
+ * refused. The run's reply must name the database node's connection, and
+ * that connection must be of the owner the record was saved with: a run
+ * that does not say, or got another owner's, is not used, stopped when this
+ * call started it and left running when it was already live.
  *
  * @param client - The realm's client.
- * @param conn - The saved connection.
+ * @param db - The saved database.
  * @returns The endpoint.
- * @throws When the record names no connection, or the temp pipeline cannot
- *         start with the record's own settings.
+ * @throws When the temp pipeline cannot start with the record's own
+ *         settings, its reply names no connection for the node, or the
+ *         connection is another owner's: that refusal carries
+ *         {@link LEVEL_CHANGED} as its `code` and the {@link LevelChange}
+ *         as its `levelChange`. A refusal of the server (a connection that
+ *         cannot serve the node) is thrown as the client raised it.
  */
-export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlConnection): Promise<SqlEndpoint> {
-	if (conn.mode === 'pipeline') {
-		return endpointForConnection(conn);
+export async function resolveEndpoint(client: RocketRideClient, db: SavedDatabase): Promise<SqlEndpoint> {
+	if (db.mode === 'pipeline') {
+		return endpointForDatabase(db);
 	}
-	const key = endpointKeyForConnection(conn);
+	const key = endpointKeyForDatabase(db);
 	// The app at open time, not at revival: a revival after the shell switched
-	// apps restarts the same connection, so it stays attributed to the app
+	// apps restarts the same database, so it stays attributed to the app
 	// that opened it.
-	const appId = activeAppId;
+	const appId = directAppId();
 	const start = async (revival: boolean): Promise<void> => {
 		// Step 1: the record as it is NOW. A revival after the record was
-		// edited or moved into a connection starts with its current config and
-		// connection, never the copy this endpoint was first opened with; a
-		// revival of a record deleted or no longer direct is refused. The
-		// first start may use the record it was handed: a just-saved record
-		// can be opened before its commit reaches this realm's list.
-		const current = getSavedConnection(conn.id);
+		// edited starts with its current connection and database, never the
+		// copy this endpoint was first opened with; a revival of a record
+		// deleted or no longer direct is refused. The first start may use the
+		// record it was handed: a just-saved record can be opened before its
+		// commit reaches this realm's list.
+		const current = getSavedDatabase(db.id);
 		if (revival && current?.mode !== 'direct') {
-			throw new Error(`${conn.name} was deleted or is no longer a direct connection, so it is not started again`);
+			throw new Error(`${db.name} was deleted or is no longer opened directly, so it is not started again`);
 		}
-		const record = current?.mode === 'direct' ? current : conn;
-
-		// Step 2: a record the server would refuse is refused here, before
-		// anything is chosen or started. One saved in the old profile form is
-		// not started (a server that does not convert it refuses it) and is
-		// left as it is: the editor cannot repair it either, so the person adds
-		// it again
-		if (isOldProfileForm(record.config)) {
-			throw new Error(`${record.name} was saved by an older version and can no longer be opened: delete it and add the connection again`);
-		}
-		// Every direct record logs in through a connection, and the editor asks for it (connectionNeed)
-		if (!record.connectionId) {
-			throw new Error(`${record.name} names no connection: choose one for it, then open it again`);
-		}
-		const pair: DirectPair = { recordId: record.id, provider: record.provider, connectionId: record.connectionId };
-		const projectId = directProjectId(pair);
+		const record = current?.mode === 'direct' ? current : db;
 		const nodeId = directNodeId(record.provider);
 
-		// Step 3: this realm's live control started under another project id
-		// (another connection or provider) is stopped at once; the ttl ends
-		// any other, which this start cannot attach to
-		const live = addresses.get(key);
-		if (live && startedAs.get(key) !== projectId) {
-			addresses.delete(key);
-			startedAs.delete(key);
-			try {
-				await client.terminate(live);
-			} catch (err) {
-				// An idle ttl may have ended it already
-				console.log('[sql-ui] could not stop a temp pipeline started with the previous connection', key, err);
-			}
-		}
-
-		// Step 4: the record's connection, chosen for the node before the
-		// run reads its choices, under the key only this connection is ever
-		// chosen under. The record is read once more first, with nothing
-		// awaited between that read and the choice: a commit that retired this
-		// pair during the stop above (the record deleted, or moved to another
-		// connection) refuses the start, and one that lands after the read
-		// sends its clear after this choice, so the clear wins
-		const now = getSavedConnection(conn.id);
-		if (current && !(now?.mode === 'direct' && now.connectionId === pair.connectionId && now.provider === pair.provider)) {
-			throw new Error(`${record.name} was deleted or moved to another connection while it was starting, so it is not started with the previous one`);
-		}
-		await client.credentials.choose(directAgentKey(pair), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
-
-		// Step 5: the temp pipeline, its node config without any login field
-		// an old record may still hold
+		// Step 2: the temp pipeline, its database node naming the record's
+		// connection and holding the database in the setting its schema gives
+		const setting = databaseSettingOf(await client.getService(record.provider));
+		if (!setting) throw new Error(`${record.name}'s database node names no setting for the database it opens, so it cannot be opened directly`);
 		const spec = {
-			pipeline: {
-				schema: PIPELINE_FORMAT_SCHEMA,
-				project_id: projectId,
-				source: TOOLS_SOURCE_ID,
-				components: [
-					{ id: TOOLS_SOURCE_ID, provider: TOOLS_PROVIDER, config: {} },
-					{ id: nodeId, provider: record.provider, config: withoutLogin(record.config), control: [{ classType: 'tool', from: TOOLS_SOURCE_ID }] },
-				],
-			},
+			pipeline: directPipeline(record, setting),
 			useExisting: true,
 			ttl: DIRECT_TTL_SECONDS,
 			name: `SQL: ${record.name}`,
@@ -319,18 +442,15 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		};
 		let started = await client.use(spec);
 
-		// Step 6: attached to a control of this connection that runs other
-		// settings (the record's database edited, say): it is stopped and
-		// started once more, and attached to one again, refused, so no
-		// statement runs against the settings the record no longer holds
+		// Step 3: attached to a control of this record that runs other
+		// settings (the record's connection or database edited, say): it is
+		// stopped and started once more, and attached to one again, refused,
+		// so no statement runs against the settings the record no longer holds
 		if (attachedToOtherSettings(started)) {
 			// The control may be the one this endpoint's holders already use:
 			// its cached address goes first, so a restart that fails or is
-			// refused leaves no holder on a stopped control (R352)
-			if (addresses.get(key) === started.token) {
-				addresses.delete(key);
-				startedAs.delete(key);
-			}
+			// refused leaves no holder on a stopped control
+			if (addresses.get(key) === started.token) addresses.delete(key);
 			try {
 				await client.terminate(started.token);
 			} catch (err) {
@@ -349,15 +469,47 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 			}
 		}
 
+		// Step 4: the run's connection, of the owner the record was saved
+		// with, or the run is not used. A run this call started is stopped;
+		// one that was already live is left running for whoever holds it
+		const bound = connectionOfNode(started, nodeId);
+		if (!bound || bound.level !== record.connection.level) {
+			if (addresses.get(key) === started.token) addresses.delete(key);
+			const live = started.converged !== 'started';
+			let stopped = false;
+			if (!live) {
+				try {
+					await client.terminate(started.token);
+					stopped = true;
+				} catch (err) {
+					console.log('[sql-ui] could not stop a temp pipeline whose connection was not used', key, err);
+				}
+			}
+			if (!bound) {
+				throw new Error(live
+					? `${record.name} is already open in a run that did not say which connection it logs in with, so that run was not used and was left running: close every query tab using it, then open the database again`
+					: stopped
+						? `The run started for ${record.name} did not say which connection it logs in with, so it was stopped before anything ran: open the database again`
+						: `The run started for ${record.name} did not say which connection it logs in with, and stopping it failed: close every query tab using it, then open the database again`);
+			}
+			const levelChange: LevelChange = { saved: record.connection.level, found: bound };
+			throw Object.assign(new Error(levelChangeText(record.name, levelChange)), { code: LEVEL_CHANGED, levelChange });
+		}
+
 		// The token slot carries the control id (C.22); the direct endpoint's
 		// "address" is that id, since tool() sends it in the same slot.
 		addresses.set(key, started.token);
-		startedAs.set(key, projectId);
 	};
 	await start(false);
-	revivals.set(key, () => start(true));
+	// A revival that finds the name moved to another owner tells the documents holding the endpoint
+	revivals.set(key, () =>
+		start(true).catch((err: unknown) => {
+			if (err instanceof Error && (err as Error & { code?: unknown }).code === LEVEL_CHANGED) for (const listener of [...(levelWatchers.get(key) ?? [])]) listener(err);
+			throw err;
+		})
+	);
 	holders.set(key, (holders.get(key) ?? 0) + 1);
-	return endpointForConnection(conn);
+	return endpointForDatabase(db);
 }
 
 /**
@@ -376,7 +528,6 @@ export async function releaseDirectEndpoint(client: RocketRideClient, endpointKe
 	}
 	holders.delete(endpointKey);
 	revivals.delete(endpointKey);
-	startedAs.delete(endpointKey);
 	const address = addresses.get(endpointKey);
 	addresses.delete(endpointKey);
 	if (!address) return;

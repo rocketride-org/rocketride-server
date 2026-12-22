@@ -23,40 +23,34 @@
 """
 Credentials API namespace for the RocketRide Python SDK.
 
-The signed-in person's keyring, as the Agent Connections screens use it. A
-connection is a keyring credential owned by one level: the person, a team or
-the workspace (the org). Each level chooses, per node of an agent (a
-pipeline), one of its own connections; a run resolves a node for its person
-by the ladder: their own choice, else their home team's, else the
-workspace's. Every method sends one subcommand of the ``rrext_credentials``
-command and acts for the connection's own person, org and teams; none
-returns a secret.
+The signed-in person's connections, as the Agent Connections screens use
+them. A connection is a keyring credential of one type, owned by one level
+(the person, a team or the organization), with a name. A node names its
+connection in its config (``"connection": "<name>"``); a run finds that name
+of the node's type as the caller's own, else their home team's, else the
+organization's. A connection of that name that is disabled, or does not allow
+what the node asks for, refuses the run. Every method sends one subcommand of
+the ``rrext_credentials`` command, for the caller; none returns a secret.
 
 Usage:
-    who = await client.credentials.context()
-    agents = await client.credentials.agents()
-    mine = await client.credentials.list(scope='user')
-    await client.credentials.choose(
-        agents[0]['key'], 'qdrant_1', [{'level': {'kind': 'user'}, 'connectionId': mine[0]['id']}]
-    )
-    await client.credentials.allow(mine[0]['id'], ['invoices'])
+    # Add a connection a node can name, then see which one each name finds for you.
+    await client.credentials.create(type='anthropic', scope='user', name='Anthropic', secret_fields={'apikey': key})
+    used = [c for c in await client.credentials.list(type='anthropic') if c['used']]
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
 from .types.credentials import (
-    AgentConnections,
     ConnectionsContext,
     CredentialRecord,
     CredentialScope,
+    CredentialScopes,
     CredentialStatus,
     CredentialSummary,
     CredentialTestResult,
     CredentialTypeInfo,
-    NodeChoiceChange,
-    NodeChoices,
 )
 
 if TYPE_CHECKING:
@@ -67,9 +61,9 @@ def _names(value: Sequence[str], argument: str) -> list[str]:
     """
     A list of names from an argument that takes several, refusing one bare text.
 
-    A text is itself a sequence of its characters, so ``list('logs-*')`` would
-    send ``l``, ``o``, ``g``, ``s``, ``-`` and ``*``: a scope of ``*`` admits
-    every target. One name is passed as a list of one.
+    A text is itself a sequence of its characters, so ``list('sslkey')`` would
+    send ``s``, ``s``, ``l``, ``k``, ``e`` and ``y`` as six names. One name is
+    passed as a list of one.
 
     Args:
         value: The names.
@@ -123,109 +117,27 @@ class CredentialsApi:
         List the credential types a connection can be of.
 
         Returns:
-            Each type with its label, description and resolved fields, by label.
+            Each type with its label, standard name, description and resolved fields, by label.
         """
         body = await self._client.call('rrext_credentials', subcommand='types')
         return body.get('types', [])
 
-    async def agents(self) -> list[AgentConnections]:
+    async def test(self, credential_id: str) -> CredentialTestResult:
         """
-        List the agents (pipelines) with a node that needs a connection.
+        Ask for a credential's test.
 
-        Every published agent of the org, and the person's own dev pipelines
-        (never another person's).
-
-        Returns:
-            Each agent with its credentialed nodes: what each needs and the
-            choices of the levels the person sees.
-        """
-        body = await self._client.call('rrext_credentials', subcommand='agents')
-        return body.get('agents', [])
-
-    # =========================================================================
-    # CHOOSING
-    # =========================================================================
-
-    async def choose(self, agent_key: str, node_id: str, changes: Sequence[NodeChoiceChange]) -> NodeChoices:
-        """
-        Set or clear the choices of one node of one agent, one change per level.
-
-        Each level takes only its own connections. The person changes their
-        own level, a team's as its team admin, the workspace's as an org
-        admin; the server refuses any other.
-
-        Args:
-            agent_key: The agent's key, from :meth:`agents`.
-            node_id: The node's component id in the pipeline.
-            changes: ``{'level': {'kind': ..., 'teamId'?: ...},
-                'connectionId': id or None}`` per level; None clears the
-                level's choice.
-
-        Returns:
-            The node's choices as they now are.
-        """
-        body = await self._client.call(
-            'rrext_credentials',
-            subcommand='choose',
-            agentKey=agent_key,
-            nodeId=node_id,
-            changes=[dict(change) for change in changes],
-        )
-        return body.get('choices', {'teams': {}})
-
-    async def allow(self, credential_id: str, scopes: Sequence[str]) -> CredentialRecord:
-        """
-        Add scopes or targets (a collection's name) to what a connection allows.
-
-        What a refused run names as needing additional access is what this
-        takes. The same roles as :meth:`update`.
-
-        Args:
-            credential_id: The connection's id, from :meth:`list`.
-            scopes: The names and targets to add, at least one, as a list:
-                each entry is granted exactly as given (``['logs-*']``).
-
-        Returns:
-            The connection as it now is; it never carries a secret.
-
-        Raises:
-            TypeError: ``scopes`` is one text rather than a list of them.
-        """
-        return await self._client.call(
-            'rrext_credentials', subcommand='allow', credentialId=credential_id, scopes=_names(scopes, 'scopes')
-        )
-
-    async def test(
-        self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
-    ) -> CredentialTestResult:
-        """
-        Ask for a credential's test. The current server answers that testing is not available (``available`` false) for every type: a node reaches its provider itself, with its connection's fields.
+        The server answers that testing is not available (``available``
+        False) for every type: a node reaches its provider itself, with its
+        connection's fields.
 
         Args:
             credential_id: An active connection of one of the person's levels.
-            scopes: For compatibility only; the current server ignores it.
-                An older server tested these targets (a node's own; None,
-                the connection's own), and a pattern among them ran the
-                type's listing test.
-            node: For compatibility only; the current server ignores it. An
-                older server ran the Test for this component
-                (``store_postgres``), and a database lacking what it needed
-                (``needs``, pgvector) failed.
 
         Returns:
-            From the current server: ``ok`` and ``available`` False and a
-            message that testing is not available, with no provider
-            verdict. An older server answered whether the provider accepted
-            it, and why not, per target.
-
-        Raises:
-            TypeError: ``scopes`` is one text rather than a list of them.
+            ``ok`` and ``available`` False and a message that testing is not
+            available, with no provider verdict.
         """
-        # The optional arguments, only when given; scopes as a list, never one text read as its characters
-        extra = {} if scopes is None else {'scopes': _names(scopes, 'scopes')}
-        if node is not None:
-            extra['node'] = node
-        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id, **extra)
+        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
 
     # =========================================================================
     # MANAGING
@@ -240,25 +152,35 @@ class CredentialsApi:
         secret_fields: Mapping[str, str],
         fields: Mapping[str, Any] | None = None,
         team_id: str | None = None,
+        scopes: CredentialScopes | None = None,
     ) -> CredentialSummary:
         """
         Add a connection for the person, a team they administer or their org.
 
         A team connection needs ``team.admin`` on that team, an org
         connection an org admin. Its origin is its type's: the server takes
-        none from the call.
+        none from the call. A team's or the organization's connection is
+        shared with every member of that level, in any pipeline they run that
+        names it. One of the person's own with the name of a team's or the
+        organization's overrides it for them.
 
         Args:
             type: The credential type.
             scope: ``user`` (the person's own), ``team`` or ``org``.
-            name: The name people choose it by.
+            name: Its name: what a node's config names
+                (``"connection": "<name>"``) to use it. One owner has one
+                connection of a type by a name, compared without regard to case.
             secret_fields: The secret fields, keyed by the field's path, each
                 non-empty; the keyring seals them together.
-            fields: The non-secret fields, keyed by the field's path; for
-                a type with scopes, ``scopes`` among them is what the
-                connection allows.
+            fields: The non-secret fields, keyed by the field's path.
             team_id: For ``team``: the team, one the person administers;
                 their home team when omitted.
+            scopes: What the connection allows, by setting name
+                (:data:`~rocketride.types.credentials.CredentialScopes`).
+                Each setting it leaves out, every one when it is absent,
+                allows everything: every choice, a number setting's whole
+                range and every text value (``['*']``). An empty list
+                allows nothing.
 
         Returns:
             The new credential's summary; it never carries a secret.
@@ -273,6 +195,8 @@ class CredentialsApi:
         }
         if team_id is not None:
             kwargs['teamId'] = team_id
+        if scopes is not None:
+            kwargs['scopes'] = dict(scopes)
         return await self._client.call('rrext_credentials', **kwargs)
 
     async def list(
@@ -294,8 +218,9 @@ class CredentialsApi:
             status: Only credentials in this status.
 
         Returns:
-            Their own first, then each team's, then the org's, each with how
-            many node choices name it (``usedBy``).
+            Their own first, then each team's, then the org's, each with
+            whether the person may change it (``canEdit``) and whether it is
+            the one its name finds for them (``used``).
         """
         filters = {'type': type, 'scope': scope, 'status': status}
         kwargs: dict = {name: value for name, value in filters.items() if value is not None}
@@ -329,11 +254,12 @@ class CredentialsApi:
         secret_fields: Mapping[str, str] | None = None,
         destination: Mapping[str, Any] | None = None,
         status: Literal['active', 'disabled'] | None = None,
-        scopes_loaded: Sequence[str] | None = None,
+        scopes: CredentialScopes | None = None,
         clear_secret_fields: Sequence[str] | None = None,
+        revision: str | None = None,
     ) -> CredentialRecord:
         """
-        Change a credential: rename it, seal new secret fields, change its fields, or enable or disable it.
+        Change a credential: rename it, seal new secret fields, change its fields or what it allows, or enable or disable it.
 
         Their own needs no role, a team's ``team.admin`` on it, the org's
         an org admin; the server refuses any other with one message.
@@ -341,9 +267,9 @@ class CredentialsApi:
 
         Args:
             credential_id: The credential's id, from :meth:`list`.
-            name: A new name.
-            fields: New non-secret fields, replacing the old; for a type
-                with scopes, ``scopes`` among them replaces what it allows.
+            name: A new name. A node's config that names the old one no
+                longer finds it.
+            fields: New non-secret fields, replacing the old.
             secret_fields: Secret fields to set, each non-empty: each
                 replaces the field it names, and every other secret field the
                 connection holds is kept; the keyring seals them together. On
@@ -359,24 +285,28 @@ class CredentialsApi:
                 The server refuses the key when the connection will send it
                 anywhere else after this update, and refuses
                 ``secret_fields`` without it.
-            status: ``active`` or ``disabled``.
-            scopes_loaded: With ``scopes`` among the fields: the scopes as
-                they were read before this edit (what a form loaded). Then
-                only this edit's removals and additions are applied, to the
-                scopes stored when the server writes, so a scope allowed
-                meanwhile by someone else is kept.
+            status: ``active`` or ``disabled``. A disabled connection
+                refuses every run whose node names it.
+            scopes: What the connection allows from now, by setting name
+                (:data:`~rocketride.types.credentials.CredentialScopes`): it
+                replaces the whole map. A setting or a choice no node of the
+                type knows now is dropped, with a warning, when the connection
+                already holds it.
             clear_secret_fields: Held optional secret fields to remove, by
                 path, at least one, none of them in ``secret_fields`` (wire
                 ``clearSecretFields``). A required one is refused: it can only
                 be replaced. One the credential does not hold removes nothing;
                 :meth:`get` says which it holds.
+            revision: The credential's ``revision`` as the editor loaded it.
+                When it has been written since, nothing is written and the
+                update is refused naming ``revision``: reload it. Without it
+                the last write wins.
 
         Returns:
             The credential as it now is; it never carries a secret.
 
         Raises:
-            TypeError: ``scopes_loaded`` or ``clear_secret_fields`` is one
-                text rather than a list of them.
+            TypeError: ``clear_secret_fields`` is one text rather than a list of them.
         """
         # Only the changes given are sent; a list of names given as one text is refused before any is sent
         kwargs: dict = {'subcommand': 'update', 'credentialId': credential_id}
@@ -392,13 +322,18 @@ class CredentialsApi:
             kwargs['destination'] = dict(destination)
         if status is not None:
             kwargs['status'] = status
-        if scopes_loaded is not None:
-            kwargs['scopesLoaded'] = _names(scopes_loaded, 'scopes_loaded')
+        if scopes is not None:
+            kwargs['scopes'] = dict(scopes)
+        if revision is not None:
+            kwargs['revision'] = revision
         return await self._client.call('rrext_credentials', **kwargs)
 
     async def delete(self, credential_id: str) -> None:
         """
-        Delete a credential and every choice of it; the same roles as :meth:`update`.
+        Delete a credential; the same roles as :meth:`update`.
+
+        A node's config that names it then finds the next one of that name:
+        the home team's after the person's own, then the organization's.
 
         Args:
             credential_id: The credential's id, from :meth:`list`.

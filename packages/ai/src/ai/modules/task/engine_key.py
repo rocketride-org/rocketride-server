@@ -37,24 +37,30 @@ IN the key: every component's provider, the connections in a stable order,
 the entry ``source`` and ``avoidMocks``: the SHAPE of the spec. OUT of the
 key: every component's configuration (per control: it rides the control's
 first open, plan 5.3), the ``parameters`` map, the trace level, threads,
-args, env values, per-call params, the owner, ``project_id``/``name``/
-``description``, layout and ttl. The resolved config is still computed here
+a caller's args, env values, per-call params, the owner, ``project_id``/``name``/
+``description``, layout and ttl. The arguments the SERVER sets for a
+deployment's run on a shared engine (the deploy rail's ``--trace=debugOut``)
+are in it: they are what that engine's runs get, so a run with them and one
+without never share an engine. The resolved config is still computed here
 (``EngineContent.resolved_config`` / ``config_by_index``): it validates the
 spec and is the control's configuration identity, never hashed into the
 engine key.
 
-SHARING IS BY RUNG (plan 4.4, C.25). On ``@spec`` the key is
-``hash:ownerId``: one engine per owner per shape, and a spec call whose
-``threads``/``args`` depart from policy gets ``hash+<digest>:ownerId``, an
-engine of its own. On the published rungs (``@me``, ``@team``, ``@public``)
-the key is the BARE hash: every control whose spec has that shape, whoever
-owns it, holds the one engine, each with its own IGlobal set. Nothing else
-decides sharing, with one conservative exception: a shape that can serve
-only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
-itself (``EngineContent.self_driven``, read from the source's declared
-``sourceKind``, which the caller hands in) is decided here; any other reason
-the caller states through ``private``. A RocketRide cloud database node is
-not one: its engine holds no DSN, and each handle is authorized at its open,
+SHARING IS BY SHAPE. The key of a run that is not isolated is the shape
+hash combined with the digest of every node version the run runs (and with
+the server's arguments of a deployment's run, when it set any), and it
+names no owner: every control whose spec has that shape and those node
+versions, whoever owns it and however the spec reached the server, holds the
+one engine, each with its own IGlobal set. An engine names an owner exactly
+when it is private: an isolated run's (``hash+<properties>:<callerId>``, the
+caller's ``threads``, ``args`` and paying org in the properties), and a
+self-driven source's, which serves its one control
+(``hash~<control>:<ownerId>``, ``hash+<properties>~<control>:<callerId>``
+when isolated). Whether the entry source drives itself
+(``EngineContent.self_driven``, read from the source's declared
+``sourceKind``, which the caller hands in) is decided here; isolation the
+caller states. A RocketRide cloud database node does not make an engine
+private: its engine holds no DSN, and each handle is authorized at its open,
 so its shape shares like any other.
 
 The STACK ORDER (C.23) is the engine's own canonical walk, read through the
@@ -72,13 +78,9 @@ component id order. The engine key is built on the shape hash
 import hashlib
 import json
 import sys
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 # ==== Policy constants =========================================================
-
-#: The rungs whose engines are keyed ``hash:ownerId`` (plan 4.4): the spec
-#: rung alone. The published rungs share one engine per shape.
-OWNER_QUALIFIED_RUNGS = frozenset({'spec'})
 
 #: The declared ``sourceKind`` of a source its CALLERS drive: its work arrives
 #: through the server, one request at a time, each stamped with the control
@@ -90,7 +92,7 @@ OWNER_QUALIFIED_RUNGS = frozenset({'spec'})
 #: rule for what a source is; the caller hands the kind in through ``facts``.
 CONST_REQUEST_SOURCE_KIND = 'request'
 
-#: Separates the hash from the digest of off-policy engine properties, and
+#: Separates the hash from the digest of an isolated engine's properties, and
 #: the owner from what precedes it, in an engine key.
 CONST_PROPERTIES_SEPARATOR = '+'
 CONST_OWNER_SEPARATOR = ':'
@@ -377,7 +379,7 @@ def content_hash(
     sha256 over the sort-keyed JSON of the spec's shape: providers, wiring, source.
 
     Configuration is not here (plan 7.2): a spec that differs only in a config
-    value is another control on the same engine.
+    value runs on the same engine.
 
     Args:
         types: Component id -> provider.
@@ -409,27 +411,26 @@ def content_hash(
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 
-def properties_digest(threads: Any, args: Any, app_id: str = '') -> str:
+def properties_digest(threads: Any, args: Any, payer_org: str = '') -> str:
     """
-    The digest of an engine's own properties: what a ``@spec`` call's ``threads``/``args`` and its app add to its key.
+    The digest of an isolated engine's own properties: the caller's ``threads`` and ``args``, and who pays for it.
 
-    A spec run started for an app gets an engine of that app's own: a
-    private engine's remainder is debited to its owner in one row per
-    engine run, so an engine serving two apps (or an app and no app) could
-    not say which app that usage belongs to.
+    A private engine's remainder is debited to its owner in one row per
+    engine run, so an isolated engine serves one paying org: the same caller
+    paying through two orgs runs two engines.
 
     Args:
         threads: The requested thread count.
         args: The requested engine arguments, in order (order is meaning on a command line).
-        app_id: The app the spec run was started for, or '' for none. With
-            none the digest is the one of ``threads`` and ``args`` alone.
+        payer_org: The org that pays for the run, or '' for none. With none
+            the digest is the one of ``threads`` and ``args`` alone.
 
     Returns:
         A short hex digest of the properties.
     """
     properties = [threads, list(args or [])]
-    if app_id:
-        properties.append(app_id)
+    if payer_org:
+        properties.append(payer_org)
     content = json.dumps(properties, default=str)
     return hashlib.sha256(content.encode('utf-8')).hexdigest()[:CONST_PROPERTIES_DIGEST_LENGTH]
 
@@ -437,38 +438,34 @@ def properties_digest(threads: Any, args: Any, app_id: str = '') -> str:
 def qualified_key(
     hash_value: str,
     *,
-    rung: str,
     owner_id: str,
     private: bool = False,
     properties: str = '',
     control: str = '',
 ) -> str:
     """
-    The registry key of an engine: the shape hash, qualified by its owner where the engine is one owner's.
+    The registry key of an engine: the hash, qualified by its owner where the engine is private.
 
     Args:
-        hash_value: The spec's shape hash.
-        rung: The rung the control resolved on (``spec``, ``me``, ``team``, ``public``).
-        owner_id: The owning user (or team, for a team-owned run).
-        private: True for a shape that can serve one owner only, on any rung
-            (a self-driven source): it keeps its owner.
-        properties: ``properties_digest`` of a ``@spec`` call's off-policy
-            ``threads``/``args``, or '' at policy. Ignored outside ``@spec``,
-            where both are the server's.
+        hash_value: The spec's shape hash (with its node versions).
+        owner_id: Whom a private engine is for: an isolated run's caller, a
+            self-driven source's owner.
+        private: True for an engine that serves one owner only: an isolated
+            run's, or a self-driven source's. Any other keeps the bare hash.
+        properties: ``properties_digest`` of an isolated run's ``threads``,
+            ``args`` and paying org, or ''. Only a private key carries it.
         control: The 32 hex of the control id for an engine that serves one
             control only (a self-driven source: ``EngineShape.key``), or ''.
 
     Returns:
-        ``hash:ownerId`` (``hash+properties:ownerId`` off policy) on a rung in
-        :data:`OWNER_QUALIFIED_RUNGS`, ``hash:ownerId`` for a private shape on
-        a published rung, ``hash~control:ownerId`` for an engine of one
-        control, and the bare ``hash`` otherwise: the key every control of
-        that shape shares.
+        ``hash:ownerId`` for a private engine (``hash+properties:ownerId``
+        with properties, ``hash~control:ownerId`` for an engine of one
+        control, ``hash+properties~control:ownerId`` with both), and the bare
+        ``hash`` otherwise: the key every control of that shape shares.
     """
-    owned = rung in OWNER_QUALIFIED_RUNGS
-    if not owner_id or not (owned or private):
+    if not owner_id or not private:
         return hash_value
-    if owned and properties:
+    if properties:
         hash_value = f'{hash_value}{CONST_PROPERTIES_SEPARATOR}{properties}'
     # Step 2: an engine of one control carries that control, before the owner
     if control:
@@ -585,7 +582,6 @@ def engine_key(
     connections: Mapping[str, Mapping[str, List[Dict[str, str]]]],
     source: str,
     *,
-    rung: str,
     owner_id: str,
     avoid_mocks: bool = False,
     private: bool = False,
@@ -602,8 +598,7 @@ def engine_key(
         types: Component id -> provider.
         connections: Component id -> its stable-order wiring.
         source: The entry component id.
-        rung: The rung the control resolved on.
-        owner_id: The owner the key is qualified with.
+        owner_id: The owner a private key is qualified with.
         avoid_mocks: The spec's ``avoidMocks`` flag (see ``content_hash``).
         private: See ``qualified_key``.
         properties: See ``qualified_key``.
@@ -613,7 +608,6 @@ def engine_key(
     """
     return qualified_key(
         content_hash(types, connections, source, avoid_mocks=avoid_mocks),
-        rung=rung,
         owner_id=owner_id,
         private=private,
         properties=properties,
@@ -715,8 +709,8 @@ class EngineContent:
         schedule rule reads (``interfaces.source_kind``). A ``listener`` or a
         ``scan`` starts inside the ``beginGlobal`` of the control that started
         it and opens its own bindings, so its engine serves exactly one
-        control: it is keyed by its owner and by that control on every rung
-        (``key``), so two of one owner's controls of the same shape never
+        control: it is keyed by its owner and by that control (``key``), so
+        two of one owner's controls of the same shape never
         share one (and the engine-level work of a scan, answered only on an
         engine one control holds, is never refused for sharing). A ``request``
         source (:data:`CONST_REQUEST_SOURCE_KIND`: a webhook, a chat, the
@@ -731,44 +725,58 @@ class EngineContent:
     def key(
         self,
         *,
-        rung: str,
         owner_id: str,
-        private: bool = False,
+        isolated: bool = False,
         properties: str = '',
         control_id: str = '',
         nodes: Optional[Mapping[str, str]] = None,
+        server_args: Sequence[str] = (),
     ) -> str:
         """
         The engine key for this shape.
 
         Args:
-            rung: The rung the control resolved on.
-            owner_id: The owner the key is qualified with.
-            private: A reason beside the source for the engine to serve one
-                owner only (see ``qualified_key``); a self-driven source is
-                private by itself.
-            properties: ``properties_digest`` of a ``@spec`` call's
-                off-policy ``threads``/``args``, or ''.
+            owner_id: Whom a private key names: an isolated run's caller, a
+                self-driven source's owner. A shared key names nobody.
+            isolated: The run asked for an engine of its caller's own
+                (``--isolated``); a self-driven source's engine is private by
+                itself.
+            properties: ``properties_digest`` of an isolated run's
+                ``threads``, ``args`` and paying org, or ''.
             control_id: The control the key is for (``=control/<32 hex>``).
                 A self-driven source's engine is keyed by it too (its 32 hex);
-                any other shape ignores it and shares by shape.
-            nodes: Provider -> sha256 of each published node the spec
-                resolved: two versions of one node never share an engine.
+                any other shape ignores it.
+            nodes: Provider -> sha256 of every node version the spec runs,
+                uploaded and seeded: two versions of one node never share an
+                engine.
+            server_args: The engine arguments the SERVER set for a
+                deployment's run (the deploy rail's ``--trace=debugOut``),
+                none for any other run. Part of a shared key, so a run with
+                them never joins a shared engine started without them, nor
+                the reverse: at most one shared engine per shape and node
+                versions for each set of them. A private key ignores them (an
+                isolated run's own args are in its ``properties``; a
+                self-driven source's engine is its one control's).
 
         Returns:
             The engine key.
         """
         # A self-driven source's engine is its control's alone: the control joins the key
         control = control_id.rpartition('/')[2] if self.self_driven and control_id else ''
+        private = isolated or self.self_driven
         key_hash = self.key_hash
         if nodes:
             content = json.dumps([key_hash, sorted(nodes.items())])
             key_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
+        # The server's own arguments of a shared engine are what its runs get: a shared engine of other ones is
+        # another engine
+        if server_args and not private:
+            content = json.dumps([key_hash, sorted(str(arg) for arg in server_args)])
+            key_hash = hashlib.sha256(content.encode('utf-8')).hexdigest()
         return qualified_key(
             key_hash,
-            rung=rung,
             owner_id=owner_id,
-            private=private or self.self_driven,
+            private=private,
             properties=properties,
             control=control,
         )

@@ -464,7 +464,7 @@ test('foldTaskEvent: a run with neither address nor control id keeps the plain e
 
 // ==== Two controls at ONE address: the entry ends with the last of them ==========
 
-/** The Builder's Play and an app's run of the same pipeline: one address, two controls. */
+/** Your run of a pipeline and your own app's run of it: one address, two controls. */
 const BUILDER = { ...MINE, controlId: 'c-builder' };
 const APP = { ...MINE, controlId: 'c-app' };
 

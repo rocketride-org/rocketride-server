@@ -122,6 +122,27 @@ function readContained(pipeDir: string, rel: string, cap: number): Buffer {
 	return fs.readFileSync(real);
 }
 
+/**
+ * The README as text, refused by name when it is not UTF-8. The three packers
+ * (this one, Python's and the web editor's) refuse the same bytes with the
+ * same sentence. A NUL is valid UTF-8 and never text: it is what UTF-16 looks
+ * like when read as UTF-8. One leading byte-order mark is dropped, so a
+ * `[label]: path` on the first line still counts as a reference.
+ *
+ * @param rel - The path relative to the pipe file's directory, for the error.
+ * @param data - The file's bytes.
+ * @returns The text.
+ * @throws Error when the bytes are not UTF-8 text.
+ */
+function readmeTextOf(rel: string, data: Buffer): string {
+	try {
+		if (!data.includes(0)) return new TextDecoder('utf-8', { fatal: true }).decode(data);
+	} catch {
+		// Not UTF-8: refused below, by name
+	}
+	throw new Error(`${rel} is not UTF-8 text: save it as UTF-8 and deploy again`);
+}
+
 // =============================================================================
 // PACK
 // =============================================================================
@@ -159,7 +180,8 @@ function addedStoreBlock(pipeDir: string): PipeStoreBlock {
  * @returns The pipeline dict, the store block, the zip, and any warnings.
  * @throws Error when the path is not a `.pipe`, the JSON is invalid, the
  *   store block is invalid, a declared or referenced file is missing or
- *   resolves outside the pipe's directory, or a cap is breached.
+ *   resolves outside the pipe's directory, the README is not UTF-8 text, or
+ *   a cap is breached.
  */
 export function packPipe(pipePath: string): PackedPipe {
 	// Step 1: the pipe, parsed (the artifact the server snapshots)
@@ -205,7 +227,7 @@ export function packPipe(pipePath: string): PackedPipe {
 	if (readmeRel) {
 		const readme = readContained(pipeDir, readmeRel, MAX_PIPE_README_BYTES);
 		entries.set(readmeRel, readme);
-		readmeText = readme.toString('utf8');
+		readmeText = readmeTextOf(readmeRel, readme);
 	}
 	if (store.icon) {
 		const iconRel = normalizePosixPath(store.icon);
@@ -223,8 +245,10 @@ export function packPipe(pipePath: string): PackedPipe {
 	}
 
 	// Step 5: the zip — pipe first, then code-point order (the Python
-	// packer's `sorted()`), fixed timestamps: identical bytes on every pack
-	const zip = new AdmZip();
+	// packer's `sorted()`), fixed timestamps: identical bytes on every pack.
+	// Without `noSort` the library writes the entries in the computer's own
+	// language order, whatever order they were added in
+	const zip = new AdmZip(undefined, { noSort: true });
 	const files: string[] = [];
 	const add = (rel: string, bytes: Buffer): void => {
 		zip.addFile(rel, bytes);
@@ -233,7 +257,8 @@ export function packPipe(pipePath: string): PackedPipe {
 		files.push(rel);
 	};
 	add(base, packedBytes);
-	for (const rel of [...entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) add(rel, entries.get(rel) as Buffer);
+	// `<` compares UTF-16 units, which puts an emoji before U+FF5E; the bytes of UTF-8 sort by code point
+	for (const rel of [...entries.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) add(rel, entries.get(rel) as Buffer);
 	return { pipeline, store, files, data: new Uint8Array(zip.toBuffer()), warnings };
 }
 
