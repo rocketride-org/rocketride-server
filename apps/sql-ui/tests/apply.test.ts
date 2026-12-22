@@ -46,7 +46,7 @@ function fake(script: IScript = {}): { session: Pick<SqlSession, 'transaction' |
 		log.push(`${verb} ${sql}${params ? ` ${JSON.stringify(params)}` : ''}`);
 		const index = sent++;
 		if (index === script.failAt) throw script.failWith ?? new Error('duplicate key');
-		return { rows: [], affected_rows: script.affected ? script.affected[index] : 1 };
+		return { rows: [], affected_rows: (script.affected ? script.affected[index] : 1) as number };
 	};
 	const tx = {
 		query: ({ sql, params }: { sql: string; params?: unknown[] }) => run('query', sql, params),
