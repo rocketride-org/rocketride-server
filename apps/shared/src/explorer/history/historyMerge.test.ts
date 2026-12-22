@@ -162,7 +162,7 @@ describe('history store — two realms, one key', () => {
 		/** Renders the bridge under a workspace that is loaded, or being read. */
 		const show = (loaded: boolean): Promise<void> => {
 			scope.__shellTestWorkspace = { loaded };
-			return React.act(async () => root.render(React.createElement(PrefsProvider, { value: { ...api } }, React.createElement(store.HistoryPrefsBridge))));
+			return React.act(async () => root.render(React.createElement(PrefsProvider, { value: { ...api }, children: React.createElement(store.HistoryPrefsBridge) })));
 		};
 		detach.push(() => delete scope.__shellTestWorkspace);
 		await show(true);

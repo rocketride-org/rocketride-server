@@ -684,7 +684,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				// `idempotent` gates the session's one retry with a fresh token:
 				// a read may be sent twice harmlessly, a write may NOT. Typed SQL
 				// can write while it reads as a SELECT (a function call), so it
-				// always drops the connection's cached row counts.
+				// always drops the database's cached row counts.
 				const response = await session
 					.execute(prepared.sql, { idempotent: results[i].kind === 'read' })
 					.finally(() => invalidateCounts(endpoint.key));
@@ -977,7 +977,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="ghost"
 							pressed={savedOpen}
 							ariaExpanded={savedOpen}
-							title="Save the editor's statement, or open one saved on this connection"
+							title="Save the editor's statement, or open one saved on this database"
 							onClick={() => { setHistoryOpen(false); setSavedOpen((open) => !open); }}
 						>
 							Saved
@@ -1159,7 +1159,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onRerun={rerunEntry}
 			/>
 
-			{/* Statements saved on this connection. */}
+			{/* Statements saved on this database. */}
 			<SavedQueriesPanel
 				store={savedQueries}
 				endpoint={endpoint}
