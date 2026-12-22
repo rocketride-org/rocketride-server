@@ -24,6 +24,8 @@ import { Search, Plus, List, LayoutGrid } from 'lucide-react';
 
 import { useFlowGraph } from '../../../context/FlowGraphContext';
 import { useFlowProject } from '../../../context/FlowProjectContext';
+import { useFlowConnections } from '../../../context/FlowConnectionsContext';
+import { HELD_MARK, heldConnectionTypes, holdsConnection } from '../../../../../../heldConnections';
 import { usePrefs } from 'shell';
 import { IService, IServiceCapabilities } from '../../../types';
 import { Icon } from '../../../util/Icon';
@@ -257,6 +259,18 @@ const styles = {
 		lineHeight: '14px',
 	} as CSSProperties,
 
+	// A node whose provider the person already holds a connection for.
+	heldBadge: {
+		fontSize: '9px',
+		padding: '1px 4px',
+		borderRadius: '3px',
+		backgroundColor: 'var(--rr-color-success)',
+		color: 'var(--rr-fg-button)',
+		marginLeft: '4px',
+		flexShrink: 0,
+		lineHeight: '14px',
+	} as CSSProperties,
+
 	empty: {
 		padding: '16px',
 		textAlign: 'center' as const,
@@ -312,6 +326,9 @@ interface ICreateNodePanelProps {
 export default function CreateNodePanel({ onClose }: ICreateNodePanelProps): ReactElement {
 	const { inventory } = useFlowProject();
 	const { addNode, setTempNode } = useFlowGraph();
+	// The connection types the person holds: their providers' nodes are marked
+	const { connections } = useFlowConnections();
+	const held = useMemo(() => heldConnectionTypes(connections), [connections]);
 	// The one shared prefs accessor: drives the list/icon view-mode persistence
 	// below (the drawer width rides the same store via DetailPanel's persistKey).
 	const { getPref, setPref } = usePrefs();
@@ -543,6 +560,7 @@ export default function CreateNodePanel({ onClose }: ICreateNodePanelProps): Rea
 												>
 													{service.icon && <Icon name={service.icon} width={28} height={28} style={styles.iconTileIcon} />}
 													<span style={styles.iconTileTitle}>{service.title ?? key}</span>
+													{holdsConnection(service, held) && <span style={{ ...styles.heldBadge, marginLeft: 0 }}>{HELD_MARK}</span>}
 													{!!(service.capabilities && IServiceCapabilities.Experimental & service.capabilities) && <span style={styles.iconTileExperimental}>Experimental</span>}
 												</div>
 											))}
@@ -573,6 +591,7 @@ export default function CreateNodePanel({ onClose }: ICreateNodePanelProps): Rea
 												{service.icon && <Icon name={service.icon} width="16px" height="16px" style={styles.itemIcon} />}
 												<span style={styles.itemTitle}>{service.title ?? key}</span>
 												{Array.isArray(service.classType) && service.classType.includes('tool') && <span style={styles.badge}>Tool</span>}
+												{holdsConnection(service, held) && <span style={styles.heldBadge}>{HELD_MARK}</span>}
 												{!!(service.capabilities && IServiceCapabilities.Experimental & service.capabilities) && <span style={styles.experimentalBadge}>Experimental</span>}
 											</div>
 										))

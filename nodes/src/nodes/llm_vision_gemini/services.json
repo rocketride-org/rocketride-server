@@ -139,27 +139,94 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Select the Gemini vision model to use",
-			"default": "models/gemini-2.5-flash",
+			"default": "models/gemini-helium",
 			"enum": {
-				"models/gemini-2.5-flash": {
-					"title": "Gemini 2.5 Flash - Fast Vision (1M tokens)",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				"models/gemini-helium": {
+					"title": "Gemini Helium",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
 				},
-				"models/gemini-2.5-pro": {
-					"title": "Gemini 2.5 Pro - High Quality Vision (1M tokens)",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				"models/gemini-4-neon": {
+					"title": "Gemini Neon",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-4-hydrogen": {
+					"title": "Gemini Hydrogen",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-4-carbon": {
+					"title": "Gemini Carbon",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-3.8-flash": {
+					"title": "Gemini 3.8 Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-3.6-flash": {
+					"title": "Gemini 3.6 Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-3.5-flash-lite": {
+					"title": "Gemini 3.5 Flash-Lite",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
 				},
 				"models/gemini-2.5-flash-lite": {
-					"title": "Gemini 2.5 Flash Lite - Fastest & Cheapest (1M tokens)",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+					"title": "Gemini 2.5 Flash-Lite",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
 				},
-				"models/gemini-3.1-pro-preview": {
-					"title": "Gemini 3.1 Pro - Latest Vision (1M tokens)",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				"models/gemini-3.1-flash-lite": {
+					"title": "Gemini 3.1 Flash-Lite",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
 				},
 				"models/gemini-3.1-flash-image-preview": {
-					"title": "Gemini 3.1 Flash Image Preview (131k tokens)",
+					"title": "Gemini 3.1 Flash Image Preview",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				},
+				"models/gemini-3.1-pro-preview": {
+					"title": "Gemini 3.1 Pro",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"models/gemini-2.5-pro": {
+					"title": "Gemini 2.5 Pro",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				},
+				"models/gemini-2.5-flash": {
+					"title": "Gemini 2.5 Flash",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
 				},
 				"custom": {
 					"title": "Custom model",
@@ -181,7 +248,8 @@
 		"type": "gemini",
 		"label": "Google Gemini",
 		"description": "The Gemini API, with an API key.",
-		"properties": ["llm_vision_gemini.apikey"]
+		"properties": ["llm_vision_gemini.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -190,8 +258,8 @@
 	//		dummy key, since the mocked SDK sends nothing.
 	//
 	"test": {
-		"profiles": ["models/gemini-2.5-flash"],
-		"connection": { "secretFields": { "apikey": "gemini-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"profiles": ["models/gemini-3.5-flash-lite"],
+		"connection": { "secretFields": { "apikey": "gemini-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [

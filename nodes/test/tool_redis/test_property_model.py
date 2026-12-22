@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from rocketlib.config import ConfigError
+from rocketlib.testing.credentials import StandInServer
 from test.framework.controls import (
     assert_config_refuses,
     assert_params,
@@ -30,8 +31,8 @@ from test.framework.controls import (
 from test.mocks.redis_fake import FakeRedis
 from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.IInstance import IInstance
-from nodes.tool_redis.IValidator import AUTH_MODE, CALL_KEYS, CONNECTION_KEYS, CONTROL_KEYS, IValidator
-from nodes.tool_redis.redis_client import RedisNodeError
+from nodes.tool_redis.IValidator import CALL_KEYS, CONNECTION_FIELDS, CONNECTION_KEYS, CONTROL_KEYS, IValidator
+from nodes.tool_redis.redis_client import RedisNodeError, Settings
 
 global_module = importlib.import_module('nodes.tool_redis.IGlobal')
 validator_module = importlib.import_module('nodes.tool_redis.IValidator')
@@ -44,8 +45,13 @@ def load_definition():
     return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
 
 
-def control_for(monkeypatch, config, client=None):
-    """A control started on ``config`` (the stored, path-addressed tree) over ``client``; returns it and its pool settings."""
+def control_for(monkeypatch, config, client=None, connection=None):
+    """A control started on ``config`` (the stored, path-addressed tree) over ``client``; returns it and its pool settings.
+
+    Its Redis connection is ``connection``, or a local server with no authentication.
+    """
+    served = StandInServer({'redis': connection or {'host': 'localhost'}})
+    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
     built = []
     client = client if client is not None else MagicMock()
     monkeypatch.setattr(
@@ -81,7 +87,12 @@ def test_the_call_settings_are_parameters_an_agent_cannot_set():
     params = {name.split('.', 1)[1] for name, leaf in leaves.items() if leaf.get('param')}
     assert params == set(CALL_KEYS)
     assert all(leaves[f'tool_redis.{key}']['tool'] is False for key in CALL_KEYS)
-    assert {name.split('.', 1)[1] for name in leaves} - params == set(CONNECTION_KEYS + CONTROL_KEYS + (AUTH_MODE,))
+    own = set(CONNECTION_KEYS) - set(CONNECTION_FIELDS)
+    assert {name.split('.', 1)[1] for name in leaves} - params == own | set(CONTROL_KEYS)
+    # The connection's fields are named alike on the connection
+    assert {name.split('.', 1)[1] for name in definitions if name.startswith('tool_redis_connection.')} == set(
+        CONNECTION_FIELDS
+    )
 
 
 def test_the_namespace_and_the_write_gate_are_the_controls_config():
@@ -105,9 +116,10 @@ def test_the_control_config_refuses_every_call_setting():
 # -- IGlobal: the pool from the control's configuration ------------------------
 
 
-def test_the_pool_is_built_from_the_connection_leaves(monkeypatch):
-    stored = {'host': 'redis.internal', 'port': 6390, 'db': 2, 'socket_timeout': 9, 'max_connections': 4}
-    _, settings = control_for(monkeypatch, {**stored, 'key_prefix': 'app:'})
+def test_the_pool_is_built_from_the_connection_and_the_nodes_pool_leaves(monkeypatch):
+    stored = {'db': 2, 'socket_timeout': 9, 'max_connections': 4}
+    connection = {'host': 'redis.internal', 'port': 6390}
+    _, settings = control_for(monkeypatch, {**stored, 'key_prefix': 'app:'}, connection=connection)
     assert (settings.host, settings.port, settings.db, settings.socket_timeout, settings.max_connections) == (
         'redis.internal',
         6390,
@@ -121,7 +133,7 @@ def test_the_pool_is_built_from_the_connection_leaves(monkeypatch):
 
 def test_a_connection_value_the_node_refuses_fails_the_start(monkeypatch):
     with pytest.raises(RedisNodeError, match='not a URL'):
-        control_for(monkeypatch, {'host': 'redis://elsewhere'})
+        control_for(monkeypatch, {}, connection={'host': 'redis://elsewhere'})
 
 
 def test_the_control_reads_its_namespace_and_write_gate(monkeypatch):
@@ -165,20 +177,21 @@ def test_a_key_prefix_the_node_refuses_fails_the_start(monkeypatch):
 
     The refusal is the resolver's now rather than the node's: the leaf carries the form in its
     schema, and a config is resolved before `beginGlobal` reads it. The words are the same ones the
-    node used, because the leaf carries them as its `patternDescription`. The node's own rule is
-    still what refuses an EMPTY prefix, which is absence to the resolver -- the case below.
+    node used, because the leaf carries them as its `patternDescription`. An EMPTY prefix is refused
+    the same way -- the case below.
     """
     with pytest.raises(ConfigError, match=r'"key_prefix" must be 1 to 128 literal ASCII characters'):
         control_for(monkeypatch, {'key_prefix': 'bad*:'})
 
 
 def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace(monkeypatch):
-    """An empty namespace is refused at start by the node's own rule, not read as the default or as every key; no pool is built."""
+    """An empty namespace is refused at start by the resolver, not read as the default or as every key; no pool is built."""
     built = []
     monkeypatch.setattr(global_module, 'create_client', lambda settings: built.append(settings))
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'redis': {'host': 'localhost'}}), raising=False)
     control = IGlobal()
     control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='rocketride.tool_redis', id='redis_1')
-    with pytest.raises(RedisNodeError, match='key_prefix must be'):
+    with pytest.raises(ConfigError, match='"key_prefix" must be'):
         control.beginGlobal()
     assert built == [], 'a pool was built for a namespace the node refuses'
 
@@ -269,28 +282,25 @@ def validator_for(config):
     return validator
 
 
-@pytest.mark.parametrize(
-    'config,expected',
-    [
-        # A value the node's own checks refuse, which would fail the start. key_prefix is not here:
-        # its form is in the leaf's schema, so the resolver refuses it before a warning can be made
-        # (the case below).
-        ({'host': 'rediss://user:secret@redis.example'}, 'rediss://host:port'),
-    ],
-)
-def test_validator_warns_about_a_value_the_node_refuses(monkeypatch, config, expected):
+def test_validator_warns_about_a_value_the_node_refuses(monkeypatch):
+    """A value the node's own checks refuse, which would fail the start, is warned about when the node is saved."""
     warnings = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    validator_for(config).validateConfig()
-    assert len(warnings) == 1 and expected in warnings[0]
-    assert 'secret' not in warnings[0]
+    refusing = Settings.from_config
+
+    def from_config(config):
+        if config.get('max_connections') == 7:
+            raise RedisNodeError('invalid_input', 'max_connections refused by the node')
+        return refusing(config)
+
+    monkeypatch.setattr(validator_module.Settings, 'from_config', from_config)
+    validator_for({'max_connections': 7}).validateConfig()
+    assert warnings == ['max_connections refused by the node']
 
 
 def test_validator_accepts_the_defaults(monkeypatch):
     warnings = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    monkeypatch.setattr(validator_module, 'is_hosted', lambda: False)
-    monkeypatch.setattr(validator_module, 'is_shared_host', lambda: False)
     validator_for({}).validateConfig()
     assert warnings == []
 
@@ -307,15 +317,13 @@ def test_the_validator_refuses_a_key_prefix_the_schema_refuses(monkeypatch):
 
 
 def test_validator_checks_only_the_shape_when_asked(monkeypatch):
-    """Shape mode drops the node's own judgements, not the schema's.
-
-    The example is the host, not the key prefix: a `pattern` IS the shape the schema asks for, so
-    the resolver checks it in this mode as it checks a type or a bound, and `key_prefix` would be
-    refused here rather than passed over.
-    """
+    """Shape mode drops the node's own judgements, not the schema's."""
     warnings = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    validator_for({'host': 'rediss://user:secret@redis.example'}).validateConfig(syntaxOnly=True)
+    monkeypatch.setattr(
+        validator_module, 'redis_settings', lambda *_a, **_k: pytest.fail('the node judged a value in shape mode')
+    )
+    validator_for({'max_connections': 7}).validateConfig(syntaxOnly=True)
     assert warnings == []
     with pytest.raises(ConfigError):
         validator_for({'unknown_key': 1}).validateConfig(syntaxOnly=True)

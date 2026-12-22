@@ -105,16 +105,17 @@ A pipeline that answers questions needs a model node between the source and
 the response. Save the Anthropic pipeline from
 [Build your first agent](/quickstart/first-agent#the-pipeline) as `chat.pipe`
 and change its `project_id` to `chat`.
-The model key is not in it but in an Anthropic connection, added in Settings >
-Agent Connections.
+The model key is not in it: the `llm` node names an Anthropic connection called
+`Anthropic` (`"connection": "Anthropic"` in its config), and you, your home team
+or your workspace must have an Anthropic connection by that name. Add one in
+Settings > Agent Connections if none is there.
 
-Validate it with `rocketride validate chat.pipe`, then choose the connection for
-`llm`. If no connection is chosen for it yet, the first `validate` reports
-`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
-expected: it still records what the pipeline needs, so the pipeline then appears
-in Settings > Agent Connections. Once the
-connection is chosen, `validate` reports `valid`. Until then, `use()` is refused
-with `TASK_AUTH_REQUIRED`.
+Validate it with `rocketride validate chat.pipe`. A run of `llm` looks the name
+up as your own connection, else your home team's, else the workspace's. When none
+has it, `validate` prints
+`connection: llm: no Anthropic connection called "Anthropic" is available to you`
+and exits with status 1, and `use()` is refused with `TASK_AUTH_REQUIRED`. Once
+the connection is there, `validate` reports `valid`.
 
 Send a question with `chat()` instead of `send()`. It writes to the
 `questions` lane and returns the same kind of result, with the model's reply in

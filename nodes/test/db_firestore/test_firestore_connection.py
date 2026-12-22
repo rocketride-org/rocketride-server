@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""db_firestore fetches its Firestore connection when the pipeline starts and signs in with its key."""
+"""db_firestore fetches its Google Cloud connection when the pipeline starts and signs in with its key."""
 
 import importlib
 import json
@@ -110,12 +110,12 @@ def _node(glb, monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_it(glb, monkeypatch):
-    server = StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}})
+    server = StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}})
     node = _node(glb, monkeypatch, server)
 
     node.beginGlobal()
 
-    assert server.fetches == [('firestore', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['google_cloud'], 'one fetch, in beginGlobal'
     [client] = BUILT
     assert client.kwargs == {
         'project': 'acme',
@@ -130,7 +130,7 @@ def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_i
 
 
 def test_end_global_closes_the_transport_the_sdk_built(glb, monkeypatch):
-    node = _node(glb, monkeypatch, StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}}))
+    node = _node(glb, monkeypatch, StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}))
     node.beginGlobal()
     [client] = BUILT
     transport = client._firestore_api_internal._transport
@@ -142,7 +142,7 @@ def test_end_global_closes_the_transport_the_sdk_built(glb, monkeypatch):
 
 def test_a_failed_start_closes_the_transport_the_sdk_built(glb, monkeypatch):
     monkeypatch.setattr(_Client, 'failure', NotFound('no such database'))
-    node = _node(glb, monkeypatch, StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}}))
+    node = _node(glb, monkeypatch, StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}))
 
     with pytest.raises(RuntimeError):
         node.beginGlobal()
@@ -163,8 +163,8 @@ def test_a_client_that_made_no_call_has_no_transport_to_close(glb):
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
-    server = StandInServer({'firestore': {'serviceAccountKey': json.dumps(KEY)}})
-    server.refuse('firestore', 'not_chosen', 'No connection is chosen for this node')
+    server = StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}})
+    server.refuse('google_cloud', 'not_chosen', 'No connection is chosen for this node')
 
     with pytest.raises(CredentialRefused) as refused:
         _node(glb, monkeypatch, server).beginGlobal()

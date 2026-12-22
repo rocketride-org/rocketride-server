@@ -1,9 +1,14 @@
-# OneDrive tool node (`tool_onedrive`)
+# OneDrive tool node (`tool_onedrive`, `tool_onedrive_app`)
 
 Exposes the Microsoft Graph drive API as agent tools: list and search files
 and folders, read metadata, download and upload content, create folders,
 copy/move/rename items, trash/restore, and manage sharing (links and
 permission grants). Operates on the acting user's OneDrive.
+
+Two services share this package: **OneDrive** (`tool_onedrive`) acts as the
+person who signed in on its Microsoft 365 connection, and **OneDrive (app)**
+(`tool_onedrive_app`) acts as an Entra app for the user its Acting User names.
+Both offer the same tools.
 
 ## What it does
 
@@ -26,20 +31,18 @@ path under the drive root.
 
 | Field | Notes |
 |-------|-------|
-| `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). See the parent README's Connection section. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
-| `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
-| `onedrive.access` | `readonly` or `write` (default). Resolved by the shared `ONEDRIVE` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
-| `onedrive.allowPublicSharing` | Off by default. Gates anonymous sharing links and invites to non-individual recipients. |
-| `onedrive.allowHardDelete` | Off by default. Gates `onedrive_permanently_delete`; trash/restore are always available. |
+| `connection` | The node's connection, by name: a Microsoft 365 connection for OneDrive, a Microsoft 365 users (app) connection for OneDrive (app). See Setup. |
+| `userPrincipalName` | OneDrive (app) only: the Acting User's UPN (app-only calls target `/users/{upn}`); a user the connection allows, spelled as the connection lists it. |
+| `onedriveAccess` | `readonly` or `write` (default). Resolved by the shared `ONEDRIVE` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. For OneDrive, the connection must allow the level. |
+| `allowPublicSharing` | Off by default. Gates anonymous sharing links and invites to non-individual recipients. Node configuration, never a per-call parameter. |
+| `allowHardDelete` | Off by default. Gates `onedrive_permanently_delete`; trash/restore are always available. Node configuration, never a per-call parameter. |
 
 ### Access tiers → scopes
 
 | Tier | Scope | Capability |
 |------|-------|------------|
 | `readonly` | `Files.Read` | list, search, read metadata, and download only |
-| `write` | `Files.ReadWrite` (+ requests `User.ReadBasic.All` at sign-in) | full read/write (default); the optional directory scope backs the invite gate and is unavailable to personal accounts |
+| `write` | `Files.ReadWrite` (the sign-in also asks for `User.ReadBasic.All`) | full read/write (default); the optional directory scope backs the invite gate and is unavailable to personal accounts |
 
 ### Gate flags
 
@@ -67,29 +70,49 @@ path under the drive root.
   `allowPublicSharing` for anonymous links), `onedrive_list_permissions`
   (read-only), `onedrive_invite` (gated by `allowPublicSharing`; recipients
   must resolve to individual directory users otherwise), `onedrive_delete_permission`.
-- **Diagnostics:** `onedrive_check_connection` verifies that granted OAuth
-  scopes cover the configured access tier.
+- **Diagnostics:** `onedrive_check_connection` probes Graph and, for
+  OneDrive, checks that the scopes the sign-in granted cover the configured
+  access level.
 
 ## Setup
 
-Authenticate with either an **Entra app** (client-credentials flow, held by a
-Microsoft 365 users connection, acting as `microsoft.userPrincipalName`; see
-the parent README's Connection section) or **user OAuth** (click sign-in to populate
-`microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
-setup shared by every Microsoft 365 tool service. The Graph permissions differ
-by auth mode:
+**OneDrive** takes a **Microsoft 365** connection, named in its config:
 
-| Auth mode | Tier | Graph permission | Invite directory lookup (`allowPublicSharing` off) |
+```jsonc
+"config": { "connection": "Microsoft 365", "onedriveAccess": "write" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Microsoft. The connection says which levels of
+`onedriveAccess` it allows, and signing in asks Microsoft for exactly those.
+The server keeps the sign-in fresh and hands the node a short-lived access
+token only. When the pipeline starts, a node whose `onedriveAccess` the
+connection does not allow is refused (reason `not_allowed`). The node acts as
+the person who signed in (`/me`).
+
+**OneDrive (app)** takes a **Microsoft 365 users (app)** connection: an Entra
+app's tenant ID, client ID and client secret, and the users it allows. The
+node acts as the user its `userPrincipalName` names, which the connection must
+allow:
+
+```jsonc
+"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "onedriveAccess": "write" }
+```
+
+The Graph permissions differ by service:
+
+| Service | Tier | Graph permission | Invite directory lookup (`allowPublicSharing` off) |
 |-----------|------|------------------|-----------------------------------------------------|
-| User OAuth (delegated) | `readonly` | `Files.Read` | `User.ReadBasic.All` (requested at sign-in; unavailable to personal accounts) |
-| User OAuth (delegated) | `write` | `Files.ReadWrite` | `User.ReadBasic.All` |
-| Entra app (application, admin consent) | `readonly` | `Files.Read.All` | `User.Read.All` |
-| Entra app (application, admin consent) | `write` | `Files.ReadWrite.All` | `User.Read.All` |
+| OneDrive (delegated, asked for by the sign-in) | `readonly` | `Files.Read` | none: invites need `write` |
+| OneDrive (delegated, asked for by the sign-in) | `write` | `Files.ReadWrite` | `User.ReadBasic.All` (unavailable to personal accounts) |
+| OneDrive (app) (application, admin consent) | `readonly` | `Files.Read.All` | `User.Read.All` |
+| OneDrive (app) (application, admin consent) | `write` | `Files.ReadWrite.All` | `User.Read.All` |
 
 Application permissions always require admin consent. The directory-lookup
-permission is only needed when `onedrive.allowPublicSharing` is off and the
-agent calls `onedrive_invite`; without it the invite fails closed with a hint
-naming the missing scope.
+permission is only needed when `allowPublicSharing` is off and the agent calls
+`onedrive_invite`; without it the invite fails closed with a hint naming the
+missing scope. See the parent README's Authentication section for both
+connections.
 
 ## Limits
 
@@ -101,9 +124,9 @@ naming the missing scope.
   exponential backoff (chunked-upload PUTs included — they are idempotent by
   `Content-Range`).
 - `onedrive_restore` is **OneDrive Personal only** — Microsoft Graph does not
-  support `POST /drive/items/{id}/restore` for work or school accounts. The
-  tool refuses up front under Entra app (service) auth; a work/school user
-  OAuth account surfaces Graph's own error. Use the OneDrive web recycle bin
+  support `POST /drive/items/{id}/restore` for work or school accounts.
+  OneDrive (app) refuses the tool up front; a work/school account signed in to
+  OneDrive surfaces Graph's own error. Use the OneDrive web recycle bin
   instead.
 
 ## Examples
@@ -126,14 +149,19 @@ onedrive_invite  { "item": "Reports/q3.pdf", "emails": ["alex@contoso.com"],
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `onedrive_check_connection`; if scopes are
-  missing, disconnect and reconnect the Microsoft account (user auth) or
-  grant/consent the Entra app permission (service auth) at the required tier.
-- **`access` is read-only:** write tools raise `MicrosoftAccessError`; raise
-  `onedrive.access` to `write`.
+  missing, allow the level on the Microsoft 365 connection and sign in again
+  there (OneDrive), or grant and consent the Entra app permission (OneDrive
+  (app)).
+- **Start refused `not_allowed`:** the connection does not allow the node's
+  `onedriveAccess` (OneDrive) or its `userPrincipalName` (OneDrive (app)).
+- **Start refused `sign_in_needed`:** Microsoft does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`onedriveAccess` is read-only:** write tools raise `MicrosoftAccessError`;
+  raise `onedriveAccess` to `write`.
 - **Sharing/invite refused:** anonymous links, and invites to any recipient
   that doesn't resolve to an individual directory user (including a lookup
-  permission error), need `onedrive.allowPublicSharing` enabled; permanent
-  delete needs `onedrive.allowHardDelete` enabled.
+  permission error), need `allowPublicSharing` enabled; permanent delete needs
+  `allowHardDelete` enabled.
 - **Item not found:** confirm whether the caller meant a path or an item id —
   a value without `/` is always treated as an item id, never a bare
   root-level filename.

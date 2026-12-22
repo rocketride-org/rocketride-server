@@ -154,17 +154,10 @@
 			"format": "textarea",
 			"role": "ca"
 		},
-		"s3.scopes": {
-			"type": "array",
-			"title": "Buckets",
-			"description": "The buckets this connection may reach. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every bucket in the account.",
-			"item": { "name": "bucket", "type": "string", "title": "Bucket" },
-			"default": []
-		},
 		"objstore.buckets": {
 			"type": "array",
 			"title": "Buckets",
-			"description": "The buckets this node reads. Each include path starts with one of them, and the node's S3 connection must list each one.",
+			"description": "The buckets this node reads. Each include path starts with one of them, and the node's S3 connection must allow each one.",
 			"item": { "name": "bucket", "type": "string", "title": "Bucket" }
 		},
 		// The endpoint key a converted node keeps (O14/A9): written by the conversion
@@ -206,7 +199,7 @@
 		"type": "s3",
 		"label": "S3",
 		"description": "Amazon S3 or an S3-compatible store (MinIO ...): its endpoint, region and access key, and the buckets the connection may reach. Each request is signed with the key (AWS Signature Version 4); the key itself is never sent.",
-		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.scopes"],
-		"scopes": [{ "field": "buckets" }]
+		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate"],
+		"scopes": [{ "field": "buckets", "segment": true }]
 	}
 }

@@ -35,7 +35,7 @@ import abc
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
@@ -131,6 +131,11 @@ def is_secret_egress_key(name: str) -> bool:
     return 'token' in lower or 'secret' in lower or 'key' in lower
 
 
+def as_written(text: str) -> str:
+    """The text as it is: the scrub of a launch whose engine masks nothing."""
+    return text
+
+
 @dataclass
 class LaunchLine:
     """
@@ -207,6 +212,10 @@ class LaunchSpec:
     # packages and unpacks its nodes there, so no two launches share either. The runtime tells the task
     # with RR_ENV_DIR. None leaves the task as it was started before launches had one
     env_dir: Optional[str] = None
+    # Masks what the task, or the runtime's CLI attached to it, wrote while the task started, for the log and the
+    # start's error, with the values the engine masks in the task's output (TaskEngine.masked_cut_text); it gets the
+    # text the runtime read, before the 4000-character cut
+    scrub: Callable[[str], str] = field(default=as_written, repr=False, compare=False)
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
