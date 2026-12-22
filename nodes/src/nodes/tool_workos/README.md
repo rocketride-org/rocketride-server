@@ -48,7 +48,7 @@ The node declares a `workos` credential type in **Settings → Agent Connections
 - `apiKey` (secret, required): WorkOS API key (`sk_test_...` for staging, `sk_live_...` for production).
 - `clientId` (required): WorkOS Client ID (`client_...`).
 
-The node fetches the connection when the pipeline starts and reads no environment variables. HTTP `401` errors name the detected environment (`staging`, `production`, or `unknown`) and point to the connection; HTTP `404` notes the resource was not found in that environment; HTTP `429` retries once honoring numeric `Retry-After` (otherwise 1 s + jitter) and returns `{success: false, error}` if still rate-limited.
+The node fetches the connection when the pipeline starts and reads no environment variables. HTTP `401` errors name the detected environment (`staging`, `production`, or `unknown`) and point to the connection; HTTP `404` notes the resource was not found in that environment; HTTP `429` retries once honoring numeric `Retry-After` (capped at 60 s, otherwise 1 s + jitter) and returns `{success: false, error}` if still rate-limited.
 
 ## Notes
 
