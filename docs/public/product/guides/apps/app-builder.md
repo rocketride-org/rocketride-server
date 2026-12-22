@@ -28,7 +28,7 @@ the same loop runs from a terminal or CI.
 - A developer id for your organization, on RocketRide Cloud. Every app id
   is `<developerId>.<name>`. Your organization claims its developer id
   once: an org admin registers it on the page RocketRide shows while the
-  organization has none (connected, Rocket Builder and the extension's
+  organization has none (connected, RocketRide and the extension's
   tool views show only that page until it is set; Settings, sign-out and
   organization switching stay available), or with the npm CLI's
   `rocketride app developer register <id>`, which talks to the deployment

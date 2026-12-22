@@ -4,12 +4,11 @@
 # =============================================================================
 
 """
-Pipedrive on a Pipedrive connection: a node with no API token of its own runs on the token the server holds.
+Pipedrive on its Pipedrive connection: the node holds no API token or company domain of its own.
 
-A node whose token is absent, or empty once resolved, asks the server for its ``pipedrive`` connection when the
-control starts, keeps the connection's token and company domain on the IGlobal instance, and sends the token only to
-Pipedrive's API for that company. Every stored configuration with a token of its own asks for no connection and runs
-exactly as before. Nothing reaches a network: ``requests.Session.request`` is recorded.
+The node asks the server for its ``pipedrive`` connection when the control starts, keeps the connection's token and
+company domain on the IGlobal instance, and sends the token only to Pipedrive's API for that company. Nothing reaches
+a network: ``requests.Session.request`` is recorded.
 """
 
 from __future__ import annotations
@@ -53,43 +52,40 @@ def _server(monkeypatch, fields=None, *, refusal=None):
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_pipedrive_connection_for_a_node_with_no_token_only():
+def test_the_service_always_takes_a_pipedrive_connection():
     services = _services()
     block = services['credentials']
-    assert block['type'] == 'pipedrive' and block['label'] and block['description']
-    assert block['when'] == {'apiToken': [None]}
+    assert block['type'] == 'pipedrive' and block['label'] == 'Pipedrive' and block['description']
+    assert 'when' not in block
     # The connection's own fields: its token required and secret, its company domain optional
     assert block['properties'] == ['pipedrive_connection.apiToken', 'pipedrive_connection.companyDomain']
     definitions = services['propertyDefinitions']
     assert definitions['pipedrive_connection.apiToken']['secret'] is True
     assert definitions['pipedrive_connection.apiToken']['required'] is True
     assert 'required' not in definitions['pipedrive_connection.companyDomain']
-    # The node keeps its own token, secret, filled from no variable; it is optional now, so it can be left empty
-    own = definitions['pipedrive.apiToken']
-    assert own['secret'] is True and 'env' not in own
-    assert own.get('optional') is True and 'required' not in own
-    assert 'pipedrive.apiToken' in services['properties'] and 'pipedrive.companyDomain' in services['properties']
+    # The token and the company are the connection's only: the node declares neither, and no secret
+    for name in ('pipedrive.apiToken', 'pipedrive.companyDomain'):
+        assert name not in definitions, name
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
+    assert services['properties'] == [
+        'type',
+        'pipedrive.readOnly',
+        'pipedrive.toolGroups',
+        'pipedrive.allowRawRequest',
+    ]
+    # The tile names no setting the node no longer has
+    assert 'companyDomain' not in json.dumps(services['tile'])
 
 
-# ==== Every stored configuration with a token runs as before ==============================
+# ==== The connection ======================================================================
 
 
-@pytest.mark.parametrize('domain', ['', 'acme'])
-def test_a_node_with_its_own_token_asks_for_no_connection_and_starts_as_before(monkeypatch, domain):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    glb = _started(_config(companyDomain=domain))
-    assert asked == []
-    assert glb.token == TEST_TOKEN and glb.company_domain == domain
-    assert glb.base_url == (f'https://{domain}.pipedrive.com/api/v1' if domain else BASE_URL)
-
-
-# ==== The connection mode ===============================================================
-
-
-@pytest.mark.parametrize('empty', ['', '   ', None])
-def test_a_node_with_no_token_asks_once_and_holds_the_connection_on_the_instance(monkeypatch, empty):
+def test_the_node_asks_once_and_holds_the_connection_on_the_instance(monkeypatch):
     asked = _server(monkeypatch)
-    glb = _started(_config(apiToken=empty))
+    glb = _started(_config())
     assert asked == ['pipedrive']
     assert glb.__dict__['token'] == CONNECTION['apiToken']
     assert glb.__dict__['company_domain'] == 'acme'
@@ -104,7 +100,7 @@ def test_a_node_with_no_token_asks_once_and_holds_the_connection_on_the_instance
 def test_a_call_reaches_the_connections_company_carrying_its_token(mock_request, monkeypatch):
     mock_request.return_value = _ok({'id': 7})
     _server(monkeypatch)
-    glb = _started(_config(apiToken=''))
+    glb = _started(_config())
     assert call(glb.token, 'GET', '/deals/7', session=glb.session, base_url=glb.base_url) == {'id': 7}
     (method, url), kwargs = mock_request.call_args
     assert (method, url) == ('GET', 'https://acme.pipedrive.com/api/v1/deals/7')
@@ -114,33 +110,54 @@ def test_a_call_reaches_the_connections_company_carrying_its_token(mock_request,
 
 def test_a_connection_with_no_company_goes_to_the_shared_api(monkeypatch):
     _server(monkeypatch, {'apiToken': CONNECTION['apiToken']})
-    glb = _started(_config(apiToken=''))
+    glb = _started(_config())
     assert glb.company_domain == '' and glb.base_url == BASE_URL
     glb.endGlobal()
 
 
-def test_the_nodes_own_company_must_be_the_connections(monkeypatch):
-    _server(monkeypatch)
-    # The same company, in any case or spelling the node accepts, is the connection's
-    for same in ('ACME', 'acme.pipedrive.com', 'https://Acme.pipedrive.com/'):
-        glb = _started(_config(apiToken='', companyDomain=same))
-        assert glb.company_domain == 'acme' and glb.base_url == 'https://acme.pipedrive.com/api/v1'
-        glb.endGlobal()
-    # Another is refused: neither silently decides where the token goes
-    with pytest.raises(Exception, match='company comes from the connection') as refused:
-        _started(_config(apiToken='', companyDomain='other'))
-    assert CONNECTION['apiToken'] not in str(refused.value)
+# ==== No code path for a setting the node does not declare ===============================
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'apiToken': TEST_TOKEN, 'companyDomain': ''},
+        {'apiToken': TEST_TOKEN, 'companyDomain': 'other'},
+        {'apiToken': '', 'companyDomain': 'other'},
+    ],
+    ids=['token', 'token-and-company', 'company-only'],
+)
+def test_the_node_has_no_code_path_for_a_token_or_company_of_its_own(monkeypatch, stored):
+    """Red on the code that used the node's own token, or refused its own company, and asked for no connection."""
+    asked = _server(monkeypatch)
+    try:
+        glb = _started(_config(**stored))
+    except Exception as refused:
+        pytest.fail(f'the start failed: {refused}')
+    assert asked == ['pipedrive']
+    assert glb.token == CONNECTION['apiToken'] and glb.company_domain == 'acme'
+    assert glb.base_url == 'https://acme.pipedrive.com/api/v1'
+    glb.endGlobal()
+
+
+# ==== Refusals ================================================================================
 
 
 def test_no_connection_is_refused_naming_the_remedy(monkeypatch):
     _server(monkeypatch, refusal=RuntimeError('this node has no connection chosen'))
+    glb = IGlobal()
+    glb.config = _config()
     with pytest.raises(Exception) as refused:
-        _started(_config(apiToken=''))
+        glb.beginGlobal()
     message = str(refused.value)
     assert 'no connection chosen' in message and 'Settings > Agent Connections' in message
+    assert glb.session is None
 
 
 def test_a_connection_with_an_empty_token_is_refused_without_quoting_anything(monkeypatch):
     _server(monkeypatch, {'apiToken': '', 'companyDomain': 'acme'})
+    glb = IGlobal()
+    glb.config = _config()
     with pytest.raises(Exception, match="connection's API token is empty"):
-        _started(_config(apiToken=''))
+        glb.beginGlobal()
+    assert glb.session is None

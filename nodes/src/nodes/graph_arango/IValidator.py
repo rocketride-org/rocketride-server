@@ -38,25 +38,24 @@ from typing import Any, Mapping
 from rocketlib import IValidatorBase
 
 
-def open_database(client: Any, config: Mapping, *, verify: bool = False) -> Any:
-    """Open a database handle, honouring the ``auth_method`` selector.
+def open_database(client: Any, login: Mapping, *, verify: bool = False) -> Any:
+    """Open a database handle with the login the node's ArangoDB connection holds.
 
-    ``'token'`` selects JWT user-token auth, anything else (the default
-    ``'userpass'``) username/password. ``verify=True`` pings the server and
-    authenticates, raising ``ServerConnectionError`` on failure.
+    An ``auth_method`` of ``'token'`` signs in with the JWT user token, ``'userpass'`` with the user and password.
+    ``verify=True`` pings the server and authenticates, raising ``ServerConnectionError`` on failure.
 
     Args:
         client: An ``arango.ArangoClient``.
-        config: The resolved node config: the active authentication branch is flat.
+        login: The node's database and the connection's login, as ``IGlobal._fetch_connection`` returns it.
         verify: Ping and authenticate now.
 
     Returns:
         The python-arango database handle.
     """
-    database = config['database'].strip()
-    if config['auth_method'] == 'token':
-        return client.db(database, user_token=config['token'], verify=verify)
-    return client.db(database, username=config['user'].strip(), password=config['password'] or '', verify=verify)
+    database = login['database'].strip()
+    if login['auth_method'] == 'token':
+        return client.db(database, user_token=login['token'], verify=verify)
+    return client.db(database, username=login['user'], password=login['password'], verify=verify)
 
 
 class IValidator(IValidatorBase):

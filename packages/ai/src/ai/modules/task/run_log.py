@@ -67,8 +67,7 @@ from ai.constants import (
     CONST_LOG_SEGMENTS,
     CONST_LOG_CHAPTERS,
     CONST_LOG_EVENT_PAYLOAD_BYTES,
-    CONST_LOG_HISTORY_SECONDS_DEV,
-    CONST_LOG_HISTORY_SECONDS_DEPLOY,
+    CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
     CONST_LOG_READ_MAX_EVENTS,
@@ -240,13 +239,14 @@ def scope_paths(owner: str) -> 'tuple[str, str]':
     """The continuum's scope: (store path prefix, scope id) — ONE helper, from the run's OWNER (plan 7.5).
 
     A run's log lives in its OWNER's tree: ``=user/<uid>/`` for a user-owned
-    run (a dev run, a personal @me deploy, a caller's own @public run),
+    run (a pipeline the caller sent, a personal @me deploy, a caller's own @public run),
     ``=team/<tid>/`` for a team-owned one (teammates with monitor rights
     watch and replay it), ``=org/<oid>/`` for an org-owned one (@org, an
     unattended @public run; the org's admins watch it). The prefix is the
     owner's id root (plan 2.5), which the internal identity the writer and
-    the reader act through resolves by id. The dev and deploy continua of
-    one owner are told apart by the run kind already in every stream name.
+    the reader act through resolves by id. A sent pipeline's continuum and a
+    publication's of one owner are told apart by the run kind (``dev`` or
+    ``deploy``) already in every stream name.
 
     The scope id (``<kind>-<id>``) qualifies SPOOL filenames and the writer
     registry so the same stream name in two scopes (Staging vs Production
@@ -267,11 +267,6 @@ def scope_paths(owner: str) -> 'tuple[str, str]':
     """
     decoded = parse_owner(owner)
     return (format_root(decoded.kind, decoded.id, by_id=True) + '/', f'{decoded.kind}-{decoded.id}')
-
-
-def history_seconds(run_kind: str) -> int:
-    """Retention age for a stream by run kind (dev shorter than deploy)."""
-    return CONST_LOG_HISTORY_SECONDS_DEPLOY if run_kind == 'deploy' else CONST_LOG_HISTORY_SECONDS_DEV
 
 
 # =============================================================================
@@ -1936,7 +1931,8 @@ class RunLogWriter:
         stream of many small runs keeps them all; a run larger than the
         budget keeps its newest segments, and the newest sealed segment is
         never evicted for its size. A segment whose ``endTime`` is older
-        than the stream's history age goes whatever the stream holds, and
+        than the history age (``CONST_LOG_HISTORY_SECONDS``, 30 days for
+        every run) goes whatever the stream holds, and
         the oldest goes while the catalog lists more than
         ``CONST_LOG_SEGMENTS``.
 
@@ -1951,7 +1947,7 @@ class RunLogWriter:
         ``truncatedAtSeq``.
         """
         segments: List[Dict[str, Any]] = self._control.get('segments', [])
-        cutoff = time.time() - history_seconds(self._run_kind)
+        cutoff = time.time() - CONST_LOG_HISTORY_SECONDS
         retained = sum(int(seg.get('bytes') or 0) for seg in segments)
         evicted_any = False
 

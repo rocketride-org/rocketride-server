@@ -69,8 +69,8 @@
 
 import React, { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewMenu } from 'shell';
-import { Banner, Button, Card, commonStyles, EmptyState, InputField, SidebarMenu } from 'shell';
-import type { BillingPlan, PipeStoreBlock, StoreMode, ServiceParamDescriptor } from 'rocketride';
+import { Banner, Button, Card, commonStyles, EmptyState, getShellApi, InputField, SidebarMenu } from 'shell';
+import type { BillingPlan, PipeStoreBlock, PipelineConfig, StoreMode, ServiceParamDescriptor } from 'rocketride';
 import { defaultStoreBlock, pipeReadmeStub, STORE_MODES, STORE_VERSION_PATTERN } from 'rocketride';
 import { AssetsPane } from '../../../../components/assets';
 import type { IAssetPaths, IAssetsHost } from '../../../../components/assets';
@@ -86,6 +86,11 @@ import { overlayAssetsHost } from './packageDraft';
 import type { PendingFiles } from './packageDraft';
 import { deployRequirements, isShortId, publicParametersOf, requirementsLead, SHORT_ID_PATTERN, storeLadder } from './requirements';
 import type { IRequirementsVersion } from './requirements';
+import { publishCheckOf, refusedCheck } from '../../../../components/deploy/publishCheck';
+import type { PublishCheck } from '../../../../components/deploy/publishCheck';
+
+// Shell runtime access flows through the single curated contract accessor.
+const { ConnectionManager } = getShellApi();
 
 // =============================================================================
 // TYPES
@@ -694,7 +699,8 @@ function AssetsSection(props: IPackagePanelProps): React.ReactElement {
 /**
  * The Requirements pane (mockup 2.10): the only checklist, read-only. Three
  * groups — To deploy, Public parameters, To list publicly —
- * derived from the document by `requirements.ts`; the ladder group reads the
+ * derived from the document by `requirements.ts` (its connections row from
+ * the server's check of the document, which this pane asks); the ladder group reads the
  * review states off the rail the review adapter serves (the same rail DEPLOY
  * draws). Every fix lives on the side tab that owns the field, so the rows
  * only point there.
@@ -742,7 +748,39 @@ function RequirementsSection({ project, developerId, review, onOpenSection }: IP
 		};
 	}, [review]);
 
-	const deploy = useMemo(() => deployRequirements(project, developerId), [project, developerId]);
+	// The check of the connections the document's nodes name, for the
+	// person's own levels (`deploy.uses` on the document's body): asked when
+	// the nodes change, and held here for the connections row. Only the
+	// newest answer commits. null = no connected client to ask.
+	const [connections, setConnections] = useState<PublishCheck | null>(null);
+	const projectRef = useRef(project);
+	projectRef.current = project;
+	const nodesKey = useMemo(() => JSON.stringify(project.components ?? []), [project.components]);
+	// Each connection the host makes asks again: a check refused while disconnected, or never asked, is not kept
+	const [linked, setLinked] = useState(0);
+	useEffect(() => ConnectionManager.getInstance().on('shell:connected', () => setLinked((count) => count + 1)), []);
+	useEffect(() => {
+		const client = ConnectionManager.getInstance().getClient();
+		if (!client) {
+			setConnections(null);
+			return;
+		}
+		let live = true;
+		setConnections({ state: 'checking' });
+		client.deploy
+			.uses('@me', { pipeline: projectRef.current as unknown as PipelineConfig })
+			.then((answer) => {
+				if (live) setConnections(publishCheckOf(answer));
+			})
+			.catch((error: unknown) => {
+				if (live) setConnections(refusedCheck(error));
+			});
+		return () => {
+			live = false;
+		};
+	}, [nodesKey, linked]);
+
+	const deploy = useMemo(() => deployRequirements(project, developerId, connections), [project, developerId, connections]);
 	const parameters = useMemo(() => publicParametersOf(project), [project]);
 	const ladder = useMemo(() => storeLadder(project, versions ?? []), [project, versions]);
 

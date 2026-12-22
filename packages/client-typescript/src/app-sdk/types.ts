@@ -170,8 +170,10 @@ export interface AppManifestEntry {
 	id: string;
 	/** Module Federation container name (derived from id). */
 	moduleId: string;
-	/** Publisher name shown in the app store. */
+	/** The publisher's developer id, derived by the server from the id's namespace. */
 	publisher?: string;
+	/** The publishing organization's display name, shown in the app store; absent when unknown (show `publisher` then). */
+	publisherName?: string;
 	/** Display name shown in the app switcher. */
 	name: string;
 	/** Short description shown in the app store. */

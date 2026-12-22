@@ -43,6 +43,7 @@ import tempfile
 import pytest
 
 import ai.modules.task.run_log as run_log
+from ai.constants import CONST_LOG_HISTORY_SECONDS
 from ai.modules.task.run_log import (
     LEASES,
     RunLogWriter,
@@ -673,7 +674,7 @@ class TestRetention:
             writer.append(stamp(output_event('a' * 64)))
 
         # Backdate everything past the dev history age, then retent.
-        cutoff_shift = run_log.history_seconds(KIND) + 1000
+        cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
         for seg in writer._control['segments']:
             seg['startTime'] -= cutoff_shift
             seg['endTime'] -= cutoff_shift
@@ -1408,7 +1409,7 @@ async def test_a_segment_retention_evicts_leaves_the_upload_queue(istore, spool_
     assert queued
 
     # Retention evicts every one of them (all past the history age)
-    cutoff_shift = run_log.history_seconds(KIND) + 1000
+    cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
     for seg in writer._control['segments']:
         seg['startTime'] -= cutoff_shift
         seg['endTime'] -= cutoff_shift
@@ -1418,6 +1419,38 @@ async def test_a_segment_retention_evicts_leaves_the_upload_queue(istore, spool_
     # The store is back: the drain is not stuck on an evicted head
     monkeypatch.setattr(istore, 'write_object', original)
     assert await writer._drain_uploads() is True
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('run_kind', ['dev', 'deploy'])
+async def test_every_runs_log_is_kept_30_days(istore, spool_root, monkeypatch, run_kind):
+    """A sent run's stream and a publication's keep their segments 30 days, and evict them after."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor, kind=run_kind)
+    for _ in range(6):
+        writer.append(stamp(output_event('h' * 64)))
+    await writer._drain_uploads()
+    sealed = [seg['id'] for seg in writer._control['segments'] if seg.get('endTime')]
+    assert sealed
+
+    def _age(days: float) -> None:
+        """Move every sealed segment ``days`` further into the past."""
+        for seg in writer._control['segments']:
+            if seg['id'] in sealed:
+                seg['startTime'] -= days * 24 * 60 * 60
+                seg['endTime'] -= days * 24 * 60 * 60
+
+    # 29 days old: kept, whatever the run kind
+    _age(29)
+    writer._apply_retention()
+    assert all(seg_id in [seg['id'] for seg in writer._control['segments']] for seg_id in sealed)
+
+    # 31 days old: evicted
+    _age(2)
+    writer._apply_retention()
+    assert not any(seg_id in [seg['id'] for seg in writer._control['segments']] for seg_id in sealed)
     await writer.end_run('ok')
 
 
@@ -1448,7 +1481,7 @@ async def test_a_head_evicted_while_its_upload_is_awaited_never_costs_the_next_s
 
     async def put_while_retention_runs(path, data):
         if path == writer._segment_path(head) and not evicted:
-            cutoff_shift = run_log.history_seconds(KIND) + 1000
+            cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
             entry = next(seg for seg in writer._control['segments'] if seg['id'] == head)
             entry['startTime'] -= cutoff_shift
             entry['endTime'] -= cutoff_shift
@@ -1601,7 +1634,7 @@ async def test_a_segment_evicted_while_its_upload_is_in_flight_leaves_no_object_
         """The segment's upload: retention evicts the segment (still spooled) before the store answers."""
         if path == writer._segment_path(seg_id):
             entry = next(seg for seg in writer._control['segments'] if seg['id'] == seg_id)
-            entry['endTime'] -= run_log.history_seconds(KIND) + 1000
+            entry['endTime'] -= CONST_LOG_HISTORY_SECONDS + 1000
             writer._apply_retention()
         return await real_put(path, data)
 

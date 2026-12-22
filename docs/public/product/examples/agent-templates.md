@@ -7,7 +7,7 @@ description: "Six runnable agent templates: support triage, a write-and-review l
 
 Six agent templates you can run as they are. Each is one `.pipe` file in
 [`examples/agent-templates`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates)
-and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-4-5`
+and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-5-5`
 model, and `memory_internal`. To use another model, change the `model` value
 to any model listed in the `llm_anthropic` node page.
 
@@ -32,8 +32,7 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local engine started without a key
 ```
 
-Get the templates and check one. Validating records which connection each node
-needs, so the template then appears in Settings > Agent Connections:
+Get the templates and check one:
 
 ```bash
 git clone --depth 1 https://github.com/rocketride-org/rocketride-server
@@ -41,26 +40,27 @@ cd rocketride-server/examples/agent-templates
 rocketride validate support-triage.pipe
 ```
 
-The first validate reports that `llm_1` needs an Anthropic connection, prints
-`support-triage.pipe: invalid` and exits 1. That is expected: the template has
-no connection chosen yet, and the validate added it to Settings > Agent
-Connections.
+The Anthropic key is not part of the template. In each template's pipeline file,
+the `llm_1` node names an Anthropic connection called `Anthropic`
+(`"connection": "Anthropic"`, the first key of its config). Until you, your home
+team or your workspace has an Anthropic connection by that name, validate prints
+`connection: llm_1: no Anthropic connection called "Anthropic" is available to you`,
+then `support-triage.pipe: invalid`, and exits 1.
 
-The Anthropic key is a connection, not part of the template. Open Settings >
-Agent Connections in the RocketRide VS Code extension or the RocketRide web app
-(the engine serves it at its own address, http://localhost:5565 for the engine
-above), add an Anthropic connection and choose it for the template's `llm_1` node. From
-code, the Python SDK does the same with `client.credentials.create()` and
-`client.credentials.choose()`. Then validate again; it now prints
-`support-triage.pipe: valid`:
+Open Settings > Agent Connections in the RocketRide VS Code extension or the
+RocketRide web app (the engine serves it at its own address,
+http://localhost:5565 for the engine above) and add an Anthropic connection. The
+screen offers the name `Anthropic`; keep it. From code, the Python SDK does the
+same, inside an async function, with `await client.credentials.create(type='anthropic', scope='user', name='Anthropic', secret_fields={'apikey': key})`.
+Then validate again; it prints `support-triage.pipe: valid`:
 
 ```bash
 rocketride validate support-triage.pipe
 ```
 
-The choice is kept per template (each `.pipe` has its own `project_id`), so do
-this for each template you run. A run whose node has no connection chosen is
-refused (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
+Every template names the same connection, so one Anthropic connection serves all
+six. A run whose node names a connection it cannot use is refused
+(`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
 script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
 
@@ -97,10 +97,10 @@ specialist's reply. Ask about a 500 error on a CSV export and it starts with
 
 ## Tested runs
 
-Recorded on engine 3.6 with `claude-haiku-4-5`, before Agent Connections, when the
-Anthropic key came from an environment variable. These runs were not repeated on
-the current engine, and they predate the current review-loop instructions and the
-HTTP tool method settings in research assistant and nightly report:
+Recorded on engine 3.6 with `claude-haiku-4-5`, with the Anthropic key read from
+an environment variable. These runs were not repeated on the current engine, nor
+with the current review-loop instructions and the HTTP tool method settings in
+research assistant and nightly report:
 
 | Template | Message | Result |
 | --- | --- | --- |

@@ -522,7 +522,7 @@ class RunLogKeys:
             secret=json.dumps({'key': _b64(secrets.token_bytes(32))}),
             origin='',
             fields={'generation': generation},
-            scopes=(),
+            scopes={},
             created_by=None,
         )
 

@@ -38,11 +38,11 @@ SCAN returns the next cursor and the valid keys from one server page. COUNT is a
 
 Targets standalone Redis 7.0+ or Valkey 7.2+. Cluster, Sentinel, custom CA/mTLS fields, streams, compare-and-set, publish, listeners, dashboard and worker orchestration are outside v1. The node keys nothing by the caller, so it cannot promise per-user isolation.
 
-Host, Port, Database, Username, Password, Use TLS, the two timeouts and Maximum connections are the node's configuration: they build its connection pool. Key prefix and Allow writes are the node's configuration too, so a call cannot move to another namespace or turn writes on. Default TTL and Maximum value bytes are parameters of the call: a pipeline can expose them so each call sets its own, and an agent cannot set them. A configuration value the node refuses fails the node's start, so no pool is built; a call whose own value is refused returns `invalid_input`. Saving the node with either shows a warning; a value outside its field's type or range is an error when the node is saved.
+The node's Redis connection (see [Authentication](#authentication)) holds the host, port, username, password and TLS switch. Database, the two timeouts and Maximum connections are the node's configuration; with the connection they build its connection pool. Key prefix and Allow writes are the node's configuration too, so a call cannot move to another namespace or turn writes on. Default TTL and Maximum value bytes are parameters of the call: a pipeline can expose them so each call sets its own, and an agent cannot set them. A configuration value the node refuses fails the node's start, so no pool is built; a call whose own value is refused returns `invalid_input`. Saving the node with either shows a warning; a value outside its field's type or range is an error when the node is saved.
 
 ### Host
 
-Use a hostname/IP plus Port (1–65535), or `rediss://host:port` to enable TLS. URL credentials, paths, query strings and fragments are rejected; configure username/password/database in their own fields. Local engines can use localhost or private networks. On hosted/shared engines, TLS is required and every DNS result must be public. DNS is checked initially and for every new connection. Connections use the validated numeric addresses, and the connected peer is checked before the TLS handshake or Redis authentication. The original hostname is restored for TLS certificate and hostname verification. No user-configurable switch bypasses hosted checks. Network egress controls remain recommended.
+The connection's host is a hostname/IP plus Port (1–65535), or `rediss://host:port` to enable TLS. A login written into the host (`user:password@host`), URL credentials, paths, query strings and fragments are rejected; the username and password are the connection's own fields, and the database is the node's. Local engines can use localhost or private networks. On hosted/shared engines, TLS is required and every DNS result must be public. DNS is checked initially and for every new connection. Connections use the validated numeric addresses, and the connected peer is checked before the TLS handshake or Redis authentication. The original hostname is restored for TLS certificate and hostname verification. No user-configurable switch bypasses hosted checks. Network egress controls remain recommended.
 
 ### Key prefix
 
@@ -60,26 +60,27 @@ Defaults to 3600; 0 deliberately creates persistent SET values. Eviction and ser
 
 Can reduce the 64 KiB UTF-8 cap; cannot increase it. Serialize structured values as JSON explicitly. SET also checks that GET can return the value within the 128 KiB serialized-result cap, including JSON escaping. Values written outside the node may still exceed that limit.
 
-### Use TLS
+### TLS
 
-Requires certificate and hostname verification against the Python/OpenSSL trust store. No insecure bypass is exposed. For a private CA, name it in the engine's `RR_OUTBOUND_CA_FILE`: the node trusts it beside the trust store, never in its place. Alternatively, set `SSL_CERT_FILE` to a PEM CA bundle in the engine process environment before starting it. Include any other roots the engine needs in that bundle.
+The connection's TLS switch (or a `rediss://` host) requires certificate and hostname verification against the Python/OpenSSL trust store. No insecure bypass is exposed. For a private CA, name it in the engine's `RR_OUTBOUND_CA_FILE`: the node trusts it beside the trust store, never in its place. Alternatively, set `SSL_CERT_FILE` to a PEM CA bundle in the engine process environment before starting it. Include any other roots the engine needs in that bundle.
 
 A single owned connection pool is reused per node of a running pipeline, by all of its calls: connect timeout 3 seconds, socket timeout 5 seconds, max_connections 10. Timeouts are per socket operation, not a total wall-clock deadline. An exhausted pool fails rather than waiting indefinitely. A PING checks connectivity when the pool is built; saving the node in the editor installs nothing and never connects. Both client and pool are closed when the pipeline's node shuts down or fails to start.
 
 ## Authentication
 
-**Sign in with** chooses where the host and login come from. With **these settings** (the default, and what a pipeline that names no mode gets) the node uses its own Host, Port, Username, Password and Use TLS, as it always has; an empty password is a server with no authentication. With **a Redis connection**, chosen in **Settings > Agent Connections**, it uses the connection: the server's host (or `rediss://host:port`) and port, an optional ACL username and password, and the TLS switch, with the login sent only to that host. The connection's host is held to the same checks and hosted-engine host policy as the node's own (see [Host](#host)). The node's own host, port, username and TLS switch are not used then, and its own password must be left empty: one set beside the connection is refused rather than either one silently winning. Key prefix, Database, Allow writes, the timeouts, Maximum connections and the call limits stay the node's settings in both modes.
+The node always signs in with a **Redis** connection (Settings > Agent Connections > Add connection > Redis), named in the node's settings: the server's host (or `rediss://host:port`) and port, an optional ACL username and password, and the TLS switch, with the login sent only to that host. An empty password is a server with no authentication, such as a local Redis on localhost. The connection's host is held to the checks and hosted-engine host policy in [Host](#host). Key prefix, Database, Allow writes, the timeouts, Maximum connections and the call limits are the node's settings.
 
-On its own settings, write an optional Redis ACL username, and the password in the secure configuration field. The node does not read credential environment variables. Test harness environment variables are separate from runtime credential handling.
+The node does not read credential environment variables. Test harness environment variables are separate from runtime credential handling.
 
 Grant PING for startup; SELECT (`+select`) when Database is not 0, since redis-py selects that database on every new connection; GETRANGE, TTL, MULTI and EXEC for GET; SCAN for discovery; SET, EXPIRE, INCRBY and DEL only for the mutations the account needs. Restrict key access to the intended namespace and avoid broad administrator permissions. SCAN visibility is not a replacement for server-level access policy. Passwords are excluded from settings repr and sanitized errors.
 
 ## Notes
 
 Open `example.pipe` for direct SDK calls or `agent-example.pipe` for a read-only
-chat example from the node directory in VS Code. The chat
-example's Gemini node holds no key: choose a Gemini connection for it in
-Settings > Agent Connections before running it.
+chat example from the node directory in VS Code. Both examples' Redis node
+names a connection called Redis, and the chat example's Gemini node a
+connection called Google Gemini: add them in Settings > Agent Connections
+before running them.
 
 Keep writes disabled for unverified agents. An agent can choose to call a tool
 more than once even with client retries disabled, and each successful
@@ -109,20 +110,14 @@ with the current node sources and test dependencies installed.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_redis.authMode` | `string` | **Sign in with**<br/>Where the Redis host and login come from: the settings below, or a Redis connection (Settings > Agent Connections). On a connection the node's own host, port, username and TLS switch are not used, and its own password must be left empty. | `"settings"` |
-| `tool_redis.allow_writes` | `boolean` | **Allow writes**<br/>Enable SET, EXPIRE, INCR and DELETE. Read-only by default; every mutation checks this setting. | `false` |
-| `tool_redis.db` | `integer` | **Database**<br/>Standalone logical database index; must exist on the server. | `0` |
-| `tool_redis.default_ttl_seconds` | `integer` | **Default TTL (seconds)**<br/>Expiry when SET omits ttl_seconds; 0 means persistent. SET replaces an existing expiry. | `3600` |
-| `tool_redis.host` | `string` | **Host**<br/>Redis host reachable from the engine, or rediss://host:port for TLS. Cloud requires TLS and exclusively public addresses; local engines allow localhost. Not used when signing in with a Redis connection: the connection's host is. | `"localhost"` |
-| `tool_redis.key_prefix` | `string` | **Key prefix**<br/>Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization. | `"rr:"` |
-| `tool_redis.max_connections` | `integer` | **Maximum connections**<br/>Finite pool size per node/pipeline; exhausted pools return an error rather than waiting indefinitely. | `10` |
-| `tool_redis.max_value_bytes` | `integer` | **Maximum value bytes**<br/>UTF-8 payload cap, at most 64 KiB. Serialized results are additionally capped at 128 KiB. | `65536` |
-| `tool_redis.password` | `string` | **Password**<br/>The Redis password, written in this setting. Leave it empty for a server with no password, and when signing in with a Redis connection. | `""` |
-| `tool_redis.port` | `integer` | **Port**<br/>Redis endpoint port. | `6379` |
-| `tool_redis.socket_connect_timeout` | `number` | **Connect timeout (seconds)**<br/>Maximum time for a connection attempt. | `3` |
-| `tool_redis.socket_timeout` | `number` | **Socket timeout (seconds)**<br/>Maximum socket wait per command. No automatic command retries. | `5` |
-| `tool_redis.use_tls` | `boolean` | **Use TLS**<br/>Enable TLS with required certificate and hostname verification. | `false` |
-| `tool_redis.username` | `string` | **Username**<br/>Optional Redis ACL username. | `""` |
+| `db` | `integer` | **Database**<br/>Standalone logical database index; must exist on the server. | `0` |
+| `key_prefix` | `string` | **Key prefix**<br/>Required literal app/environment namespace ending in a colon, using letters, digits, colon, underscore or hyphen. Always prepended; not per-user authorization. | `"rr:"` |
+| `allow_writes` | `boolean` | **Allow writes**<br/>Enable SET, EXPIRE, INCR and DELETE. Read-only by default; every mutation checks this setting. | `false` |
+| `default_ttl_seconds` | `integer` | **Default TTL (seconds)**<br/>Expiry when SET omits ttl_seconds; 0 means persistent. SET replaces an existing expiry. | `3600` |
+| `socket_connect_timeout` | `number` | **Connect timeout (seconds)**<br/>Maximum time for a connection attempt. | `3` |
+| `socket_timeout` | `number` | **Socket timeout (seconds)**<br/>Maximum socket wait per command. No automatic command retries. | `5` |
+| `max_connections` | `integer` | **Maximum connections**<br/>Finite pool size per node/pipeline; exhausted pools return an error rather than waiting indefinitely. | `10` |
+| `max_value_bytes` | `integer` | **Maximum value bytes**<br/>UTF-8 payload cap, at most 64 KiB. Serialized results are additionally capped at 128 KiB. | `65536` |
 
 ## Dependencies
 

@@ -16,17 +16,9 @@
 	//
 	// Optional:
 	//		Local property definitions. The node holds no key: it reaches
-	//		Firestore through a Firestore connection (see "credentials").
+	//		Firestore through a Google Cloud connection (see "credentials").
 	//
 	"propertyDefinitions": {
-		"firestore.serviceAccountKey": {
-			"type": "string",
-			"title": "Service account key",
-			"description": "The JSON key file of a Google Cloud service account with access to the Firestore databases the nodes using this connection name: its whole text, as Google downloads it. The node signs in with it when the pipeline starts.",
-			"format": "textarea",
-			"secret": true,
-			"required": true
-		},
 		"firestore.database": {
 			"type": "string",
 			"title": "Database ID",
@@ -49,20 +41,22 @@
 	"properties": [
 		{
 			"base": "gcp.projectId",
-			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The connection chosen for the node must hold a key of a service account with access to it."
+			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The node's Google Cloud connection must hold the key of a service account with access to it."
 		},
 		"firestore.database",
 		"firestore.collection"
 	],
 	//
 	// Optional:
-	//     The fields of this node's own firestore connection, defined above;
-	//     beginGlobal reads them with self.server.credentials('firestore')
+	//     The node's Google Cloud connection: a service account's key, and
+	//     Cloud Storage's endpoint, which this node does not use. Every node
+	//     of the type declares this same form (core/services.common.gcp.json).
+	//     beginGlobal reads the key with self.server.credentials('google_cloud')
 	//
 	"credentials": {
-		"type": "firestore",
-		"label": "Firestore",
-		"description": "Cloud Firestore (Native mode) over gRPC, with a Google Cloud service account's key, which the node signs in with. The connection reaches every project and database the service account can: grant the service account only the projects and databases it needs.",
-		"properties": ["firestore.serviceAccountKey"]
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"]
 	}
 }

@@ -49,24 +49,21 @@ Architecture:
 - Inherits from DAPConn to leverage DAP protocol handling
 - Uses the module-level profiler singleton from ai.common.cprofile_manager
 - Proxies to engine subprocesses via the same path as cmd_data.py
+- An engine records that a session is open on it and who opened it
+  (``TaskEngine.profiling``). A session on an engine outlives the connection
+  that opened it (the CLI starts, reads and stops one from separate
+  invocations): any stop ends it, and a connection's close ends only the
+  server process's own session (``release_profiler``)
 """
 
-import asyncio
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
 from ai.common.cprofile_manager import profiler
 
-#: Retry delays (seconds) for best-effort disconnect release of a proxied profiler session.
-_PROXIED_RELEASE_RETRY_DELAYS: Tuple[float, ...] = (0.2, 0.5, 1.0)
-#: Per-attempt timeout (seconds) for remote disconnect release requests over an engine data link.
-_PROXIED_RELEASE_TIMEOUT_SECONDS: float = 5.0
-
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
-    from ..task_control import TaskControl
     from ..task_server import TaskServer
 
 
@@ -77,75 +74,6 @@ if TYPE_CHECKING:
 #: What a refused profile request needed (plan 7.5): the ``required`` field
 #: of the ``permission_denied`` error body.
 PROFILE_REQUIRED = 'private engine or sys.admin'
-
-#: The rungs whose controls may profile their own private engine.
-_PROFILE_RUNGS = ('spec', 'me')
-
-
-@dataclass
-class _TrackedProxiedTask:
-    """Proxied profiler ownership tracking for one engine on a single connection."""
-
-    task: Any
-    active_gen: Optional[int] = None
-    pending_gens: Set[int] = field(default_factory=set)
-
-
-class _ProxiedProfilerState:
-    """Per-connection proxied profiler tracking: tracked engines, start generation counter, and release state."""
-
-    def __init__(self) -> None:
-        self.tasks: Dict[int, _TrackedProxiedTask] = {}
-        self.gen: int = 0
-        self.released: bool = False
-
-    def begin_start(self, task: Any) -> int:
-        """Record a pending connection-scoped start on ``task`` without clobbering any active session."""
-        self.gen += 1
-        gen = self.gen
-        tid = id(task)
-        entry = self.tasks.get(tid)
-        if entry is None:
-            entry = _TrackedProxiedTask(task=task)
-            self.tasks[tid] = entry
-        entry.pending_gens.add(gen)
-        return gen
-
-    def finish_start(self, task: Any, gen: Optional[int], *, outcome: str) -> None:
-        """Resolve a pending start attempt as ``started``, ``refused``, or ``uncertain``."""
-        if gen is None:
-            return
-        tid = id(task)
-        entry = self.tasks.get(tid)
-        if entry is None:
-            return
-        entry.pending_gens.discard(gen)
-        if outcome in ('started', 'uncertain'):
-            entry.active_gen = gen
-        if entry.active_gen is None and not entry.pending_gens:
-            self.tasks.pop(tid, None)
-
-    def active_generations(self) -> Dict[int, int]:
-        """Snapshot the currently active generation per tracked engine id."""
-        return {tid: entry.active_gen for tid, entry in self.tasks.items() if entry.active_gen is not None}
-
-    def clear_active(self, task: Any, expected_active_gen: Optional[int]) -> None:
-        """Clear the tracked active session on ``task`` if no newer start replaced it."""
-        if expected_active_gen is None:
-            return
-        tid = id(task)
-        entry = self.tasks.get(tid)
-        if entry is not None and entry.active_gen == expected_active_gen:
-            entry.active_gen = None
-            if not entry.pending_gens:
-                self.tasks.pop(tid, None)
-
-    def release_all(self) -> List[Any]:
-        """Mark the connection released and return every tracked engine once."""
-        self.released = True
-        tasks = [entry.task for entry in self.tasks.values()]
-        self.tasks.clear()
-        return tasks
 
 
 # =============================================================================
@@ -188,46 +116,40 @@ class CProfileCommands(DAPConn):
             transport (TransportBase): Communication transport layer for DAP messages
             **kwargs: Additional arguments passed to parent DAPConn constructor
         """
-        self._profiler_state = _ProxiedProfilerState()
-
-    def _state(self) -> _ProxiedProfilerState:
-        """Return this connection's proxied profiler state (supporting tests that bypass ``__init__``)."""
-        state = getattr(self, '_profiler_state', None)
-        if state is None:
-            state = _ProxiedProfilerState()
-            self._profiler_state = state
-        return state
+        pass
 
     def _owner_id(self) -> str:
         """Build the owner identifier for this connection."""
         return f'task:{self._connection_id}'
 
-    def _check_profile_access(self, control: 'TaskControl') -> None:
+    def _check_profile_access(self, key: Optional[str], shared: bool) -> None:
         """
         Refuse to profile an engine whose profile would expose other holders' work.
 
         An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
         ``internal`` may profile any control on any engine. Anyone else may
-        profile only a ``@spec`` or ``@me`` control whose engine is private to
-        that control's owner (key ``hash:owner``, not shared).
+        profile only a private engine whose key names them (``hash...:userId``,
+        not shared): their isolated run's, or the engine of a self-driven
+        source they own. An engine keyed by a team or an org serves more than
+        one person and is refused.
 
         Args:
-            control: The resolved control.
+            key: The engine key of the engine the request runs on (None when there is none).
+            shared: True when that engine is shared.
 
         Raises:
-            PermissionError: The engine is shared or the rung is ``@team`` /
-                ``@public``; ``required`` names what was needed.
+            PermissionError: The engine is shared, or its key names someone
+                else; ``required`` names what was needed.
         """
         # Step 1: operators may profile any engine
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         if 'sys.admin' in sys_perms or 'internal' in sys_perms:
             return
 
-        # Step 2: anyone else, only their own private engine on @spec / @me
-        engine = control.task
-        if control.rung in _PROFILE_RUNGS and engine is not None and not engine.shared:
-            owner = key_owner(engine.engine_key)
-            if owner and owner == control.owner_id:
+        # Step 2: anyone else, only a private engine whose key names them
+        requester = str(getattr(self._account_info, 'userId', '') or '')
+        if key and not shared and requester:
+            if key_owner(key) == requester:
                 return
 
         # Step 3: refused, with what it needed (the permission_denied body)
@@ -235,108 +157,33 @@ class CProfileCommands(DAPConn):
         error.required = PROFILE_REQUIRED
         raise error
 
-    @staticmethod
-    def _engine_is_live(task: Any) -> bool:
-        """Return False when ``task`` is terminating, dead, or completed."""
-        is_complete = getattr(task, 'is_task_complete', None)
-        return not (
-            getattr(task, '_is_terminating', False)
-            or getattr(task, 'is_live', True) is False
-            or (callable(is_complete) and is_complete())
-        )
-
-    @staticmethod
-    def _abandoned_owners(task: Any) -> Set[str]:
-        """Return the engine's declared ``abandoned_profile_owners`` set."""
-        return task.abandoned_profile_owners
-
-    @staticmethod
-    async def _send_release(task: Any, owner: str) -> None:
-        """Send one bounded remote release request for ``owner`` to ``task``."""
-        await asyncio.wait_for(
-            task._send_data(
-                {
-                    'type': 'request',
-                    'command': 'rrext_cprofile_stop',
-                    'arguments': {'_owner': owner, '_release': True},
-                }
-            ),
-            timeout=_PROXIED_RELEASE_TIMEOUT_SECONDS,
-        )
-
-    async def _drain_abandoned_releases(self, task: Any) -> None:
-        """Flush any previously failed disconnect releases on ``task`` before forwarding a new command."""
-        pending = self._abandoned_owners(task)
-        if not pending:
-            return
-        if not self._engine_is_live(task):
-            pending.clear()
-            return
-        for abandoned_owner in list(pending):
-            try:
-                await self._send_release(task, abandoned_owner)
-            except Exception as exc:  # noqa: BLE001 - best-effort recovery before next command
-                if getattr(self, '_call_debug_message', False):
-                    self.debug_message(
-                        f'Deferred release of abandoned profiler session for {abandoned_owner} failed: {exc}'
-                    )
-            else:
-                pending.discard(abandoned_owner)
-
-    def _schedule_proxied_release(self, task: Any, owner: str) -> None:
-        """Schedule a recoverable release of an abandoned proxied profiling session on ``task``."""
-        if not self._engine_is_live(task):
-            return
-
-        pending = self._abandoned_owners(task)
-        if owner in pending:
-            return
-        pending.add(owner)
-
-        async def _release_remote() -> None:
-            delays: Tuple[float, ...] = (0.0,) + _PROXIED_RELEASE_RETRY_DELAYS
-            for delay in delays:
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                if not self._engine_is_live(task):
-                    pending.discard(owner)
-                    return
-                if owner not in pending:
-                    return
-                try:
-                    await self._send_release(task, owner)
-                except Exception as exc:  # noqa: BLE001 - retried and retained in abandoned_profile_owners
-                    if getattr(self, '_call_debug_message', False):
-                        self.debug_message(f'Failed to release proxied profiler session for {owner}: {exc}')
-                else:
-                    pending.discard(owner)
-                    return
-
-        coro = _release_remote()
-        server = getattr(self, '_server', None)
-        in_bg = getattr(server, '_in_background', None)
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            coro.close()
-            return
-        if callable(in_bg):
-            in_bg(coro, f'Release proxied profiler for {owner}')
-        else:
-            asyncio.ensure_future(coro)
-
-    async def _proxy_to_task_with_engine(
-        self,
-        request: Dict[str, Any],
-        target: str,
-        *,
-        detached: bool = False,
-        track_start: bool = False,
-    ) -> Tuple[Dict[str, Any], Any, Optional[int]]:
+    async def _proxy_to_task(
+        self, request: Dict[str, Any], target: str, *, starts: bool = False, stops: bool = False
+    ) -> Dict[str, Any]:
         """
-        Forward a cProfile command to a pipeline's engine subprocess and return
-        the re-wrapped DAP response, the ``TaskEngine`` that handled it, and
-        the start tracking generation (when ``track_start`` is True).
+        Forward a cProfile command to a pipeline's engine subprocess.
+
+        Looks up the control by its id, checks the profiler gate (a private
+        engine or sys.admin) on the engine the request would run on, starts
+        the engine again if it stopped on its inactivity timer, checks the
+        gate again on the engine that start returned, waits for it to be
+        running, then sends the request via Task._send_data().  The subprocess response body is re-wrapped
+        with the original inbound request's seq so the client can correlate it.
+
+        The engine records who profiles it (``TaskEngine.profiling``): a start
+        the engine answered ``started`` records the requesting user, and a
+        stop through any connection, answered or not, clears the record, since
+        the engine holds one session and any stop ends it. The connection's
+        close leaves the session open.
+
+        Args:
+            request: The original inbound DAP request from the client.
+            target: The control id naming which pipeline to profile.
+            starts: The request opens a profile session.
+            stops: The request ends the engine's profile session.
+
+        Returns:
+            DAP response with the subprocess result body.
         """
         # The control by its id, re-checked against the caller (plan section
         # 1): task.control on the TASK'S run. Without this, any dev-team
@@ -344,80 +191,56 @@ class CProfileCommands(DAPConn):
         # engine subprocess.
         control = self._server.control_by_id(target, self._account_info, 'task.control')
 
-        # A profile is engine-level signal: a private engine or sys.admin only
-        self._check_profile_access(control)
+        # A profile is engine-level signal: a private engine or sys.admin only.
+        # Judged first on the engine the request would run on: the one a
+        # restart moved the spec to, else the one the control holds
+        moved, held = control.moved_to, control.task
+        if moved is not None:
+            self._check_profile_access(moved.key, moved.shared)
+        else:
+            self._check_profile_access(held.engine_key if held is not None else None, held is None or held.shared)
 
         # The engine to profile: one that stopped on its inactivity timer
         # starts again under the same key (plan 7.2), after the caller's team
         # access is re-checked for the restart
         task = await engine_for(self, control, 'task.control')
 
+        # Judged again on the engine the request is actually forwarded to: a
+        # restart during the waits may have moved the control onto another
+        self._check_profile_access(task.engine_key, task.shared)
+
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control.begin_request()
-        start_gen: Optional[int] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            # Recover any abandoned disconnect releases that failed earlier before
-            # forwarding the new command so a stuck session cannot wedge the engine.
-            await self._drain_abandoned_releases(task)
-
-            # Build forwarded args, stripping internal control keys unconditionally.
-            # Connection-scoped sessions carry this client's owner id so the engine
-            # enforces per-connection stop ownership and disconnect release; detached
-            # sessions (CLI `profile start --token`) omit `_owner` so the engine
-            # attributes them to the eaas↔subprocess data link.
+            # Forward the command — _send_data builds a fresh DAP envelope
+            # with its own seq for the eaas→subprocess hop
+            # Forward without the server-to-engine control keys: a client may
+            # not name the engine-side owner or ask for a release, so every
+            # engine session belongs to the data link and any stop ends it
             proxied_args = dict(request.get('arguments') or {})
-            proxied_args.pop('_release', None)
-            proxied_args.pop('detached', None)
-            if detached:
-                proxied_args.pop('_owner', None)
-            else:
-                proxied_args['_owner'] = self._owner_id()
-                if track_start:
-                    start_gen = self._state().begin_start(task)
-
-            proxied_request = {**request, 'arguments': proxied_args}
-            try:
-                subprocess_response = await task._send_data(proxied_request)
-            except BaseException:
-                if track_start and start_gen is not None:
-                    self._state().finish_start(task, start_gen, outcome='uncertain')
-                raise
+            for private_key in ('_owner', '_release', 'detached'):
+                proxied_args.pop(private_key, None)
+            subprocess_response = await task._send_data({**request, 'arguments': proxied_args})
         finally:
             control.end_request()
 
+            # A stop ends the engine's one session, whoever opened it (the
+            # engine's profiler belongs to its data channel): nobody profiles
+            # it any more, also when the stop failed on the way
+            if stops:
+                task.profiling = None
+
+        # A session the engine opened is its user's until a stop, from any connection
+        body = subprocess_response.get('body')
+        if starts and isinstance(body, dict) and body.get('status') == 'started':
+            task.profiling = str(getattr(self._account_info, 'userId', '') or '')
+
         # Re-wrap with the original client request seq
-        return (
-            self.build_response(
-                request,
-                body=subprocess_response.get('body'),
-            ),
-            task,
-            start_gen,
-        )
-
-    async def _proxy_to_task(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
-        """
-        Forward a cProfile command to a pipeline's engine subprocess.
-
-        Looks up the control by its id, checks the profiler gate (a private
-        engine or sys.admin), starts the engine again if it stopped on its
-        inactivity timer, waits for it to be running, then sends the request
-        via Task._send_data().  The subprocess response body is re-wrapped
-        with the original inbound request's seq so the client can correlate it.
-
-        Args:
-            request: The original inbound DAP request from the client.
-            target: The control id naming which pipeline to profile.
-
-        Returns:
-            DAP response with the subprocess result body.
-        """
-        response, _task, _gen = await self._proxy_to_task_with_engine(request, target)
-        return response
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_start(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -431,9 +254,6 @@ class CProfileCommands(DAPConn):
             request (Dict[str, Any]): DAP request containing:
                 - arguments.target (str, optional): Control id, or None for local
                 - arguments.session (str, optional): Human-readable session name
-                - arguments.detached (bool, optional): When True on a proxied
-                  task target, the session belongs to the server↔task data link
-                  and outlives the client connection (used by CLI `profile start`).
 
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
@@ -443,30 +263,12 @@ class CProfileCommands(DAPConn):
         - Proxy: { "command": "rrext_cprofile_start", "arguments": { "target": "<control id>", "session": "test" } }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments') or {}
+        args = request.get('arguments', {})
         target = args.get('target', None)
 
         # Proxy mode — forward to engine subprocess
         if target:
-            detached = args.get('detached') is True
-            response, task, start_gen = await self._proxy_to_task_with_engine(
-                request,
-                target,
-                detached=detached,
-                track_start=not detached,
-            )
-            if not detached:
-                state = self._state()
-                body = response.get('body')
-                if isinstance(body, dict) and body.get('status') == 'started':
-                    if state.released:
-                        state.finish_start(task, start_gen, outcome='refused')
-                        self._schedule_proxied_release(task, self._owner_id())
-                    else:
-                        state.finish_start(task, start_gen, outcome='started')
-                else:
-                    state.finish_start(task, start_gen, outcome='refused')
-            return response
+            return await self._proxy_to_task(request, target, starts=True)
 
         # Direct mode — profile the local process
         session = args.get('session', None)
@@ -479,8 +281,8 @@ class CProfileCommands(DAPConn):
 
         If target is None, stops profiling on the local process.
         If target is a control id, proxies to the engine subprocess.
-        Only the connection that started a connection-scoped session can stop it;
-        detached task sessions may be stopped by any authorized caller.
+        A local session stops only for the connection that started it; an
+        engine session stops for any authorized caller.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -498,13 +300,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            state = self._state()
-            active_before = state.active_generations()
-            response, task, _gen = await self._proxy_to_task_with_engine(request, target)
-            body = response.get('body')
-            if isinstance(body, dict) and body.get('status') == 'completed':
-                state.clear_active(task, active_before.get(id(task)))
-            return response
+            return await self._proxy_to_task(request, target, stops=True)
 
         # Direct mode
         expected_session = args.get('session') or None
@@ -656,14 +452,11 @@ class CProfileCommands(DAPConn):
 
     def release_profiler(self) -> None:
         """
-        Release profiler ownership for this connection.
+        Release the server process's own profiling session when this connection owns it.
 
-        Called on disconnect to auto-stop any abandoned profiling session
-        owned by this connection on either the local server process or any
-        proxied pipeline engine subprocess.  Safe to call even if this
-        connection does not own a session (silent no-op).
+        Called on disconnect to stop an abandoned session of the server
+        process; a silent no-op when this connection does not own it. A
+        session on an engine is not touched: it outlives the connection that
+        opened it, and any stop ends it.
         """
-        owner = self._owner_id()
-        profiler.release(owner)
-        for task in self._state().release_all():
-            self._schedule_proxied_release(task, owner)
+        profiler.release(self._owner_id())

@@ -29,7 +29,8 @@ Save this as `chat.pipe`:
       "id": "llm_1",
       "provider": "rocketride.llm_openai",
       "config": {
-        "model": "gpt-4o-mini"
+        "connection": "OpenAI",
+        "model": "gpt-6.1-terra"
       },
       "input": [
         { "lane": "questions", "from": "source_1" }
@@ -47,20 +48,20 @@ Save this as `chat.pipe`:
 }
 ```
 
-Three nodes, one connection each. The `webhook` source receives the request, the
+Three nodes, wired in a line. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
+The `llm_openai` node names the connection it runs on, `OpenAI`, in its config.
 
-To answer with Claude, use this `llm_1` instead and choose an Anthropic
-connection for it in place of the OpenAI one. Save and validate the edited
-`chat.pipe` before you choose: until then, Agent Connections keeps the OpenAI
-requirement it recorded for `llm_1` and refuses an Anthropic connection.
+To answer with Claude, use this `llm_1` instead. It names an Anthropic connection
+called `Anthropic`. In the pipeline file:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_anthropic",
   "config": {
-    "model": "claude-sonnet-4-6"
+    "connection": "Anthropic",
+    "model": "claude-sonnet-5-5"
   },
   "input": [
     { "lane": "questions", "from": "source_1" }
@@ -70,9 +71,12 @@ requirement it recorded for `llm_1` and refuses an Anthropic connection.
 
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
-first. Validating records which connection each node needs, so the pipeline then
-appears in Settings > Agent Connections:
+The OpenAI key is not part of the pipeline. `llm_1` names a connection called
+`OpenAI`, and you, your home team or your workspace must have an OpenAI
+connection by that name: add one in Settings > Agent Connections if none is there
+(for the Claude variant, an Anthropic connection called `Anthropic`). The run
+uses yours if you have one, else your home team's, else the workspace's. Validate
+the pipeline first:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
@@ -82,20 +86,13 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./chat.pipe
 ```
 
-The first `validate` reports the file as `invalid` and exits with status 1. It
-names `llm_1` with `no OpenAI connection yet: create one` when you have no
-OpenAI connection, or `no connection chosen` when you have one but have not
-chosen it for this node. That is expected: it still records what the pipeline needs.
-
-Open Settings > Agent Connections in the RocketRide VS Code extension or the
-RocketRide web app (a local engine serves it at its own address, such as
-`http://localhost:5565/` — open Settings from the sidebar footer), add an
-OpenAI connection if you have none, and choose it for `llm_1` (for the Claude
-variant, choose an Anthropic connection for `llm_1` instead). From code, use
-`client.credentials.create()` and `client.credentials.choose()` (see
-[Python](/clients/python/credentials) or
-[TypeScript](/clients/typescript/credentials)). Validate again (it now reports
-`valid`), then start it:
+When the name finds no connection you may use, `validate` reports the file as
+`invalid`, exits with status 1, and names the node:
+`connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
+Add the connection in Settings > Agent Connections (in the RocketRide VS Code
+extension or the RocketRide web app; a local engine serves the web app at its
+own address, such as `http://localhost:5565/`, with Settings in the sidebar
+footer), validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -262,17 +259,14 @@ rocketride deploy add ./chat.pipe --comment "v1"
 rocketride deploy publish webhook-example 1 --team @me
 ```
 
-Stop any dev run (`rocketride stop --token <token>`), then choose the node's
-connection again for the published pipeline. Development runs use the agent
-key `dev:webhook-example`, while a published pipeline resolves connections
-under `<developerId>.webhook-example` (`rocketride.webhook-example` on a
-local engine). Open **Settings > Agent Connections**, select the published
-agent, and choose a connection for `llm_1` (to set a team-level choice,
-choose a team-owned connection — personal connections cannot be chosen for a
-team). From code, use `client.credentials.choose()` with the agent key from
-`client.credentials.agents()`.
+Stop any dev run (`rocketride stop --token <token>`). The published pipeline
+finds `llm_1`'s connection by the name it names, `OpenAI`, as the dev run did. A
+run with no person behind it, such as a webhook call, starts at the level the
+pipeline was published on: published to `@me`, your own `OpenAI` connection
+serves it; published to a team, add a team or workspace connection of that name
+in **Settings > Agent Connections**.
 
-Once chosen, call the same webhook URL — the server starts the published
+Once published, call the same webhook URL — the server starts the published
 pipeline on the first request:
 
 ```bash

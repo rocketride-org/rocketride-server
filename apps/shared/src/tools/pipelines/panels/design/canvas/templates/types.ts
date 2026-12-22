@@ -102,3 +102,10 @@ export interface ITemplate {
  * The top-level templates.json shape: a dictionary of templates keyed by slug.
  */
 export type ITemplateCatalog = Record<string, ITemplate>;
+
+/**
+ * The settings the person gave in the template dialog for the service of
+ * each slot (the ones it cannot answer without): slot key, then setting
+ * path, then value.
+ */
+export type ITemplateSettings = Record<string, Record<string, string | number>>;

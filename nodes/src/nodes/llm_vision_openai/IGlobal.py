@@ -46,6 +46,8 @@ class IGlobal(IGlobalBase):
         creds = self.server.credentials('openai')
 
         self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], process=self.process)
+        # Every call's model is checked against the models the connection allows
+        self._chat.connection = creds
 
     def endGlobal(self):
         """Close the chat: the clients of its attempts still out are closed and their threads waited for."""

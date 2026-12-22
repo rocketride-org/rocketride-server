@@ -125,6 +125,15 @@ def _opensearch_py(monkeypatch):
     return opensearchpy
 
 
+def _begin_on_connection(monkeypatch):
+    """Start OpenSearch on basic authentication, its server and login served as the node's OpenSearch connection."""
+    fields = {'url': 'http://search.example:9200', 'username': 'svc', 'password': 'pw'}
+    served = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=fields))
+    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
+    stored = {'auth': 'basic'}
+    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
+
+
 def test_opensearch_is_built_with_certificate_verification_on(monkeypatch):
     """
     The node's OpenSearch client and the start's probe are both built with ``verify_certs=True``.
@@ -134,8 +143,7 @@ def test_opensearch_is_built_with_certificate_verification_on(monkeypatch):
     """
     opensearchpy = _opensearch_py(monkeypatch)
 
-    stored = {'basic': {'password': 'pw'}}
-    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
+    _begin_on_connection(monkeypatch)
 
     # The node's client, then the start's probe
     assert opensearchpy.OpenSearch.call_count == 2
@@ -313,8 +321,7 @@ def test_opensearch_trusts_the_operators_ca_and_keeps_verifying(monkeypatch, ope
     """Both OpenSearch clients get a context of the usual roots plus the operator's CA; verification stays on."""
     opensearchpy = _opensearch_py(monkeypatch)
 
-    stored = {'basic': {'password': 'pw'}}
-    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
+    _begin_on_connection(monkeypatch)
 
     assert opensearchpy.OpenSearch.call_count == 2
     for call in opensearchpy.OpenSearch.call_args_list:
@@ -327,8 +334,7 @@ def test_without_an_operator_ca_opensearch_keeps_its_own_verification(monkeypatc
     outbound.set_current(None)
     opensearchpy = _opensearch_py(monkeypatch)
 
-    stored = {'basic': {'password': 'pw'}}
-    _iglobal('rocketride.opensearch', stored)._begin_opensearch(_resolve('rocketride.opensearch', stored))
+    _begin_on_connection(monkeypatch)
 
     for call in opensearchpy.OpenSearch.call_args_list:
         assert call.kwargs['verify_certs'] is True and 'ssl_context' not in call.kwargs
