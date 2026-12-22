@@ -159,8 +159,9 @@
 	"test": {
 		"profiles": ["default"],
 		"config": { "model": "mock-model" },
-		// A dummy server and key: the mocked SDK sends nothing
-		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
+		// A dummy server and key: the mocked SDK sends nothing.
+		// The model is free text here, so what it allows is a list
+		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": ["*"] } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
