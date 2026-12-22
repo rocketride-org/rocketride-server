@@ -119,7 +119,8 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 		listing: listing ? { ...listing, ...(ownName ? { name: ownName } : {}) } : { name: ownName || nameFromAddress(answer.address) },
 		rung: answer.rung,
 		version: answer.version,
-		teamId: answer.teamId,
+		// An older server sends the team's id and no handle
+		team: (answer as { handle?: string }).handle || answer.teamId,
 		sources,
 		source: pickSource(sources, address, listing?.defaultSource),
 		parameters: (answer.parameters ?? []) as AgentParameter[],
@@ -135,17 +136,18 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
  * publication's version (when the answer has one) and the rung and team it answered on.
  * A sent run is on `me` with no version. A run on any other rung is a publication's, and its live
  * control may answer with no version, so the rung is shown whenever the run is not a sent one.
+ * A team is shown by the name the server gives this reader (`@Development`).
  *
  * @param agent - The agent.
  * @returns The line.
  */
-export function factsLine(agent: Pick<AgentInfo, 'pipe' | 'listing' | 'rung' | 'version' | 'teamId'>): string {
+export function factsLine(agent: Pick<AgentInfo, 'pipe' | 'listing' | 'rung' | 'version' | 'team'>): string {
 	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
 	if (agent.rung === 'me' && agent.version === null) {
 		parts.push('your Play run');
 		return parts.join(' · ');
 	}
 	if (agent.version !== null) parts.push(`v${agent.version}`);
-	parts.push(agent.rung === 'team' && agent.teamId ? `team ${agent.teamId}` : agent.rung);
+	parts.push(agent.rung === 'team' && agent.team ? agent.team : agent.rung);
 	return parts.join(' · ');
 }

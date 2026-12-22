@@ -561,7 +561,10 @@ The connection type's `oneOf` says so when the connection is saved, and the node
 again at start, before anything is sent: a connection holding a token and an App ID or
 private key together, or neither, stops the pipeline with a message saying which to keep or
 add, and never a value. The installation ID is read with the App only. A token with spaces
-or line breaks in it stops the pipeline at start, without the token.
+or line breaks in it stops the pipeline at start, without the token. A field of the
+connection that holds `<REDACTED>` (the mark left where a credential was taken out) stops
+the pipeline at start, before anything is sent, with a message naming the field and never
+its value; for an uploaded key file the decoded text is checked as well.
 
 - **What the connection reaches:** everything its token or its App's installations can, in
   every repository and organization they reach. The node's own checks (`readOnly`,
@@ -588,6 +591,11 @@ connection holds:
 - `installationId` (optional): the installation ID for the org or account where the App
   is installed (the number at the end of the installation's settings URL). Leave it empty
   to find the installation per repository, below.
+
+An App ID that is a number of 0 or less, and an installation ID that is not a number
+greater than 0, are refused by the connection screen when the connection is saved, in the
+field's words, and by the node at pipeline start, before any request. An App ID that is
+not a number (a client ID) is taken, as GitHub takes it.
 
 Give the App the repository permissions that match the token scopes above: Contents,
 Issues, Pull requests and Actions (read, or read and write for the write tools;
@@ -623,9 +631,9 @@ installation as above, so one pipeline can read repositories in several organiza
 where the App is installed, each with its own installation's token. The repository is the
 call's `repo`, else `defaultRepo`. It must be exactly `owner/repo`: one slash and no empty
 or dot-only parts. Anything else (`acme/app/`, `/acme/app`) fails before any request, with
-a message that does not repeat it. A nonempty `defaultRepo` is checked at pipeline start
-and by the configuration validator, before it can select an installation or cause a
-request.
+a message that does not repeat it. A nonempty `defaultRepo` that is not exactly
+`owner/repo` is refused when the pipeline is validated, published or started, and when a
+call sends one, before it can select an installation or cause a request.
 
 - **The App is not installed on the repository:** GitHub answers 404 and the call fails
   with a message naming the repository. Envelope tools return it as a result with
