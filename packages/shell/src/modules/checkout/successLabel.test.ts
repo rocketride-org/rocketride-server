@@ -36,8 +36,8 @@ test('the platform checkout keeps Start building', () => {
 	assert.equal(grantSuccessLabel('RocketRide', 'acme.platform'), 'Continue to RocketRide');
 });
 
-test('Rocket Builder is a free app now, so its checkout names it like any other', () => {
-	assert.equal(grantSuccessLabel('Rocket Builder', 'rocketride.pipeBuilder'), 'Continue to Rocket Builder');
+test('RocketRide (rocketride.pipeBuilder) is a free app, so its checkout names it like any other', () => {
+	assert.equal(grantSuccessLabel('RocketRide', 'rocketride.pipeBuilder'), 'Continue to RocketRide');
 });
 
 test('surrounding whitespace in the app name is trimmed', () => {

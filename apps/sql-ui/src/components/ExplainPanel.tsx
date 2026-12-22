@@ -25,7 +25,7 @@
 // =============================================================================
 //
 // Self-contained: give it an endpoint, a dialect and the statement exactly as
-// it would run, and it performs the EXPLAIN itself through the connection's
+// it would run, and it performs the EXPLAIN itself through the database's
 // session. Nothing here executes the statement — plain EXPLAIN only, no
 // ANALYZE, in any dialect.
 //
@@ -53,9 +53,9 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link ExplainPanel} component. */
 export interface ExplainPanelProps {
-	/** The connection to explain against. */
+	/** The database to explain against. */
 	endpoint: SqlEndpoint;
-	/** The connection's dialect (drives the EXPLAIN form and the empty state). */
+	/** The database's dialect (drives the EXPLAIN form and the empty state). */
 	dialect: SqlDialect;
 	/**
 	 * The statement to explain, EXACTLY as it would run — the same text Run
@@ -254,7 +254,7 @@ export const ExplainPanel: React.FC<ExplainPanelProps> = ({ endpoint, dialect, s
 		// `run` returns before sending anything when there is no client, so
 		// `running` never becomes true and `result` never arrives: the
 		// "Explaining…" state below would claim work that was never started.
-		body = <EmptyState icon={<DatabaseIcon />} title="Not connected" description="The plan cannot be read while the shell connection is down." />;
+		body = <EmptyState icon={<DatabaseIcon />} title="Not connected" description="The plan cannot be read until SQL Explorer is connected to the server again." />;
 	} else if (running || !result) {
 		body = <EmptyState icon={<DatabaseIcon />} title="Explaining…" description="Asking the database how it would run this statement." />;
 	} else {

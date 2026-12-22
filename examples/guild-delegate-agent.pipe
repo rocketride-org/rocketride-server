@@ -51,7 +51,7 @@
       "id": "llm_anthropic_1",
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {"model": "claude-sonnet-4-6"},
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",
@@ -72,11 +72,11 @@
       "provider": "rocketride.tool_guild",
       "name": "Guild.ai",
       "config": {
+        "connection": "Guild",
         "type": "rocketride.tool_guild",
         "owner": "your-guild-owner",
         "workspace": "your-workspace",
         "agent": "your-agent",
-        "baseUrl": "https://app.guild.ai",
         "maxSessions": 10,
         "resultMode": "wait",
         "timeout": 300

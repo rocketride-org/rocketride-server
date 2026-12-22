@@ -44,7 +44,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Monitor, RefreshCw, RotateCw, Settings, Smartphone, Tablet } from 'lucide-react';
-import { AnchoredPopup, Button, ToggleGroup } from 'shell';
+import { AnchoredPopup, Button, Checkbox, ToggleGroup } from 'shell';
 import { AgentWatchSlot } from '../../../../../../components/agent-watch/AgentWatchSlot';
 import { ComponentGallery } from './panels/components';
 import { LogList, LOG_LIST_CAP } from './panels/console/LogList';
@@ -200,11 +200,6 @@ const styles: Record<string, React.CSSProperties> = {
 		color: 'var(--rr-text-secondary)',
 		overflow: 'hidden',
 		whiteSpace: 'nowrap',
-	},
-	inheritAuthBox: {
-		accentColor: 'var(--rr-brand)',
-		cursor: 'pointer',
-		margin: 0,
 	},
 	layoutGroup: {
 		display: 'flex',
@@ -1093,19 +1088,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 						</span>
 						<AnchoredPopup anchorRef={gearBtnRef} open={gearOpen} onClose={closeGear} align="end" style={styles.gearMenu}>
 							{host.setInheritAuth && (
-								<label style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
-									{/* raw: the shell has no checkbox control */}
-									<input
-										type="checkbox"
+								<div style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
+									<Checkbox
 										checked={inheritAuth}
-										onChange={(e) => {
-											setInheritAuth(e.target.checked);
-											host.setInheritAuth?.(e.target.checked);
+										label="Inherit Auth"
+										onChange={(checked) => {
+											setInheritAuth(checked);
+											host.setInheritAuth?.(checked);
 										}}
-										style={styles.inheritAuthBox}
 									/>
-									Inherit Auth
-								</label>
+								</div>
 							)}
 							{/* raw menu rows: the shell's PopupRow is a div with no keyboard focus or activation */}
 							{host.setPreviewTheme && (

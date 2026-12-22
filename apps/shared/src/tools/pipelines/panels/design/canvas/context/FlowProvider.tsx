@@ -27,9 +27,11 @@
  *
  * Nesting order (outermost → innermost):
  *
- *   1. FlowPreferencesProvider — no dependencies
- *   2. FlowProjectProvider    — no dependencies on other flow contexts
- *   3. FlowGraphProvider      — reads from Preferences (isLocked) and Project (currentProject, servicesJson)
+ *   1. FlowPreferencesProvider  — no dependencies
+ *   2. FlowProjectProvider      — no dependencies on other flow contexts
+ *   3. FlowConnectionsProvider  — the shell's connections store and the server's words on nodes
+ *   4. FlowGraphProvider        — reads from Preferences (isLocked), Project (currentProject, servicesJson)
+ *                                 and Connections (a new node's connection name)
  *
  * This is the single provider that consuming code wraps around the canvas.
  * It accepts all the props needed by the individual sub-providers and
@@ -47,6 +49,7 @@ import { IProject, IValidatePipelinePayload, IValidateResponse, ITaskStatus } fr
 
 import { FlowPreferencesProvider } from './FlowPreferencesContext';
 import { FlowProjectProvider } from './FlowProjectContext';
+import { FlowConnectionsProvider } from './FlowConnectionsContext';
 import { FlowGraphProvider } from './FlowGraphContext';
 
 // =============================================================================
@@ -184,7 +187,9 @@ export function FlowProvider({ children, project, projectId, isReadonly, taskSta
 				onOpenCloudSetup={onOpenCloudSetup}
 				onExport={onExport}
 			>
-				<FlowGraphProvider>{children}</FlowGraphProvider>
+				<FlowConnectionsProvider>
+					<FlowGraphProvider>{children}</FlowGraphProvider>
+				</FlowConnectionsProvider>
 			</FlowProjectProvider>
 		</FlowPreferencesProvider>
 	);

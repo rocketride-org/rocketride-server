@@ -34,7 +34,7 @@ Two refusals, decided from the listing of the version a publication points at
   plan and where to subscribe).
 
 The publisher's own org is never asked for a subscription, nor is a caller on
-their own ``@spec`` or ``@me`` rung. A ``free`` listing is never refused.
+their own ``@me`` rung. A ``free`` listing is never refused.
 
 The decision is made where the publication row is in hand (the resolver,
 before an engine starts) and remembered ON THE CONTROL for
@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 ACCOUNT_KEY_REQUIRED = 'account key'
 
 #: The rungs a caller reaches only as their own: no subscription is asked.
-OWN_RUNGS = ('spec', 'me')
+OWN_RUNGS = ('me',)
 
 #: The catalog page of the hosted deployment, where a caller subscribes.
 CATALOG_PATH = '/catalog'
@@ -170,7 +170,7 @@ async def subscription_refusal(
 
 
 def _publication_of(control: 'TaskControl') -> Optional[tuple]:
-    """The ``(publisher org, registry name)`` a control serves through, or None for a dev run."""
+    """The ``(publisher org, registry name)`` a control serves through, or None for a sent pipeline's run."""
     deployment = control.deployment
     if deployment is None:
         return None

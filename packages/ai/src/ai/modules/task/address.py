@@ -30,8 +30,8 @@ same rule, so a source segment is always one component id and the address
 splits unambiguously on its dots — no prefix matching anywhere.
 
 The address omits the owner on purpose: the server resolves WHOSE control
-from the account on the request (the caller's @spec presence, else their
-@me deployment, then team, then public). It is public information — the
+from the account on the request (the caller's own control on @me, which a
+pipeline they sent runs on too, then team, then org, then public). It is public information — the
 registry key, display id, monitor key and run-log path — never a secret.
 The account API key (``rr_``) is the only credential; a key may carry an
 ``endpoints`` scope that pins it to a list of addresses, checked here.
@@ -39,7 +39,7 @@ The account API key (``rr_``) is the only credential; a key may carry an
 A TARGET is what an address-taking verb is handed (plan 2.2, 2.5, 3.2):
 ``[<root>/]developerId.pipelineId[.source][:<version>]``, or a control id
 ``=control/<32 hex>`` as the whole token. A root narrows the walk to one
-rung (``@spec``, ``@me``, ``@<team>``, ``=team/<tid>``, ``@org``,
+rung (``@me``, ``@<team>``, ``=team/<tid>``, ``@org``,
 ``=org/<oid>``, ``@public``); the version pins a registry version. Both are
 selectors stripped at the door: registry rows, the ``endpoints`` scope
 check, monitor keys and run-log paths see the dotted address alone.
@@ -377,11 +377,11 @@ def parse_target(text: Any) -> Target:
     Read a task target: ``[<root>/]developerId.pipelineId[.source][:<version>]`` or a control id.
 
     The root goes through ``roots.parse_root`` (normalization first, an
-    unknown form raises). The roots a task address takes are ``@spec``,
+    unknown form raises). The roots a task address takes are
     ``@me``, ``@<team>``, ``=team/<tid>``, ``@org``, ``=org/<oid>`` and
     ``@public``; ``=user/<uid>`` is refused (nobody names another user's
-    control) and the retired ``@team/...`` and ``@user/...`` name their
-    replacement. ``=control/<32 hex>`` is the whole token. Exactly one
+    control) and the retired ``@team/...``, ``@user/...`` and ``@spec/...``
+    name their replacement. ``=control/<32 hex>`` is the whole token. Exactly one
     dotted address follows a root, and ``:<version>`` follows the address.
 
     Args:
@@ -403,7 +403,9 @@ def parse_target(text: Any) -> Target:
     except RetiredRootError as e:
         if e.word == KIND_TEAM:
             raise _refused('@team/ is retired: write @<team>/<address> or =team/<tid>/<address>') from e
-        raise _refused('@user is retired: write @me/<address>') from e
+        if e.word == KIND_USER:
+            raise _refused('@user is retired: write @me/<address>') from e
+        raise _refused('@spec is retired: a pipeline you send runs under @me; write @me/<address>') from e
     except RootError as e:
         raise _refused(f'{text!r} is not a task address: {e}') from e
 
