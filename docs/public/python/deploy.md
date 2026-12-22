@@ -141,13 +141,13 @@ async def main():
         team_id = '=team/team-1'
 
         run = await client.deploy.run(project_id, source_id, team_id)
-        print(f"started version {run['version']} at {run['address']}")
+        print(f'started version {run["version"]} at {run["address"]}')
 
         # A snapshot of the team's deploy stream for this source, not only this run.
         session = client.log.open_event_stream(project_id, source_id, team_id=team_id)
         await session.seek('live')
         traces = await session.get_traces(5)
-        print(f"{len(traces['open'])} traces in flight, {len(traces['closed'])} recently closed")
+        print(f'{len(traces["open"])} traces in flight, {len(traces["closed"])} recently closed')
         session.close_event_stream()
 
 
