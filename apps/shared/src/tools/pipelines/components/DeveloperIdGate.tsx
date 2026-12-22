@@ -189,7 +189,7 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 			// The public name first: the workspace takes it when it differs (kept if the claim then fails)
 			const renameFor = claimedFor ?? organizationId;
 			if (renameFor && publicName.trim() !== (organizationName ?? '')) {
-				await client.account.updateOrgName(renameFor, publicName.trim());
+				await client.account.updateOrgName(renameFor, publicName.trim(), { timeout: DEVELOPER_REGISTER_TIMEOUT_MS });
 			}
 			const registered = await claim(developerId);
 			remember(registered);
