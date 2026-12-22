@@ -34,6 +34,7 @@ from typing import Callable, Mapping
 
 from rocketlib import IGlobalBase, debug
 
+from ai.common.utils import refuse_login
 from ai.common.utils.outbound import ssl_context, with_operator_roots
 
 from .backend import normalize_opensearch_host, resolve_backend
@@ -43,6 +44,7 @@ from .constants import (
     CONNECTION_PROFILES,
     DEFAULT_HIGHLIGHT_FRAGMENT_SIZE,
     MODE_VSTORE,
+    OPENSEARCH_CONNECTION_AUTH,
     OPENSEARCH_CONNECTION_TYPE,
 )
 
@@ -149,7 +151,13 @@ class IGlobal(IGlobalBase):
             self._begin_opensearch(config)
 
     def _begin_elasticsearch(self, config: Mapping, bag: dict) -> None:
-        """Open the Elasticsearch store and load the search options."""
+        """
+        Open the Elasticsearch store and load the search options.
+
+        Raises:
+            ValueError: A self-managed Host holds a login, or the Elasticsearch connection's URL is empty or holds a
+                login, or its API key is empty. Names the setting, never its value.
+        """
         from .elasticsearch_store import Store
 
         self.store = None
@@ -157,7 +165,13 @@ class IGlobal(IGlobalBase):
         # connection (the service's credentials.when names the same two types); a
         # self-managed one at its own host and port, with no connection
         on_connection = config['profile'] in CONNECTION_PROFILES
-        creds = self.server.credentials('elasticsearch') if on_connection else None
+        if on_connection:
+            creds = self.server.credentials('elasticsearch')
+            self._check_elasticsearch_connection(creds.fields)
+        else:
+            creds = None
+            # The client makes a login in the host its own Basic header: a password in a plain setting of the node
+            refuse_login(config['host'], 'Elasticsearch: the Host')
         self.store = Store(self.config.node.provider, config, bag, creds)
 
         # A start that fails from here on closes the store's client before the failure goes up
@@ -166,6 +180,26 @@ class IGlobal(IGlobalBase):
         except BaseException:
             self._close_elasticsearch()
             raise
+
+    @staticmethod
+    def _check_elasticsearch_connection(fields: Mapping) -> None:
+        """
+        Refuse an Elasticsearch connection the node cannot sign in with: no URL, a login in its URL, or no API key.
+
+        Every request carries the key as ``Authorization: ApiKey``: an empty one is never sent.
+
+        Args:
+            fields: The connection's fields (``url``, ``apikey``).
+
+        Raises:
+            ValueError: Names the field, never its value.
+        """
+        url = str(fields.get('url') or '').strip()
+        if not url:
+            raise ValueError("Elasticsearch: the Elasticsearch connection's URL is empty")
+        refuse_login(url, "Elasticsearch: the Elasticsearch connection's URL")
+        if not str(fields.get('apikey') or '').strip():
+            raise ValueError("Elasticsearch: the Elasticsearch connection's API key is empty")
 
     def _check_elasticsearch(self, config: Mapping, on_connection: bool) -> None:
         """Make the store's first call to the server, then load the search options."""
@@ -207,8 +241,8 @@ class IGlobal(IGlobalBase):
             ``(url, username, password, ca_pem)``; the password as the connection holds it.
 
         Raises:
-            ValueError: No connection could be had (the server's words, and what to do), or its URL or user is empty.
-                Never quotes the password.
+            ValueError: No connection could be had (the server's words, and what to do), or its URL, user or password
+                is empty. Never quotes the password.
         """
         try:
             fields = self.server.credentials(OPENSEARCH_CONNECTION_TYPE).fields
@@ -223,35 +257,37 @@ class IGlobal(IGlobalBase):
             raise ValueError("OpenSearch: the OpenSearch connection's URL is empty")
         if not username:
             raise ValueError("OpenSearch: the OpenSearch connection's username is empty")
-        return url, username, str(fields.get('password') or ''), str(fields.get('caCertificate') or '')
+        # Kept exactly as given: a password's whitespace is its own. An empty one is never sent
+        password = str(fields.get('password') or '')
+        if not password:
+            raise ValueError("OpenSearch: the OpenSearch connection's password is empty")
+        return url, username, password, str(fields.get('caCertificate') or '')
 
     def _begin_opensearch(self, config: Mapping) -> None:
         """Open the OpenSearch client and load the search options."""
         from .opensearch_client import OpenSearchClient
 
-        on_connection = config['auth'] == 'connection'
-        ca_pem = ''
-        setting = 'Host'
+        # The same rule as the services.json "when": basic authentication signs in with the node's OpenSearch
+        # connection, no authentication reaches the node's Host with no login and takes no connection
+        on_connection = config['auth'] == OPENSEARCH_CONNECTION_AUTH
         if on_connection:
-            # The node's OpenSearch connection: its server, user, password and CA. The node's Host is not used:
-            # the login goes only to the connection's server, reached over HTTPS as basic authentication is
-            use_auth = True
-            url, username, password, ca_pem = self._opensearch_connection()
-            host = url
+            # The connection's server, user, password and CA. The node's Host is not used: the login goes only to
+            # the connection's server, reached over HTTPS
+            host, username, password, ca_pem = self._opensearch_connection()
             setting = "OpenSearch connection's URL"
         else:
-            use_auth = config['auth'] == 'basic'
-            username = (config['username'] or '').strip() if use_auth else None
-            password = config['password'] if use_auth else None
-            host = config['host']
+            host, username, password, ca_pem = config['host'], None, None, ''
+            setting = 'Host'
 
-        self.host = normalize_opensearch_host(host, use_auth, setting)
+        # The client makes a login in the address its own Basic login, and the address is logged: neither holds one
+        refuse_login(host, f'OpenSearch: the {setting}')
+        self.host = normalize_opensearch_host(host, on_connection, setting)
         self.collection = (config['collection'] or '').strip()
         self.mode = config['mode']
         # The vector-store branch carries the dimension and the score
         self.vector_dim = int(config['dim']) if 'dim' in config else 0
         self.score = float(config['score']) if 'score' in config else 0.0
-        debug(f'OpenSearch client init host={self.host} collection={self.collection} auth={use_auth}')
+        debug(f'OpenSearch client init host={self.host} collection={self.collection} auth={on_connection}')
         # The server's certificate is always verified; nothing turns verification off. A cluster with a private
         # or self-signed certificate needs its CA trusted by the server (its outbound CA setting), which the
         # shared outbound helper adds beside the usual roots for an https host; until it is, the start check
@@ -268,10 +304,7 @@ class IGlobal(IGlobalBase):
         # A start that fails from here on closes the client before the failure goes up
         try:
             # The save no longer pings the server: the start names what fails every call
-            if on_connection:
-                field = 'OpenSearch connection'
-            else:
-                field = 'Username and Password' if use_auth else 'Authentication'
+            field = 'OpenSearch connection' if on_connection else 'Authentication'
             # opensearch-py's query_params wrapper moves request_timeout into the
             # call's params, which the transport reads as that request's timeout
             # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout

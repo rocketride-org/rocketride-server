@@ -334,6 +334,30 @@ async def test_log_trace_echoes_keying_context_with_team(fake_engine):
     assert result['context'] == {'projectId': 'p1', 'source': 's1', 'teamId': 't1'}
 
 
+def test_team_id_text_reserves_omission_for_sent_pipelines():
+    """Omitting teamId reads only the stream of pipelines sent as a body.
+
+    A personal (@me) publication's run writes the caller's deploy stream,
+    which the tools reach by the audience a deploy_list row carries
+    (``=user/<uid>``), so every log tool's teamId text says when to omit it
+    and how to name that stream.
+    """
+    tools = {t.name: t for t in _registry().tools()}
+    for name in ('log_chapters', 'log_read', 'log_traces', 'log_trace'):
+        text = tools[name].input_schema['properties']['teamId']['description']
+        assert 'sent as a body' in text, (name, text)
+        assert '=user/' in text and 'deploy_list' in text, (name, text)
+        assert 'ran yourself' not in text, (name, text)
+
+
+@pytest.mark.asyncio
+async def test_log_chapters_forwards_a_personal_audience_unchanged(fake_engine):
+    """A ``=user/<uid>`` teamId reaches the seam as given: the server reads it as the caller's deploy stream."""
+    fake_engine.log_chapters_result = {'chapters': [{'beginSeq': 1}], 'horizonSeq': 0}
+    await logs._log_chapters(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'teamId': '=user/u1'})
+    assert fake_engine.log_calls[0]['team_id'] == '=user/u1'
+
+
 def test_trace_tools_link_the_trace_viewer_widget():
     from ai.modules.mcp.apps import TRACE_VIEWER_URI
 

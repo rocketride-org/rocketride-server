@@ -10,23 +10,15 @@
 	"prefix": "mem0",
 	"icon": "mem0.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_mem0",
-	"description": ["Long-term, shared agent memory exposed as tools, backed by the hosted Mem0 Platform.", "Exposes two agent tools: 'remember' stores conversation turns and 'recall' returns the relevant memories. Set your API key and a user id and it works; point several agents at the same project (and ids) to share one memory."],
+	"description": ["Long-term, shared agent memory exposed as tools, backed by the hosted Mem0 Platform.", "Exposes two agent tools: 'remember' stores conversation turns and 'recall' returns the relevant memories. Choose a Mem0 connection and set a user id and it works; point several agents at the same project (and ids) to share one memory."],
 	"tile": ["User: ${parameters.mem0.user_id}"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a secret, empty when the node
-	//		runs on a Mem0 connection; the advanced settings keep their defaults when
-	//		unset.
+	//		Local property definitions. The API key and base URL are the Mem0
+	//		connection's; the advanced settings keep their defaults when unset.
 	//
 	"propertyDefinitions": {
-		"mem0.api_key": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> -> API Keys. Leave it empty to use a Mem0 connection (Settings > Agent Connections) instead.",
-			"secret": true,
-			"optional": true
-		},
 		"mem0_connection.api_key": {
 			"type": "string",
 			"title": "API Key",
@@ -49,13 +41,6 @@
 			"description": "Who this memory belongs to (used to store and recall). Can be passed by the agent per call. At least one scope (user id, or an advanced agent/run/app id) is required.",
 			"default": ""
 		},
-		"mem0.base_url": {
-			"type": "string",
-			"title": "Base URL",
-			"description": "Mem0 REST API base URL. Defaults to the hosted endpoint; override for self-hosted / enterprise deployments.",
-			"default": "https://api.mem0.ai",
-			"minLength": 1
-		},
 		"mem0.agent_id": {
 			"param": true,
 			"tool": false,
@@ -66,6 +51,7 @@
 			"default": ""
 		},
 		"mem0.run_id": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"optional": true,
@@ -74,6 +60,7 @@
 			"default": ""
 		},
 		"mem0.app_id": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -83,6 +70,7 @@
 			"default": ""
 		},
 		"mem0.infer": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Infer memories",
@@ -94,6 +82,7 @@
 			]
 		},
 		"mem0.wait": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "boolean",
@@ -106,6 +95,7 @@
 			]
 		},
 		"mem0.ingest_timeout": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "integer",
@@ -116,6 +106,7 @@
 			"maximum": 120
 		},
 		"mem0.search_limit": {
+			"advanced": true,
 			"param": true,
 			"type": "integer",
 			"title": "Recall limit",
@@ -125,9 +116,10 @@
 			"maximum": 100
 		}
 	},
-	"properties": ["type", "mem0.api_key", "mem0.user_id", "mem0.base_url", "mem0.agent_id", "mem0.run_id", "mem0.app_id", "mem0.infer", "mem0.wait", "mem0.ingest_timeout", "mem0.search_limit"],
+	"properties": ["type", "mem0.user_id", "mem0.agent_id", "mem0.run_id", "mem0.app_id", "mem0.infer", "mem0.wait", "mem0.ingest_timeout", "mem0.search_limit"],
 	"test": {
 		"profiles": ["default"],
+		"connection": { "secretFields": { "api_key": "m0_test" } },
 		"outputs": [],
 		"cases": [
 			{
@@ -138,20 +130,15 @@
 	},
 	//
 	// Optional:
-	//		The connection mode (no API key in the node): a Mem0 connection the
-	//		server holds, its key and, optionally, its base URL. The node fetches
-	//		it when it starts, with self.server.credentials('mem0'), and sends
-	//		the key only to the connection's base URL (the hosted Mem0 Platform
-	//		when it names none); a base URL of the node's own beside it is
-	//		refused. A node with its own key asks for no connection and runs as
-	//		before. "when": only a node whose key is absent, or empty once
-	//		resolved (null), asks.
+	//		The node's Mem0 connection, which it always takes: its key and,
+	//		optionally, its base URL. The node fetches it when it starts, with
+	//		self.server.credentials('mem0'), and sends the key only to the
+	//		connection's base URL (the hosted Mem0 Platform when it names none).
 	//
 	"credentials": {
 		"type": "mem0",
 		"label": "Mem0",
 		"description": "The Mem0 Platform (api.mem0.ai), with a Mem0 API key (m0-...): the hosted API, or a self-hosted or enterprise Mem0 at the connection's base URL. The node sends the key only to that base URL.",
-		"properties": ["mem0_connection.api_key", "mem0_connection.base_url"],
-		"when": { "api_key": [null] }
+		"properties": ["mem0_connection.api_key", "mem0_connection.base_url"]
 	}
 }

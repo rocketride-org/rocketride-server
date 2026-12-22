@@ -81,7 +81,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
-from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _stop_while_starting
 
@@ -479,6 +479,7 @@ def test_config_defaults(monkeypatch):
         'instance': 'box-5565',
         'node_selector': '',
         'tolerations': '',
+        'pod_annotations': '',
         'node': '',
         'runtime_class': '',
         'start_timeout': '120',
@@ -513,6 +514,9 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_NODE_SELECTOR': 'pool'}, 'node_selector'),
         ({'RR_K8S_TOLERATIONS': 'dedicated=tasks'}, 'tolerations'),
         ({'RR_K8S_TOLERATIONS': '{"key": "dedicated"}'}, 'tolerations'),
+        ({'RR_K8S_POD_ANNOTATIONS': 'team=ingest'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '["team"]'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '{"team": "ingest", "karpenter.sh/do-not-disrupt": true}'}, 'pod_annotations'),
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
         ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
@@ -530,6 +534,14 @@ def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     with pytest.raises(ValueError, match=named):
         k8s_config({}, environ)
+
+
+@pytest.mark.parametrize('setting', ['{"vault.example/role": "s3cr3t", "shard": 3}', '{"vault.example/role": "s3cr3t"'])
+def test_config_keeps_the_pod_annotations_out_of_its_refusal(setting):
+    """Every task's start raises it, to the client that asked for the task."""
+    with pytest.raises(ValueError, match='pod_annotations') as refused:
+        k8s_config({}, {'RR_K8S_IMAGE': 'registry.example/node:3.4.0', 'RR_K8S_POD_ANNOTATIONS': setting})
+    assert 's3cr3t' not in str(refused.value)
 
 
 def test_config_node_same_is_the_engines_own_node(monkeypatch):
@@ -1037,6 +1049,26 @@ async def test_manifest_places_the_pod_only_when_configured():
     assert not {'nodeSelector', 'tolerations', 'nodeName', 'runtimeClassName'} & set(
         plain.manifest()['spec']['template']['spec']
     )
+
+
+async def test_manifest_pod_asks_node_autoscalers_to_leave_it():
+    """An evicted pod is never made again: Karpenter and Cluster Autoscaler read these on the pod, not on the Job."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': 'true',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+    }
+
+
+async def test_manifest_pod_annotations_add_to_the_defaults_and_replace_them():
+    cli = FakeKubectl()
+    await _launcher(cli, pod_annotations='{"karpenter.sh/do-not-disrupt": "8h", "team": "ingest"}').start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': '8h',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+        'team': 'ingest',
+    }
 
 
 async def test_manifest_holds_no_environment_value_and_no_task_file():
@@ -2535,7 +2567,8 @@ def _attach_that_breaks(cli, chunks=(), end='exit'):
     [
         ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
         ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
-        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
+        # Only the last 16000 bytes are kept, and their first line, cut, goes
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
     ],
     ids=['refusal', 'long', 'many-chunks'],
 )
@@ -2564,6 +2597,32 @@ async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_wha
         await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_attach_that_ended_said_is_masked_before_it_is_cut(cut):
+    """What kubectl wrote in the start's error is masked before it is cut: no piece of a held value is left."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [f'{said}\n'])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {_masked(said)[-4000:]}'
+
+
+@pytest.mark.parametrize('then', ['blanks', 'refusal'])
+async def test_a_value_cut_at_the_start_of_the_kept_window_never_shows(then):
+    """Only the attach's last 16000 bytes are kept: the line they start inside goes, and a piece of a value with it."""
+    told = f'\n{ATTACH_REFUSAL}\n' if then == 'refusal' else ''
+    # The kept bytes start with the value's last 10 characters; blanks, which the strip drops, fill the rest
+    said = f'{TASK_SECRET}{told}{" " * (16000 - 10 - len(told))}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [said])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    expected = ATTACH_REFUSAL if told else '(one line longer than the last 16000 bytes kept, not shown)'
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
 
 
 async def test_a_start_that_is_cancelled_deletes_the_job():
