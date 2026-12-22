@@ -24,9 +24,8 @@
 """
 Pipedrive tool node - global (shared) state.
 
-Reads the API token and the company domain from the resolved node config (or,
-with no token of the node's own, from its Pipedrive connection, held on the
-instance) and opens the HTTP session every request goes through. The read-only gate, the
+Reads the API token and the company domain from the node's Pipedrive connection,
+held on the instance, and opens the HTTP session every request goes through. The read-only gate, the
 published tool groups and the raw-request switch are the node's configuration
 too, read here once, so a call cannot widen what the token may do.
 """
@@ -38,13 +37,13 @@ from rocketlib import IGlobalBase, warning
 
 from ai.common.utils import no_cookie_session
 
-from .pipedrive_client import BASE_URL, BASE_URL_V2, _company_host, base_url_for, base_url_v2_for
+from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
 from .tool_groups import ALL_GROUPS, normalize_groups, oversized_warning
 
 #: The one sentence a ``toolGroups`` value the node refuses fails the start with: it names the setting, never its value.
 TOOL_GROUPS_REFUSED = 'tool_pipedrive: toolGroups must list tool groups this node implements, or "all"'
 
-#: The credential type a node with no token of its own asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'pipedrive'
 
 
@@ -71,10 +70,10 @@ class IGlobal(IGlobalBase):
         not a call's, so no call can widen them.
 
         Raises:
-            Exception: If the token is blank, or the tool groups are not a list of groups this node implements.
+            Exception: If no connection with a token can be had, or the tool groups are not a list of groups this
+                node implements.
         """
-        # The resolved config: the token a secret written in the node's API Token setting
-        # or, left empty, its Pipedrive connection's
+        # The resolved config: the node's own settings; the token and the company are its connection's
         cfg = self.config
 
         # The write gate, the tool groups and the raw-request switch are the node's settings: a call
@@ -87,18 +86,10 @@ class IGlobal(IGlobalBase):
         if oversized:
             warning(oversized)
 
-        token = str(cfg.apiToken or '').strip()
-        domain = str(cfg.companyDomain or '').strip()
-        if not token:
-            # No token of the node's own: it runs on its Pipedrive connection, held on this instance
-            token, domain = self._fetch_connection(domain)
-        self.token = token
-        self.company_domain = domain
+        # The token and the company of the node's Pipedrive connection, held on this instance
+        self.token, self.company_domain = self._fetch_connection()
         self.base_url = base_url_for(self.company_domain)
         self.base_url_v2 = base_url_v2_for(self.company_domain)
-
-        if not self.token:
-            raise Exception('tool_pipedrive: apiToken is required')
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the token is sent
@@ -106,43 +97,30 @@ class IGlobal(IGlobalBase):
         # the next, and nothing a redirect sets reaches the host it redirects to
         self.session = no_cookie_session()
 
-    def _fetch_connection(self, node_domain: str) -> tuple:
+    def _fetch_connection(self) -> tuple:
         """
         The Pipedrive connection's token and company domain, fetched from the server for this control.
 
-        The token goes only where the connection's company domain says (``base_url_for``). A company domain set on
-        the node beside a connection must be the connection's: a different one is refused rather than either one
-        silently deciding where the token goes.
-
-        Args:
-            node_domain: The node's own company domain, stripped (may be empty).
+        The token goes only where the connection's company domain says (``base_url_for``).
 
         Returns:
-            ``(token, company_domain)``.
+            ``(token, company_domain)``, each stripped; the domain empty when the connection names none.
 
         Raises:
-            Exception: No connection could be had (the server's words, and what to do), its token is empty, or the
-                node names another company. Never quotes the token.
+            Exception: No connection could be had (the server's words, and what to do), or its token is empty.
+                Never quotes the token.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
             raise Exception(
-                f'tool_pipedrive has no API token of its own, and no Pipedrive connection could be had ({e}); set '
-                'its API token, or choose a connection for this node in its settings, or add one under Settings > '
-                'Agent Connections'
+                f'tool_pipedrive works on a Pipedrive connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
         token = str(fields.get('apiToken') or '').strip()
-        domain = str(fields.get('companyDomain') or '').strip()
         if not token:
             raise Exception("tool_pipedrive: the Pipedrive connection's API token is empty")
-        # Compared as the company each one names (acme, acme.pipedrive.com and https://acme.pipedrive.com/ are one)
-        if node_domain and _company_host(node_domain) != _company_host(domain):
-            raise Exception(
-                'tool_pipedrive runs on a Pipedrive connection, so its company comes from the connection; clear the '
-                "node's Company Domain, or set it to the connection's"
-            )
-        return token, domain
+        return token, str(fields.get('companyDomain') or '').strip()
 
     @staticmethod
     def _call_switches(config) -> tuple:

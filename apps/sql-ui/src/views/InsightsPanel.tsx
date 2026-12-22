@@ -48,9 +48,9 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link InsightsPanel} component. */
 export interface InsightsPanelProps {
-	/** The connection's endpoint. */
+	/** The database's endpoint. */
 	endpoint: SqlEndpoint;
-	/** The connection's schema snapshot. */
+	/** The database's schema snapshot. */
 	snapshot: SchemaState;
 }
 
@@ -128,7 +128,7 @@ const styles = {
 // =============================================================================
 
 /**
- * The connection workbench's Insights page: how the schema is shaped, and
+ * The database workbench's Insights page: how the schema is shaped, and
  * what the snapshot-only rules have to say about it.
  *
  * @param props - {@link InsightsPanelProps}.

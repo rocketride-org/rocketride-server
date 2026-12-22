@@ -33,6 +33,7 @@
 			"description": "JSON request: probe, levels (range, ranges, scan, scan_scenes) or stills (stills array). Sources arrive as media streams."
 		},
 		"media_inspect.event_type": {
+			"advanced": true,
 			"type": "string",
 			"title": "Name of the progress event this pipeline emits",
 			"param": true,
@@ -40,8 +41,9 @@
 			"pattern": "^[A-Za-z0-9_.:-]{1,64}$",
 			"minLength": 1
 		},
-		"media_inspect.chunk_kb": { "param": true, "tool": false, "type": "integer", "title": "Stream chunk size (KB)", "default": 1024, "minimum": 64, "maximum": 8192 },
+		"media_inspect.chunk_kb": { "advanced": true, "param": true, "tool": false, "type": "integer", "title": "Stream chunk size (KB)", "default": 1024, "minimum": 64, "maximum": 8192 },
 		"media_inspect.max_input_mb": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Maximum cumulative input per object (MiB)",
 			"param": true,
@@ -51,10 +53,11 @@
 			"maximum": 1048576,
 			"description": "Total incoming media bytes, including all assets; enforced even when stream size is undeclared."
 		},
-		"media_inspect.silence_db": { "param": true, "type": "number", "title": "Silence threshold (dB)", "default": -40, "maximum": 0 },
-		"media_inspect.silence_ms": { "param": true, "type": "integer", "title": "Shortest silence worth reporting (ms)", "default": 700, "minimum": 1 },
-		"media_inspect.peak_ms": { "param": true, "type": "integer", "title": "Length of one loudness bucket (ms)", "default": 100, "minimum": 10 },
+		"media_inspect.silence_db": { "advanced": true, "param": true, "type": "number", "title": "Silence threshold (dB)", "default": -40, "maximum": 0 },
+		"media_inspect.silence_ms": { "advanced": true, "param": true, "type": "integer", "title": "Shortest silence worth reporting (ms)", "default": 700, "minimum": 1 },
+		"media_inspect.peak_ms": { "advanced": true, "param": true, "type": "integer", "title": "Length of one loudness bucket (ms)", "default": 100, "minimum": 10 },
 		"media_inspect.scene_threshold": {
+			"advanced": true,
 			"type": "number",
 			"title": "Scene score a shot change has to cross",
 			"param": true,

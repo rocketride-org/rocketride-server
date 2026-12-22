@@ -7,30 +7,51 @@
 		"gcp.authType": {
 			"type": "string",
 			"title": "Authentication Type",
-			"description": "Choose how to authenticate to Google Cloud Platform.",
+			"description": "Choose how to authenticate to Google Cloud Platform: the engine host's Application Default Credentials, or the service account key of the node's Google Cloud connection.",
 			"default": "adc",
 			"enum": {
 				"adc": {
 					"title": "Application Default Credentials"
 				},
 				"service_account": {
-					"title": "Service Account JSON",
-					"properties": ["gcp.serviceAccountKey"]
+					"title": "Service account connection"
 				}
-			}
-		},
-		"gcp.serviceAccountKey": {
-			"type": "upload",
-			"title": "Service Account Key JSON",
-			"description": "Upload the JSON key file for your Google Cloud service account.",
-			"options": {
-				"accept": ".json"
 			}
 		},
 		"gcp.projectId": {
 			"type": "string",
 			"title": "Project ID",
 			"description": "Optional: Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials."
+		},
+		//
+		//	THE GOOGLE CLOUD CONNECTION'S FIELDS. Every node that signs in
+		//	with a Google Cloud service account's key lists all three, in this
+		//	order, in its "credentials" block, so the "google_cloud" type has
+		//	one form wherever it is declared: one key, entered once, serves
+		//	every such node. The endpoint and its CA are Cloud Storage's: they
+		//	decide where the key's token is sent, so they are the connection
+		//	owner's, never a node setting; every other node leaves them unused.
+		//
+		"gcp.serviceAccountKey": {
+			"type": "string",
+			"title": "Service account key",
+			"description": "The JSON key file of a Google Cloud service account: its whole text, as Google downloads it. Nodes using this connection sign in with it for short-lived tokens when the pipeline starts.",
+			"format": "textarea",
+			"secret": true,
+			"required": true
+		},
+		"gcp.storageEndpoint": {
+			"type": "string",
+			"title": "Cloud Storage endpoint (optional)",
+			"description": "Cloud Storage nodes only: Cloud Storage's API at another address, such as a private deployment or an emulator (https://gcs.example.internal). Empty, Cloud Storage's usual endpoint. The key's token is sent there. Other nodes ignore it.",
+			"format": "url"
+		},
+		"gcp.storageCaCertificate": {
+			"type": "string",
+			"title": "Cloud Storage endpoint CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Cloud Storage endpoint's own certificate, for a private endpoint or an emulator behind a private CA or with a self-signed certificate; used only with a Cloud Storage endpoint. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		}
 	}
 }

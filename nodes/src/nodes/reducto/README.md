@@ -30,7 +30,8 @@ block-based Markdown this node reconstructs.
 Simple mode is the default (**Advanced Mode** off). Use it for the three
 built-in enhancement choices; switch to Advanced Mode only when you need to
 send raw Reducto `enhance` dictionaries. The simple and advanced settings are
-mutually exclusive in the implementation.
+mutually exclusive in the implementation. The node panel keeps the Advanced
+Mode switch and its three dictionaries under a closed **More options** line.
 
 ### Advanced Mode
 
@@ -59,8 +60,7 @@ the dictionaries instead.
 
 The node's configuration has no `api_key` field. Its service declares a `reducto`
 credential, so the key is the one held by an **Agent Connections** connection of the
-Reducto type: add one in Settings → Agent Connections with your Reducto API key, then
-choose it for the node (for yourself, your team or the workspace). The node fetches the
+Reducto type: add one in Settings → Agent Connections with your Reducto API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the
 key from its connection when the pipeline starts and keeps it in memory for the run.
 The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
 unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
@@ -70,9 +70,7 @@ roots and the server's outbound CA, never instead of them, and used only with a 
 endpoint. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
 endpoint of the node's Reducto connection. While the variable is set in the engine's
 environment, a pipe holding the node is refused before it starts, rather than risk
-sending the documents to another platform. A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen"). Configuration validation checks the option dictionaries
+sending the documents to another platform. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"). Configuration validation checks the option dictionaries
 only; it sends nothing to Reducto.
 
 The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,
