@@ -84,13 +84,13 @@ test('loading SettingsProvider, as every Settings host does, registers the Agent
  */
 async function opened(initialSectionId: string): Promise<string> {
 	const { SettingsPage } = await import('./SettingsProvider');
-	/** A host's rich section that draws only its name. */
-	const rich = (id: string, title: string) => ({ id, title, order: 5, render: () => React.createElement('span', null, title) });
+	/** A host's rich section that draws only its name, at its place in the nav. */
+	const rich = (id: string, title: string, order: number) => ({ id, title, order, render: () => React.createElement('span', null, title) });
 	const page = shallow(SettingsPage as (props: SettingsPageProps) => React.ReactElement, {
 		registry: { sections: [], schemas: new Map(), defaults: {} },
 		overrides: {},
 		updateSetting: () => undefined,
-		extraSections: [rich('general', 'General'), rich('billing', 'Billing')],
+		extraSections: [rich('general', 'General', 5), rich('billing', 'Billing', 6)],
 		initialSectionId,
 	});
 	const nav = find(page.render(), (element) => element.type === SidebarMenu);
@@ -103,7 +103,7 @@ test('a linked section that is listed opens as it is', async () => {
 	assert.equal(await opened('billing'), 'billing');
 });
 
-test('a linked id no section has opens the first section, whatever the id begins with', async () => {
+test('a linked id no section has opens the nav's first section, whatever the id begins with', async () => {
 	// An id that begins with a listed section's id, or with the part of one before its ":"
 	assert.equal(await opened('agent-connections:anything'), 'general');
 	assert.equal(await opened('billing:invoice:7'), 'general');
