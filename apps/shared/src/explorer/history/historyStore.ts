@@ -67,11 +67,17 @@
 // immediately instead of riding the debounce, and any switch that could not
 // be written (no bridge mounted) is remembered in `unsavedRecording` until a
 // hydrate can land it.
+//
+// ANOTHER SERVER OR USER: the store outlives the person signed in, so before
+// it takes, writes or hydrates anything it checks whose workspace the client
+// reads (`followOwner`). Under another owner everything in memory is the
+// previous one's and is dropped, never merged into the next one's file.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { useOptionalWorkspace, usePrefs } from 'shell';
+import { ConnectionManager, useOptionalWorkspace, usePrefs } from 'shell';
 import type { IPrefsApi } from 'shell';
+import type { RocketRideClient } from 'rocketride';
 import type { HistoryEntryBase, HistoryTextField } from './types';
 import type { HistoryBag, HistoryLimits } from './trim';
 import { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS, trimBag, trimHistory } from './trim';
@@ -236,6 +242,18 @@ function idsOf(bag: HistoryBag): Record<string, Set<string>> {
 	return ids;
 }
 
+/**
+ * Whose workspace the client reads, as the shell's workspace store names it: the
+ * server address too, since every self-hosted server calls its user 'local'.
+ *
+ * @returns The owner, or undefined while nobody is signed in.
+ */
+function currentOwner(): string | undefined {
+	const client = ConnectionManager.getInstance().getClient() as RocketRideClient | null;
+	const userId = client?.getAccountInfo?.()?.userId;
+	return userId ? `${client?.getConnectionInfo?.().uri ?? ''}\n${userId}` : undefined;
+}
+
 /** Both keys as a store last read or wrote them: what its next write merges against. */
 interface IStoredBase {
 	/** Entry ids per connection. */
@@ -294,6 +312,8 @@ interface IPrefsSeam {
 	schedule(): void;
 	/** Write now, cancelling any queued write; a no-op without an accessor. */
 	writeNow(): void;
+	/** Drop the queued write, if any. */
+	cancel(): void;
 }
 
 /** What the store does at the seam's three moments. */
@@ -370,6 +390,8 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
 			cancel();
 			flush();
 		},
+
+		cancel,
 	};
 }
 
@@ -386,9 +408,10 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
  * document whose workbench tab was closed. Multiple mounts are safe.
  *
  * @param attachPrefs - The store's ref-counted attach; returns detach.
+ * @param followOwner - Drops what the store holds for a previous server or user.
  * @returns The null-rendering bridge component.
  */
-function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): React.FC {
+function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void, followOwner: () => boolean): React.FC {
 	const HistoryPrefsBridge: React.FC = () => {
 		const api = usePrefs();
 		// While the shell reads the workspace again (another server or user)
@@ -409,6 +432,9 @@ function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): 
 			setPref: (key: string, value: unknown) => latest.current.setPref(key, value),
 		}), []);
 
+		// Before the attach, so nothing of a previous owner's is merged at the hydrate, and on every new
+		// `api`: that is how another owner's bag reaches a frame, whose bridge stays attached.
+		useEffect(() => { followOwner(); }, [api]);
 		useEffect(() => (ready ? attachPrefs(stable) : undefined), [stable, ready]);
 
 		return null;
@@ -467,6 +493,11 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * removed elsewhere meanwhile from one this realm recorded.
 	 */
 	let base: IStoredBase = { ids: {}, flags: {} };
+
+	/** Whose state is in memory; undefined until somebody is signed in. */
+	let owner: string | undefined;
+	/** When this store saw the owner change (0: never): a run started earlier was the previous owner's. */
+	let ownerSince = 0;
 
 	const listeners = new Set<() => void>();
 
@@ -528,6 +559,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * @param prefs - The mounted accessor.
 	 */
 	const flush = (prefs: IPrefsApi): void => {
+		// The batch was the previous owner's.
+		if (followOwner()) return;
 		const storedFlags = readStoredFlags(prefs.getPref(recordingKey));
 		const mine = takeStoredFlags({ bag, recording }, storedFlags, base, unsavedRecording);
 		const merged = mergeStoredBag(mine.bag, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), base.ids, textField, limits);
@@ -559,6 +592,30 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 			hydrated = false;
 		},
 	});
+
+	/**
+	 * Under another server or user than the last, drop everything in memory
+	 * and the queued write, and read the mounted bag.
+	 *
+	 * @returns Whether the owner changed.
+	 */
+	const followOwner = (): boolean => {
+		const now = currentOwner();
+		if (now === undefined || now === owner) return false;
+		const moved = owner !== undefined;
+		owner = now;
+		if (!moved) return false;
+		seam.cancel();
+		ownerSince = Date.now();
+		bag = {};
+		recording = {};
+		unsavedRecording = {};
+		pendingRuns = [];
+		base = { ids: {}, flags: {} };
+		if (hydrated) hydrate();
+		else notify();
+		return true;
+	};
 
 	/** Queue a write (see createPrefsSeam). */
 	const schedulePersist = seam.schedule;
@@ -612,6 +669,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * known.
 	 */
 	const recordRun = (key: string, entry: E): void => {
+		followOwner();
+		if (entry.at < ownerSince) return;
 		if (!hydrated) {
 			pendingRuns.push({ key, entry });
 			if (pendingRuns.length > MAX_PENDING_RUNS) pendingRuns.shift();
@@ -630,7 +689,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	};
 
 	/** Mounts the store's access to workspace preferences; renders nothing. */
-	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs);
+	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs, followOwner);
 
 	// ── RUN SUBSCRIPTION ─────────────────────────────────────────────────────
 	// The runner emits every finished run; recording is decided here, so the
@@ -675,6 +734,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		 * records, it does not erase old ones.
 		 */
 		setRecording(key, on) {
+			followOwner();
 			if ((recording[key] ?? true) === on) return;
 			recording = { ...recording, [key]: on };
 			unsavedRecording = { ...unsavedRecording, [key]: on };

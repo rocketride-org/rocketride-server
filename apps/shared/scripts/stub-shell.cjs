@@ -37,8 +37,9 @@
  * from the shell's pure toolOps source, `PrefsProvider` and `usePrefs` from
  * the shell's own PrefsContext source (so a provider a test mounts is the one
  * its components read), `realmPrefsHub` and `appPartition` from their own
- * sources, and `ConnectionManager` as a realm with no connected client whose
- * prefs bus is the one a test installs on `globalThis.__shellTestPrefsBus`),
+ * sources, and `ConnectionManager` as a realm not connected, whose client is
+ * the one a test installs on `globalThis.__shellTestClient` and whose prefs bus
+ * is the one a test installs on `globalThis.__shellTestPrefsBus`),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -161,7 +162,8 @@ const stub = {
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere;
-	// not connected, the realm has no client (the explorer bridge reads that).
+	// not connected, and its client is the one getClient answers, none by default
+	// (the explorer bridge reads that).
 	// Prefs topics and ops go to the bus a test installs on
 	// globalThis.__shellTestPrefsBus, none by default; other retained topics
 	// never publish.
@@ -169,7 +171,7 @@ const stub = {
 		getInstance: () => ({
 			emit: () => {},
 			on: () => () => {},
-			getClient: () => null,
+			getClient: () => globalThis.__shellTestClient ?? null,
 			isConnected: () => false,
 			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),
 			emitOp: (op, params) => globalThis.__shellTestPrefsBus?.emitOp(op, params),

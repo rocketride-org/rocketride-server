@@ -124,19 +124,17 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write re-reads the stored bag and keeps the entries the other realm added
   or removed since this store last read or wrote it, including across a
   detach. Only a realm that flipped a switch writes the switch map.
-- The store is not cleared when the connection moves to another server or
-  user. Under the shell (`useOptionalWorkspace()` is there) the bridge
-  detaches while the workspace is read again, so nothing is written during
-  the read, and attaches when it has loaded: the hydrate reads the new file's
-  entries and switches, drops the entries the store had saved for the earlier
-  one, and a run that was waiting is written to the new file. In a VS Code
-  frame there is no workspace and the bridge stays attached: the list keeps
-  the earlier entries until the store's next write, which drops the saved
-  ones and merges in the new file's. The bag reads empty there while the new
-  file is being read, so a batch that fires then replaces the history saved
-  there. The switches in memory are kept until the bridge next attaches: one
-  absent from the new file stays as it was, and the next switch flipped
-  writes it there.
+- When the connection moves to another server or user, the store drops
+  everything it holds for the earlier one: entries, the batch not yet
+  written, held runs and recording switches. A run the earlier user started
+  is not recorded when it ends. Under the shell (`useOptionalWorkspace()` is
+  there) the bridge detaches while the workspace is read again and hydrates
+  from the new file. In a VS Code frame there is no workspace and the bridge
+  stays attached: the list keeps the earlier entries until the new bag
+  arrives, and the store re-reads then. The bag reads empty there while the
+  new file is being read, so a run of the new user whose batch fires then
+  replaces the history saved there; if a run or a batch lands during that
+  read, the list shows the new file's entries only from the next write.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
