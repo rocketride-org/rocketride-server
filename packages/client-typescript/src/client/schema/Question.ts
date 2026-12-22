@@ -95,10 +95,15 @@ export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence
  * type, and the full text is in the engine log; for a plain question it also gives the
  * provider's message, with keys and URLs removed. An agent's failed run has this code
  * too, whatever failed, and `message` says why.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
  */
 export interface AnswerError {
 	code: 'tools_unsupported' | 'invalid_request' | 'provider_error';
 	message: string;
+	/** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+	reason?: 'not_allowed';
 }
 
 /**

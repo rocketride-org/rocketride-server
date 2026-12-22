@@ -153,10 +153,14 @@ class AnswerError(BaseModel):
     type, and the full text is in the engine log; for a plain question it also gives the
     provider's message, with keys and URLs removed. An agent's failed run has this code
     too, whatever failed, and `message` says why.
+    A value the node's connection does not allow (a model it does not list) is an
+    `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+    call, and `message` is the server's sentence naming the connection.
     """
 
     code: Literal['tools_unsupported', 'invalid_request', 'provider_error']
     message: str
+    reason: Optional[Literal['not_allowed']] = None
 
 
 class Answer(BaseModel):

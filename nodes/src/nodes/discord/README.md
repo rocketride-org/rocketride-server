@@ -233,13 +233,13 @@ This node requires a Discord bot token. Create a bot in the [Discord Developer P
 5. Still under **Bot**, turn off **Public Bot** unless anyone should be able to add the bot to their own server. A new application is public by default.
 6. Add the bot to your servers with the OAuth2 URL generator (`bot` scope plus the permissions listed under Notes).
 
-Paste the token into the `discord.botToken` field, or keep it in a Discord connection (see **Agent Connections** below). In production, also set `guildIds` to the servers the bot should serve: with it and `channelIds` both empty (the default) the bot answers in every server it is added to, and the node says so in the task's warnings at start. A missing token, an invalid token, or a missing Message Content Intent fails the source with an actionable status rather than idling silently.
+Keep the token in a Discord connection (see **Agent Connections** below). In production, also set `guildIds` to the servers the bot should serve: with it and `channelIds` both empty (the default) the bot answers in every server it is added to, and the node says so in the task's warnings at start. A missing token, an invalid token, or a missing Message Content Intent fails the source with an actionable status rather than idling silently.
 
-The node tile shows whether a bot token is configured in the node's own settings (`Token: configured` or `Token: missing`; on a Discord connection it reads `Token: missing`, as the token is the connection's); it does not report whether the bot connected, which the task's status line does. The monitor panel shows only the last 6 characters of the token so you can confirm which bot is connected without exposing the secret.
+The node tile shows the reply mode; whether the bot connected is the task's status line. The monitor panel says a token is set and shows nothing of it.
 
 ### Agent Connections
 
-With **Sign in with** set to a Discord connection, the node holds no bot token of its own: it uses the one a **Discord** connection holds (its **Bot Token**; Settings → Agent Connections → Add connection → Discord, then choose it for the node, for yourself, your team or the workspace). Leave **Bot Token** empty then; a token beside the connection fails the start rather than either one silently winning. The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to Discord's API and Gateway (`discord.com`, over https and wss; the node takes no address of its own). A pipeline whose node has no connection chosen fails to start with the server's reason and what to do. **Sign in with** defaults to the bot token in the settings: every pipeline saved before it existed runs exactly as before and asks for no connection. Every other setting (`guildIds`, `channelIds`, the mention allowlists and the rest) stays on the node.
+The node holds no bot token of its own: it uses the one a **Discord** connection holds (its **Bot Token**; Settings → Agent Connections → Add connection → Discord, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to Discord's API and Gateway (`discord.com`, over https and wss; the node takes no address of its own). A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with the server's reason and what to do. Every other setting (`guildIds`, `channelIds`, the mention allowlists and the rest) stays on the node.
 
 ## Notes
 
@@ -305,8 +305,6 @@ On `image`, `audio` or `video`, for each attachment it ingests:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `authMode` | `string` | **Sign in with**<br/>Where the bot token comes from: the Bot Token below, or a Discord connection (Settings > Agent Connections). On a connection the Bot Token must be left empty. | `"settings"` |
-| `parameters.botToken` | `string` | **Bot Token**<br/>Discord bot token from the Developer Portal (keep this secret - do not share). Leave it empty when signing in with a Discord connection. |  |
 | `parameters.guildIds` | `array<string>` | **Server IDs (Guild IDs)**<br/>List of Discord server IDs to listen to. Leave empty to listen to all servers the bot is in. | `[]` |
 | `parameters.channelIds` | `array<string>` | **Channel IDs**<br/>List of channel IDs to listen to. Leave empty to listen to all channels. | `[]` |
 | `parameters.ignoreBots` | `boolean` | **Ignore Bot Messages**<br/>If true (default), messages from other bots are ignored to prevent loops. | `true` |

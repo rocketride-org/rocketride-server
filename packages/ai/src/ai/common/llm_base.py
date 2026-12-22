@@ -16,21 +16,62 @@ rebuilding its IGlobal.
 import inspect
 from typing import Callable, List, Optional
 
-from rocketlib import IInstanceBase, invoke_function, warning
-from ai.common.chat import ChatCall
+from rocketlib import IInstanceBase, IJson, getServiceDefinition, invoke_function, warning
+from ai.common.chat import ChatCall, SettingMissing
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Question, Answer, AnswerError
+from ai.common.scopes import setting_words
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
 from ai.common.llm_tools import InvalidTurn, ToolsUnsupported, is_turn
 
 
-def _turn_error(e: Exception) -> AnswerError:
+def _missing_text(e: SettingMissing, node: str) -> str:
+    """What a person reads of a call refused for a setting the node lacks: the node, the setting, where to set it."""
+    return f"{node} has no {setting_words(e.setting)}. Set it in the node's settings."
+
+
+def _question_error(e: Exception, node: str) -> AnswerError:
+    """
+    A plain question's failure as an error entry: typed as a turn's is, but a provider failure keeps its words.
+
+    A refusal of the node's connection (``Credential.require``) is its own sentence; any other provider failure
+    keeps its kind beside its words, sanitized, since the provider's text can echo the key it refused.
+
+    Args:
+        e: The failure.
+        node: The node's title.
+
+    Returns:
+        The error.
+    """
+    from rocketlib import CredentialRefused
+
+    error = _turn_error(e, node)
+    if error.code != 'provider_error':
+        return error
+    said = sanitize_provider_message(str(e))
+    if isinstance(e, CredentialRefused):
+        return AnswerError(code='provider_error', message=said)
+    return AnswerError(code='provider_error', message=f'The model provider call failed ({type(e).__name__}): {said}')
+
+
+def _turn_error(e: Exception, node: str) -> AnswerError:
     """Type a failed turn, so a client can tell its own mistake from the provider failing.
 
     Only our own messages go back. The provider's text can hold URLs, request ids and org
-    names, so a provider error names just the exception type; the full text is logged.
+    names, so a provider error names just the exception type; the full text is logged. A
+    value the node's connection does not allow (``Credential.require``) is answered
+    ``invalid_request`` with the reason ``not_allowed`` and the server's own sentence, which
+    names the connection, never a secret. A setting the node lacks is answered
+    ``invalid_request`` with the sentence naming the node (``node``) and the setting.
     """
+    from rocketlib import CredentialRefused
+
+    if isinstance(e, CredentialRefused) and e.code == 'not_allowed':
+        return AnswerError(code='invalid_request', reason='not_allowed', message=str(e))
+    if isinstance(e, SettingMissing):
+        return AnswerError(code='invalid_request', message=_missing_text(e, node))
     if isinstance(e, ToolsUnsupported):
         return AnswerError(code='tools_unsupported', message=str(e))
     if isinstance(e, InvalidTurn):
@@ -54,6 +95,22 @@ class LLMBase(IInstanceBase):
     def _call(self) -> ChatCall:
         """Return this call's generation values, resolved from ``self.settings``."""
         return self.IGlobal._chat.resolve_call(self.settings)
+
+    def _node_title(self) -> str:
+        """
+        The node's title as the canvas shows it: the name it was given, else its service's title.
+
+        Returns:
+            The title; the provider's name when its service is not found.
+        """
+        glb = getattr(self.IGlobal, 'glb', None)
+        name = str(getattr(glb, 'name', '') or '').strip()
+        if name and name != str(getattr(glb, 'id', '') or ''):
+            return name
+        provider = str(getattr(glb, 'logicalType', '') or '')
+        definition = getServiceDefinition(provider) if provider else None
+        title = IJson.toDict(definition).get('title') if definition else None
+        return title if isinstance(title, str) and title.strip() else provider or 'The model node'
 
     def _question(
         self,
@@ -141,16 +198,11 @@ class LLMBase(IInstanceBase):
                 said = sanitize_provider_message(str(e))
                 warning(f'writeQuestions: LLM call failed: {type(e).__name__}: {said}')
                 if is_turn(question):
-                    answer = Answer(error=_turn_error(e))
+                    answer = Answer(error=_turn_error(e, self._node_title()))
                 else:
                     # A plain question's caller saw the provider's text before, so it still does,
                     # as an error and not as answer text a caller cannot tell from a reply
-                    answer = Answer(
-                        error=AnswerError(
-                            code='provider_error',
-                            message=f'The model provider call failed ({type(e).__name__}): {said}',
-                        )
-                    )
+                    answer = Answer(error=_question_error(e, self._node_title()))
                 # A turn that failed after burning tokens still spent them: the adapters
                 # report from their own finally, so the scope holds what was billed —
                 # hang it on the error answer or the Trace shows nothing for exactly the

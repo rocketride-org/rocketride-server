@@ -21,6 +21,7 @@ import os
 import sys
 import types
 
+import pytest
 import rocketlib
 from rocketlib.config import NodeInfo, resolveConfig
 from rocketride.schema import Answer, AnswerError
@@ -188,6 +189,18 @@ def test_json_fact_is_still_converted():
     assert out.isJson() is True
     payload = out.getJson()
     assert 'converted' in payload
+
+
+@pytest.mark.parametrize('blank', ['source_currency', 'target_currency'])
+def test_a_blank_currency_code_passes_answers_through_unchanged(blank):
+    """As the README says: the node starts, and converts nothing."""
+    inst, captured = _build_instance({**_CFG, blank: ''})
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(_json_answer({'amount': 10, 'currency': 'EUR'}))
+    inst.flush()
+    inst.close()
+    (out,) = captured.answers
+    assert out.getJson() == {'amount': 10, 'currency': 'EUR'}
 
 
 def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():

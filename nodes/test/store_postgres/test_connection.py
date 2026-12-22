@@ -71,14 +71,18 @@ def _database_package():
 
 
 class _StoreGlobalBase:
-    """The store base as the node's IGlobal uses it: it fetches the caller's connection and builds one client."""
+    """The store base as the node's IGlobal uses it: it fetches the connection, keeps the scoped values, builds one client."""
 
     CREDENTIAL_TYPE = ''
+    SCOPED_SETTINGS = ()
+    may_write = True
     began = ended = 0
 
     def beginGlobal(self):
         self.began += 1
-        self.client = self._build_client(self.server.credentials(self.CREDENTIAL_TYPE))
+        creds = self.server.credentials(self.CREDENTIAL_TYPE)
+        self.scoped = {name: (self.config[name] or '').strip() for name in self.SCOPED_SETTINGS}
+        self.client = self._build_client(creds)
 
     def endGlobal(self):
         self.ended += 1
@@ -174,7 +178,7 @@ def test_begin_global_takes_the_login_from_the_connection_and_opens_nothing_yet(
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, psycopg2, _register, _driver = _begun(monkeypatch)
 
-        assert iglobal.server.fetches == [('postgres', ())]
+        assert iglobal.server.fetches == ['postgres']
         assert psycopg2.connect.call_count == 0
         assert iglobal.client is not None
 
@@ -239,6 +243,49 @@ def test_the_connections_certificates_become_files_the_login_names():
         iglobal.endGlobal()
 
         assert not os.path.exists(written)
+
+
+#: A connection without May write, as the server serves it: the read-only login alone.
+READ_ONLY = {key: value for key, value in FIELDS.items() if key not in ('user', 'password')} | {
+    'readUser': 'reader',
+    'readPassword': 'the-read-password',
+}
+
+
+def test_a_connection_that_may_not_write_logs_in_as_its_read_only_user_and_writes_nothing():
+    """No write login is handed: the session is the read-only user's, and the node writes nothing."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields=READ_ONLY)
+
+        iglobal.client.connect()
+
+        sent = psycopg2.connect.call_args.kwargs
+        assert (sent['user'], sent['password']) == ('reader', 'the-read-password')
+        assert iglobal.may_write is False
+
+
+def test_a_connection_that_may_write_logs_in_as_its_user_and_writes():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(
+            monkeypatch, fields={**FIELDS, **READ_ONLY, 'user': 'vectors', 'mayWrite': True}
+        )
+
+        iglobal.client.connect()
+
+        assert psycopg2.connect.call_args.kwargs['user'] == 'vectors'
+        assert iglobal.may_write is True
+
+
+def test_a_connection_handing_no_login_fails_the_start():
+    """It may not write and holds no read-only user: the start is refused, naming the connection."""
+    from rocketlib.testing.credentials import CredentialRefused
+
+    fields = {key: value for key, value in READ_ONLY.items() if key not in ('readUser', 'readPassword')}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with pytest.raises(CredentialRefused) as refusal:
+            _begun(monkeypatch, fields=fields)
+
+    assert refusal.value.code == 'not_allowed' and 'no login' in str(refusal.value)
 
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
