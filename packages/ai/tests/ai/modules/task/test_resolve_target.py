@@ -1739,9 +1739,11 @@ class _Rungs:
         self.ts = sharing._server()
         self.sent = []
 
-    def publish(self, audience, version=1, *, source=True):
-        """Publish ``version`` on ``audience``; with ``source=False`` it has no ``webhook_1``."""
-        pipeline = _pipeline(instructions=[f'v{version}']) if source else _renamed_source(f'v{version}')
+    def publish(self, audience, version=1, *, source=True, pipeline=None):
+        """Publish ``version`` on ``audience`` (``pipeline``, else the default); with ``source=False`` it has no
+        ``webhook_1``.
+        """
+        pipeline = pipeline or (_pipeline(instructions=[f'v{version}']) if source else _renamed_source(f'v{version}'))
         if audience == PUBLIC:
             self.deployments.publish(version=version)
             self.deployments.artifacts[('org-1', 'acme.docBrain', version)] = pipeline
@@ -2018,3 +2020,76 @@ async def test_a_parameter_refusal_by_the_callers_sent_pipeline_says_so(rungs, d
         await _call(rungs, door, params={'instructions': 'x'})
     assert str(refused.value) == f"params rejected on '{ADDRESS}' (your sent pipeline on @me): instructions"
     assert refused.value.code == TaskError.PARAM_REJECTED
+
+
+# =============================================================================
+# THE END OF A MOVED RUN NAMES THE VERSION THAT ENDED
+# =============================================================================
+
+#: One node more than ``_pipeline``: a version with it runs on another engine
+_PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
+
+
+def _versions_told(listener):
+    """The ``(action, version)`` of every task-channel event ``listener`` received, in order."""
+    sent = [call.kwargs['body'] for call in listener.send_event.await_args_list if call.args[0] == 'apaevt_task']
+    return [(body['action'], body.get('version')) for body in sent]
+
+
+async def _told_begun(control):
+    """Its engine tells the run began, as a real start does."""
+    from .test_task_lifecycle_events import _engine_says
+
+    await _engine_says(control.task, 'begin')
+
+
+@pytest.mark.parametrize('late', [False, True], ids=['end-at-once', 'end-before-the-next-begin'])
+async def test_the_end_of_a_move_names_the_version_that_ended(rungs, late):
+    """R01-C11-03-b2. Before: the end of version 1's run, moved to another engine, named version 2."""
+    from unittest.mock import AsyncMock
+
+    from .test_restart_in_place import _task_listener
+    from .test_task_lifecycle_events import _engine_says, _Writer
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    await _told_begun(mine)
+    listener = _task_listener(rungs.ts)
+    if late:
+        # The move's own end does not get through; the next run's begin finds the old one still open
+        rungs.ts._announce_ended = AsyncMock()
+    rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+    await _call(rungs)
+    mine.task._run_logs[mine.key] = writer = _Writer(chapter=1)
+    await _told_begun(mine)
+    assert mine.version == 2
+    assert _versions_told(listener) == [('end', 1), ('begin', 2)]
+
+    # The run on version 2 ends by its own engine after the control has moved on: that end names version 2, in its
+    # log too
+    mine.version = 3
+    await _engine_says(mine.task, 'end', reason='ttl')
+    assert _versions_told(listener)[-1] == ('end', 2)
+    assert [event['body']['version'] for event in writer.appended] == [2, 2]
+
+
+async def test_the_end_after_a_move_on_the_same_engine_names_the_new_version(rungs):
+    """R01-C11-03-b2. The run went on as version 2 (its listeners heard ``restart``), so version 2 is what ends."""
+    from .test_restart_in_place import _task_listener
+    from .test_task_lifecycle_events import _engine_says
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    await _told_begun(mine)
+    listener = _task_listener(rungs.ts)
+    rungs.publish(ME, 2)
+    await _call(rungs)
+    await _engine_says(mine.task, 'end', reason='ttl')
+    assert _versions_told(listener) == [('restart', 2), ('end', 2)]

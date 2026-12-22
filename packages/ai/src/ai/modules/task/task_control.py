@@ -1021,6 +1021,10 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or
+            a ``restart``, recorded under ``lifecycle``: what its ``end``
+            names (``ended_body``), since a move puts the new version on the
+            control before its listeners hear that the old run ended.
     """
 
     # Display id: the address
@@ -1220,6 +1224,9 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
 
     @property
     def run_kind(self) -> str:
@@ -1697,6 +1704,23 @@ class TaskControl:
         team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
         version = f', version {self.version}' if self.version is not None else ''
         return f'@{self.rung}{team}{version}'
+
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the control has moved to since.
+
+        A move puts the new version on the control before its listeners hear
+        that the old run ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when it named another version.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
 
     def connections(self) -> Dict[str, Dict[str, str]]:
         """

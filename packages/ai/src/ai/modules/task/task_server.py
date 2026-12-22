@@ -4192,15 +4192,21 @@ class TaskServer(DAPBase):
                     # this run begin over one it still reads as running (R222)
                     previous = control.run_engine
                     if previous is not None and engine is not None and previous is not engine and not control.run_ended:
-                        ended = self._lifecycle_body(control, 'end', **self._end_reason_of(previous))
+                        ended = control.ended_body(
+                            self._lifecycle_body(control, 'end', **self._end_reason_of(previous))
+                        )
                         await self._fan_out_task_event(event_type, key, {'event': 'apaevt_task', 'body': ended}, None)
                     if engine is not None:
                         control.run_engine = engine
                     control.run_ended = False
+                    control.run_version = body.get('version')
                 elif action == 'restart':
                     control.run_ended = False
+                    control.run_version = body.get('version')
                 elif action == 'end':
                     control.run_ended = True
+                    # It names the version of the run that ended (a move put the next one on the control first)
+                    event = {**event, 'body': control.ended_body(body)}
                 await self._fan_out_task_event(event_type, key, event, opener)
             return
         await self._fan_out_task_event(event_type, key, event, opener)
