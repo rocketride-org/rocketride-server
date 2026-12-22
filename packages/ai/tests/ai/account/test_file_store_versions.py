@@ -567,6 +567,28 @@ async def test_s3_conditional_delete_stays_coordinated_with_conditional_writes()
     assert len(winners) == 1
     assert len(losers) == 3 and all(isinstance(e, VersionMismatchError) for e in losers)
 
+    # 4. A create in flight at a new path refuses a rename onto it without overwrite, so the move cannot replace
+    #    the document the create lands; on S3, and with both atomic flags set (Azure's)
+    await fs.put_json('.staging/app/other.json', {'src': True})
+    for atomic_delete in (False, True):
+        s3_store.atomic_conditional_delete = atomic_delete
+        new_path = f'.staging/app/created-{atomic_delete}.json'
+        put_entered, put_release = threading.Event(), threading.Event()
+        fake.pause_put = (put_entered, put_release)
+        create_task = asyncio.create_task(fs.put_json_with_version(new_path, {'created': True}, if_version=None))
+        await asyncio.to_thread(put_entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', new_path)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app', '.staging/app-renamed')
+        finally:
+            fake.pause_put = None
+            put_release.set()
+        await create_task
+        assert await fs.get_json(new_path) == {'created': True}
+        assert await fs.get_json('.staging/app/other.json') == {'src': True}
+
 
 # ============================================================================
 # The backends' strict conditional write (IStore.write_object_if_version)

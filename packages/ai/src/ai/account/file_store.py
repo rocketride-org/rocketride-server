@@ -1803,8 +1803,9 @@ class FileStore:
         # call. Unconditional writes hold the exclusive write lock. Conditional
         # writes refuse an exclusive write lock, let concurrent conditional
         # writes serialize at the backend so losers get VersionMismatchError,
-        # and register in _conditional_writes when the backend needs coordination
-        # against non-conditional writers (filesystem) or non-atomic deletes (S3).
+        # and register in _conditional_writes on every backend: the filesystem's
+        # unconditional writers and S3's non-atomic delete wait on them, and a
+        # rename without overwrite refuses a destination a create may be landing on.
         full_path = self._full_path(path)
         if if_version is UNCONDITIONAL:
             if self._has_exclusive_conflict(full_path):
@@ -1823,9 +1824,7 @@ class FileStore:
             raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
         if full_path in self._write_locks:
             raise StorageError(f'File already open for writing: {path}')
-        track_conditional = not (self._store.atomic_conditional_writes and self._store.atomic_conditional_delete)
-        if track_conditional:
-            self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
+        self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             if if_version is None:
                 # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
@@ -1840,12 +1839,11 @@ class FileStore:
                 raise VersionMismatchError(path) from None
             return len(payload), version or None
         finally:
-            if track_conditional:
-                remaining = self._conditional_writes.get(full_path, 0) - 1
-                if remaining > 0:
-                    self._conditional_writes[full_path] = remaining
-                else:
-                    self._conditional_writes.pop(full_path, None)
+            remaining = self._conditional_writes.get(full_path, 0) - 1
+            if remaining > 0:
+                self._conditional_writes[full_path] = remaining
+            else:
+                self._conditional_writes.pop(full_path, None)
 
     async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
         """
@@ -2271,6 +2269,10 @@ class FileStore:
                 raise StorageError(f'Cannot rename file while it is open for writing: {old_path}')
             if self._has_exclusive_conflict(new_full):
                 raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
+            # A conditional write in flight may be creating the destination: the existence check below could pass
+            # before it lands and the move then replace it, so a rename that must not overwrite refuses it
+            if not overwrite and new_full in self._conditional_writes:
+                raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
             locked_paths = (old_full,) if old_full == new_full else (old_full, new_full)
             for locked in locked_paths:
                 self._write_locks.add(locked)
@@ -2386,10 +2388,9 @@ class FileStore:
         for locked in self._write_locks:
             if locked == root or locked.startswith(prefix):
                 raise StorageError(f'Cannot modify: file open for writing under {prefix}')
-        if not (self._store.atomic_conditional_writes and self._store.atomic_conditional_delete):
-            for locked in self._conditional_writes:
-                if locked == root or locked.startswith(prefix):
-                    raise StorageError(f'Cannot modify: file open for writing under {prefix}')
+        for locked in self._conditional_writes:
+            if locked == root or locked.startswith(prefix):
+                raise StorageError(f'Cannot modify: file open for writing under {prefix}')
         for handle in self._handles.values():
             if handle.path == root or handle.path.startswith(prefix):
                 raise StorageError(f'Cannot modify: handle open under {prefix}')
