@@ -28,18 +28,26 @@
 // nothing else survives a load and a write; a record in an older shape is
 // reported as needing to be set up again and is never opened; the temporary
 // pipeline's database node names the connection, and nothing is chosen in
-// the keyring first; a run whose connection belongs to another owner than
+// the keyring first; a save whose store write fails rejects for whoever asked
+// for it, across the tool channel too; a run whose connection belongs to another owner than
 // the record says stops before anything runs; a refused start's one button
 // opens the connection screen as its reason needs.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import type { RocketRideClient } from 'rocketride';
+import { createToolChannel } from '../../../packages/shell/src/components/workspace/toolChannel';
+import { createToolOpClient, createToolOpServer } from '../../../packages/shell/src/components/workspace/toolOps';
 import type { SavedDatabase } from '../src/connect';
 import * as saved from '../src/connect/savedDatabases';
 import * as resolver from '../src/connect/resolver';
-import { consentActionOf, paneRequestFor } from '../src/sqlBridge';
+import { serveSqlOps } from '../src/ops';
+import { consentActionOf, paneRequestFor, sendDatabaseSave } from '../src/sqlBridge';
+
+/** The test runner's module loader: the shell stub is set up through it. */
+const load = createRequire(__filename);
 
 // =============================================================================
 // FIXTURES
@@ -190,6 +198,54 @@ describe('a saved direct record', () => {
 		const written = store.writes.at(-1)!;
 		assert.equal(written.length, 5, JSON.stringify(written));
 		assert.deepEqual(written.filter((entry) => (entry as { name?: unknown }).name !== 'Orders (renamed)'), outdated);
+	});
+});
+
+// =============================================================================
+// A FAILED WRITE
+// =============================================================================
+
+describe('a save whose store write fails', () => {
+	/** Makes the store refuse its next `times` writes, then write again. */
+	const refuseWrites = (client: RocketRideClient, times: number): void => {
+		const write = client.fsWriteJson;
+		let left = times;
+		client.fsWriteJson = async (path, value) => {
+			if (left-- > 0) throw new Error('the disk is full');
+			return write(path, value);
+		};
+	};
+
+	it('answers the editor\'s save op with the write\'s error, and the same save again with success', async () => {
+		const store = storeClient([PIPELINE]);
+		await saved.loadSavedDatabases(store.client);
+		refuseWrites(store.client, 1);
+
+		// The controller serves the op and the document calls it, over the shell's own tool channel
+		Object.assign(load('shell'), { createToolOpClient, createToolOpServer });
+		const subscribers = new Set<(message: unknown) => void>();
+		const channel = createToolChannel({
+			post: (message) => void setImmediate(() => subscribers.forEach((cb) => cb(message))),
+			subscribe: (cb) => { subscribers.add(cb); return () => void subscribers.delete(cb); },
+		});
+		const stop = serveSqlOps(channel);
+		const save = () => sendDatabaseSave({ channel }, RECORD as SavedDatabase);
+		await assert.rejects(save(), /^Error: the disk is full$/);
+		assert.deepEqual(store.writes, []);
+
+		await save();
+		assert.deepEqual(store.writes, [[PIPELINE, RECORD]]);
+		stop();
+	});
+
+	it('fails only the save it belongs to among those that waited for the list to load', async () => {
+		const store = storeClient([]);
+		refuseWrites(store.client, 1);
+		const waiting = Promise.allSettled([saved.upsertSavedDatabase(RECORD as SavedDatabase), saved.upsertSavedDatabase(PIPELINE as SavedDatabase)]);
+		await saved.loadSavedDatabases(store.client);
+		assert.deepEqual(await waiting, [{ status: 'rejected', reason: new Error('the disk is full') }, { status: 'fulfilled', value: undefined }]);
+		assert.equal(store.writes.length, 1);
+		assert.ok(JSON.stringify(store.writes[0]).includes(JSON.stringify(PIPELINE)));
 	});
 });
 
