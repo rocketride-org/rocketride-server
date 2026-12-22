@@ -28,8 +28,8 @@
 Thin driver over ``GraphGlobalBase``: it owns the Bolt driver, the Neo4J
 schema procedures and the execute gate (the node's setting), and inherits the
 lifecycle, config parsing, schema caching and LLM query loop from the base
-class. A node on the "connection" authentication method signs in with its
-Neo4j connection's URI and login instead, held on the instance.
+class. The node signs in with its Neo4j connection's URI and login, held on
+the instance; the database is its own.
 """
 
 from __future__ import annotations
@@ -50,20 +50,16 @@ import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
-from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
+from ai.common.utils import parse_bool, refuse_login
 from ai.common.utils.outbound import connection_context, roots_pem
 
-DEFAULT_URI = 'neo4j://localhost:7687'
 DEFAULT_DATABASE = 'neo4j'
 DEFAULT_USER = 'neo4j'
 
-#: The credential type the connection mode asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'neo4j'
-
-#: The authentication method whose login is the node's Neo4j connection (services.json "when")
-CONNECTION_MODE = 'connection'
 
 #: The verifying schemes (system trust, host name checked) and the plain scheme each is with encryption on
 _SECURE_SCHEMES = {'neo4j+s': 'neo4j', 'bolt+s': 'bolt'}
@@ -79,7 +75,7 @@ def _with_operator_ca(uri: str) -> Tuple[str, Dict[str, Any]]:
     scheme (``+ssc`` verifies nothing), the URI is used as given.
 
     Args:
-        uri: The node's URI.
+        uri: The connection's URI.
 
     Returns:
         ``(uri, settings)`` for ``neo4j.GraphDatabase.driver``.
@@ -122,8 +118,8 @@ class IGlobal(GraphGlobalBase):
     #: which a call cannot turn on
     allow_execute: bool = False
 
-    #: The connection mode's URI and login (``uri``, ``auth_method``, and the user and password or the token),
-    #: held on the instance from the start to endGlobal; None on the node's own login
+    #: The connection's URI and login (``uri``, ``auth_method``, and the user and password, the token, or none),
+    #: held on the instance from the start to endGlobal; None before and after
     connection: Optional[Dict[str, str]] = None
 
     # ------------------------------------------------------------------
@@ -141,21 +137,18 @@ class IGlobal(GraphGlobalBase):
         error goes up: the driver's connection pool holds the credentials, and
         the engine calls no endGlobal after a failed beginGlobal.
 
-        On the connection method (``auth_method`` "connection") the URI and the
-        login are the node's Neo4j connection's, fetched once here, before the
-        base opens the driver, and held on this instance; the node's own URI is
-        not used, and its database still is.
+        The URI and the login are the node's Neo4j connection's, fetched once
+        here, before the base opens the driver, and held on this instance; the
+        database is the node's.
 
         Raises:
-            ValueError: On the connection method, no connection could be had
-                (the server's words), or it holds no URI, or neither or both of
-                a password and a token.
+            ValueError: No connection could be had (the server's words), or it
+                holds no URI or a login in its URI, or a login that does not
+                fit its No authentication switch (``_fetch_connection``).
         """
         self.allow_execute = self.config.get('allow_execute') is True
         try:
-            # The same rule as the services.json "when": the connection method, and nothing else
-            if self.config.get('auth_method') == CONNECTION_MODE:
-                self.connection = self._fetch_connection()
+            self.connection = self._fetch_connection()
             super().beginGlobal()
         except BaseException:
             # The engine calls no endGlobal after a failed start: close the driver and its pool here
@@ -173,16 +166,17 @@ class IGlobal(GraphGlobalBase):
         """
         The node's Neo4j connection, fetched from the server for this control: its URI and its login.
 
-        The connection holds exactly one of a password and a token (its type's "oneOf"); the login is returned the
-        way ``_build_auth`` reads the node's own.
+        The connection holds one of a password and a token, or neither with its No authentication switch on, for a
+        server with authentication off. The login is returned the way ``_build_auth`` reads it.
 
         Returns:
-            ``{'uri', 'auth_method': 'token', 'token'}`` or ``{'uri', 'auth_method': 'userpass', 'user',
-            'password'}``.
+            ``{'uri', 'auth_method': 'token', 'token'}``, ``{'uri', 'auth_method': 'userpass', 'user',
+            'password'}`` or ``{'uri', 'auth_method': 'none'}``.
 
         Raises:
-            ValueError: No connection could be had (the server's words, and what to do), or it holds no URI, or
-                neither or both of a password and a token. Never quotes a password or a token.
+            ValueError: No connection could be had (the server's words, and what to do), or it holds no URI, or a
+                login in its URI, or both a password and a token, or neither without No authentication, or one of
+                them with No authentication on. Never quotes a password, a token or the URI.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -194,15 +188,26 @@ class IGlobal(GraphGlobalBase):
         uri = str(fields.get('uri') or '').strip()
         if not uri:
             raise ValueError("Neo4j: the Neo4j connection's URI is empty")
-        # A password is kept exactly as given (its whitespace is its own), as the node's own is
+        # The driver refuses a login in a URI in words that quote the whole URI; and the URI is a plain field
+        refuse_login(uri, "Neo4j: the Neo4j connection's URI")
+        # A password is kept exactly as given: its whitespace is its own
         password = str(fields.get('password') or '')
         token = str(fields.get('token') or '').strip()
-        if bool(password) == bool(token):
+        no_login = parse_bool(fields.get('noLogin'))
+        if password and token:
+            raise ValueError('Neo4j: the Neo4j connection holds both a password and a token: it holds one of them')
+        if no_login and (password or token):
             raise ValueError(
-                'Neo4j: the Neo4j connection holds '
-                + ('both a password and a token' if token else 'neither a password nor a token')
-                + ': it holds exactly one of them'
+                'Neo4j: the Neo4j connection holds a password or a token, but No authentication is on: clear them, '
+                'or turn No authentication off'
             )
+        if not (password or token or no_login):
+            raise ValueError(
+                'Neo4j: the Neo4j connection holds neither a password nor a token: set one, or turn on No '
+                'authentication for a server with authentication off'
+            )
+        if no_login:
+            return {'uri': uri, 'auth_method': 'none'}
         if token:
             return {'uri': uri, 'auth_method': 'token', 'token': token}
         user = str(fields.get('user') or '').strip() or DEFAULT_USER
@@ -215,16 +220,14 @@ class IGlobal(GraphGlobalBase):
     def _open_driver(self, config: Dict[str, Any]) -> None:
         """Open the Bolt driver and verify both the DBMS and the target database.
 
-        The URI and the login are the node's own, or on the connection method its connection's (fetched in
-        beginGlobal); the database is always the node's.
+        The URI and the login are the connection's (fetched in beginGlobal); the database is the node's.
         """
-        login = self.connection or config
-        self.uri = str(login.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
+        self.uri = self.connection['uri']
         self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
 
         try:
             uri, trust = _with_operator_ca(self.uri)
-            self.driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(login), **trust)
+            self.driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(self.connection), **trust)
             self.driver.verify_connectivity()
             # verify_connectivity() only checks the home database — probe the
             # configured one so a wrong name or missing permission fails fast.
@@ -241,39 +244,6 @@ class IGlobal(GraphGlobalBase):
                 self.driver.close()
             finally:
                 self.driver = None
-
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """Save-time probe: connect and run RETURN 1, reporting failures as warnings.
-
-        The connection method is not probed: its URI and login are the connection's, which only a start fetches,
-        and a start checks it.
-        """
-        if config.get('auth_method') == CONNECTION_MODE:
-            return
-        uri = str(config.get('uri') or DEFAULT_URI).strip() or DEFAULT_URI
-        database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
-
-        tmp_driver = None
-        try:
-            uri, trust = _with_operator_ca(uri)
-            tmp_driver = neo4j.GraphDatabase.driver(uri, auth=self._build_auth(config), connection_timeout=5, **trust)
-            tmp_driver.verify_connectivity()
-            with tmp_driver.session(database=database) as session:
-                session.run('RETURN 1').consume()
-        except neo4j.exceptions.AuthError as e:
-            warning(f'Authentication failed: {sanitize_provider_message(str(e))}')
-        except ServiceUnavailable as e:
-            warning(f"Could not connect to Neo4J at the node's URI: {sanitize_provider_message(str(e))}")
-        except Neo4jError as e:
-            warning(sanitize_provider_message(str(e.message or e)))
-        except Exception as e:
-            warning(sanitize_provider_message(str(e)))
-        finally:
-            if tmp_driver is not None:
-                try:
-                    tmp_driver.close()
-                except Exception:
-                    pass
 
     def _run_query(
         self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
@@ -440,13 +410,13 @@ class IGlobal(GraphGlobalBase):
                 return []
 
     @staticmethod
-    def _build_auth(config: Dict[str, Any]) -> Any:
-        """Build a bearer token or (user, password) tuple from the auth_method field."""
-        auth_method = str(config.get('auth_method') or 'userpass').strip()
-        if auth_method == 'token':
-            return neo4j.bearer_auth(config.get('token', ''))
-        user = str(config.get('user') or DEFAULT_USER).strip() or DEFAULT_USER
-        return (user, config.get('password', ''))
+    def _build_auth(login: Dict[str, str]) -> Any:
+        """Build a bearer token, a (user, password) tuple, or None (no login), from what ``_fetch_connection`` returns."""
+        if login['auth_method'] == 'none':
+            return None
+        if login['auth_method'] == 'token':
+            return neo4j.bearer_auth(login['token'])
+        return (login['user'], login['password'])
 
 
 # ---------------------------------------------------------------------------

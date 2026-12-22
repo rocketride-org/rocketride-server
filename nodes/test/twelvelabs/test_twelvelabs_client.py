@@ -316,7 +316,7 @@ def test_the_client_is_built_from_the_connections_key_with_the_sdks_600_seconds(
     with _Upstream() as upstream:
         iglobal = _started(node, monkeypatch, upstream)
 
-    assert iglobal.stand_in.fetches == [('twelvelabs', ())], 'one fetch, in beginGlobal'
+    assert iglobal.stand_in.fetches == ['twelvelabs'], 'one fetch, in beginGlobal'
     assert node.built == [{'api_key': _KEY, 'base_url': upstream.url(_BASE), 'httpx_client': iglobal._http_client}]
     assert iglobal._http_client.timeout.read == 600
 

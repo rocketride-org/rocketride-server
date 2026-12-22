@@ -35,6 +35,13 @@ export type { IReviewVersion, IVersionCardAbilities, IVersionCardActions, IStore
 export { PublishToDialog } from './PublishToDialog';
 export type { IPublishTarget, IPublishToDialogProps } from './PublishToDialog';
 
+// The confirmation an audience choice opens, with the check of the connections the version uses.
+export { PublishConfirmDialog, PublishCheckSection } from './PublishConfirmDialog';
+export type { IPublishConfirmDialogProps, IPublishCheckSectionProps } from './PublishConfirmDialog';
+export { audienceOf, canProvideFor, provideLabel, publishAction, publishCheckLines, publishCheckNote, publishCheckOf, publishCheckWarning, reasonSentence, refusedCheck } from './publishCheck';
+export type { AudienceLevel, IAudience, IPublishCheckLine, PublishCheck } from './publishCheck';
+export type { IPublishCheckHost } from './publishCheckHost';
+
 // The where-live row's state word both screens draw.
 export { ServingStateWord } from './ServingStateWord';
 export type { IServingStatus, IServingStateWordProps } from './ServingStateWord';

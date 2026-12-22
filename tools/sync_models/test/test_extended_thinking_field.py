@@ -87,9 +87,18 @@ def test_a_branch_never_loses_its_mark(anthropic):
     assert _reasoning(anthropic, key) is True
 
 
+def _unmarked(path):
+    """Add a branch that pins no reasoning (every listed Claude pins it) and return the file's profiles."""
+    profiles = get_profiles(str(path))
+    profiles['test-plain-9'] = _new('test-plain-9', reasoning=False)
+    patch(str(path), profiles)
+    assert _reasoning(path, 'test-plain-9') is None
+    return get_profiles(str(path))
+
+
 def test_a_model_the_sync_finds_reasoning_is_stamped(anthropic):
-    profiles = get_profiles(str(anthropic))
-    key = next(k for k, p in profiles.items() if not (p.get('capabilities') or {}).get('reasoning'))
+    profiles = _unmarked(anthropic)
+    key = 'test-plain-9'
     profiles[key]['capabilities'] = {'reasoning': True}
     patch(str(anthropic), profiles)
     assert _reasoning(anthropic, key) is True
@@ -132,8 +141,8 @@ def test_an_llm_node_whose_branches_pin_no_reasoning_never_gets_it(tmp_path):
 @pytest.mark.parametrize('node', ['llm_openai', 'llm_anthropic', 'llm_mistral'])
 def test_a_node_whose_branches_pin_reasoning_still_gets_it(tmp_path, node):
     target = _copy(tmp_path, node)
-    profiles = get_profiles(str(target))
-    key = next(k for k, p in profiles.items() if not (p.get('capabilities') or {}).get('reasoning'))
+    profiles = _unmarked(target)
+    key = 'test-plain-9'
     profiles[key]['capabilities'] = {'reasoning': True}
     profiles['test-model-9'] = _new('test-model-9', reasoning=True)
     patch(str(target), profiles)

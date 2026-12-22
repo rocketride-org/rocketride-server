@@ -632,7 +632,9 @@ Examples:
 				// walks the caller's ladder
 				const answer = await client.interfaces(address);
 				if (!out.jsonRequested) {
-					const where = answer.rung === 'team' ? `@team ${answer.teamId}` : `@${answer.rung}`;
+					// The team as the server names it to this reader; an older server sends only its id
+					const { handle } = answer as { handle?: string };
+					const where = answer.rung === 'team' ? handle || answer.teamId : `@${answer.rung}`;
 					// A live run of your own has no registry version (version is null)
 					out.line(`${answer.address}  ${answer.version != null ? `v${answer.version}` : '(your run)'}  ${where}`);
 					for (const [pipeAddress, byClass] of Object.entries(answer.interfaces)) {

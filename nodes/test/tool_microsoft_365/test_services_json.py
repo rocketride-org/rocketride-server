@@ -54,16 +54,18 @@ def test_service_shape(path):
     assert 'preconfig' not in doc and 'fields' not in doc and 'shape' not in doc
     for prop in doc['properties']:
         assert isinstance(prop, str)
-    # every service exposes the shared authType selector and its access tier
+    # every service exposes its own access tier; an (app) service its acting user, a sign-in service none
     props = doc['properties']
-    assert 'microsoft.authType' in props
     prefix = doc['prefix']
-    assert f'{prefix}.access' in props
+    assert any(name.startswith(f'{prefix}.') and name.endswith('Access') for name in props)
+    app = path.name.endswith('_app.json')
+    assert ('microsoft.userPrincipalName' in props) is app
+    assert doc['credentials']['type'] == ('microsoft_users' if app else 'microsoft')
     # every declared gate flag (<prefix>.allow*) is rendered in the form, else operators can't enable it
     for name in doc['propertyDefinitions']:
         if name.startswith(f'{prefix}.allow'):
             assert name in props, f'{name} declared but not in properties'
     # subpackage exists with the required modules (IValidator is what EaaS imports in CONFIG mode)
-    pkg = ROOT / path.name.removeprefix('services.').removesuffix('.json')
+    pkg = ROOT / doc['path'].rpartition('.')[2]
     for f in ('__init__.py', 'client.py', 'IGlobal.py', 'IInstance.py', 'IValidator.py'):
         assert (pkg / f).exists(), f'{pkg.name}/{f} missing'

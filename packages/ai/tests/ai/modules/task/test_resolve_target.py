@@ -69,7 +69,6 @@ DOTTED = Address('acme', 'docBrain', 'parsePDF')
     [
         ('acme.docBrain.parsePDF', Target('none', '', False, DOTTED, None)),
         ('acme.docBrain', Target('none', '', False, Address('acme', 'docBrain', None), None)),
-        ('@spec/acme.docBrain.parsePDF', Target('spec', '', False, DOTTED, None)),
         ('@me/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
         ('@ME/acme.docBrain.parsePDF', Target('me', '', False, DOTTED, None)),
         ('@Development/acme.docBrain.parsePDF', Target('team', 'Development', False, DOTTED, None)),
@@ -121,6 +120,8 @@ def test_every_refused_root_and_form_is_invalid_argument(text, message):
         ('@team/Development/acme.docBrain', '@team/ is retired: write @<team>/<address> or =team/<tid>/<address>'),
         ('@TEAM/t1/acme.docBrain', '@team/ is retired'),
         ('@user/acme.docBrain', '@user is retired: write @me/<address>'),
+        ('@spec/acme.docBrain', '@spec is retired: a pipeline you send runs under @me; write @me/<address>'),
+        ('@SPEC/acme.docBrain:1', '@spec is retired'),
     ],
 )
 def test_the_retired_spellings_name_their_replacement(text, message):
@@ -188,17 +189,18 @@ async def _attach(ts, target, account, require='task.monitor'):
 
 
 async def test_each_root_walks_only_its_rung_and_never_falls_through():
-    """Every rung has a live control; each root answers with its own and nothing else."""
+    """Every rung but @public has a live control; each root answers with its own and nothing else.
+
+    The caller's sent pipeline is their control on @me: the bare name and ``@me/`` reach it.
+    """
     ts = _server()
-    spec = _control(ts, run_kind='dev')
-    me = _control(ts, run_kind='deploy', owner_kind='user')
+    sent = _control(ts, run_kind='dev')
     team = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
     caller = _account()
-    address = spec.address
+    address = sent.address
 
-    assert await _attach(ts, address, caller) is spec
-    assert await _attach(ts, f'@spec/{address}', caller) is spec
-    assert await _attach(ts, f'@me/{address}', caller) is me
+    assert await _attach(ts, address, caller) is sent
+    assert await _attach(ts, f'@me/{address}', caller) is sent
     assert await _attach(ts, f'=team/team-1/{address}', caller) is team
     assert await _attach(ts, f'@dev/{address}', caller) is team
     with pytest.raises(TaskError) as excinfo:
@@ -213,7 +215,7 @@ async def test_a_rooted_miss_names_the_one_rung_as_written():
         await _attach(ts, '@Dev/acme.docBrain.parsePDF', _account())
     assert excinfo.value.rungsTried == ['@Dev'] and '@Dev' in str(excinfo.value)
     with pytest.raises(TaskError) as excinfo:
-        await _attach(ts, '@me/acme.docBrain.parsePDF', _account())
+        await _attach(ts, '@me/acme.docBrain.other', _account())
     assert excinfo.value.rungsTried == ['@me']
 
 
@@ -241,12 +243,24 @@ async def test_a_scoped_keys_frozen_team_refuses_any_other_team_root():
         await _attach(ts, f'@Production/{own.address}', scoped, 'task.data')
 
 
-async def test_a_scoped_key_never_reaches_spec_even_by_root():
-    ts = _server()
-    dev = _control(ts, run_kind='dev')
-    with pytest.raises(TaskError) as excinfo:
-        await _attach(ts, f'@spec/{dev.address}', _account(endpoints=[dev.address]), 'task.data')
-    assert excinfo.value.code == TaskError.NOT_REGISTERED and excinfo.value.rungsTried == ['@spec']
+@pytest.mark.parametrize('args', [[], ['--isolated']], ids=['sent', 'isolated'])
+async def test_a_scoped_keys_name_call_reaches_its_users_sent_run(catalog, engines, deployments, args):
+    """A scoped (machine) key is no exemption: its name call reaches its user's sent or isolated run on @me."""
+    ts = sharing._server()
+    sent = await sharing._start(ts, _pipeline(), user='user-a', args=args)
+
+    resolved = await _resolve(ts, ADDRESS, _caller('user-a', endpoints=[ADDRESS]), 'task.data')
+
+    assert resolved is sent and resolved.isolated == bool(args)
+
+
+async def test_a_scoped_keys_endpoints_still_hold_at_me(catalog, engines, deployments):
+    """The key's endpoints scope is checked on @me as for any @me control: a sent run outside it is refused."""
+    ts = sharing._server()
+    await sharing._start(ts, _pipeline(), user='user-a')
+
+    with pytest.raises(PermissionError, match='scope'):
+        await _resolve(ts, ADDRESS, _caller('user-a', endpoints=['acme.otherPipe.*']), 'task.data')
 
 
 async def test_org_roots_walk_the_org_rung_of_the_active_org_only():
@@ -296,12 +310,6 @@ def _team_reader(perms):
     return account
 
 
-async def test_a_version_on_spec_is_refused(catalog, engines, deployments):
-    with pytest.raises(TaskError) as excinfo:
-        await _resolve(_server(), f'@spec/{ADDRESS}:1', _caller(), 'task.data')
-    assert excinfo.value.field == 'version' and 'no version' in str(excinfo.value)
-
-
 def _rail(deployments, version, state='ready'):
     """Put ``version`` of acme.docBrain on the registry rail in ``state``, with its artifact."""
     deployments.states[('org-1', 'acme.docBrain', version)] = state
@@ -309,13 +317,16 @@ def _rail(deployments, version, state='ready'):
 
 
 async def test_the_published_version_is_an_ordinary_call(catalog, engines, deployments):
-    """Plan 3.2: the rung's published version is the rung's own control, unpinned."""
+    """Plan 3.2: naming the rung's published version needs no more than a call; it runs on a control of its own."""
     deployments.deploy('=team/team-1', version=2)
     ts = _server()
     published = await _resolve(ts, ADDRESS, _team_reader(['task.data']), 'task.data')
-    for target in (f'{ADDRESS}:2', f'=team/team-1/{ADDRESS}:2', f'@Team-1/{ADDRESS}:2'):
-        assert await _resolve(ts, target, _team_reader(['task.data']), 'task.data') is published, target
+    named = await _resolve(ts, f'{ADDRESS}:2', _team_reader(['task.data']), 'task.data')
+    for target in (f'=team/team-1/{ADDRESS}:2', f'@Team-1/{ADDRESS}:2'):
+        assert await _resolve(ts, target, _team_reader(['task.data']), 'task.data') is named, target
     assert (published.version, published.pinned, published.index_key) == (2, False, f'team.team-1.user-a.{ADDRESS}')
+    assert named is not published
+    assert (named.version, named.pinned, named.index_key) == (2, True, f'team.team-1.user-a.{ADDRESS}:2')
 
 
 async def test_another_version_needs_task_control_on_the_team(catalog, engines, deployments):
@@ -477,13 +488,16 @@ async def test_a_scoped_key_reads_a_pinned_version_only_on_its_endpoints(catalog
 
 
 async def test_a_version_on_a_bare_address_is_pinned_on_the_rung_the_ladder_picks(catalog, engines, deployments):
-    """Plan 3.2: the ladder picks the rung (skipping @spec) and pins the version there; a refusal there is final."""
+    """Plan 3.2: the ladder picks the publications' rung and pins the version there; a refusal there is final.
+
+    The caller's sent pipeline, live on @me, is no version: the pinned call gets a control of its own.
+    """
     deployments.deploy('=user/user-a', version=2, billing='team-1')
     _rail(deployments, 1, 'private')
     ts = _server()
     played = await sharing._start(ts, _pipeline(), user='user-a')
     pinned = await _resolve(ts, f'{ADDRESS}:1', _caller(), 'task.data')
-    assert pinned is not played and pinned.index_key == f'me.user-a.{ADDRESS}:1'
+    assert pinned is not played and pinned.index_key == f'me.user-a.user-a.{ADDRESS}:1'
     assert (pinned.teamId, pinned.env_team) == ('team-1', 'team-1')
 
     # Team-1 serves v2 and the store serves v1 ready: a member without
@@ -616,9 +630,9 @@ async def test_an_ambiguous_team_rung_that_answers_first_needs_a_source(catalog,
 
 
 async def test_a_version_call_passes_over_another_versions_live_sources(catalog, engines, deployments):
-    """A source-less ``:2`` on the rung's published version: version 1's two live sources are passed over before
-    a source is chosen, and never answer it; once they are gone version 2 starts. (A live run of version 1 under
-    the address is repointed by the call: the repoint cases below.)
+    """A source-less ``:2`` on the rung's published version: version 1's two live sources never answer it, and
+    version 2 starts on a control of its own beside them. (A live run of version 1 under the address is repointed
+    by a call that names no version: the repoint cases below.)
     """
     deployments.deploy('=team/team-1', version=2)
     ts = _server()
@@ -643,10 +657,9 @@ async def test_a_version_call_passes_over_another_versions_live_sources(catalog,
     resolution = await ts.resolve_target(reader, '=team/team-1/acme.docBrain', 'task.data', mode=RESOLVE_READ)
     assert resolution.control is None and resolution.pin.version == 2
 
-    for control in old:
-        ts._unregister_control(control)
     control = await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
-    assert (control.version, control.pinned, control.address) == (2, False, ADDRESS)
+    assert (control.version, control.pinned, control.address) == (2, True, ADDRESS)
+    assert all(c.version == 1 and c.live for c in old) and control not in old
 
 
 async def test_an_ambiguous_later_rung_never_blocks_an_earlier_publication(catalog, engines, deployments):
@@ -844,7 +857,10 @@ async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_
 
 
 async def test_a_call_naming_the_version_it_read_keeps_the_run_on_it(monkeypatch, catalog, engines, deployments):
-    """A ``:1`` call that read version 1 as published, the rung promoted before it walked: the run stays on 1."""
+    """A ``:1`` call that read version 1 as published, the rung promoted before it walked: version 1 answers.
+
+    On a control of version 1's own; the run that named no version is not moved by this call either.
+    """
     from ai.modules.task import task_server as task_server_module
 
     deployments.deploy('=user/user-a', version=1, pipeline=_pipeline(instructions=['v1']))
@@ -866,7 +882,9 @@ async def test_a_call_naming_the_version_it_read_keeps_the_run_on_it(monkeypatch
     answered = await _resolve(ts, f'@me/{ADDRESS}:1', _caller(), 'task.data')
 
     assert reads[0] == 1
-    assert answered is control and control.version == 1 and _instructions(control) == ['v1']
+    assert answered is not control and (answered.version, answered.pinned) == (1, True)
+    assert _instructions(answered) == ['v1']
+    assert control.version == 1 and _instructions(control) == ['v1']
 
 
 async def test_a_read_describes_the_version_a_start_would_move_the_run_to(catalog, engines, deployments):
@@ -1014,18 +1032,92 @@ async def test_the_default_sources_run_answers_a_bare_name_among_several_live_so
 
 
 async def test_a_call_naming_the_published_version_also_means_its_default_source(catalog, engines, deployments):
-    """``:2`` on the published version is an ordinary call held to it: its default's run answers every verb."""
+    """``:2`` on the published version means its default source, on a control of version 2's own: the live runs that
+    named no version never answer it, and stay as they are.
+    """
     deployments.deploy('=team/team-1', version=2)
     ts = _server()
     live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
     reader = _team_reader(['task.data'])
 
+    # A read describes version 2's default and runs nothing
+    for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
+        resolution = await ts.resolve_target(reader, target, 'task.data', mode=RESOLVE_READ)
+        assert resolution.control is None and resolution.artifact.get('source') == 'webhook_1', target
+
+    # A start runs it on the version's own control, which every verb then answers with
+    started = await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
+    assert (started.source, started.version, started.pinned) == ('webhook_1', 2, True)
+    assert started not in live.values()
     for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
         for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
-            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+            assert await _answer(ts, target, reader, mode) is started, (target, mode)
+    assert all(not c.pinned and c.version == 2 for c in live.values())
 
-    # A source named beside the version is still that source
-    assert await _attach(ts, 'acme.docBrain.prompt_1:2', reader, 'task.data') is live['prompt_1']
+    # A source named beside the version is that source of the version: prompt_1 runs none yet
+    assert await _answer(ts, 'acme.docBrain.prompt_1:2', reader, RESOLVE_ATTACH) == TaskError.NOT_REGISTERED
+
+
+async def test_a_named_version_means_its_default_source_beside_another_sources_run_of_it(catalog, engines, deployments):
+    """Version 2's default is webhook_1 and only webhook_2 runs version 2: ``:2`` still means webhook_1 on every
+    verb, and webhook_2's run is reached by naming it.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_two_webhooks('webhook_1', 'v2'))
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    assert (other.source, other.version, other.pinned) == ('webhook_2', 2, True)
+
+    # Before the default runs: an attach finds no run of it, and a read describes it without running it
+    assert await _answer(ts, 'acme.docBrain:2', reader, RESOLVE_ATTACH) == TaskError.NOT_REGISTERED
+    resolution = await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.artifact.get('source') == 'webhook_1'
+
+    # A start runs the default on a control of its own, which every verb then answers with
+    started = await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
+    assert (started.source, started.version, started.pinned) == ('webhook_1', 2, True)
+    assert started is not other
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is started, mode
+        assert await _answer(ts, 'acme.docBrain.webhook_2:2', reader, mode) is other, mode
+
+
+async def test_a_named_version_with_two_sources_running_answers_with_its_default(catalog, engines, deployments):
+    """Both sources of version 2 run on controls of their own: ``:2`` is the default's, never ambiguous."""
+    deployments.deploy('=team/team-1', version=2, pipeline=_two_webhooks('webhook_1', 'v2'))
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    default = await _resolve(ts, 'acme.docBrain.webhook_1:2', reader, 'task.data')
+    assert (default.source, other.source) == ('webhook_1', 'webhook_2')
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is default, mode
+        assert await _answer(ts, 'acme.docBrain.webhook_2:2', reader, mode) is other, mode
+
+
+async def test_a_named_version_with_no_default_and_two_sources_running_needs_a_source(catalog, engines, deployments):
+    """Version 2 declares no default and both its sources run: ``:2`` asks for one; one running answers alone."""
+    pipeline = _two_webhooks('webhook_1', 'v2')
+    del pipeline['source']
+    for component in pipeline['components']:
+        if component['provider'] == 'rocketride.webhook':
+            component['config']['mode'] = 'Source'
+    deployments.deploy('=team/team-1', version=2, pipeline=pipeline)
+    ts = _server()
+    reader = _team_reader(['task.data'])
+
+    other = await _resolve(ts, 'acme.docBrain.webhook_2:2', reader, 'task.data')
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert await _answer(ts, 'acme.docBrain:2', reader, mode) is other, mode
+
+    first = await _resolve(ts, 'acme.docBrain.webhook_1:2', reader, 'task.data')
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+        assert excinfo.value.sources == ['webhook_1', 'webhook_2'], mode
+    assert await _answer(ts, 'acme.docBrain.webhook_1:2', reader, RESOLVE_START) is first
 
 
 def _promoted_after_the_version_is_read(monkeypatch, deployments, change='promote'):
@@ -1066,16 +1158,22 @@ def _promoted_after_the_version_is_read(monkeypatch, deployments, change='promot
 async def test_a_call_naming_the_published_version_keeps_its_default_across_a_promotion(
     monkeypatch, catalog, engines, deployments, change
 ):
-    """``:2`` read version 2 as published, then the rung moved on: version 2's default still answers every verb."""
+    """``:2`` read version 2 as published, then the rung moved on: version 2's default still answers every verb,
+    on the version's own control, and the runs that named no version are never it.
+    """
     ts = _server()
     live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
     reader = _team_reader(['task.data'])
     arm = _promoted_after_the_version_is_read(monkeypatch, deployments, change)
 
+    arm()
+    started = await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
+    assert (started.source, started.version, started.pinned) == ('webhook_1', 2, True)
     for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
         for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
             arm()
-            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+            assert await _answer(ts, target, reader, mode) is started, (target, mode)
+    assert started not in live.values()
 
 
 async def test_a_call_naming_the_published_version_never_reaches_another_source_across_a_promotion(
@@ -1098,9 +1196,10 @@ async def test_a_call_naming_the_published_version_never_reaches_another_source_
     started = await _resolve(ts, 'acme.docBrain:2', controller, 'task.data')
     assert (started.source, started.version) == ('webhook_1', 2) and started is not live['prompt_1']
 
-    # A named source still bypasses the default
+    # A named source is that source of version 2: the run that named no version is not it
     arm()
-    assert await _attach(ts, 'acme.docBrain.prompt_1:2', controller, 'task.data') is live['prompt_1']
+    assert await _answer(ts, 'acme.docBrain.prompt_1:2', controller, RESOLVE_ATTACH) == TaskError.NOT_REGISTERED
+    assert live['prompt_1'].version == 2 and not live['prompt_1'].pinned
 
 
 async def test_a_pipe_with_no_default_still_needs_a_source_among_several_live_ones(catalog, engines, deployments):
