@@ -1294,9 +1294,9 @@ def test_a_small_body_that_unpacks_to_gigabytes_is_stopped(send):
             tracemalloc.stop()
     message = answer['data']['objects']['body']['error']['message']
     assert status == 200 and pipeline.objects == []
-    assert '100 MiB' in message and 'send it unpacked' in message
+    assert '1 MiB' in message and 'send it unpacked' in message
     assert max(kept) <= 1024 * 1024
-    assert sum(kept) <= max(100 * 1024 * 1024, 100 * len(bomb))
+    assert sum(kept) <= max(1024 * 1024, 100 * len(bomb))
     assert peak < 32 * 1024 * 1024
 
 
@@ -1313,7 +1313,7 @@ def test_a_form_that_unpacks_to_gigabytes_is_refused(send):
 
 
 def test_a_small_gzip_form_of_many_fields_is_stopped_before_it_fills_memory(send):
-    """Fields without a filename are held in memory: a form may unpack past the ratio by 1 MiB only, not 100 MiB."""
+    """Fields without a filename are held in memory: a form may unpack past the ratio by 1 MiB only."""
     headers, body = _form(*[(f'f{n}', None, None, b'x' * 1_000_000) for n in range(99)])
     packed = gzip.compress(body, 9)
     assert len(packed) < 200_000
@@ -1454,6 +1454,28 @@ def test_the_bounds_on_a_form_held_and_on_padding_are_16_mib_and_64_kib():
     assert body_mod.CONST_HTTP_UNPACK_EMPTY_MAX_BYTES == 64 * 1024
 
 
+def test_a_gzip_form_that_unpacks_past_the_kept_bound_answers_413(send, monkeypatch):
+    """What a form unpacks to is bounded as a raw body is: a file part past the bound is not written on (413)."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_UNPACK_MAX_RATIO', 10**9)  # only the bound may stop it
+    headers, body = _form(('f', 'application/octet-stream', 'f.bin', b'\0' * (8 * 1024 * 1024)))
+    pipeline = _Pipeline()
+    status, answer = send(pipeline, [*headers, GZIP], gzip.compress(body, 9))
+    assert status == 413 and answer['status'] == 'Error'
+    assert pipeline.objects == []
+
+
+def test_a_small_gzip_body_does_not_unpack_to_100_mib(send):
+    """101,962 bytes that unpack to 100 MiB are stopped near 1 MiB, before a lane holds the whole value."""
+    packer = zlib.compressobj(9, wbits=31)
+    packed = b''.join(packer.compress(b'\0' * (1 << 20)) for _ in range(100)) + packer.flush()
+    assert len(packed) < 110_000
+    pipeline = _Pipeline()
+    _, answer = send(pipeline, [('Content-Type', 'application/json'), GZIP], packed)
+    assert 'send it unpacked' in answer['data']['objects']['body']['error']['message']
+    assert pipeline.objects == []
+
+
 def test_the_limit_of_a_form_is_1_mib():
     """The number the docs page and the CHANGELOG give."""
     assert body_mod.CONST_HTTP_UNPACK_FORM_MAX_BYTES == 1024 * 1024
@@ -1470,9 +1492,9 @@ def test_a_body_is_stopped_only_past_both_limits(send, monkeypatch, limit, ratio
     assert ('error' in answer['data']['objects']['body']) == stopped
 
 
-def test_the_limits_are_100_mib_and_100_times():
+def test_the_limits_are_1_mib_and_100_times():
     """The numbers the docs page and the CHANGELOG give."""
-    assert (body_mod.CONST_HTTP_UNPACK_MAX_BYTES, body_mod.CONST_HTTP_UNPACK_MAX_RATIO) == (100 * 1024 * 1024, 100)
+    assert (body_mod.CONST_HTTP_UNPACK_MAX_BYTES, body_mod.CONST_HTTP_UNPACK_MAX_RATIO) == (1024 * 1024, 100)
 
 
 def test_the_limit_counts_every_byte_received_so_far(monkeypatch):

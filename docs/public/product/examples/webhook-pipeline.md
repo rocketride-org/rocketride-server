@@ -214,8 +214,8 @@ bytes are not text. A part without a filename that names no charset is read in
 the one the form's own `Content-Type` names.
 
 A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
-stopped once more than 100 MiB (a form, whose fields are held in memory: 1 MiB),
-and more than 100 times the bytes received so far, has come out. A form sent with
+stopped once more than 1 MiB, and more than 100 times the bytes received so far,
+has come out, and a form once it has come to more than 250 MiB (`413`). A form sent with
 gzip is also stopped once the parts it holds in memory (parts without a filename,
 and files of up to 1 MiB) come to more than 16 MiB, and any gzip body once its
 zero padding and empty members come to more than 64 KiB. A raw body sent

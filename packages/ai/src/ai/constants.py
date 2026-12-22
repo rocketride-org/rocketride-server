@@ -283,9 +283,10 @@ CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
 # A body sent with gzip is unpacked as it arrives and stopped once BOTH are
 # passed: a small request that unpacks without end is an attack, while a large
 # file that packs very well is still taken.
-CONST_HTTP_UNPACK_MAX_BYTES = 100 * 1024 * 1024  # bytes a gzip body may always unpack to (100MB)
+# A lane may hold the whole value in memory, so this floor is small
+CONST_HTTP_UNPACK_MAX_BYTES = 1024 * 1024  # bytes a gzip body may always unpack to (1MB)
 CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
-# A form's fields are held in memory, so a gzip form may always unpack to this much only, not to 100MB
+# A form's fields are held in memory, so a gzip form may always unpack to this much only
 CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always unpack to (1MB)
 # What a gzip form holds in memory at once (parts without a filename, and file parts up to 1MB, which
 # Starlette keeps in memory) is bounded as well, whatever the ratio: data that packs 50 to 1 passes it
