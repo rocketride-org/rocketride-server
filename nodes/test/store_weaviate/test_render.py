@@ -200,6 +200,28 @@ def test_render_of_a_small_document_on_a_server_with_a_lower_limit(monkeypatch):
     assert limits == [500]
 
 
+def test_render_retries_when_another_render_lowered_the_page_size_first(monkeypatch):
+    """Two renders share the store: one lowers the page size while the other's 10000 is being rejected."""
+    store, collection = _make_store(_shuffled(_make_obj_records('doc', 2, is_deleted=False)))
+    collection.queryMaximumResults = 500
+    fetch = collection.query.fetch_objects
+    limits: list[int] = []
+
+    def fetch_while_another_render_lowers(**kwargs):
+        limits.append(kwargs.get('limit'))
+        assert len(limits) <= 20, 'render is not making progress'
+        if len(limits) == 1:
+            # The other render was rejected first and has already lowered the shared page size
+            store.renderPageSize = 500
+        return fetch(**kwargs)
+
+    monkeypatch.setattr(collection.query, 'fetch_objects', fetch_while_another_render_lowers)
+
+    assert _render(store, 'doc') == [_expected(2)]
+    assert limits == [10_000, 500]
+    assert store.renderPageSize == 500
+
+
 def test_render_pages_under_a_server_with_a_lower_limit(monkeypatch):
     """A document longer than the server's limit is read in pages of that limit."""
     store, limits = _limited_store(_shuffled(_make_obj_records('doc', 1_201, is_deleted=False)), 500, monkeypatch)

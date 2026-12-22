@@ -1016,8 +1016,13 @@ class Store(DocumentStoreBase):
         A server whose QUERY_MAXIMUM_RESULTS is below renderPageSize rejects the
         query and names its limit. renderPageSize then drops to that limit, for
         this page and every later render, and the page is fetched again.
+
+        The store is shared by every render with the same settings, so another
+        render may lower renderPageSize while this one waits: the limit is
+        compared with the page size this request asked for, not the current one.
         """
         while True:
+            pageSize = self.renderPageSize
             try:
                 points = self.collectionObj.query.fetch_objects(
                     filters=(
@@ -1025,7 +1030,7 @@ class Store(DocumentStoreBase):
                         & Filter.by_property('chunkId').greater_or_equal(cursor)
                     ),
                     sort=Sort.by_property('chunkId', ascending=True),
-                    limit=self.renderPageSize,
+                    limit=pageSize,
                 )
                 return points.objects
             except WeaviateBaseError as error:
@@ -1034,10 +1039,10 @@ class Store(DocumentStoreBase):
                     raise
                 limit = int(match.group(1))
 
-                # Only a lower, usable limit is retried, so the retries end
-                if not 0 < limit < self.renderPageSize:
+                # Only a limit below the one this request asked for is retried, so the retries end
+                if not 0 < limit < pageSize:
                     raise
-                self.renderPageSize = limit
+                self.renderPageSize = min(self.renderPageSize, limit)
 
     @staticmethod
     def _nextRenderCursor(cursor: int, lastChunk: int) -> int:
