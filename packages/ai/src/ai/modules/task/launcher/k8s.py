@@ -73,6 +73,7 @@ from .docker import (
     CONST_CONTAINER_DATA_PATH,
     CONST_IMAGE_GID,
     CONST_IMAGE_UID,
+    CONST_SAID_KEPT,
     CONST_TASK_DATA_PORT_CONTAINER,
     LABEL_EAS,
     LABEL_TASK,
@@ -83,6 +84,7 @@ from .docker import (
     engine_version,
     filter_isolated_task_env,
     is_host_only,
+    masked_said,
     refuse_an_index_offline,
     remove_made_late,
     rewrite_loopback,
@@ -611,33 +613,38 @@ async def _discard(stream: asyncio.StreamReader) -> None:
         pass
 
 
-async def _tail(stream: asyncio.StreamReader, limit: float) -> str:
+async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str], str]) -> str:
     """
     A helper's output up to its end, read for at most ``limit`` seconds: its last 4000 characters.
 
     A process the helper left behind can hold the output open after the helper
-    ended; what came before the deadline or a read error is kept.
+    ended; what came before the deadline or a read error is kept. Only the last
+    ``CONST_SAID_KEPT`` bytes are kept, and masked as ``masked_said`` does.
 
     Args:
         stream: The output.
         limit: Seconds to read.
+        scrub: Masks the output (``LaunchSpec.scrub``), before it is cut to 4000 characters.
 
     Returns:
-        The tail, stripped.
+        The tail, masked and stripped.
     """
     received = bytearray()
+    cut = False
 
     async def read() -> None:
+        nonlocal cut
         while chunk := await stream.read(4096):
             received.extend(chunk)
-            # 4000 characters take at most 16000 bytes
-            del received[:-16000]
+            if len(received) > CONST_SAID_KEPT:
+                del received[:-CONST_SAID_KEPT]
+                cut = True
 
     try:
         await asyncio.wait_for(read(), limit)
     except (asyncio.TimeoutError, OSError):
         pass
-    return received.decode(errors='replace').strip()[-4000:]
+    return masked_said(received, scrub, cut).strip()[-4000:]
 
 
 class KubectlCli:
@@ -1872,13 +1879,14 @@ class K8sLauncher(Launcher):
         if not self.forwarded and ':' in pod.ip:
             raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)')
 
-    async def _send(self, process: asyncio.subprocess.Process, payload: bytes) -> None:
+    async def _send(self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str]) -> None:
         """
         Write the start stream to the attached CLI, and leave its stdin open.
 
         Args:
             process: The attached CLI.
             payload: The start stream.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
 
         Raises:
             K8sError: If the CLI does not take it in time, or ends before it has taken it; then with what it said.
@@ -1892,7 +1900,7 @@ class K8sLauncher(Launcher):
         except OSError:
             # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
             await _stop(process)
-            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT)
+            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, scrub)
             raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
@@ -2005,7 +2013,7 @@ class K8sLauncher(Launcher):
                 raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
-            await self._send(process, payload)
+            await self._send(process, payload, spec.scrub)
             if pod.vanished:
                 raise K8sError(f'Pod {pod.name} was removed before it took the task')
             if self.forwarded:

@@ -5,13 +5,15 @@
 
 """The App ID, Installation ID and Default Repository patterns take exactly what the node takes.
 
-Validate, publish and a start check a pipeline's settings by their schema, and only a call
-runs the node's own readers. So each setting's ``pattern`` must refuse every value the node's
-reader refuses, and no value it takes, or a pipeline is refused for a value that works, or
-starts with one that fails its first call. Each value here goes through both.
+Validate, publish and a start check a pipeline's settings by their schema (the Default
+Repository), and the connection screen checks the GitHub connection's fields by theirs when
+the connection is saved (the App ID and the Installation ID); the node's own readers run at
+start and on a call. So each ``pattern`` must refuse every value the node's reader refuses,
+and no value it takes, or a value that works is refused, or one that fails is saved. Each
+value here goes through both.
 
 Empty text is the one value they read apart: the resolver reads it as no value, so no pattern
-judges it, and an empty App ID is refused by the node at its first call, as before.
+judges it, and an empty App ID in an App connection is refused by the node at start.
 """
 
 import json
@@ -126,13 +128,13 @@ def _node_takes(read) -> bool:
 
 @pytest.mark.parametrize('value', APP_IDS)
 def test_the_app_id_pattern_takes_what_the_node_takes(rsa_private_key_pem, value):
-    taken = _node_takes(lambda node_config: node_config.read_app(value, rsa_private_key_pem, ''))
+    taken = _node_takes(lambda node_config: node_config._read_app(value, rsa_private_key_pem, ''))
     assert _schema_takes('github.appId', value) is taken
 
 
 @pytest.mark.parametrize('value', INSTALLATION_IDS)
 def test_the_installation_id_pattern_takes_what_the_node_takes(rsa_private_key_pem, value):
-    taken = _node_takes(lambda node_config: node_config.read_app('1', rsa_private_key_pem, value))
+    taken = _node_takes(lambda node_config: node_config._read_app('1', rsa_private_key_pem, value))
     assert _schema_takes('github.installationId', value) is taken
 
 

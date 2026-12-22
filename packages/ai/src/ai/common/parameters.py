@@ -269,8 +269,10 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             continue
         # Step 3: the default is the value the node runs with when the call
         # omits the parameter: the resolved value of the active branch, else
-        # (a leaf of a branch the config does not select) the node's default
-        default = descriptor.get('default')
+        # (a leaf of a branch the config does not select) the node's default,
+        # which is never a deprecated choice (the leaf's own descriptor says
+        # which choices are; the parameter's carries their values only)
+        default = view.leaf_default(path)
         values = view.to_dict()
         leaf = None
         for short in values:

@@ -571,7 +571,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.request',),
         keyword='verify',
         function='call',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(
@@ -580,7 +580,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.get',),
         keyword='verify',
         function='preflight',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(
@@ -589,7 +589,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('kwargs',),
         keyword='verify',
         function='trigger_webhook',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off, in the "
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off, in the "
         'request arguments trigger_webhook builds as a dict',
         value='verify_tls',
     ),
@@ -599,7 +599,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.request',),
         keyword='verify',
         function='call',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the Guild connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(

@@ -114,18 +114,49 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Nebius Token Factory model",
-			"default": "meta-llama/Llama-3.3-70B-Instruct",
+			"default": "nvidia/Nemotron-3_5-Lightning",
 			"enum": {
+				"nvidia/Nemotron-3_5-Lightning": {
+					"title": "Nemotron-3.5-Lightning",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"deepseek-ai/DeepSeek-V4.1-Flash-1017": {
+					"title": "DeepSeek-V4.1-Flash-1017",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"Qwen/Qwen3.8-27B": {
+					"title": "Qwen3.8-27B",
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }]
+				},
+				"deepseek-ai/DeepSeek-V4-Pro-0813": {
+					"title": "DeepSeek-V4-Pro-0813",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"Qwen/Qwen3-30B-A3B-Instruct-2507": {
+					"title": "Qwen3-30B-A3B-Instruct-2507",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 262000 }]
+				},
 				"meta-llama/Llama-3.3-70B-Instruct": {
 					"title": "Llama 3.3 70B Instruct",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
-				},
-				"Qwen/Qwen3-235B-A22B": {
-					"title": "Qwen3 235B",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"deepseek-ai/DeepSeek-V3": {
-					"title": "DeepSeek V3",
+					"title": "DeepSeek-V3",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"custom": {
@@ -146,7 +177,8 @@
 		"type": "nebius",
 		"label": "Nebius",
 		"description": "The Nebius Token Factory API, with an API key.",
-		"properties": ["llm_openai_api.apikey"]
+		"properties": ["llm_openai_api.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -155,8 +187,8 @@
 	//		dummy key, since the mocked SDK sends nothing.
 	//
 	"test": {
-		"profiles": ["meta-llama/Llama-3.3-70B-Instruct"],
-		"connection": { "secretFields": { "apikey": "nebius-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"profiles": ["nvidia/Nemotron-3_5-Lightning"],
+		"connection": { "secretFields": { "apikey": "nebius-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
