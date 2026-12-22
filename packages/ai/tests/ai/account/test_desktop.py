@@ -1309,3 +1309,68 @@ async def test_push_account_skips_deauthed_connection_and_superseded_push(monkey
     await t1
 
     assert sent == [('stay', ['rocketride.fresh'])]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_push_carries_a_removal_its_superseded_push_never_sent(monkeypatch):
+    """A removal push paused in its rebuild and superseded by a refresh: the refresh tells every session it is off."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push, pipe_deploy
+
+    removal_paused = asyncio.Event()
+    release_removal = asyncio.Event()
+    calls = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                removal_paused.set()
+                await release_removal.wait()
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    async def removed_entries(acct, info, names):
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', removed_entries)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(2):
+        info = SimpleNamespace(
+            userId='u1', organization={'id': 'o1', 'developerId': 'acme', 'teams': []}, teamOrder=[], endpoints=None
+        )
+        info.apps = []
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            sent.append((_idx, {a['id']: a['onDesktop'] for a in body['apps']}))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+    server = SimpleNamespace(_connections=conns)
+
+    removal = asyncio.create_task(manifest_push.push_account(server, 'u1', removed=('acme.bot',)))
+    await removal_paused.wait()
+    # A refresh (push_refresh names no removal) supersedes the paused removal push
+    await manifest_push.push_account(server, 'u1')
+    release_removal.set()
+    await removal
+
+    # The superseded push sent nothing; the refresh told every connection the pipe is off the desktop
+    assert sorted(sent) == [(0, {'rocketride.playground': True, 'acme.bot': False})] + [
+        (1, {'rocketride.playground': True, 'acme.bot': False})
+    ]
+    # Told everywhere, the removal is no longer held: the next push carries none
+    assert server._account_push_removed == {}
+    sent.clear()
+    await manifest_push.push_account(server, 'u1')
+    assert [apps for _idx, apps in sent] == [{'rocketride.playground': True}] * 2

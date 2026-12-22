@@ -78,16 +78,25 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
         # OSS: rebuild the apps list and desktop agent tiles once per distinct
         # connection scope, never once per idle connection. Track a per-user
         # generation on the server so an older overlapping push never overwrites
-        # a newer removal or addition.
+        # a newer removal or addition. A removal is held per user until a push
+        # carrying it reaches every connection: a newer push that supersedes this
+        # one (a refresh that names no removal) carries it, so no session keeps
+        # showing a removed pipe as held.
         gens = server.__dict__.setdefault('_account_push_gen', {})
         gen = gens.get(user_id, 0) + 1
         gens[user_id] = gen
+        held: Dict[str, Dict[str, None]] = server.__dict__.setdefault('_account_push_removed', {})
+        pending = held.setdefault(user_id, {})
+        pending.update(dict.fromkeys(removed))
+        removed = list(pending)
         targets = [
             (conn, info)
             for conn in list(server._connections.values())
             if (info := getattr(conn, '_account_info', None)) and info.userId == user_id
         ]
         if not targets:
+            # No session to tell: one that opens later reads the desktop as it is
+            _settle_removed(held, user_id, removed)
             return
         snap_fn = getattr(account, '_deployments_read_snapshot', None)
         with snap_fn() if callable(snap_fn) else nullcontext():
@@ -140,6 +149,20 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                     await _send(conn, 'apaext_account', info.to_push_result())
                 except Exception as exc:
                     debug(f'[manifest_push] OSS account push failed: {exc!r}')
+            # Every connection was sent this push (best effort): the removals it carried are told
+            if gens.get(user_id) == gen:
+                _settle_removed(held, user_id, removed)
+
+
+def _settle_removed(held: Dict[str, Dict[str, None]], user_id: str, carried: Sequence[str]) -> None:
+    """Drop the removals a completed push carried from the user's held set (and the user, once it is empty)."""
+    pending = held.get(user_id)
+    if pending is None:
+        return
+    for name in carried:
+        pending.pop(name, None)
+    if not pending:
+        held.pop(user_id, None)
 
 
 async def push_refresh(server: Any, user_id: str, source: str) -> None:
