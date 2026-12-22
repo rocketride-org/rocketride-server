@@ -1593,14 +1593,15 @@ def _guarded_inplace(
             x += items
             return x
         if type(x) is dict and op == '|=':
-            merged = dict(x)
-            merged |= y
-            own = {id(entry) for pair in x.items() for entry in pair}
-            for pair in merged.items():
-                for entry in pair:
-                    if id(entry) not in own:
-                        check(entry)
-            x.update(merged)
+            incoming: dict = {}
+            incoming |= y
+            for key, value in incoming.items():
+                # y's key object stays out when x already has an equal key. A plain scalar passes the check either
+                # way, so it is not looked up: the union below then compares keys once, as Python does.
+                if type(key) not in _SCALARS and key not in x:
+                    check(key)
+                check(value)
+            x |= incoming
             return x
     if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
         return _INPLACE_OPS[op](x, y)
@@ -1611,7 +1612,16 @@ def _guarded_inplace(
         # The same for a script's subclass that inherits the operator. The copy is made here, never by the value's
         # own copy(): a subclass's constructor may take other arguments, and its copy() may hand back the value
         # itself, which the in-place form would then change
-        return _INPLACE_OPS[op](_counter_clone(x), y)
+        result = _INPLACE_OPS[op](_counter_clone(x), y)
+        if _not_the_scripts(y, foreign):
+            # What the copy now holds and x did not came from y. Read with dict's own items(): a script's subclass
+            # may replace it.
+            own = {id(entry) for pair in dict.items(x) for entry in pair}
+            for pair in dict.items(result):
+                for entry in pair:
+                    if id(entry) not in own:
+                        check(entry)
+        return result
     return plain(op, x, y)
 
 

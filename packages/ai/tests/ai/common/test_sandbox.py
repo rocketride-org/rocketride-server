@@ -1589,6 +1589,53 @@ def test_in_place_operator_keeps_the_right_operands_items_refused(stand_in, body
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+class _Keyed:
+    """A hashable key holding a list."""
+
+    def __init__(self):
+        self.data = [1]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'c = collections.Counter()\nc |= h.KEYED',
+        'c = collections.Counter()\nc += h.KEYED',
+        'c = {}\nc |= h.KEYED',
+    ],
+)
+def test_in_place_operator_keeps_the_right_operands_keys_refused(stand_in, body):
+    """A key a Counter or dict takes from outside the script stays refused for change (#4429)."""
+    key = _Keyed()
+    stand_in.KEYED = {key: 1}
+    code = f'import collections\nimport {_STAND_IN} as h\n{body}\nnext(iter(c)).data[0] = 99\nresult = 1'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert key.data == [1]
+
+
+def test_in_place_dict_union_compares_keys_once(stand_in):
+    """``x |= y`` with y from outside resolves a key collision as many times as Python does."""
+    from ai.common import sandbox
+
+    class Fragile:
+        calls = 0
+
+        def __hash__(self):
+            return hash(1)
+
+        def __eq__(self, other):
+            type(self).calls += 1
+            if type(self).calls > 1:
+                raise RuntimeError('compared twice')
+            return False
+
+    x = {Fragile(): 0}
+    y = {'new': 1, 1: 2}
+    result = sandbox._guarded_inplace('|=', x, y, foreign={id(y): y})
+    assert result is x and len(x) == 3
+
+
 def test_in_place_operator_refuses_before_it_takes_a_refused_item(stand_in):
     """A module the call does not allow never lands in the list, even when the script catches the refusal."""
     code = f'import {_STAND_IN} as h\na = []\ntry:\n    a += h.MODS\nexcept Exception:\n    pass\nresult = len(a)'
