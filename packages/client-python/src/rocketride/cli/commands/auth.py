@@ -851,7 +851,7 @@ async def run_init(args) -> int:
                     f'Agent skills installed ({count}) in .claude/skills (Claude Code) and .agents/skills (Codex, Cursor).'
                 )
             except (RuntimeError, OSError) as err:
-                out.line(f'Agent skills skipped: {err}')
+                out.line(f'Agent skills not installed: {err}')
 
         # step: workspace conventions
         ensure_gitignore(workspace_root)

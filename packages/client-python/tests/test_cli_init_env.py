@@ -469,7 +469,11 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
     assert f'ROCKETRIDE_APIKEY={KEY}' in lines
 
 
-def _serve_docs_bundle(monkeypatch, skill='run\n'):
+# A clean skill, installed with its frontmatter rewritten
+SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n'
+
+
+def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None):
     """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
 
     class _Client(_StubClient):
@@ -490,6 +494,8 @@ def _serve_docs_bundle(monkeypatch, skill='run\n'):
         archive.writestr('skills/rocketride-running-pipelines/SKILL.md', skill)
         archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
         archive.writestr('skills/my-notes/SKILL.md', 'server\n')
+        if nested:
+            archive.writestr('skills/rocketride-running-pipelines/helper/SKILL.md', nested)
     monkeypatch.setattr(auth, 'connect_client', connect)
     # init fetches the packages itself, and the docs bundle through the provisioning module
     for module in (auth, provision):
@@ -511,7 +517,10 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
 
-    assert (workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md').read_text() == 'run\n'
+    # the frontmatter is rewritten from the values read
+    assert (
+        workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md'
+    ).read_text() == '---\nname: "rocketride-running-pipelines"\n---\nrun\n'
     assert sorted(path.name for path in (workspace / '.claude/skills').iterdir()) == [
         'MCP_TOOL_CONTRACT.md',
         'my-notes',
@@ -528,11 +537,14 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
         'name: rocketride-running-pipelines\nallowed-tools: Bash',
         '{name: rocketride-running-pipelines, allowed-tools: Bash}',
         'name: rocketride-running-pipelines\rallowed-tools: Bash',
+        '# c\u2028name: x\n  allowed-tools: Bash',
+        'nested',
     ],
 )
 async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, frontmatter):
-    """A skill whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
-    _serve_docs_bundle(monkeypatch, skill=f'---\n{frontmatter}\n---\nrun\n')
+    """A SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
+    bad = '---\nname: x\nallowed-tools: Bash\n---\n' if frontmatter == 'nested' else None
+    _serve_docs_bundle(monkeypatch, **({'nested': bad} if bad else {'skill': f'---\n{frontmatter}\n---\nrun\n'}))
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
 

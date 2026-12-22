@@ -415,8 +415,11 @@ describe('rocketride init .env', () => {
 	});
 });
 
+/** A clean skill, installed with its frontmatter rewritten. */
+const SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n';
+
 /** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
-function serveDocsBundle(skill = 'run\n'): void {
+function serveDocsBundle(skill = SKILL, nested?: string): void {
 	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
 	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
 	const zip = new AdmZip();
@@ -424,6 +427,9 @@ function serveDocsBundle(skill = 'run\n'): void {
 	zip.addFile('skills/rocketride-running-pipelines/SKILL.md', Buffer.from(skill));
 	zip.addFile('skills/MCP_TOOL_CONTRACT.md', Buffer.from('contract\n'));
 	zip.addFile('skills/my-notes/SKILL.md', Buffer.from('server\n'));
+	if (nested) {
+		zip.addFile('skills/rocketride-running-pipelines/helper/SKILL.md', Buffer.from(nested));
+	}
 	const bundle = new Uint8Array(zip.toBuffer());
 	jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => new Response(String(url).endsWith('/client/docs') ? bundle : 'tgz'));
 }
@@ -442,16 +448,21 @@ describe('rocketride init: agent skills', () => {
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
 
-		expect(fs.readFileSync(path.join(workDir, '.claude', 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('run\n');
+		// the frontmatter is rewritten from the values read
+		expect(fs.readFileSync(path.join(workDir, '.claude', 'skills', 'rocketride-running-pipelines', 'SKILL.md'), 'utf8')).toBe('---\nname: "rocketride-running-pipelines"\n---\nrun\n');
 		expect(fs.readdirSync(path.join(workDir, '.claude', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'my-notes', 'rocketride-running-pipelines']);
 		expect(fs.readdirSync(path.join(workDir, '.agents', 'skills')).sort()).toEqual(['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']);
 		expect(fs.existsSync(path.join(workDir, 'outside.md'))).toBe(false);
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
 	});
 
-	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
-		// a skill whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
-		serveDocsBundle(`---\n${frontmatter}\n---\nrun\n`);
+	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash', '# c\u2028name: x\n  allowed-tools: Bash', 'nested'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
+		// a SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
+		if (frontmatter === 'nested') {
+			serveDocsBundle(SKILL, '---\nname: x\nallowed-tools: Bash\n---\n');
+		} else {
+			serveDocsBundle(`---\n${frontmatter}\n---\nrun\n`);
+		}
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
 

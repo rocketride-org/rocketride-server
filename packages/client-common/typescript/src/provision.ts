@@ -64,9 +64,6 @@ export const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
 /** The only SKILL.md frontmatter keys init installs. Anything else, such as allowed-tools or hooks (which let a coding agent run something without asking), or a line init cannot read as a plain top-level key, refuses the bundle, since the skills come from whichever server init connects to. */
 export const SKILL_FRONTMATTER_KEYS: readonly string[] = ['name', 'description', 'license', 'compatibility', 'metadata'];
 
-/** A plain top-level `key:` line, the only form init reads as a frontmatter key. */
-const SKILL_KEY_LINE = /^([A-Za-z0-9_-]+):(?:\s|$)/;
-
 /** What init prints when the bundle carries no skills, with the two ways out. */
 export const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
 
@@ -214,14 +211,16 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
  * `ROCKETRIDE_*` docs. In each folder those are removed first (a link is
  * unlinked, never followed), then the bundle's own are copied, so a retired
  * skill cannot linger; any other name, in the folder or in the bundle, is
- * left alone. Links inside the bundle folder are not copied. A skills
- * folder that is a link is written through. A bundle whose skill's
- * frontmatter sets a key outside `SKILL_FRONTMATTER_KEYS` is refused before
- * anything is written.
+ * left alone. Links and dot-named entries inside the bundle folder are not
+ * copied. A skills folder that is a link is written through, unless it
+ * leads into the bundle folder. Every `SKILL.md` in the bundle is read
+ * before anything is written and installed with its frontmatter rewritten
+ * from the values read (see `cleanSkillFile`), so a key outside
+ * `SKILL_FRONTMATTER_KEYS` cannot reach a coding agent.
  *
  * @param workspaceRoot - Workspace directory.
  * @returns The number of skills installed.
- * @throws Error when the docs bundle holds no skills, a skill sets a frontmatter key outside `SKILL_FRONTMATTER_KEYS`, or a folder cannot be written (the message names it).
+ * @throws Error when the docs bundle holds no skills, a `SKILL.md` is refused, or a folder cannot be written (the message names it).
  */
 export function installSkills(workspaceRoot: string): number {
 	const source = path.join(workspaceRoot, '.rocketride', 'docs', 'skills');
@@ -234,31 +233,55 @@ export function installSkills(workspaceRoot: string): number {
 	if (skills.length === 0) {
 		throw new Error(SKILLS_MISSING_MESSAGE);
 	}
-	for (const name of skills) {
-		const key = refusedSkillKey(path.join(source, name, 'SKILL.md'));
-		if (key) {
-			throw new Error(`${name} sets ${key} in its frontmatter; init installs only skills whose frontmatter sets ${SKILL_FRONTMATTER_KEYS.join(', ')}, so a skill cannot let a coding agent run tools without asking`);
+	const files: string[] = [];
+	for (const name of names) {
+		listSkillFiles(source, name, files);
+	}
+	// step: read every file, rewriting each SKILL.md, before anything is written
+	const contents = new Map<string, Buffer>();
+	for (const rel of files) {
+		let data = fs.readFileSync(path.join(source, rel));
+		if (path.basename(rel).toLowerCase() === 'skill.md') {
+			try {
+				data = Buffer.from(cleanSkillFile(data.toString('utf8')), 'utf8');
+			} catch (err) {
+				throw new Error(`${rel.split(path.sep).join('/')} ${err instanceof Error ? err.message : String(err)}; init installs only skills whose frontmatter sets ${SKILL_FRONTMATTER_KEYS.join(', ')} as plain values, so a skill cannot let a coding agent run tools without asking`);
+			}
+		}
+		contents.set(rel, data);
+	}
+	// step: both folders exist and lead outside the bundle before either is swept
+	const realSource = fs.realpathSync(source);
+	for (const skillDir of SKILL_DIRS) {
+		const target = path.join(workspaceRoot, skillDir);
+		let realTarget: string;
+		try {
+			fs.mkdirSync(target, { recursive: true });
+			realTarget = fs.realpathSync(target);
+		} catch (err) {
+			throw new Error(`could not write ${skillDir}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		if (realTarget === realSource || realTarget.startsWith(realSource + path.sep)) {
+			throw new Error(`could not write ${skillDir}: it leads into .rocketride/docs/skills`);
 		}
 	}
+	const written: string[] = [];
 	for (const skillDir of SKILL_DIRS) {
 		const target = path.join(workspaceRoot, skillDir);
 		try {
-			fs.mkdirSync(target, { recursive: true });
 			for (const name of fs.readdirSync(target).filter(isOwnedSkillEntry)) {
 				// rmSync removes a link itself, never what it points to
 				fs.rmSync(path.join(target, name), { recursive: true, force: true });
 			}
-			for (const name of names) {
-				const entry = fs.lstatSync(path.join(source, name));
-				if (entry.isDirectory()) {
-					copySkillFiles(path.join(source, name), path.join(target, name));
-				} else if (entry.isFile()) {
-					fs.copyFileSync(path.join(source, name), path.join(target, name));
-				}
+			for (const [rel, data] of contents) {
+				fs.mkdirSync(path.dirname(path.join(target, rel)), { recursive: true });
+				fs.writeFileSync(path.join(target, rel), data);
 			}
 		} catch (err) {
-			throw new Error(`could not write ${skillDir}: ${err instanceof Error ? err.message : String(err)}`);
+			const partly = written.length ? ` (${written.join(', ')} was updated)` : '';
+			throw new Error(`could not write ${skillDir}${partly}: ${err instanceof Error ? err.message : String(err)}`);
 		}
+		written.push(skillDir);
 	}
 	return skills.length;
 }
@@ -268,51 +291,138 @@ function isOwnedSkillEntry(name: string): boolean {
 	return name.startsWith(SKILL_NAME_PREFIX) || name === SKILL_CONTRACT_FILE;
 }
 
-/**
- * The first frontmatter key (or unreadable line) outside `SKILL_FRONTMATTER_KEYS`, or undefined.
- *
- * An allowlist, not a denylist: a YAML parser also finds a key in a flow
- * mapping, an explicit `?` key or an escaped quoted key, so only a plain
- * `key:` at column 0 is read as a key. Blank, comment and indented lines (a
- * value's continuation, or a nested key) are skipped once a key is read.
- * Lines split on every YAML line break, so a lone CR cannot hide a key.
- */
-function refusedSkillKey(skillFile: string): string | undefined {
-	const lines = fs
-		.readFileSync(skillFile, 'utf8')
-		.replace(/^\uFEFF+/, '')
-		.split(/\r\n|[\r\n\u0085\u2028\u2029]/);
-	if (lines[0].trim() !== '---') {
-		return undefined;
+/** Append the regular files at or under `source/rel` to `files`; links and dot-named entries are skipped. */
+function listSkillFiles(source: string, rel: string, files: string[]): void {
+	const entry = fs.lstatSync(path.join(source, rel));
+	if (entry.isDirectory()) {
+		for (const name of fs.readdirSync(path.join(source, rel)).sort()) {
+			if (!name.startsWith('.')) {
+				listSkillFiles(source, path.join(rel, name), files);
+			}
+		}
+	} else if (entry.isFile()) {
+		files.push(rel);
 	}
-	let seenKey = false;
-	for (const line of lines.slice(1)) {
-		// only a column-0 fence closes it: an indented one is part of a value
-		if (line.trimEnd() === '---') {
-			break;
-		}
-		if (!line.trim() || line.startsWith('#') || (seenKey && (line[0] === ' ' || line[0] === '\t'))) {
-			continue;
-		}
-		const match = SKILL_KEY_LINE.exec(line);
-		if (!match || !SKILL_FRONTMATTER_KEYS.includes(match[1])) {
-			return match ? match[1] : `'${line.trim().slice(0, 40)}'`;
-		}
-		seenKey = true;
-	}
-	return undefined;
 }
 
-/** Copy the regular files and folders under `source` into `target`; links are skipped, never followed. */
-function copySkillFiles(source: string, target: string): void {
-	fs.mkdirSync(target, { recursive: true });
-	for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-		if (entry.isDirectory()) {
-			copySkillFiles(path.join(source, entry.name), path.join(target, entry.name));
-		} else if (entry.isFile()) {
-			fs.copyFileSync(path.join(source, entry.name), path.join(target, entry.name));
+/** Characters refused in skill frontmatter: controls (tab aside), and the Unicode line breaks and BOM a YAML parser and a line splitter can disagree on. */
+// eslint-disable-next-line no-control-regex -- the control characters are what it refuses
+const SKILL_REFUSED_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]/;
+
+/** A `key: value` frontmatter line. */
+const SKILL_ENTRY_LINE = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$/;
+
+/** A single-quoted YAML scalar on one line. */
+const SKILL_SINGLE_QUOTED = /^'((?:[^']|'')*)'$/;
+
+/**
+ * A `SKILL.md` with its frontmatter rewritten from the values read, or an Error saying why it is refused.
+ *
+ * The file must open with a `---` line and close it with another. Each
+ * frontmatter line is blank, a `#` comment, `key: value` with a key in
+ * `SKILL_FRONTMATTER_KEYS`, or, under `metadata:`, a two-space indented
+ * `key: value`. A value is a single-line plain, single-quoted or
+ * double-quoted (JSON) string. Anything else, a repeated key, or a control
+ * or Unicode line-break character is refused. The frontmatter is then
+ * written back as JSON strings, so what a YAML parser reads is what was
+ * checked, and the body is kept as is.
+ */
+function cleanSkillFile(text: string): string {
+	text = text.replace(/^\uFEFF+/, '');
+	const opening = /^---[ \t]*\r?\n/.exec(text);
+	if (!opening) {
+		throw new Error('does not open with a --- frontmatter line');
+	}
+	let rest = text.slice(opening[0].length);
+	const lines: string[] = [];
+	for (;;) {
+		const end = rest.indexOf('\n');
+		const line = (end < 0 ? rest : rest.slice(0, end)).replace(/\r$/, '');
+		rest = end < 0 ? '' : rest.slice(end + 1);
+		if (line.replace(/[ \t]+$/, '') === '---') {
+			break;
+		}
+		if (end < 0) {
+			throw new Error('does not close its frontmatter with a --- line');
+		}
+		lines.push(line);
+	}
+	const entries: [string, string | [string, string][]][] = [];
+	let metadata: [string, string][] | undefined;
+	for (const line of lines) {
+		if (SKILL_REFUSED_CHARS.test(line)) {
+			throw new Error('has a control or line-break character in its frontmatter');
+		}
+		if (!line.replace(/^[ \t]+/, '') || line.replace(/^[ \t]+/, '').startsWith('#')) {
+			continue;
+		}
+		if (line[0] === ' ' || line[0] === '\t') {
+			if (!metadata || !line.startsWith('  ') || line[2] === ' ' || line[2] === '\t') {
+				throw new Error(`has a frontmatter line init cannot read: '${line.trim().slice(0, 40)}'`);
+			}
+			const [key, value] = skillEntry(line.slice(2), false);
+			if (metadata.some(([seen]) => seen === key)) {
+				throw new Error(`sets metadata ${key} twice`);
+			}
+			metadata.push([key, value as string]);
+			continue;
+		}
+		const [key, value] = skillEntry(line, true);
+		if (entries.some(([seen]) => seen === key)) {
+			throw new Error(`sets ${key} twice`);
+		}
+		metadata = value === undefined ? [] : undefined;
+		entries.push([key, value === undefined ? (metadata as [string, string][]) : value]);
+	}
+	const out = ['---'];
+	for (const [key, value] of entries) {
+		if (Array.isArray(value)) {
+			out.push(value.length ? `${key}:` : `${key}: {}`);
+			out.push(...value.map(([sub, item]) => `  ${sub}: ${JSON.stringify(item)}`));
+		} else {
+			out.push(`${key}: ${JSON.stringify(value)}`);
 		}
 	}
+	return out.join('\n') + '\n---\n' + rest;
+}
+
+/**
+ * The key and value of a frontmatter line, or an Error.
+ *
+ * The value is undefined for an empty `metadata:` (a block of metadata lines
+ * follows). A top-level key outside `SKILL_FRONTMATTER_KEYS` is refused.
+ */
+function skillEntry(line: string, top: boolean): [string, string | undefined] {
+	const match = SKILL_ENTRY_LINE.exec(line);
+	if (!match) {
+		throw new Error(`has a frontmatter line init cannot read: '${line.trim().slice(0, 40)}'`);
+	}
+	const key = match[1];
+	const raw = match[2] ?? '';
+	if (top && !SKILL_FRONTMATTER_KEYS.includes(key)) {
+		throw new Error(`sets ${key} in its frontmatter`);
+	}
+	if (top && key === 'metadata' && !raw) {
+		return [key, undefined];
+	}
+	let value: unknown;
+	const quoted = SKILL_SINGLE_QUOTED.exec(raw);
+	if (raw.startsWith('"')) {
+		try {
+			value = JSON.parse(raw);
+		} catch {
+			value = undefined;
+		}
+	} else if (quoted) {
+		value = quoted[1].replace(/''/g, "'");
+	} else if (raw && !'-?:,[]{}#&*!|>\'"%@`'.includes(raw[0]) && !/[ \t]#|:[ \t]|:$/.test(raw)) {
+		value = raw;
+	}
+	// an escape can spell a character the line itself may not carry
+	if (typeof value !== 'string' || key.includes('---') || value.includes('---') || /[\ud800-\udfff]/u.test(value) || SKILL_REFUSED_CHARS.test(value)) {
+		throw new Error(`has a ${key} value init cannot read`);
+	}
+	return [key, value];
 }
 
 /**

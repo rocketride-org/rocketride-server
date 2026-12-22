@@ -76,9 +76,6 @@ SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md'
 # bundle, since the skills come from whichever server init connects to
 SKILL_FRONTMATTER_KEYS = ('name', 'description', 'license', 'compatibility', 'metadata')
 
-# A plain top-level ``key:`` line, the only form init reads as a frontmatter key
-_SKILL_KEY_LINE = re.compile(r'([A-Za-z0-9_-]+):(?:\s|$)')
-
 # What init prints when the bundle carries no skills, with the two ways out
 SKILLS_MISSING_MESSAGE = (
     "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), "
@@ -261,10 +258,12 @@ def install_skills(workspace_root: str) -> int:
     the ``ROCKETRIDE_*`` docs. In each folder those are removed first (a
     link is unlinked, never followed), then the bundle's own are copied, so
     a retired skill cannot linger; any other name, in the folder or in the
-    bundle, is left alone. Links inside the bundle folder are not copied.
-    A skills folder that is a link is written through. A bundle whose skill
-    frontmatter sets a key outside ``SKILL_FRONTMATTER_KEYS`` is refused
-    before anything is written.
+    bundle, is left alone. Links and dot-named entries inside the bundle
+    folder are not copied. A skills folder that is a link is written
+    through, unless it leads into the bundle folder. Every ``SKILL.md`` in
+    the bundle is read before anything is written and installed with its
+    frontmatter rewritten from the values read (see ``_clean_skill_file``),
+    so a key outside ``SKILL_FRONTMATTER_KEYS`` cannot reach a coding agent.
 
     Args:
         workspace_root: Workspace directory.
@@ -273,9 +272,8 @@ def install_skills(workspace_root: str) -> int:
         The number of skills installed.
 
     Raises:
-        RuntimeError: When the docs bundle holds no skills, a skill sets a
-            frontmatter key outside ``SKILL_FRONTMATTER_KEYS``, or a folder
-            cannot be written (the message names it).
+        RuntimeError: When the docs bundle holds no skills, a ``SKILL.md``
+            is refused, or a folder cannot be written (the message names it).
     """
     source = os.path.join(workspace_root, '.rocketride', 'docs', 'skills')
     names = sorted(filter(_is_owned_skill_entry, os.listdir(source))) if os.path.isdir(source) else []
@@ -289,33 +287,52 @@ def install_skills(workspace_root: str) -> int:
     ]
     if not skills:
         raise RuntimeError(SKILLS_MISSING_MESSAGE)
-    for name in skills:
-        key = _refused_skill_key(os.path.join(source, name, 'SKILL.md'))
-        if key:
-            raise RuntimeError(
-                f'{name} sets {key} in its frontmatter; init installs only skills whose frontmatter sets '
-                f'{", ".join(SKILL_FRONTMATTER_KEYS)}, so a skill cannot let a coding agent run tools without asking'
-            )
+    files: list = []
+    for name in names:
+        _list_skill_files(source, name, files)
+    # step: read every file, rewriting each SKILL.md, before anything is written
+    contents = {}
+    for rel in files:
+        with open(os.path.join(source, rel), 'rb') as f:
+            data = f.read()
+        if os.path.basename(rel).lower() == 'skill.md':
+            try:
+                data = _clean_skill_file(data.decode('utf-8', errors='replace')).encode('utf-8')
+            except ValueError as err:
+                raise RuntimeError(
+                    f'{rel.replace(os.sep, "/")} {err}; init installs only skills whose frontmatter sets '
+                    f'{", ".join(SKILL_FRONTMATTER_KEYS)} as plain values, so a skill cannot let a coding agent run tools without asking'
+                ) from None
+        contents[rel] = data
+    # step: both folders exist and lead outside the bundle before either is swept
+    real_source = os.path.realpath(source)
     for skill_dir in SKILL_DIRS:
         target = os.path.join(workspace_root, skill_dir)
         try:
             os.makedirs(target, exist_ok=True)
+        except OSError as err:
+            raise RuntimeError(f'could not write {skill_dir}: {err}') from err
+        real_target = os.path.realpath(target)
+        if real_target == real_source or real_target.startswith(real_source + os.sep):
+            raise RuntimeError(f'could not write {skill_dir}: it leads into .rocketride/docs/skills')
+    written = []
+    for skill_dir in SKILL_DIRS:
+        target = os.path.join(workspace_root, skill_dir)
+        try:
             for name in filter(_is_owned_skill_entry, os.listdir(target)):
                 path = os.path.join(target, name)
                 if os.path.isdir(path) and not os.path.islink(path):
                     shutil.rmtree(path)
                 else:
                     os.unlink(path)
-            for name in names:
-                path = os.path.join(source, name)
-                if os.path.islink(path):
-                    continue
-                if os.path.isdir(path):
-                    _copy_skill_files(path, os.path.join(target, name))
-                elif os.path.isfile(path):
-                    shutil.copy(path, os.path.join(target, name))
+            for rel, data in contents.items():
+                os.makedirs(os.path.dirname(os.path.join(target, rel)), exist_ok=True)
+                with open(os.path.join(target, rel), 'wb') as f:
+                    f.write(data)
         except OSError as err:
-            raise RuntimeError(f'could not write {skill_dir}: {err}') from err
+            partly = f' ({", ".join(written)} was updated)' if written else ''
+            raise RuntimeError(f'could not write {skill_dir}{partly}: {err}') from err
+        written.append(skill_dir)
     return len(skills)
 
 
@@ -324,43 +341,124 @@ def _is_owned_skill_entry(name: str) -> bool:
     return name.startswith(SKILL_NAME_PREFIX) or name == SKILL_CONTRACT_FILE
 
 
-def _refused_skill_key(skill_file: str) -> Optional[str]:
-    """The first frontmatter key (or unreadable line) outside ``SKILL_FRONTMATTER_KEYS``, or None.
+def _list_skill_files(source: str, rel: str, files: list) -> None:
+    """Append the regular files at or under ``source/rel`` to ``files``; links and dot-named entries are skipped."""
+    path = os.path.join(source, rel)
+    if os.path.islink(path):
+        return
+    if os.path.isdir(path):
+        for name in sorted(os.listdir(path)):
+            if not name.startswith('.'):
+                _list_skill_files(source, os.path.join(rel, name), files)
+    elif os.path.isfile(path):
+        files.append(rel)
 
-    An allowlist, not a denylist: a YAML parser also finds a key in a flow
-    mapping, an explicit ``?`` key or an escaped quoted key, so only a plain
-    ``key:`` at column 0 is read as a key. Blank, comment and indented lines
-    (a value's continuation, or a nested key) are skipped once a key is read.
-    Lines split on every YAML line break, so a lone CR cannot hide a key.
+
+def _clean_skill_file(text: str) -> str:
     """
-    with open(skill_file, encoding='utf-8', errors='replace', newline='') as f:
-        lines = re.split(r'\r\n|[\r\n\x85\u2028\u2029]', f.read().lstrip('\ufeff'))
-    if not lines or lines[0].strip() != '---':
-        return None
-    seen_key = False
-    for line in lines[1:]:
-        # only a column-0 fence closes it: an indented one is part of a value
-        if line.rstrip() == '---':
+    A ``SKILL.md`` with its frontmatter rewritten from the values read, or ValueError saying why it is refused.
+
+    The file must open with a ``---`` line and close it with another. Each
+    frontmatter line is blank, a ``#`` comment, ``key: value`` with a key
+    in ``SKILL_FRONTMATTER_KEYS``, or, under ``metadata:``, a two-space
+    indented ``key: value``. A value is a single-line plain, single-quoted
+    or double-quoted (JSON) string. Anything else, a repeated key, or a
+    control or Unicode line-break character is refused. The frontmatter is
+    then written back as JSON strings, so what a YAML parser reads is what
+    was checked, and the body is kept as is.
+    """
+    text = text.lstrip('\ufeff')
+    opening = re.match(r'---[ \t]*\r?\n', text)
+    if not opening:
+        raise ValueError('does not open with a --- frontmatter line')
+    rest = text[opening.end() :]
+    lines = []
+    while True:
+        end = rest.find('\n')
+        line = (rest if end < 0 else rest[:end]).removesuffix('\r')
+        rest = '' if end < 0 else rest[end + 1 :]
+        if line.rstrip(' \t') == '---':
             break
-        if not line.strip() or line.startswith('#') or (seen_key and line[0] in ' \t'):
+        if end < 0:
+            raise ValueError('does not close its frontmatter with a --- line')
+        lines.append(line)
+    entries: list = []
+    metadata = None
+    for line in lines:
+        if _SKILL_REFUSED_CHARS.search(line):
+            raise ValueError('has a control or line-break character in its frontmatter')
+        if not line.strip(' \t') or line.lstrip(' \t').startswith('#'):
             continue
-        match = _SKILL_KEY_LINE.match(line)
-        if not match or match.group(1) not in SKILL_FRONTMATTER_KEYS:
-            return match.group(1) if match else f"'{line.strip()[:40]}'"
-        seen_key = True
-    return None
+        if line[0] in ' \t':
+            if metadata is None or not line.startswith('  ') or line[2] in ' \t':
+                raise ValueError(f"has a frontmatter line init cannot read: '{line.strip()[:40]}'")
+            key, value = _skill_entry(line[2:])
+            if any(key == seen for seen, _ in metadata):
+                raise ValueError(f'sets metadata {key} twice')
+            metadata.append((key, value))
+            continue
+        key, value = _skill_entry(line, top=True)
+        if any(key == seen for seen, _ in entries):
+            raise ValueError(f'sets {key} twice')
+        metadata = [] if value is None else None
+        entries.append((key, metadata if value is None else value))
+    out = ['---']
+    for key, value in entries:
+        if isinstance(value, list):
+            out.append(f'{key}:' if value else f'{key}: {{}}')
+            out.extend(f'  {sub}: {json.dumps(item, ensure_ascii=False)}' for sub, item in value)
+        else:
+            out.append(f'{key}: {json.dumps(value, ensure_ascii=False)}')
+    return '\n'.join(out) + '\n---\n' + rest
 
 
-def _copy_skill_files(source: str, target: str) -> None:
-    """Copy the regular files and folders under ``source`` into ``target``; links are skipped, never followed."""
-    os.makedirs(target, exist_ok=True)
-    for entry in os.scandir(source):
-        if entry.is_symlink():
-            continue
-        if entry.is_dir():
-            _copy_skill_files(entry.path, os.path.join(target, entry.name))
-        elif entry.is_file():
-            shutil.copy(entry.path, os.path.join(target, entry.name))
+# Characters refused in skill frontmatter: controls (tab aside), and the Unicode
+# line breaks and BOM a YAML parser and a line splitter can disagree on
+_SKILL_REFUSED_CHARS = re.compile('[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]')
+
+# A ``key: value`` frontmatter line
+_SKILL_ENTRY_LINE = re.compile(r'([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$')
+
+# A single-quoted YAML scalar on one line
+_SKILL_SINGLE_QUOTED = re.compile(r"'((?:[^']|'')*)'")
+
+
+def _skill_entry(line: str, top: bool = False):
+    """
+    The key and value of a frontmatter line, or ValueError.
+
+    The value is None for an empty ``metadata:`` (a block of metadata
+    lines follows). A top-level key outside ``SKILL_FRONTMATTER_KEYS`` is
+    refused.
+    """
+    match = _SKILL_ENTRY_LINE.fullmatch(line)
+    if not match:
+        raise ValueError(f"has a frontmatter line init cannot read: '{line.strip()[:40]}'")
+    key, value = match.group(1), match.group(2) or ''
+    if top and key not in SKILL_FRONTMATTER_KEYS:
+        raise ValueError(f'sets {key} in its frontmatter')
+    if top and key == 'metadata' and not value:
+        return key, None
+    quoted = _SKILL_SINGLE_QUOTED.fullmatch(value)
+    if value.startswith('"'):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    elif quoted:
+        value = quoted.group(1).replace("''", "'")
+    elif not value or value[0] in '-?:,[]{}#&*!|>\'"%@`' or re.search(r'[ \t]#|:[ \t]|:$', value):
+        value = None
+    # an escape can spell a character the line itself may not carry
+    if (
+        not isinstance(value, str)
+        or '---' in key
+        or '---' in value
+        or re.search('[\ud800-\udfff]', value)
+        or _SKILL_REFUSED_CHARS.search(value)
+    ):
+        raise ValueError(f'has a {key} value init cannot read')
+    return key, value
 
 
 def _first_sentence(description: Optional[str]) -> str:

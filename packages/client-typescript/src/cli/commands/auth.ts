@@ -721,7 +721,7 @@ pair unless --no-deploy.`,
 						const count = installSkills(workspaceRoot);
 						out.line(`Agent skills installed (${count}) in .claude/skills (Claude Code) and .agents/skills (Codex, Cursor).`);
 					} catch (err) {
-						out.line(`Agent skills skipped: ${err instanceof Error ? err.message : String(err)}`);
+						out.line(`Agent skills not installed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
 
