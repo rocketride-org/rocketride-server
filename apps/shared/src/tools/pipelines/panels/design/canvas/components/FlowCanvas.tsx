@@ -516,7 +516,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 						border: '1px solid var(--rr-border)',
 						borderRadius: 8,
 						padding: '8px 16px',
-						boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+						boxShadow: '0 4px 12px var(--rr-shadow-widget)',
 						display: 'flex',
 						alignItems: 'center',
 						gap: 8,
