@@ -145,7 +145,6 @@ def regenerate(readme: Path, validator, write: bool = True) -> tuple[bool, str |
     written; a table the validator would reject is an error, not a file change.
     """
     raw = readme.read_bytes().decode('utf-8')
-    crlf = '\r\n' in raw
     text = raw.replace('\r\n', '\n')
     start, end = text.find(START), text.find(END)
     if start == -1 and end == -1:
@@ -161,15 +160,21 @@ def regenerate(readme: Path, validator, write: bool = True) -> tuple[bool, str |
         return False, f'{readme}: {err}'
     region = f'{START}\n{NOTE}\n\n{block}\n{END}'
     updated = text[:start] + region + text[end + len(END) :]
+    # Only the generated block takes the line ending of its START line; the rest of
+    # a README with mixed endings stays byte for byte as it was.
+    raw_start = raw.find(START)
+    raw_end = raw.find(END)
+    raw_region = region.replace('\n', '\r\n') if raw.startswith('\r\n', raw_start + len(START)) else region
+    raw_updated = raw[:raw_start] + raw_region + raw[raw_end + len(END) :]
     failed = [
         f'{check} ({detail})' for status, check, detail in validator.profile_results(svc, updated) if status == 'FAIL'
     ]
     if failed:
         return False, f'{readme}: the generated table fails the validator: ' + '; '.join(failed)
-    if updated == text:
+    if raw_updated == raw:
         return False, None
     if write:
-        readme.write_bytes((updated.replace('\n', '\r\n') if crlf else updated).encode('utf-8'))
+        readme.write_bytes(raw_updated.encode('utf-8'))
     return True, None
 
 

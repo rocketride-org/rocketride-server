@@ -128,6 +128,19 @@ def test_crlf_readme_keeps_its_line_endings(tmp_path):
     assert b'\r\n' in raw and b'\n' not in raw.replace(b'\r\n', b'')
 
 
+def test_mixed_line_endings_outside_the_block_are_kept(tmp_path):
+    mixed = MARKED.replace('\n', '\r\n', 1)
+    start = mixed.index('<!-- ROCKETRIDE:GENERATED:PROFILES START -->')
+    mixed = mixed[:start] + mixed[start:].replace('\r\n', '\n')
+    node = make_node(tmp_path, {'a': branch('A'), 'b': branch('B'), 'c': branch('C')}, 'a', readme=mixed)
+    before = (node / 'README.md').read_bytes()
+    GEN.main([str(node)])
+    after = (node / 'README.md').read_bytes()
+    head = before[: before.index(b'<!-- ROCKETRIDE:GENERATED:PROFILES START -->')]
+    assert after.startswith(head) and head.count(b'\r\n') == 1
+    assert after[len(head) :].count(b'\r\n') == 0
+
+
 def test_readme_without_markers_is_left_alone(tmp_path):
     node = make_node(
         tmp_path, {'a': branch('A'), 'b': branch('B')}, 'a', readme='# Demo\n\n## Profiles\n\nhand table\n'
