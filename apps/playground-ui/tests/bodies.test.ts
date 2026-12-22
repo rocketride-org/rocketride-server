@@ -22,6 +22,7 @@ import { failureSentence as refusalSentence } from '../src/core/refusal';
 
 // Read loosely, so a missing function fails the assertions rather than the import
 const sentenceOf = (bodiesModule as Record<string, unknown>).sentenceOf as ((data: AnswerBodyData, agentName: string, who: FailureViewer | undefined) => string) | undefined;
+const refusedForAccount = (bodiesModule as Record<string, unknown>).refusedForAccount as ((data: AnswerBodyData) => boolean) | undefined;
 
 const AGENT = 'Order summary';
 const ADMIN: FailureViewer = { admin: true, held: true };
@@ -65,4 +66,11 @@ test('a refusal for consent reads the refusal\'s sentence, whoever reads it', ()
 	const data = failed({ code: 'TASK_AUTH_REQUIRED', missing: [CONSENT_NEEDED], consent: QUESTION } as unknown as Partial<AnswerBodyData>);
 	assert.notEqual(refusalSentence(data, AGENT), accountSentence('TASK_AUTH_REQUIRED', AGENT, data.error, ADMIN), 'the two sentences differ, so the routing shows');
 	assert.equal(sentenceOf?.(data, AGENT, ADMIN), refusalSentence(data, AGENT));
+});
+
+test('the account sentence replaces the file rows only when every failed file was refused for the account', () => {
+	const credits = { name: 'a.pdf', state: 'failed', error: 'no credit', code: 'OUT_OF_CREDITS' };
+	const own = { name: 'b.pdf', state: 'failed', error: 'socket closed' };
+	assert.equal(refusedForAccount?.(failed({ code: 'OUT_OF_CREDITS', files: [credits, { ...credits, name: 'c.pdf' }] } as unknown as Partial<AnswerBodyData>)), true);
+	assert.equal(refusedForAccount?.(failed({ code: 'OUT_OF_CREDITS', files: [own, credits] } as unknown as Partial<AnswerBodyData>)), false, 'a file that failed for its own reason keeps its row');
 });

@@ -142,6 +142,8 @@ export interface AnswerFile {
 	latest?: string;
 	/** Why it failed. */
 	error?: string;
+	/** The error code the server sent for this file, when it sent one. */
+	code?: string;
 	/** Its close body. */
 	result?: ResultBody;
 }

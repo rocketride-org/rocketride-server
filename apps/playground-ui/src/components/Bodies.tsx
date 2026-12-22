@@ -320,6 +320,21 @@ export function sentenceOf(data: AnswerBodyData, agentName: string, who: Failure
 	return failureSentence(data, agentName);
 }
 
+/** The codes of a refusal for the workspace's account. */
+const ACCOUNT_CODES: ReadonlySet<string> = new Set(['OUT_OF_CREDITS', 'SUBSCRIPTION_REQUIRED']);
+
+/**
+ * Whether a failed request that sent files reads as one refusal for the
+ * workspace's account: its code is an account code, and so is every
+ * file's. A file that failed for a reason of its own keeps its row.
+ *
+ * @param data - The answer.
+ * @returns True when the account sentence replaces the file rows.
+ */
+export function refusedForAccount(data: AnswerBodyData): boolean {
+	return data.state === 'failed' && ACCOUNT_CODES.has(data.code ?? '') && (data.files ?? []).every((f) => f.state === 'failed' && ACCOUNT_CODES.has(f.code ?? ''));
+}
+
 /**
  * Copies text to the clipboard (best effort).
  *
@@ -424,7 +439,7 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 	// ── Settled ───────────────────────────────────────────────────────────
 	// A refusal of the whole request (tokens, subscription) reads as its sentence even when files were sent:
 	// every file failed with the server's line, which stays in Raw
-	const refusedWhole = data.state === 'failed' && (data.code === 'OUT_OF_CREDITS' || data.code === 'SUBSCRIPTION_REQUIRED') && files.every((f) => f.state === 'failed');
+	const refusedWhole = refusedForAccount(data);
 	const failedWhole = data.state === 'failed' && (files.length === 0 || refusedWhole);
 	const seconds = data.endedAt ? Math.max(1, Math.round((data.endedAt - data.startedAt) / 1000)) : null;
 	const lines = refusalLines(data, editable);
