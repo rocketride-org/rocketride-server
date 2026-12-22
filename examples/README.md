@@ -4,6 +4,20 @@ Ready-to-use `.pipe` templates for common AI workflows. Open any template in the
 
 ## Templates
 
+### hello-engine.pipe
+
+**The smallest pipeline that runs on a fresh local engine.** A webhook receives text and a text response node returns it, with no model, no provider key and no external service.
+
+```
+webhook -> response_text
+```
+
+Start it with `rocketride start --pipeline examples/hello-engine.pipe --uri ws://localhost:5565 --apikey rr_local`, then post text to `http://localhost:5565/webhook/rocketride.hello-engine.source_1` with `Authorization: Bearer rr_local` and `Content-Type: text/plain`. The text comes back under the `text` key. Walkthrough: [Hello Engine](https://docs.rocketride.ai/examples/hello-engine).
+
+**Required connections:** None
+
+---
+
 ### rag-pipeline.pipe
 
 **Full RAG (Retrieval-Augmented Generation) system** with separate ingestion and query flows.

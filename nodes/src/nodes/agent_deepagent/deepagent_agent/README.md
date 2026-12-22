@@ -1,5 +1,6 @@
 ---
 title: Deep Agent
+description: "RocketRide agent node built on the deepagents library (LangChain and LangGraph), with planning, persistent state and optional subagents."
 date: 2026-04-13
 sidebar_position: 1
 ---

@@ -86,6 +86,7 @@ const SPINE = [
 	{
 		label: 'Examples',
 		items: [
+			{ id: 'examples/hello-engine', label: 'Hello Engine' },
 			{ id: 'examples/agent-templates', label: 'Agent Templates' },
 			{ id: 'examples/rag-pipeline', label: 'RAG Pipeline' },
 			{ id: 'examples/webhook-pipeline', label: 'Webhook Pipeline' },

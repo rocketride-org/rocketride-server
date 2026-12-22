@@ -18,7 +18,7 @@ The node consumes text, writes non-empty output as UTF-8 `.txt` files on the con
 
 ## Configuration
 
-Name the node's SMB share connection (see [Authentication](#authentication)) and set the destination path first; anonymization settings only matter when sensitive content should be masked before export.
+Name the node's SMB share connection (see [Authentication](#authentication)) and set the destination path first; leave anonymization off (see Anonymization).
 
 ### SMB destination
 

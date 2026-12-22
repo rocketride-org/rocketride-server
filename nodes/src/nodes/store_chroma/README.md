@@ -64,7 +64,7 @@ The retrieval score controls which semantic hits are emitted after distance conv
 
 Valid values are `1` to `1000`, written as an integer (`50`) or an integer string (`"50"`). Any non-integer value (a `${...}` included), or an integer outside that range, is rejected when the node starts instead of being silently clamped, so a mistyped value surfaces immediately rather than quietly changing how many documents you retrieve.
 
-To widen the pool for a reranker or for hard, specific questions, pick a value comfortably above the caller's limit, for example `50`, and place a `rerank_cohere` node after this one to reorder the candidates and keep a small, high-relevance set. A complete example is at [`examples/rag-rerank-pipeline.pipe`](../../../../examples/rag-rerank-pipeline.pipe).
+To widen the pool for a reranker or for hard, specific questions, pick a value comfortably above the caller's limit, for example `50`, and place a `rerank_cohere` node after this one to reorder the candidates and keep a small, high-relevance set. A complete example is at [`examples/rag-rerank-pipeline.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/rag-rerank-pipeline.pipe).
 
 ### Collection creation
 

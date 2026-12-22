@@ -161,7 +161,7 @@ The answer is written to whichever output lanes are connected; a `table` listene
 receives `{session_id, status, output}` for downstream DB/ETL nodes. An **Agent** must be
 configured - the pipeline step raises if it is empty. Empty input starts no session.
 
-Example: [`examples/guild-agent.pipe`](../../../../examples/guild-agent.pipe) (chat -> Guild.ai ->
+Example: [`examples/guild-agent.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/guild-agent.pipe) (chat -> Guild.ai ->
 response).
 
 ### As a tool
@@ -213,7 +213,7 @@ configuration, `RuntimeError` for API and transport failures. The engine convert
 exception into the structured error an agent sees, so an agent can still read the message and
 correct itself.
 
-Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-delegate-agent.pipe)
+Example: [`examples/guild-delegate-agent.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/guild-delegate-agent.pipe)
 (a RocketRide agent with Guild.ai bound as a tool).
 
 ### Configuration

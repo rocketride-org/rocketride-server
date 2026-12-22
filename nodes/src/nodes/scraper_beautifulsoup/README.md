@@ -1,6 +1,6 @@
 # scraper_beautifulsoup
 
-A RocketRide web scraping node built on BeautifulSoup. Use it as a run-once pipeline source that pulls public JSON APIs, RSS/Atom feeds, and HTML pages into rows, or as a set of page-reading tools for an agent. It needs no API key or paid service.
+A RocketRide web scraping node built on BeautifulSoup that reads public JSON APIs, RSS/Atom feeds and HTML pages. Use it as a run-once pipeline source that pulls them into rows, or as a set of page-reading tools for an agent. It needs no API key or paid service.
 
 ## About BeautifulSoup
 
