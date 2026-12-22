@@ -16,8 +16,7 @@ import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } f
 import type { CSSProperties, ReactNode } from 'react';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
-import { Button, ConnectionManager, InputField, SelectMenu, commonStyles } from 'shell';
-import type { ISelectMenuOption } from 'shell';
+import { Button, ConnectionManager, InputField, commonStyles } from 'shell';
 import { keyNotSavedText, providerMenu } from 'shared/modules/agent/connectModel';
 import type { AgentStartModel } from 'shared/modules/agent/host';
 import type { ProviderId, ProviderOffer } from 'shared/modules/agent/model';
@@ -125,7 +124,7 @@ export function mayMoveFocus(within: Element | null): boolean {
 /** Marks what a tray that just opened focuses: an input, or a wrapper of a button. */
 const FIRST = 'data-rr-tray-first';
 
-const CONTROL = 'input:not([disabled]), button:not([disabled])';
+const CONTROL = 'input:not([disabled]), button:not([disabled]), select:not([disabled])';
 
 /** Focuses the tray's first control: the first one-press button, else the key field, else the tray itself. */
 export function focusFirstIn(tray: HTMLElement): void {
@@ -151,6 +150,7 @@ const styles: Record<string, CSSProperties> = {
 	// icon and a bar in the error colour
 	error: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 6, alignItems: 'start', margin: 0, paddingLeft: 8, borderLeft: '2px solid var(--rr-color-error)', fontSize: 12, lineHeight: 1.5, color: 'var(--rr-text-primary)' },
 	errorIcon: { display: 'flex', marginTop: 2, color: 'var(--rr-color-error)' },
+	select: { height: 30, minWidth: 0, width: '100%', padding: '0 8px', borderRadius: 6, border: '1px solid var(--rr-border-input)', background: 'var(--rr-bg-input)', color: 'var(--rr-text-primary)', font: 'inherit', fontSize: 12 },
 	foot: { display: 'flex', alignItems: 'center', justifyContent: 'flex-start' },
 	chipIcon: { display: 'inline-flex', marginLeft: 6 },
 };
@@ -164,7 +164,7 @@ const rowStyle = (narrow: boolean): CSSProperties => (narrow ? { display: 'grid'
 /** The key row: provider, key, Connect; one column in a narrow pane. */
 const keyRowStyle = (narrow: boolean): CSSProperties => (narrow ? { display: 'grid', rowGap: 6 } : { display: 'grid', gridTemplateColumns: 'minmax(0, 11em) minmax(0, 1fr) auto', columnGap: 8, alignItems: 'center' });
 
-/** The key field's focus ring, drawn while focused, as the prompt box draws its own: the shell's InputField draws none. */
+/** The provider menu's and the key field's focus ring, drawn while focused, as the prompt box draws its own: the shell's InputField draws none. */
 const ringed = (style: CSSProperties, focused: boolean): CSSProperties => ({ ...style, outline: focused ? '2px solid var(--rr-border-focus)' : 'none', outlineOffset: 1 });
 
 /** The chip: the height of the button beside it, outlined in the brand colour so it reads as the one step left. */
@@ -249,7 +249,7 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 	const [key, setKey] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [focus, setFocus] = useState<'tray' | 'key' | null>(null);
+	const [focus, setFocus] = useState<'tray' | 'select' | 'key' | null>(null);
 	// step: after "Add a key instead", the key field (else the provider menu) takes the focus once drawn
 	const focusKey = useRef(false);
 	// step: the tray is the parent's ref, and this tray's own, to take the focus after a failed step
@@ -338,11 +338,11 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 	const { featured, more } = providerMenu(setup.providers);
 	const listed = more.filter((p) => p.models.kind !== 'typed');
 	const typed = more.filter((p) => p.models.kind === 'typed');
-	const optionText = (p: ProviderOffer): string => (isReady(setup, p.id) ? `${p.title} (connected)` : p.title);
-	const option = (p: ProviderOffer): ISelectMenuOption => ({ id: p.id, label: optionText(p), selected: p.id === picked });
-	// step: a group's name is a line of the menu that cannot be chosen: SelectMenu has no group heading
-	const group = (name: string, members: readonly ProviderOffer[]): ISelectMenuOption[] => (members.length > 0 ? [{ id: `group:${name}`, label: name, disabled: true }, ...members.map(option)] : []);
-	const menu: ISelectMenuOption[] = [...featured.map(option), ...group('More providers', listed), ...group('Your own server', typed)];
+	const option = (p: ProviderOffer): ReactNode => (
+		<option key={p.id} value={p.id}>
+			{isReady(setup, p.id) ? `${p.title} (connected)` : p.title}
+		</option>
+	);
 	const firstRowWithButton = rows.findIndex((row) => row.button);
 
 	return (
@@ -360,11 +360,10 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 			}}
 			onKeyDown={(e) => {
 				// step: Escape closes, never while a key is saved (its answer would be lost), nor from the provider
-				// menu while its list is open (Escape there closes the list), nor from a popup drawn elsewhere (React
-				// passes its events up)
+				// menu (Escape there dismisses its list), nor from a popup drawn elsewhere (React passes its events up)
 				if (e.key !== 'Escape' || busy || e.defaultPrevented || !onClose) return;
 				const target = e.target as Element;
-				if ((target.id === selectId && target.getAttribute('aria-expanded') === 'true') || !e.currentTarget.contains(target as Node)) return;
+				if (target.tagName === 'SELECT' || !e.currentTarget.contains(target as Node)) return;
 				e.preventDefault();
 				e.stopPropagation();
 				onClose();
@@ -405,7 +404,23 @@ export const ConnectTray = forwardRef<HTMLElement, ConnectTrayProps>(({ id, setu
 					}}
 				>
 					<div style={keyRowStyle(narrow)}>
-						<SelectMenu id={selectId} aria-label="Provider" value={provider ? optionText(provider) : undefined} options={menu} disabled={disabled || busy} onSelect={choose} />
+						{/* raw <select>: the shell's SelectMenu has no group heading rows, no arrow-key or type-ahead handling, no visible focus ring on its trigger, and portals its list to the end of the page's focus order */}
+						<select
+							id={selectId}
+							aria-label="Provider"
+							style={ringed(styles.select, focus === 'select')}
+							value={picked}
+							disabled={disabled || busy}
+							onChange={(e) => {
+								if (e.target.value) choose(e.target.value);
+							}}
+							onFocus={() => setFocus('select')}
+							onBlur={() => setFocus(null)}
+						>
+							{featured.map(option)}
+							{listed.length > 0 && <optgroup label="More providers">{listed.map(option)}</optgroup>}
+							{typed.length > 0 && <optgroup label="Your own server">{typed.map(option)}</optgroup>}
+						</select>
 						{provider && takesKey && (
 							<>
 								<label htmlFor={keyId} style={commonStyles.srOnly}>
