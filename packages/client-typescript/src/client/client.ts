@@ -55,7 +55,7 @@ const TOO_MANY_MESSAGE = 'Too many authentication attempts';
 const BAD_REQUEST_MESSAGE = 'Bad request';
 // What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
 const KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)';
-const KEY_REJECTED_HINT = 'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey ""` for a new one (add `--deploy --uri <uri>` for the deployment key).';
+const KEY_REJECTED_HINT = 'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey ""` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead.';
 
 // Global counter for generating unique client IDs
 let clientId = 0;
@@ -1512,7 +1512,7 @@ export class RocketRideClient extends DAPClient {
 				// A refusal with no code is the key's. A coded one (a protocol the server does not speak), too many
 				// attempts, a failure on the server's side and a refused sign-in code (cd_) keep the server's text alone
 				if (sent && !sent.startsWith('cd_') && !(response as unknown as Record<string, unknown>).code && ![NO_AUTH_MESSAGE, TOO_MANY_MESSAGE, BAD_REQUEST_MESSAGE].includes(response.message ?? '')) {
-					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), message: `${KEY_REJECTED_MESSAGE}. Server said: ${response.message ?? 'Authentication failed'}`, hint: KEY_REJECTED_HINT });
+					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), message: `${KEY_REJECTED_MESSAGE}. Server said: ${response.message?.trim() || 'Authentication failed'}`, hint: KEY_REJECTED_HINT });
 				}
 				throw new AuthenticationException(response as unknown as Record<string, unknown>);
 			}

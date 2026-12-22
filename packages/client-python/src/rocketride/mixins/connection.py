@@ -85,6 +85,7 @@ _KEY_REJECTED_HINT = (
     'or the key you pass in, to a current key for this server. '
     'RocketRide Cloud: run `rocketride login --apikey ""` for a new one '
     '(add `--deploy --uri <uri>` for the deployment key).'
+    ' If a sandbox or proxy injects the key as an Authorization header, renew that key instead.'
 )
 
 #: The attach this task belongs to, as a MARK: one object per attach, never the client.
@@ -412,7 +413,8 @@ class ConnectionMixin(DAPClient):
             # on_disconnected as the server's own close does, and a login that follows waits it out
             if sent_on is not None and sent_on.is_connected():
                 sent_on.disconnect()
-            message = response.get('message', 'Authentication failed')
+            # An empty or null message reads as no message
+            message = response.get('message') or 'Authentication failed'
             result: Dict[str, Any] = {'message': message}
             sent = str(auth_args['auth'] or '').strip()
             if message == _NO_AUTH_MESSAGE and not sent:
