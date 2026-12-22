@@ -84,6 +84,18 @@ export interface AssistantMessage {
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
 
+/** Whether an untyped value has a Message's shape, so the turn rules can read it. */
+function isMessage(value: unknown): boolean {
+	if (typeof value !== 'object' || value === null) {
+		return false;
+	}
+	const { role, content } = value as { role?: unknown; content?: unknown };
+	if (role !== 'user' && role !== 'assistant') {
+		return false;
+	}
+	return typeof content === 'string' || (Array.isArray(content) && content.every((block) => typeof block === 'object' && block !== null && typeof (block as { type?: unknown }).type === 'string'));
+}
+
 export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence' | 'refusal';
 
 /**
@@ -450,6 +462,9 @@ export class Question {
 		}
 		if (this.messages.length === 0) {
 			return undefined;
+		}
+		if (!this.messages.every(isMessage)) {
+			return "a message needs role 'user' or 'assistant' and content that is a string or a list of typed blocks";
 		}
 		if (this.history.length > 0) {
 			return 'history cannot be used with messages';
