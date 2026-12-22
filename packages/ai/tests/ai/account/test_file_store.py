@@ -12,8 +12,9 @@ Tests cover:
 import pytest
 import tempfile
 import shutil
+from pathlib import Path
 
-from ai.account.store import Store, StorageError
+from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.file_store import FileStore, DIR_MARKER
 from ai.account.models import RequestContext
 from ai.account.store_providers.filesystem import FilesystemStore
@@ -215,6 +216,44 @@ class TestReadWrite:
         """Reading a nonexistent file raises StorageError."""
         with pytest.raises(StorageError):
             await fs.read('does-not-exist.txt')
+
+
+class TestCreateJson:
+    """create_json: a JSON document created only when no file is at the path, by the backend's atomic create."""
+
+    @pytest.mark.asyncio
+    async def test_the_first_create_stores_and_a_later_one_leaves_it(self, fs):
+        """The first call creates the document; a later one is told a file is there and changes nothing."""
+        assert await fs.create_json('owner/id.json', {'id': 'first'}) is True
+        assert await fs.create_json('owner/id.json', {'id': 'second'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'first'}
+
+    @pytest.mark.asyncio
+    async def test_a_file_put_there_before_is_left_as_it_is(self, fs):
+        """A document put_json wrote is a file there: the create refuses to replace it."""
+        await fs.put_json('owner/id.json', {'id': 'put'})
+        assert await fs.create_json('owner/id.json', {'id': 'created'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'put'}
+
+    @pytest.mark.asyncio
+    async def test_each_account_creates_its_own(self, fs, fs2):
+        """One path in two accounts' trees is two files: each account's first create stores its own."""
+        assert await fs.create_json('id.json', {'id': 'one'}) is True
+        assert await fs2.create_json('id.json', {'id': 'two'}) is True
+        assert (await fs.get_json('id.json'), await fs2.get_json('id.json')) == ({'id': 'one'}, {'id': 'two'})
+
+    @pytest.mark.asyncio
+    async def test_a_value_that_cannot_be_stored_or_a_path_open_for_writing_is_refused(self, fs):
+        """The same refusals put_json makes: an unserialisable value, a path a handle holds open for writing."""
+        # 1. A value JSON cannot hold
+        with pytest.raises(StorageError, match='not JSON-serialisable'):
+            await fs.create_json('bad.json', {'n': float('nan')})
+
+        # 2. A path open for writing, until its handle closes
+        handle = await fs.open_write('open.json')
+        with pytest.raises(StorageError, match='already open for writing'):
+            await fs.create_json('open.json', {'id': 'x'})
+        await fs.close_write(handle)
 
 
 class TestDelete:
@@ -474,6 +513,43 @@ class TestHandleIO:
         handle_id2 = await fs.open_write('orphan.bin')
         await fs.close_write(handle_id2)
 
+    @staticmethod
+    def _fails_halfway(istore, monkeypatch):
+        """Make the backend's next chunk write store half of its bytes and then fail, as a full disk does."""
+        writing = istore.write_chunk
+
+        async def half_then_fails(path, context, data):
+            await writing(path, context, data[: len(data) // 2])
+            raise StorageError('No space left on device')
+
+        monkeypatch.setattr(istore, 'write_chunk', half_then_fails)
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_fails_partway_leaves_the_old_content(self, fs, istore, store, monkeypatch):
+        """write() raising partway saves none of it: the file keeps its old bytes, and no temporary is left."""
+        await fs.write('doc.bin', b'the old content')
+        stored = await istore.list_stored_files('')
+        self._fails_halfway(istore, monkeypatch)
+
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write('doc.bin', b'the new content, never finished')
+
+        assert await fs.read('doc.bin') == b'the old content'
+        assert await istore.list_stored_files('') == stored
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_a_write_of_a_new_file_that_fails_partway_creates_nothing(self, fs, istore, store, monkeypatch):
+        """write() raising partway on a path with no file leaves no file there, partial or empty."""
+        self._fails_halfway(istore, monkeypatch)
+
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write('new.bin', b'the new content, never finished')
+
+        assert (await fs.stat('new.bin'))['exists'] is False
+        assert await istore.list_stored_files('') == []
+        assert not store._shared_handles and not store._shared_write_locks
+
     @pytest.mark.asyncio
     async def test_invalid_handle(self, fs):
         """Operations on invalid handles raise StorageError."""
@@ -521,6 +597,36 @@ class TestRmdirGuards:
         assert await fs.read('survivor.txt') == b'stay'
 
     @pytest.mark.asyncio
+    async def test_rmdir_never_deletes_a_sibling_sharing_its_name_prefix(self, fs, istore, monkeypatch):
+        """An object store lists 'kb/' by the raw prefix 'kb' (normpath drops the '/'): 'kbx/' must survive."""
+        await fs.write('kb/a.txt', b'gone')
+        await fs.write('kbx/b.txt', b'stay')
+        listed = istore.list_files
+
+        async def by_raw_prefix(prefix=''):
+            return [f for f in await listed('') if f.startswith(prefix.rstrip('/'))]
+
+        monkeypatch.setattr(istore, 'list_files', by_raw_prefix)
+        await fs.rmdir('kb', recursive=True)
+        assert await fs.read('kbx/b.txt') == b'stay'
+        with pytest.raises(StorageNotFoundError):
+            await fs.read('kb/a.txt')
+
+    @pytest.mark.asyncio
+    async def test_list_dir_never_lists_a_sibling_sharing_its_name_prefix(self, fs, istore, monkeypatch):
+        """An object store lists 'kb/' by the raw prefix 'kb': 'kbx/' is not one of its entries."""
+        await fs.write('kb/a.txt', b'mine')
+        await fs.write('kbx/b.txt', b'other')
+        listed = istore.list_files
+
+        async def by_raw_prefix(prefix=''):
+            return [f for f in await listed('') if f.startswith(prefix.rstrip('/'))]
+
+        monkeypatch.setattr(istore, 'list_files', by_raw_prefix)
+        names = [entry['name'] for entry in (await fs.list_dir('kb'))['entries']]
+        assert names == ['a.txt']
+
+    @pytest.mark.asyncio
     async def test_rmdir_refuses_when_writer_open(self, fs):
         """Open writer under the prefix must block rmdir."""
         handle_id = await fs.open_write('project/data.bin')
@@ -540,6 +646,50 @@ class TestRmdirGuards:
                 await fs.rmdir('project', recursive=True)
         finally:
             await fs.close_read(info['handle'])
+
+
+class TestCrashLeftTemporaries:
+    """A temporary the filesystem store's write left behind goes with its folder on a delete or a move."""
+
+    @staticmethod
+    def _leave_temporary(fs, temp_dir, folder):
+        """Put a crash-left write temporary into a folder, beside the folder's file; returns its disk path."""
+        disk = Path(temp_dir) / fs._full_path(folder)
+        temporary = disk / '.rr-create-k3j9x2a1.new'
+        temporary.write_bytes(b'half a catalog')
+        return temporary
+
+    @pytest.mark.asyncio
+    async def test_rmdir_deletes_a_temporary_a_crash_left(self, fs, istore, temp_dir):
+        """The folder's listing hides the temporary; the delete still takes it."""
+        await fs.write('runs/catalog.json', b'{}')
+        temporary = self._leave_temporary(fs, temp_dir, 'runs')
+        assert await istore.list_files(fs._full_path('runs') + '/') == [fs._full_path('runs/catalog.json')]
+
+        await fs.rmdir('runs', recursive=True)
+
+        assert not temporary.exists()
+        assert await istore.list_stored_files(fs._full_path('runs') + '/') == []
+
+    @pytest.mark.asyncio
+    async def test_a_directory_rename_moves_a_temporary_a_crash_left(self, fs, istore, temp_dir):
+        """Nothing of the store stays under the old name."""
+        await fs.write('old_dir/catalog.json', b'{}')
+        temporary = self._leave_temporary(fs, temp_dir, 'old_dir')
+
+        await fs.rename('old_dir', 'new_dir')
+
+        assert not temporary.exists()
+        assert await istore.list_stored_files(fs._full_path('old_dir') + '/') == []
+        assert await fs.read('new_dir/catalog.json') == b'{}'
+
+    @pytest.mark.asyncio
+    async def test_a_users_file_that_shares_the_prefix_is_listed(self, fs, istore):
+        """Only the store's own temporaries are hidden: '.rr-create-' then '.new'."""
+        await fs.write('notes/.rr-create-checklist.md', b'mine')
+        await fs.write('notes/.rr-create-.new', b'mine too')
+        listed = await istore.list_files(fs._full_path('notes') + '/')
+        assert sorted(name.rsplit('/', 1)[-1] for name in listed) == ['.rr-create-.new', '.rr-create-checklist.md']
 
 
 class TestRenameGuards:

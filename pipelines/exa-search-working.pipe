@@ -1,4 +1,5 @@
 {
+  "schema": 2,
   "viewport": {
     "x": 89.25,
     "y": 66.4375,
@@ -9,14 +10,13 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Exa search chat",
       "description": "Accepts user chat input",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -28,7 +28,7 @@
           "height": 61
         },
         "data": {
-          "provider": "chat",
+          "provider": "rocketride.chat",
           "class": [
             "source"
           ],
@@ -40,20 +40,14 @@
     },
     {
       "id": "search_exa_1",
-      "provider": "search_exa",
+      "provider": "rocketride.search_exa",
       "name": "Exa search",
       "config": {
-        "profile": "default",
-        "default": {
-          "apikey": "${ROCKETRIDE_EXA_KEY}",
-          "highlightChars": 600,
-          "includeHighlights": true,
-          "numResults": 5,
-          "type": "auto"
-        },
-        "parameters": {
-          "google": {}
-        }
+        "connection": "Exa",
+        "type": "auto",
+        "numResults": 5,
+        "includeHighlights": true,
+        "highlightChars": 600
       },
       "ui": {
         "position": {
@@ -65,7 +59,7 @@
           "height": 96
         },
         "data": {
-          "provider": "search_exa",
+          "provider": "rocketride.search_exa",
           "class": [
             "search"
           ],
@@ -83,7 +77,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response",
+      "provider": "rocketride.response",
       "name": "Response",
       "config": {
         "lanes": []
@@ -98,7 +92,7 @@
           "height": 31
         },
         "data": {
-          "provider": "response",
+          "provider": "rocketride.response",
           "class": [
             "target"
           ],

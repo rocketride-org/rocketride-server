@@ -32,25 +32,26 @@
 //                                         never consulted by the strip
 //   STRIP    this workspace's sidebar   — the pins + order below
 //
-// Pins and order live in the SHELL PARTITION of the workspace prefs — the
-// same bag VS Code's DevToolStore writes — so both hosts read one strip per
-// server workspace, and the list cannot change underfoot when the active
-// app switches (the old home, the active app's bag, did exactly that).
+// Pins and order live in the ACTIVE APP's partition of the workspace prefs
+// (the toolbar is app state, workspace/devToolPins). Here that app is Rocket
+// Builder itself, `rocketride.pipeBuilder`: the same bag VS Code's
+// DevToolStore writes, so both hosts read one strip per server workspace.
 //
 // The pinned TABS still resolve against the login manifest (appManifest):
 // a tab must be loadable this session, and the manifest is the loadable
 // set. The PICKER list is the fetched catalog — a reachable tool that is
 // not yet loadable may be pinned; its tab mounts once the manifest carries
 // it (the same tolerance VS Code's bare-row fallback gives).
+//
+// The list is read through workspace/devToolPins' one reader (the default
+// while it is empty or absent) and every change goes through its one writer,
+// which waits for the workspace file to load before it reads and stores.
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
-import { ConnectionManager, realmPrefsHub, registerSettings, useWorkspace } from 'shell';
+import { ConnectionManager, addModule, appPartition, containerIdOf, moveModule, offerModule, pinIdOf, readModuleList, realmPrefsHub, registerSettings, removeModule, saveModuleList, storeToolIds, useWorkspace, writeModuleList } from 'shell';
 import { TOOL_SETTINGS_GROUP } from 'shared/tools/toolSettings';
-import type { AppManifestEntry, PrefsStore } from 'shell';
-import { applyContainerOrder, containerIdOf, readDevToolPins, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
-import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+import type { AppManifestEntry, ModuleListEdit, PrefsStore } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
 
@@ -74,10 +75,16 @@ export function toToolTab(entry: Pick<AppManifestEntry, 'id' | 'name' | 'icon' |
 }
 
 // ── The strip's prefs ───────────────────────────────────────────────────────
-// The REALM's hub owns one mirrored store per partition; this is the ACTIVE
-// APP's — the toolbar is app state, kept in that app's workspace file, not
-// in global.json (which is for what the shell itself is).
-function appPrefsStore(appId: string): PrefsStore {
+
+/**
+ * The ACTIVE APP's prefs store. The REALM's hub owns one mirrored store per
+ * partition; the toolbar is app state, kept in that app's workspace file, not
+ * in global.json (which is for what the shell itself is).
+ *
+ * @param appId - The active app's id.
+ * @returns The app partition's mirrored prefs store.
+ */
+export function appPrefsStore(appId: string): PrefsStore {
 	return realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(appId));
 }
 
@@ -130,10 +137,14 @@ const catalogSnapshot = (): AppManifestEntry[] | null => catalogStore.entries;
 
 /** What {@link useDevToolPins} returns. */
 export interface DevToolPins {
-	/** The RAW toolbar list — order AND enablement in one array. */
+	/** The module list as its reader answers it — order AND membership in one array. */
 	list: string[];
-	/** Persists a new toolbar list. */
-	setList: (next: string[]) => void;
+	/** Applies one edit to the module list through its writer. */
+	edit: (edit: ModuleListEdit) => void;
+	/** Saves the list as read (the default while it is empty or absent), once the workspace file has loaded. */
+	save: () => void;
+	/** Adds a setting-controlled built-in at the end the first time its setting shows it (offeredKey records that). */
+	offer: (pinId: string, offeredKey: string) => void;
 	/** STORE tool app ids in the list, in order — what needs loading. */
 	pins: string[];
 	/** The same list as chrome container ids — the toolbar order. */
@@ -143,18 +154,18 @@ export interface DevToolPins {
 	catalog: AppManifestEntry[] | null;
 	/** Pinned tools resolved against the login manifest, as ToolTab rows. */
 	pinnedTools: ToolTab[];
-	/** Pins a tool at the END of the strip (no-op when already pinned). */
+	/** Installs a module at the END of the list (no-op when already in it). */
 	pin: (appId: string) => void;
-	/** Unpins a tool — the strip only; never a desktop verb. */
+	/** Removes a module from the list — the sidebar only; never a desktop verb. */
 	unpin: (appId: string) => void;
-	/** Persists a new strip order. */
-	setTabOrder: (orderedIds: string[]) => void;
+	/** Moves one container's module beside another's (a strip drag). */
+	moveTab: (dragId: string, targetId: string, after: boolean) => void;
 }
 
 /**
- * The pinned dev tools, strip order, and catalog — one hook. Every consumer
- * (sidebar content, rail containers, readme page) re-renders through the
- * shared stores when any of them changes a pin.
+ * The module list, its pinned dev tools and the catalog — one hook. Every
+ * consumer (sidebar content, rail containers, readme page) re-renders
+ * through the shared stores when any of them changes the list.
  */
 export function useDevToolPins(): DevToolPins {
 	const { appManifest, activeAppId } = useWorkspace();
@@ -164,8 +175,10 @@ export function useDevToolPins(): DevToolPins {
 	const prefsSnap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 	const catalog = useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot);
 
-	// ONE list: the toolbar order AND the tool set (workspace/devToolPins).
-	const list = useMemo<string[]>(() => readDevToolPins(prefsSnap), [prefsSnap]);
+	// ONE list: the toolbar order AND the module set (workspace/devToolPins).
+	// Before the workspace file has loaded the bag is empty and this reads as
+	// the default; RocketApp draws the rail only once the partition is ready.
+	const list = useMemo<string[]>(() => readModuleList(prefsSnap), [prefsSnap]);
 	const pins = useMemo<string[]>(() => storeToolIds(list), [list]);
 	const tabOrder = useMemo<string[]>(() => list.map(containerIdOf), [list]);
 
@@ -199,34 +212,21 @@ export function useDevToolPins(): DevToolPins {
 		return () => offs.forEach((off) => off());
 	}, [pins, appManifest]);
 
-	const pin = useCallback((appId: string) => {
-		if (list.includes(appId)) return;
-		// FIRST pin has to materialise the list: an EMPTY list means "never
-		// arranged — every builtin shows", but a list that EXISTS is the
-		// enablement allowlist. Appending to the empty list would therefore
-		// silently disable every builtin tab (the pane stack then falls back
-		// to this very pin while the rail still shows the builtin icons).
-		// Same rule as useToolStrip's toggleBuiltin materialisation.
-		const base = list.length === 0
-			// A builtin's manifest id IS its pin id (`builtin.<tool>`).
-			? getBuiltinTools().filter((t) => builtinServesHost(t, 'rocket')).map((t) => t.manifest.id)
-			: list;
-		store.set(DEV_TOOL_PINS_KEY, [...base, appId]);
-	}, [list, store]);
-
-	const unpin = useCallback((appId: string) => {
-		store.set(DEV_TOOL_PINS_KEY, list.filter((id) => id !== appId));
-	}, [list, store]);
-
-	// The chrome hands back ITS container ids; entries it never declared keep
-	// their slot (a store tool the server has not listed this session).
-	const setList = useCallback((next: string[]) => {
-		store.set(DEV_TOOL_PINS_KEY, next);
+	// Every change is an edit through the list's one writer: it reads the list
+	// when the edit applies (after the workspace file has loaded), so two
+	// edits made in one render both land and none replaces the stored list.
+	const edit = useCallback((change: ModuleListEdit) => {
+		void writeModuleList(store, change);
 	}, [store]);
+	const save = useCallback(() => {
+		void saveModuleList(store);
+	}, [store]);
+	const offer = useCallback((pinId: string, offeredKey: string) => {
+		void offerModule(store, pinId, offeredKey);
+	}, [store]);
+	const pin = useCallback((appId: string) => edit(addModule(appId)), [edit]);
+	const unpin = useCallback((appId: string) => edit(removeModule(appId)), [edit]);
+	const moveTab = useCallback((dragId: string, targetId: string, after: boolean) => edit(moveModule(pinIdOf(dragId), pinIdOf(targetId), after)), [edit]);
 
-	const setTabOrder = useCallback((orderedIds: string[]) => {
-		store.set(DEV_TOOL_PINS_KEY, applyContainerOrder(orderedIds, list));
-	}, [list, store]);
-
-	return { list, setList, pins, tabOrder, catalog, pinnedTools, pin, unpin, setTabOrder };
+	return { list, edit, save, offer, pins, tabOrder, catalog, pinnedTools, pin, unpin, moveTab };
 }

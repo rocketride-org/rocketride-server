@@ -36,10 +36,15 @@
 // VS Code page webview unchanged.
 // =============================================================================
 
-import React, { useState, useEffect, useCallback, useRef, CSSProperties } from 'react';
+import React, { useState, useEffect, useCallback, useContext, useMemo, useRef, CSSProperties } from 'react';
 import AccountView from '../modules/account/AccountView';
-import type { IDataGridPageRequest } from '../components/data-grid/DataGrid';
-import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance, TransactionsResult, UsageRollup } from 'rocketride';
+import { createLoadGenerations, settleProductPrices } from '../modules/billing/components/billingLoad';
+import { PLATFORM_APP_ID } from '../modules/billing/platform';
+import { purchaseTopupPack } from '../modules/billing/topupPurchase';
+import { sectionLoads, type AccountLoad } from '../modules/account/sectionLoads';
+import { AccountPaneContext, PANE_SECTION } from '../modules/account/accountPane';
+import type { IBillingReads } from '../modules/account/components/billingReads';
+import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance } from 'rocketride';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { useAuthUser, useLogout } from '../hooks/useAuthUser';
 import { ConnectionManager } from '../connection/connection';
@@ -96,7 +101,10 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	// ── Navigation state ────────────────────────────────────────────────────
 	// Embedded mode pins the section (the Settings nav owns navigation), which
 	// also keys the per-section refresh map and the billing event monitor.
-	const [section, setSection] = useState<AccountSection>(embeddedSection ?? 'profile');
+	// A Workspace pane (named through AccountPaneContext) is the section it draws
+	const pane = useContext(AccountPaneContext);
+	const shown = embeddedSection === 'profile' && pane ? PANE_SECTION[pane] : embeddedSection;
+	const [section, setSection] = useState<AccountSection>(shown ?? 'profile');
 	const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
 
 	// ── Data ────────────────────────────────────────────────────────────────
@@ -118,19 +126,27 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	const [billingError, setBillingError] = useState<string | null>(null);
 	const [creditBalance, setCreditBalance] = useState<CreditBalance | null>((authUser as { credits?: CreditBalance })?.credits ?? null);
 	const [allPlans, setAllPlans] = useState<any[]>([]);
-	const [transactions, setTransactions] = useState<TransactionsResult | null>(null);
-	const [usageByUser, setUsageByUser] = useState<UsageRollup[]>([]);
-	const [usageByTeam, setUsageByTeam] = useState<UsageRollup[]>([]);
-	const [dashboardLoading, setDashboardLoading] = useState(false);
+	// Why the price read failed; null when it answered, packs or none.
+	const [pricesError, setPricesError] = useState<string | null>(null);
 
 	// ── Section load error ──────────────────────────────────────────────────
 	const [sectionError, setSectionError] = useState<string | null>(null);
 
+	// Only the most recent profile request may update state (see loadProfile).
+	const profileRequestSeq = useRef(0);
+	// Only the most recent billing load may commit (see loadBilling): billing
+	// events start loads without an org change, so two may overlap.
+	const billingLoads = useRef(createLoadGenerations());
+
 	// Keep profile in sync with server-pushed account updates and bump the
-	// reload counter to re-fetch the active section
+	// reload counter to re-fetch the active section. A push is newer than any
+	// profile request already in flight, so it supersedes them: an older
+	// response that lands afterwards is dropped rather than restoring the
+	// state the push just replaced (e.g. the team order before a save).
 	useEffect(
 		() =>
 			ConnectionManager.getInstance().on('shell:accountUpdate', (data) => {
+				profileRequestSeq.current++;
 				setProfile(data);
 				setMirrorUser(data);
 				setReloadCounter((n) => n + 1);
@@ -156,9 +172,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	 * caller that depends on the refresh (e.g. leaving an org) can tell.
 	 * Only the most recent request may update state: an older response that
 	 * lands after a newer one (e.g. a refresh started before a leave) is
-	 * dropped so it cannot restore a membership that no longer exists.
+	 * dropped so it cannot restore a membership that no longer exists. A
+	 * pushed account update bumps the sequence too (see above).
 	 */
-	const profileRequestSeq = useRef(0);
 	const loadProfile = useCallback(async (): Promise<boolean> => {
 		if (!client) return false;
 		const seq = ++profileRequestSeq.current;
@@ -237,94 +253,75 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 
 	// ── Load billing data ───────────────────────────────────────────────────
 
-	/** Fetches all billing data in one shot: subscriptions, balance, plans, transactions, usage. */
+	/** Fetches all billing data in one shot: subscriptions, balance, plans. */
 	const loadBilling = useCallback(async () => {
+		// Every load, even one with nothing to fetch, retires the loads before it.
+		const generation = billingLoads.current.begin();
 		if (!client || !orgId) {
 			setBillingLoading(false);
 			return;
 		}
 		setBillingError(null);
 		try {
-			const [subs, balance, plans, tx, byUser, byTeam] = await Promise.all([
-				client.billing.getDetails(orgId).catch((err: any) => {
-					setBillingError(err.message ?? 'Failed to load subscriptions');
-					return [] as BillingDetail[];
-				}),
+			const [details, balance, plans] = await Promise.all([
+				// The subscriptions error is held, not set, until this load is known to be current.
+				client.billing.getDetails(orgId).then(
+					(subs) => ({ subs, error: null as string | null }),
+					(err: unknown) => ({ subs: [] as BillingDetail[], error: (err instanceof Error && err.message ? err.message : 'Failed to load subscriptions') as string | null })
+				),
 				client.billing.getCreditBalance(orgId).catch(() => null),
-				client.billing.getProductPrices('rocketride.pipeBuilder').catch(() => [] as any[]),
-				client.billing.getTransactions(orgId, { page: 1, pageSize: 20 }).catch(() => null),
-				client.billing.getUsageByUser(orgId).catch(() => [] as UsageRollup[]),
-				client.billing.getUsageByTeam(orgId).catch(() => [] as UsageRollup[]),
+				// A failed read is an error, never "no packs on sale" (billingLoad.settleProductPrices).
+				settleProductPrices<any>(client.billing.getProductPrices(PLATFORM_APP_ID)),
 			]);
-			setSubscriptions(subs);
+			// A newer load began meanwhile: its results win, these are dropped.
+			if (!billingLoads.current.isCurrent(generation)) return;
+			if (details.error) setBillingError(details.error);
+			setSubscriptions(details.subs);
 			setCreditBalance(balance);
-			setAllPlans(plans);
-			setTransactions(tx);
-			setUsageByUser(byUser);
-			setUsageByTeam(byTeam);
+			setAllPlans(plans.plans);
+			setPricesError(plans.error);
 		} finally {
-			setBillingLoading(false);
-			setDashboardLoading(false);
+			// Only the newest load clears the loading flag; an older one finishing
+			// first must not end the spinner of the load still in flight.
+			if (billingLoads.current.isCurrent(generation)) setBillingLoading(false);
 		}
 	}, [client, orgId]);
 
-	/** Fetches just the transactions page (legacy pagination callback). */
-	const handleTransactionPage = useCallback(
-		async (page: number) => {
-			if (!client || !orgId) return;
-			const tx = await client.billing.getTransactions(orgId, { page, pageSize: 20 }).catch(() => null);
-			if (tx) {
-				setTransactions(tx);
-			}
-		},
-		[client, orgId]
-	);
-
 	/**
-	 * Direct ledger query for the transaction log grid: the grid's full
-	 * list-convention request — page, size, sorters, header-filter values,
-	 * search — forwards to the server verbatim, so filtering / sorting /
-	 * search work against the WHOLE ledger, not just the loaded page. A
-	 * failure resolves null and the grid keeps its prior rows.
+	 * The on-demand billing reads the Billing and Earnings panes make (token
+	 * lots, usage by day and by month, history, earnings, payouts), bound to
+	 * this client and org, each through its typed `client.billing` method.
+	 * Undefined until connected, so the pane
+	 * asks for nothing it cannot be answered. A failed read rejects and the
+	 * card that asked shows it.
 	 */
-	const fetchTransactions = useCallback(
-		async (reqst: IDataGridPageRequest): Promise<TransactionsResult | null> => {
-			if (!client || !orgId) return null;
-			return client.billing.getTransactions(orgId, {
-				page: reqst.page,
-				pageSize: reqst.size,
-				sort: reqst.sort,
-				filters: reqst.filters,
-				search: reqst.search,
-			}).catch(() => null);
-		},
-		[client, orgId]
-	);
+	const billingReads = useMemo<IBillingReads | undefined>(() => {
+		if (!client || !orgId) return undefined;
+		const billing = client.billing;
+		return {
+			lots: (resource) => billing.getLots(orgId, resource),
+			usageDay: (day, groupBy) => billing.getUsageDay(orgId, day, groupBy),
+			usageDays: (since, until) => billing.getUsageDays(orgId, since, until),
+			// The SDK answers the rows alone; the pane reads them as a reply.
+			usageMonth: async (from, to, groupBy) => ({ rows: (await billing.getUsageMonth(orgId, from, to, groupBy)).map((row) => ({ ...row, period: row.period ?? 0 })) }),
+			history: (cursor, limit) => billing.getHistory(orgId, { ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) }),
+			earnings: (from, to) => billing.getEarnings(orgId, from, to),
+			payouts: () => billing.getPayouts(orgId),
+		};
+	}, [client, orgId]);
 
-	/**
-	 * Org-scoped distinct ledger values for the transaction grid's enum
-	 * checklists (Type / Resource). A failure surfaces as an empty checklist.
-	 */
-	const fetchTransactionDistinct = useCallback(
-		async (field: string): Promise<(string | number | boolean)[]> => {
-			if (!client || !orgId) return [];
-			return client.billing.getTransactionDistinct(orgId, field).catch(() => []);
-		},
-		[client, orgId]
-	);
-
-	/** Purchase a top-up pack by charging the card on file. */
+	/** Purchase a top-up pack: by the card on file, or on Stripe's Checkout page when there is none (purchaseTopupPack). */
 	const handlePurchaseTopup = useCallback(
 		async (plan: any) => {
 			if (!client || !orgId) throw new Error('Not connected');
-			const result = await client.billing.purchaseTopup(orgId, plan.stripePriceId);
+			const result = await purchaseTopupPack(client, orgId, plan.stripePriceId, subscriptions.length > 0);
 			if (result.status === 'succeeded') {
 				// Re-fetch billing data to reflect the new balance
 				loadBilling();
 			}
 			return result;
 		},
-		[client, orgId, loadBilling]
+		[client, orgId, loadBilling, subscriptions.length]
 	);
 
 	/** Upgrade or downgrade an existing subscription to a new plan. */
@@ -338,27 +335,18 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		[client, orgId, loadBilling]
 	);
 
+	/** Makes one of the reads {@link sectionLoads} names. */
+	const load = (what: AccountLoad): void => {
+		void { profile: loadProfile, keys: loadKeys, members: loadMembers, teams: loadTeams, billing: loadBilling }[what]();
+	};
+
 	// ── Load data upfront on connect ─────────────────────────────────────────
 	// Classic view loads EVERYTHING (tab badges need the counts); an embedded
-	// pane has no badges, so it loads only what it renders.
+	// section has no badges, so it loads only what it renders.
 	useEffect(() => {
 		if (!client) return;
-		if (embeddedSection === 'profile') {
-			loadProfile();
-			loadOrg();
-			loadMembers();
-			loadTeams();
-			return;
-		}
-		if (embeddedSection === 'billing') {
-			loadProfile();
-			loadBilling();
-			return;
-		}
-		if (embeddedSection === 'api-keys') {
-			loadProfile();
-			loadKeys();
-			loadTeams();
+		if (shown) {
+			sectionLoads(shown).forEach(load);
 			return;
 		}
 		loadProfile();
@@ -367,7 +355,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		loadMembers();
 		loadTeams();
 		loadBilling();
-	}, [client, orgId, embeddedSection]);
+	}, [client, orgId, shown]);
 
 	// ── Subscribe to billing events when billing tab is active ──────────────
 	useEffect(() => {
@@ -392,27 +380,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	useEffect(() => {
 		if (!reloadCounter || !client) return;
 		setSectionError(null);
-		if (section === 'profile') {
-			loadProfile();
-			// The embedded Profile pane renders org, member, and team data
-			// too (see the upfront loader) — keep them fresh as well.
-			if (embeddedSection === 'profile') {
-				loadOrg();
-				loadMembers();
-				loadTeams();
-			}
-		} else if (section === 'billing') loadBilling();
-		else if (section === 'api-keys') {
-			loadProfile();
-			loadKeys();
-		} else if (section === 'organization') loadOrg();
-		else if (section === 'members') {
-			loadOrg();
-			loadMembers();
-		} else if (section === 'teams') {
-			loadOrg();
-			loadTeams();
-		}
+		sectionLoads(section).forEach(load);
 	}, [reloadCounter]);
 
 	// ── Load team detail when a team is selected or data changes ────────────
@@ -434,13 +402,20 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		[client]
 	);
 
-	/** Sets the user's dev team (dev-run billing + env layer). */
-	const handleSetDevTeam = useCallback(
-		async (teamId: string) => {
-			if (!client) return;
-			await client.account.setDevTeam(teamId);
+	/** Persists the user's team order in the active org (B39): the `@team`
+	 *  resolution order, home team first. The server pushes the stored order
+	 *  back through shell:accountUpdate; the save also reads it back itself,
+	 *  which supersedes any profile fetch that was underway at the drop, so
+	 *  an older response cannot land after the save and show the old order. */
+	const handleSetTeamOrder = useCallback(
+		async (order: string[]) => {
+			// Throw (not return): the card keeps the dropped order until the
+			// server answers, so a silent no-op would leave it stuck.
+			if (!client) throw new Error('Not connected');
+			await client.account.setTeamOrder(order);
+			await loadProfile();
 		},
-		[client]
+		[client, loadProfile]
 	);
 
 	/** Switches the user's active organization. The guard runs FIRST — a
@@ -583,7 +558,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 
 	/** Creates a new API key and returns the raw key string. */
 	const handleCreateKey = useCallback(
-		async (params: { name: string; permissions: string[]; expiresAt?: string; teamId?: string }) => {
+		async (params: { name: string; permissions: string[]; expiresAt?: string; teamId?: string; endpoints?: string[] }) => {
 			if (!client) throw new Error('Not connected');
 			// Forward the full params (incl. teamId) so a team-scoped key is created
 			// team-scoped rather than silently falling back to org-wide.
@@ -606,7 +581,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 
 	/** Sends an invitation to a new organization member. */
 	const handleInviteMember = useCallback(
-		async (params: { email: string; givenName: string; familyName: string; role: string; teamAssignments?: Array<{ teamId: string; permissions: string[] }> }) => {
+		async (params: { email: string; givenName: string; familyName: string; role: string; teamAssignments?: Array<{ teamId: string; permissions: string[] }>; devTeamId?: string }) => {
 			if (!client || !orgId) return;
 			await client.account.inviteMember(orgId, params);
 			await loadMembers();
@@ -659,9 +634,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 			if (!client || !orgId) return;
 			await client.account.deleteTeam(orgId, teamId);
 			setActiveTeamId(null);
-			await loadTeams();
+			await Promise.all([loadTeams(), loadMembers()]);
 		},
-		[client, orgId, loadTeams]
+		[client, orgId, loadTeams, loadMembers]
 	);
 
 	/** Adds a member to a team with specified permissions. */
@@ -669,9 +644,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		async (params: { teamId: string; userId: string; permissions: string[] }) => {
 			if (!client || !orgId) return;
 			await client.account.addTeamMember(orgId, params);
-			await loadTeamDetail(params.teamId);
+			await Promise.all([loadTeamDetail(params.teamId), loadMembers()]);
 		},
-		[client, orgId, loadTeamDetail]
+		[client, orgId, loadTeamDetail, loadMembers]
 	);
 
 	/** Updates a team member's permissions. */
@@ -689,9 +664,9 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		async (params: { teamId: string; userId: string }) => {
 			if (!client || !orgId) return;
 			await client.account.removeTeamMember(orgId, params);
-			await loadTeamDetail(params.teamId);
+			await Promise.all([loadTeamDetail(params.teamId), loadMembers()]);
 		},
-		[client, orgId, loadTeamDetail]
+		[client, orgId, loadTeamDetail, loadMembers]
 	);
 
 	/** Requests loading of full detail for a specific team. */
@@ -751,18 +726,12 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				onCancelSubscription={handleCancelSubscription}
 				onOpenPortal={handleOpenPortal}
 				onSubscribe={onSubscribe}
-				transactions={transactions}
-				usageByUser={usageByUser}
-				usageByTeam={usageByTeam}
-				activeTasks={[]}
-				topupPlans={allPlans.filter((p: any) => p.metadata?.kind === 'topup').map((p: any) => ({ id: p.id, stripePriceId: p.stripePriceId, nickname: p.nickname, amountCents: p.amountCents, metadata: p.metadata }))}
 				allPlans={allPlans}
 				onPurchaseTopup={handlePurchaseTopup}
+				pricesError={pricesError}
+				onRetryPrices={loadBilling}
 				onUpgradeSubscription={handleUpgradeSubscription}
-				dashboardLoading={dashboardLoading}
-				onTransactionPage={handleTransactionPage}
-				fetchTransactions={fetchTransactions}
-				fetchTransactionDistinct={fetchTransactionDistinct}
+				{...(billingReads ? { billingReads } : {})}
 				section={section}
 				onSectionChange={setSection}
 				activeTeamId={activeTeamId}
@@ -775,7 +744,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				onDeleteWorkspace={handleDeleteWorkspace}
 				onDeleteWorkspacePrecheck={handleDeleteWorkspacePrecheck}
 				onSaveProfile={handleSaveProfile}
-				onSetDevTeam={handleSetDevTeam}
+				onSetTeamOrder={handleSetTeamOrder}
 				onSetDefaultOrg={handleSetDefaultOrg}
 				onLogout={() => logout?.()}
 				onDeleteAccount={handleDeleteAccount}

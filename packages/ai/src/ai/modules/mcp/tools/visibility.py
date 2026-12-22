@@ -22,20 +22,26 @@ state, `monitor` returns the current (non-terminal) snapshot rather than
 hanging. There is no synchronous `get_trace()` method in the SDK; the old
 "trace" concept is absorbed into this snapshot.
 
-`get_task_status` may raise on a terminated/unknown token (a live finding to
-watch for). That exception is tolerated and normalized via
-`errors.normalize_error` rather than left to crash the poll loop -- a hard
-failure (connection/auth/timeout) still raises `HardError` and surfaces as
-an MCP tool error, exactly as every other tool handler in this package
-behaves.
+`get_task_status` is refused (``permission_denied``) for a terminated or
+unknown control id: the engine removes a run's control when it is
+terminated or its ttl expires, and never shows it a terminal state first.
+That refusal carries the code ``TASK_PERMISSION_DENIED``; one for a control
+id that answered an earlier poll of the same call is therefore the run's
+end: `monitor` returns the last status it reported with ``terminal`` and
+``ended`` set. Any other error, and a refusal on the first poll (the id may
+simply be wrong), is normalized via `errors.normalize_error`; a hard failure
+(connection/auth/timeout) still raises `HardError` and surfaces as an MCP
+tool error, exactly as every other tool handler in this package behaves.
 
-Each individual `get_task_status` call is wrapped in its own
-`asyncio.wait_for(..., timeout=_per_poll_timeout(...))` so one hung status
-call cannot itself exceed the overall poll deadline. A single poll timing
-out is not treated as a hard error: it breaks the loop and returns the
-current (last-known) snapshot, same as the overall `timeout` elapsing.
+Every wait is bounded by the deadline: the sleep between polls is cut to the
+time left, and each `get_task_status` call is wrapped in its own
+`asyncio.wait_for` with the time left (at least
+`STATUS_CALL_GRACE_SECONDS`, at most `DEFAULT_PER_POLL_TIMEOUT_SECONDS` or
+the interval), so `monitor` returns within `timeout` plus that grace. A
+single poll timing out is not treated as a hard error: it breaks the loop
+and returns the current (last-known) snapshot with ``poll_timed_out``.
 
-On a terminal state, `monitor` also removes the token from the server-owned
+On a terminal state (or an ended run), `monitor` also removes the token from the server-owned
 `TaskRegistry` (`tasks.remove(token)`) -- once a task is terminal there is
 nothing left to poll or terminate, and leaving it registered would leak
 memory for the life of the process (see `registry.py`).
@@ -50,7 +56,7 @@ import asyncio
 import time
 from typing import Any, Dict
 
-from ..apps import PIPELINES_TABLE_URI
+from ..apps import PIPELINES_TABLE_URI, _is_gone_refusal
 from ..errors import _bad
 from ..errors import _timeout
 from ..errors import normalize_error
@@ -71,6 +77,11 @@ MIN_INTERVAL_SECONDS = 0.25
 # caller's `interval` so a slow but valid poll cadence is never starved.
 DEFAULT_PER_POLL_TIMEOUT_SECONDS = 5
 
+# What a status call may run past the deadline: the poll at the deadline (and
+# the one snapshot a `timeout: 0` call takes) still gets this long to answer,
+# so `monitor` returns within `timeout` plus this grace.
+STATUS_CALL_GRACE_SECONDS = 1
+
 _TERMINAL_STATES = {5, 6}
 
 _STATE_LABELS = {
@@ -86,7 +97,10 @@ _STATE_LABELS = {
 _MONITOR_SCHEMA = {
     'type': 'object',
     'properties': {
-        'task_token': {'type': 'string', 'description': 'Task token returned by run_pipeline'},
+        'address': {
+            'type': 'string',
+            'description': 'The task address returned by run_pipeline (developerId.pipelineId.source)',
+        },
         'timeout': {
             'type': 'number',
             'minimum': 0,
@@ -99,7 +113,7 @@ _MONITOR_SCHEMA = {
             'description': 'Seconds to wait between polls (default 1)',
         },
     },
-    'required': ['task_token'],
+    'required': ['address'],
 }
 
 
@@ -112,7 +126,7 @@ def _snapshot(token: str, status: Dict[str, Any], polls: int) -> dict:
     completed = bool(status.get('completed'))
     return {
         'ok': True,
-        'task_token': token,
+        'address': token,
         'state': state,
         'state_label': _STATE_LABELS.get(state, 'none'),
         'completed': completed,
@@ -130,10 +144,37 @@ def _snapshot(token: str, status: Dict[str, Any], polls: int) -> dict:
 
 
 async def _monitor(client, tasks, args: Dict[str, Any]) -> dict:
-    token = args.get('task_token')
-    if not token:
-        return _bad('task_token is required', 'call run_pipeline first to obtain a task_token')
+    """Poll a run's status until it ends or the timeout passes, and return a snapshot.
 
+    Every wait is bounded by the deadline: the sleep between polls is cut to
+    the time left, and a status call gets the time left (at least
+    ``STATUS_CALL_GRACE_SECONDS``, at most its per-poll budget), so the call
+    returns within ``timeout`` plus that grace whatever the ``interval``.
+
+    A run that ends is reported at the poll that sees it end: a terminal
+    state, or -- for a run removed from the engine between two polls
+    (terminated elsewhere, its ttl expired) -- the engine refusing the
+    control id it answered a moment ago with ``TASK_PERMISSION_DENIED``.
+    That case returns the last status the run reported with ``terminal`` and
+    ``ended`` set. Either way the run leaves the task registry; any other
+    error is returned as one and the run stays tracked.
+
+    Args:
+        client: The caller's engine client.
+        tasks: The server's task registry, or None.
+        args: ``address`` (the control id), optional ``timeout`` and ``interval``.
+
+    Returns:
+        dict: The status snapshot, or the in-band error envelope.
+
+    Raises:
+        HardError: The status call failed on the transport or authentication.
+    """
+    token = args.get('address')
+    if not token:
+        return _bad('address is required', 'call run_pipeline first to obtain the task address')
+
+    # Clamp the caller's bounds: no busy loop, no call held open indefinitely
     try:
         timeout = float(args.get('timeout', DEFAULT_TIMEOUT_SECONDS))
         interval = float(args.get('interval', DEFAULT_INTERVAL_SECONDS))
@@ -148,8 +189,10 @@ async def _monitor(client, tasks, args: Dict[str, Any]) -> dict:
     status: Dict[str, Any] = {}
 
     while True:
+        # One status call, given the time left before the deadline (and the grace past it)
+        budget = min(per_poll_timeout, max(deadline - time.monotonic(), STATUS_CALL_GRACE_SECONDS))
         try:
-            status = await asyncio.wait_for(client.get_task_status(token), timeout=per_poll_timeout) or {}
+            status = await asyncio.wait_for(client.get_task_status(token), timeout=budget) or {}
         except asyncio.TimeoutError:
             # A single hung poll isn't a hard failure -- return the current
             # (last-known, necessarily non-terminal) snapshot rather than
@@ -159,19 +202,34 @@ async def _monitor(client, tasks, args: Dict[str, Any]) -> dict:
             snapshot['poll_timed_out'] = True
             return snapshot
         except Exception as exc:  # noqa: BLE001 - normalized below, HardError re-raises
+            # The engine refusing a control id it answered on an earlier poll,
+            # with the code the control lookup gives a gone control: the run
+            # left the engine (terminated, ttl expired) -- its end, reported
+            # with the last status it gave. Any other error (no answer, an
+            # engine-side failure) says nothing about the run and is returned
+            # as one, as is a refusal on the first poll (a wrong id).
+            if polls and _is_gone_refusal(exc):
+                if tasks is not None:
+                    tasks.remove(token)
+                snapshot = _snapshot(token, status, polls)
+                snapshot['terminal'] = True
+                snapshot['ended'] = True
+                return snapshot
             return normalize_error(exc)
         polls += 1
 
+        # A terminal state ends the watch and the registry's tracking of the run
         state = status.get('state', 0)
         if _is_terminal(status, state):
             if tasks is not None:
                 tasks.remove(token)
             return _snapshot(token, status, polls)
 
-        if time.monotonic() >= deadline:
+        # The deadline reached: the current snapshot; otherwise wait no longer than the time left
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return _snapshot(token, status, polls)
-
-        await asyncio.sleep(interval)
+        await asyncio.sleep(min(interval, remaining))
 
 
 async def _list_running_pipelines(client, tasks, args: Dict[str, Any]) -> dict:
@@ -192,7 +250,7 @@ def register(registry: ToolRegistry) -> None:
     """Register the visibility tools (`monitor`, `list_running_pipelines`) against ``registry``."""
     registry.register(
         'monitor',
-        'Poll a running pipeline task (by task_token) until it reaches a terminal state or the '
+        'Poll a running pipeline task (by address) until it reaches a terminal state or the '
         'timeout elapses, returning a status snapshot. Long-lived tasks (e.g. webhooks) may never '
         'reach a terminal state -- the snapshot returned at timeout has terminal=false.',
         _MONITOR_SCHEMA,

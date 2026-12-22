@@ -8,18 +8,18 @@
 // =============================================================================
 //
 // The `host.*` ops are capabilities only a framework HOST can provide (open
-// the real browser, probe the server's Stripe key, persist prefs, read
-// multi-connection state). DECLARATIONS AND SHARED GUARDS ONLY — the actual
+// the real browser, probe the server's Stripe key, persist prefs, open
+// framework pages). DECLARATIONS AND SHARED GUARDS ONLY — the actual
 // implementations live with each host: apps/rocket-ui/src/ops (cloud) and
-// apps/vscode/src/ops (extension host). Not every host serves every op (a
-// single-connection browser root has no env slots), but every op is
-// declared here so realms address one vocabulary.
+// apps/vscode/src/ops (extension host). Not every host serves every op (the
+// cloud root has no dev-tool panels), but every op is declared here so
+// realms address one vocabulary.
 //
-// Imports only the ext-host-safe busOps and externalUrl leaves: this file is compiled into
+// Takes the shell's DOM-free entry only: this file is compiled into
 // webview bundles, the cloud realm, AND the extension host.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 
 // =============================================================================
 // PAYLOAD SHAPES
@@ -32,26 +32,6 @@ export type StripeKeyReason = 'no-connection' | 'probe-failed' | 'no-billing';
 export interface StripeKeyInfo {
 	key: string | null;
 	reason?: StripeKeyReason;
-}
-
-/** One connection slot's state for the Environment page (host-derived:
- *  a deploy slot's state never leaves the host process). */
-export interface EnvSlotState {
-	slot: 'development' | 'deployment';
-	isConnected: boolean;
-	isSaas: boolean;
-	connectionMode: string | null;
-	isOrgAdmin: boolean;
-	isTeamAdmin: boolean;
-	orgId?: string;
-	teamId?: string;
-}
-
-/** `host.envSlots` result — also the `host.envSlotsChanged` broadcast payload. */
-export interface EnvSlotsPayload {
-	/** True when deployment shares the development target (one slot shown). */
-	shared: boolean;
-	slots: EnvSlotState[];
 }
 
 // =============================================================================
@@ -106,22 +86,11 @@ export interface HostOpMap extends ShellOpMap {
 	/** The settings twin of `shell.prefs.attach`: declare a partition so its
 	 *  settings topic gets its first publish (empty bag included). */
 	'shell.settings.attach': ShellOpSpec<{ partition: string }, void>;
-	/** Connection-slot state for the Environment page — served by
-	 *  multi-connection hosts (dev/deploy). */
-	'host.envSlots': ShellOpSpec<Record<string, never>, EnvSlotsPayload>;
-	/** Slot-resolved env read for the Environment page: `connection` picks
-	 *  the dev or deploy connection — HOST state (the deploy slot's client
-	 *  never leaves the host process), which is why this is not a plain
-	 *  `client.account.getEnv` on the realm client. Single-connection hosts
-	 *  need no handler: their Environment surface reads the realm client. */
-	'host.env.get': ShellOpSpec<{ scope: 'org' | 'team' | 'user'; scopeId?: string; connection?: 'dev' | 'deploy' }, Record<string, string>>;
-	/** Slot-resolved env write — the counterpart of `host.env.get`. */
-	'host.env.set': ShellOpSpec<{ scope: 'org' | 'team' | 'user'; env: Record<string, string | null>; scopeId?: string; connection?: 'dev' | 'deploy' }, void>;
 	/** Opens a framework page by registry name, from ANY realm. The host's
 	 *  page directory is the allowlist; an unknown name rejects. `popup`
 	 *  asks for an overlay where the host has one (cloud); hosts without
 	 *  window-modal surfaces (VS Code) open a page regardless. `args` ride
-	 *  to the page's open hook (e.g. the Environment prefill keys). */
+	 *  to the page's open hook (e.g. the Settings section to land on). */
 	'host.openPage': ShellOpSpec<{ page: string; popup?: boolean; args?: unknown[] }, void>;
 	/** Closes a framework page by registry name — a page realm asking the
 	 *  host to retire its own surface (e.g. Welcome after Save & Connect).
@@ -178,4 +147,4 @@ export interface HostOpMap extends ShellOpMap {
 
 /** The scheme guard lives in the shell, which serves a default
  *  `host.openExternal` itself and cannot import from here. */
-export { EXTERNAL_URL_SCHEMES, assertExternalUrl } from 'shell/src/ops/externalUrl';
+export { EXTERNAL_URL_SCHEMES, assertExternalUrl } from 'shell/core';

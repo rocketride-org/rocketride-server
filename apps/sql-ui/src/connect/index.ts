@@ -24,7 +24,7 @@
 // CONNECT — PUBLIC SURFACE
 // =============================================================================
 //
-// The rest of the app imports the connection layer ONLY through this barrel.
+// The rest of the app imports the database layer ONLY through this barrel.
 // See types.ts for the isolation rationale.
 // =============================================================================
 
@@ -39,14 +39,21 @@ export type {
 	SqlSession,
 	SqlProbeResult,
 } from './types';
-export { DATABASE_PROVIDERS, discoverSqlEndpoints } from './discovery';
+export { DATABASE_CLASS_TYPE, endpointFromChoice } from './discovery';
+export type { SqlNodeChoice } from './discovery';
 export { createSqlSession, probeSqlEndpoint } from './session';
-export { refreshEndpoints, useSqlEndpoints } from './endpointStore';
-export type { EndpointStatus, EndpointState } from './endpointStore';
 export {
-	loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus,
-	upsertSavedConnection, newConnectionId, deleteSavedConnection, getSavedConnection,
-	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus,
-} from './savedConnections';
-export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
-export { resolveEndpoint, endpointForConnection, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
+	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useOutdatedDatabases,
+	upsertSavedDatabase, newDatabaseId, deleteSavedDatabase, getSavedDatabase, getOutdatedDatabases,
+	applySavedDatabases, subscribeSavedDatabases, getSavedDatabasesSnapshot, getSavedDatabasesStatus,
+} from './savedDatabases';
+export type {
+	SavedDatabase, PipelineDatabase, DirectDatabase, NamedConnection, ConnectionLevel, OutdatedDatabase, SavedDatabasesSnapshot, SavedDatabasesStatus,
+} from './savedDatabases';
+export { commitThenFinish, credentialTypeOfService, runOneSave, sessionRecordId } from './editor';
+export {
+	LEVEL_CHANGED, levelChangeText, openRefusalOf, whoseWords,
+	resolveEndpoint, endpointForDatabase, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForDatabase, isDirectEndpointKey, watchLevelChange,
+} from './resolver';
+export type { LevelChange, MissingConnection, OpenRefusal, RunConnection } from './resolver';
+export { databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';

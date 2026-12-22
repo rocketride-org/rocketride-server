@@ -23,7 +23,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Luxor Sandbox tool node instance: the agent tools, all on the session IGlobal.call_with_session hands out."""
+"""Luxor Sandbox tool node instance: the agent tools, all on the caller's session, held for one request by a CallerSession."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from rocketlib import IInstanceBase, tool_function, warning
 
@@ -45,17 +45,20 @@ from ai.common.utils import normalize_tool_input, optional_bool, optional_int, o
 from luxor_ai import CommandTimeoutError, PermissionDeniedError, SandboxError
 from luxor_ai import FileNotFoundError as TenkiFileNotFoundError  # also subclasses the builtin it shadows
 
-from .IGlobal import CommandNotStartedError, IGlobal, about_the_vm_link
+from .IGlobal import CallerSession, CommandNotStartedError, IGlobal, about_the_vm_link
 from .sdk_shims import run_ended, stop_keeping_output
+
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
 _HOME = '/home/tenki'  # the home and working directory, and the only root Luxor's file API accepts
 
 # Luxor-specific: unlike Daytona's, a Luxor session persists and is paused, not ended, at its lifetime.
 _SESSION_NOTE = (
-    'All Luxor Sandbox tools share one Linux VM, with /home/tenki as the home and working '
-    'directory; files and installed packages persist between calls. A paused session is resumed '
-    'on the next call: memory and files under /home/tenki survive, but /tmp is cleared and open '
-    'network connections drop, so keep work under /home/tenki. Luxor pauses a session that reaches '
+    'All Luxor Sandbox tools share one Linux VM of your own, with /home/tenki as the home and working '
+    'directory; files and installed packages persist between your calls and your later requests. A '
+    'paused session is resumed on the next call: memory and files under /home/tenki survive, but /tmp '
+    'is cleared and open network connections drop, so keep work under /home/tenki. Luxor pauses a session that reaches '
     'its maximum lifetime, and the next call resumes it the same way, which can take a minute. Only '
     'a session that has been terminated is replaced by a fresh, empty one.'
 )
@@ -441,7 +444,7 @@ def _stopped_by_kill(report: tuple[int, int] | None, ran_on: float) -> int:
 class _OutputGuard:
     """Reads a command's output as it arrives; past ``limit`` bytes the SDK keeps no more and the command is killed."""
 
-    def __init__(self, process, limit: int, session, marker: str):
+    def __init__(self, process, limit: int, session, marker: str, process_api: ProcessApi):
         self._process = process
         self._session = session
         self._marker = marker
@@ -452,12 +455,11 @@ class _OutputGuard:
         self.cut = False
         self.kill = None  # what _kill_command_tree reported, and when it returned
         self.kill_done = 0.0
+        # process_api is the node's self.process (process is the sandbox's command): it starts each reader
         self._readers = [
-            threading.Thread(target=self._read, args=(stream, kept), name='tool_tenki-output', daemon=True)
+            process_api.thread(self._read, stream, kept, name='tool_tenki-output', daemon=True)
             for stream, kept in zip((process.stdout, process.stderr), self._kept)
         ]
-        for reader in self._readers:
-            reader.start()
 
     def kept(self) -> tuple[bytes, bytes]:
         """The stdout and stderr kept: all of both, or once ``cut``, the first ``limit`` bytes."""
@@ -546,7 +548,7 @@ def _change_once(what: str) -> _Once:
     return _Once(frozenset({'resumed'}), lambda cause: ChangeInterruptedError(what, cause))
 
 
-def _run_process(session, argv, timeout: int, once: _Once):
+def _run_process(session, argv, timeout: int, once: _Once, process_api: ProcessApi):
     """Run ``argv`` with bounded waits and output; (result, cut, killed), with ``once.done`` set once it started."""
     limit = timeout + _RESULT_GRACE_SECS
     marker = f'{_RUN_MARKER}={uuid.uuid4().hex}'
@@ -564,7 +566,7 @@ def _run_process(session, argv, timeout: int, once: _Once):
         process.kill()
         raise CommandNotStartedError('the sandbox did not start the command in time, so it was cancelled') from e
     once.done = True
-    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker)
+    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker, process_api)
     try:
         result = process.wait(timeout=limit)
         ended = time.monotonic()
@@ -588,6 +590,33 @@ def _run_process(session, argv, timeout: int, once: _Once):
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
+    # This request's hold on the caller's session, made once on the first call
+    # that needs it: agents send tool calls in parallel
+    _caller_session: CallerSession | None = None
+    _caller_session_lock: threading.Lock | None = None
+
+    def beginInstance(self) -> None:
+        """Start the request holding no session; the first call that needs one reconnects or creates it."""
+        # Step 1: nothing is looked up or created until a tool call needs the session
+        self._caller_session = None
+        self._caller_session_lock = threading.Lock()
+
+    def endInstance(self) -> None:
+        """Let go of this request's handle; the session itself keeps running for the caller's next request."""
+        # Step 1: release only the local data plane; Luxor's max_duration and pause retention end the session
+        holder, self._caller_session = self._caller_session, None
+        if holder is not None:
+            holder.release()
+
+    def _session(self) -> CallerSession:
+        """This request's hold on the caller's session, kept under the caller's state key for this configuration."""
+        with self._caller_session_lock:
+            # Step 1: made once per request, with the caller's state door and this configuration's key
+            if self._caller_session is None:
+                key = f'tool_tenki.session.{self.IGlobal.area}'
+                self._caller_session = CallerSession(self.IGlobal, self.state, key)
+            return self._caller_session
+
     def _collect_tool_methods(self) -> dict[str, Callable]:
         """Publish only the tools of the enabled groups; a tool without a group is never published."""
         enabled = self.IGlobal.tool_groups
@@ -599,13 +628,16 @@ class IInstance(IInstanceBase):
 
     def _call(self, fn, shape, failed, **kwargs) -> dict:
         """``shape(fn(session))``, or ``failed(error)`` for a SandboxError, plus the session change if any."""
+        # Step 1: the call on the caller's session, shaped as the tool's output, or its failure
         events = []
         try:
-            value = self.IGlobal.call_with_session(fn, events, **kwargs)
+            value = self._session().call_with_session(fn, events, **kwargs)
         except SandboxError as e:
             output = failed(e)
         else:
             output = shape(value)
+
+        # Step 2: the last session change this call saw, so the agent knows its files may be gone
         if events:
             output['session'] = events[-1]
         return output
@@ -669,7 +701,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def run_command(self, args):
-        """Run a shell command in the shared Luxor session."""
+        """Run a shell command in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         command = require_str(args, 'command', tool_name='tenki')
         cwd = (optional_str(args, 'cwd', tool_name='tenki') or '').strip()
@@ -678,7 +710,9 @@ class IInstance(IInstanceBase):
             # On its own line, so a failed cd ends the script instead of skipping only the first command.
             command = f'cd {shlex.quote(_normalize_path(cwd))} || exit 1\n{command}'
         timeout = self.IGlobal.exec_timeout_secs
-        return self._run(lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once))
+        return self._run(
+            lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once, self.process)
+        )
 
     @_tool(
         'execution',
@@ -706,7 +740,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def run_code(self, args):
-        """Execute a code snippet in the shared Luxor session."""
+        """Execute a code snippet in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         require_str(args, 'code', tool_name='tenki')
         code = args['code']  # as given: stripping would shift the line numbers of a traceback
@@ -721,7 +755,9 @@ class IInstance(IInstanceBase):
             # Through the file API rather than a heredoc, whose escaping would mangle multi-line code.
             session.fs.write_text(path, code)
             try:
-                return _run_process(session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once)
+                return _run_process(
+                    session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once, self.process
+                )
             finally:
                 try:
                     session.fs.remove(path)
@@ -751,7 +787,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def write_file(self, args):
-        """Write a text file in the shared Luxor session."""
+        """Write a text file in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         content = args.get('content')
@@ -765,7 +801,10 @@ class IInstance(IInstanceBase):
             )
 
         def write(session, once):
-            with self.IGlobal.path_lock(path):
+            """Write the file on ``session``, making its parents when they are missing."""
+            # Step 1: under the path's lock, shared by every request of the caller on this session, so an edit of
+            # the same file waits; once sent it is never sent again
+            with self._session().path_lock(session, path):
                 once.done = True
                 try:
                     session.fs.write_text(path, content)
@@ -803,7 +842,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def edit_file(self, args):
-        """Replace one exact, unique occurrence of old_text in a text file in the shared Luxor session."""
+        """Replace one exact, unique occurrence of old_text in a text file in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         old, new = args.get('old_text'), args.get('new_text')
@@ -813,8 +852,11 @@ class IInstance(IInstanceBase):
             raise ValueError('"new_text" is required and must be a string (it may be empty)')
 
         def edit(session, once):
-            # The read-modify-write is not atomic: another change of this path through the node waits for it.
-            with self.IGlobal.path_lock(path):
+            """Replace the one occurrence on ``session``; return why it was refused, or None once written."""
+            # Step 1: the read-modify-write is not atomic: another change of this path, through this request or
+            # any other request of the caller on this session, waits for it. A directory or a file too large to
+            # read back is refused
+            with self._session().path_lock(session, path):
                 info = session.fs.stat(path)
                 if info.is_dir:
                     return f'{path} is a directory; edit_file changes one text file'
@@ -823,6 +865,8 @@ class IInstance(IInstanceBase):
                         f'{path} is {info.size:,} bytes, more than the {_READ_LIMIT_BYTES:,} edit_file reads; '
                         'change it with run_command (sed -i, for example)'
                     )
+
+                # Step 2: the text, and exactly one occurrence of old_text in it
                 try:
                     text = session.fs.read_bytes(path).decode('utf-8')
                 except UnicodeDecodeError:
@@ -832,6 +876,8 @@ class IInstance(IInstanceBase):
                     return f'old_text was found {found} times in {path}; it must occur exactly once. ' + (
                         'Check it against the file with read_file.' if found == 0 else 'Include more surrounding lines.'
                     )
+
+                # Step 3: write the edit back, when read_file could still read it
                 edited = text.replace(old, new, 1)
                 if len(edited.encode('utf-8')) > _READ_LIMIT_BYTES:
                     return (
@@ -867,7 +913,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def read_file(self, args):
-        """Read a text file from the shared Luxor session."""
+        """Read a text file from the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         cap = self.IGlobal.max_output_chars
@@ -931,7 +977,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def list_files(self, args):
-        """List a directory in the shared Luxor session."""
+        """List a directory in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path') or '.')
         include_hidden = optional_bool(args, 'include_hidden', default=False, tool_name='tenki')
@@ -962,7 +1008,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def make_directory(self, args):
-        """Create a directory in the shared Luxor session."""
+        """Create a directory in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
 
@@ -987,14 +1033,17 @@ class IInstance(IInstanceBase):
         ),
     )
     def delete_path(self, args):
-        """Delete a file or directory, recursively, in the shared Luxor session."""
+        """Delete a file or directory, recursively, in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         path = _normalize_path(args.get('path'))
         if path == _HOME:
             raise ValueError('refusing to delete /home/tenki itself; name a file or directory inside it')
 
         def remove(session, once):
-            with self.IGlobal.path_lock(path):  # an edit of this file in flight would otherwise write it back
+            """Delete the path on ``session``, once."""
+            # Step 1: under the path's lock, shared by every request of the caller on this session: an edit of this
+            # file in flight would otherwise write it back
+            with self._session().path_lock(session, path):
                 once.done = True
                 session.fs.remove(path)
 
@@ -1046,7 +1095,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def git_clone(self, args):
-        """Clone a git repository into the shared Luxor session."""
+        """Clone a git repository into the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         repo = _clone_url(_git_arg(args, 'repo', required=True))
         branch = _git_arg(args, 'branch')
@@ -1070,7 +1119,8 @@ class IInstance(IInstanceBase):
             if private is None:
                 once.done = True
                 return session.git.clone(repo, branch=branch, depth=depth, directory=directory)
-            return _run_process(session, private, glb.rpc_timeout_secs, once)  # sent once git started, as a command
+            # Sent once git started, as a command
+            return _run_process(session, private, glb.rpc_timeout_secs, once, self.process)
 
         def failed(error) -> dict:
             text, cut = _truncate(str(error), cap)
@@ -1117,7 +1167,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def git_checkout(self, args):
-        """Check out a ref in a repository in the shared Luxor session."""
+        """Check out a ref in a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         ref = _git_arg(args, 'ref', required=True)
         create = optional_bool(args, 'create', default=False, tool_name='tenki')
@@ -1153,7 +1203,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def git_diff(self, args):
-        """Show a diff for a repository in the shared Luxor session."""
+        """Show a diff for a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         revisions = {key: _git_arg(args, key) for key in ('range', 'base', 'head')}
         if revisions['range'] and (revisions['base'] or revisions['head']):
@@ -1194,7 +1244,7 @@ class IInstance(IInstanceBase):
         ),
     )
     def git_log(self, args):
-        """Show the commit log of a repository in the shared Luxor session."""
+        """Show the commit log of a repository in the caller's Luxor session."""
         args = normalize_tool_input(args, tool_name='tenki')
         max_count = optional_int(
             args, 'max_count', default=_DEFAULT_LOG_COUNT, lo=1, hi=_MAX_LOG_COUNT, tool_name='tenki'

@@ -172,6 +172,7 @@ def test_validate_public_url_rejects_invalid_resolver_address(monkeypatch):
         http_client._validate_public_url('https://service.example/data')
 
 
+@pytest.mark.full
 def test_execute_plain_http_request_through_pinned_transport(monkeypatch):
     """A real HTTP exchange uses the pinned address and keeps the URL hostname."""
 
@@ -315,6 +316,20 @@ def test_execute_request_rejects_encoded_path_param_traversal(monkeypatch):
             path_params={'id': '../admin'},
         )
 
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize('query_params', [None, {'page': '2'}])
+def test_execute_request_rejects_port_zero_before_requests_drops_it(monkeypatch, query_params):
+    """Requests drops an explicit ":0" while preparing; the URL as given is refused instead of reaching port 443."""
+    resolver = _mock_dns(monkeypatch, '93.184.216.34')
+    request = Mock()
+    monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
+
+    with pytest.raises(ValueError, match='port'):
+        http_client.execute_request(url='https://service.example:0/data', method='GET', query_params=query_params)
+
+    resolver.assert_not_called()
     request.assert_not_called()
 
 

@@ -9,8 +9,8 @@
 //
 // Pure derivation: connection/auth facts in, SidebarFooterMenuItem[] out.
 // Development and Deployment appear as status headers; clicking opens the
-// Settings page (dev or deploy section). Account, Subscribe, Variables,
-// Settings, Log out follow per the auth state:
+// Settings page (dev or deploy section). Subscribe, Settings, Log out follow
+// per the auth state:
 //   - Anonymous (no cloud identity): Development + Settings only
 //   - Cloud signed in: + Account/Billing CTA/Log out
 // =============================================================================
@@ -106,8 +106,8 @@ export function buildFooterMenuItems(facts: FooterMenuFacts, runCommand: (comman
 	}
 
 	// ── Subscribe / Settings / Log out ──────────────────────────────────────
-	// Account and Variables are Settings SECTIONS (no footer entries of their
-	// own since 2026-10-26); the Subscribe CTA deep-links to Account▸Billing.
+	// Account is a Settings SECTION (no footer entry of its own since
+	// 2026-10-26); the Subscribe CTA deep-links to Account▸Billing.
 	if (facts.cloudConnected && !facts.subscribed) {
 		items.push({ id: 'subscribe', label: 'Subscribe', icon: BxRocket, dividerBefore: true, onClick: () => runCommand('rocketride.page.settings.open', ['account:billing']) });
 	}

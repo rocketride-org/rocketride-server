@@ -11,8 +11,7 @@
  * account of the server the extension is actually connected to. The server
  * advertises its key on the unauthenticated `rrext_public_probe`
  * (ServerInfoResult.stripePublishableKey); this module probes and caches it
- * per server URI so providers can attach it to the messages that open a
- * checkout (account:init, checkout:required).
+ * per server URI so the views that open a checkout can use it.
  */
 
 import { RocketRideClient } from 'rocketride';

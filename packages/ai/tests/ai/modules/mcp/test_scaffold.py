@@ -55,21 +55,35 @@ async def test_manifest_carries_the_keys_the_engine_actually_requires(catalog_en
     """
     The four traps that stop a node loading, none of them stated correctly in the docs.
 
-    preconfig is documented optional but Config.getNodeConfig raises without it;
-    a manifest without protocol is never registered as a service; register must
-    name a factory type; and the import path is nodes.<name>.
+    The engine refuses a manifest without the property model (``properties``) at
+    load; a manifest without protocol is never registered as a service; register
+    must name a factory type; and the import path is nodes.<name>.
     """
     result = await _scaffold(catalog_engine, name='my_node')
 
     manifest = json.loads(result['files']['nodes/my_node/services.json'])
 
-    assert manifest['protocol'] == 'my_node://'
+    assert manifest['protocol'] == 'rocketride.my_node://'
     assert manifest['register'] == 'filter'
     assert manifest['path'] == 'nodes.my_node'
-    assert 'preconfig' in manifest, 'documented optional, but getNodeConfig raises without it'
-    assert manifest['preconfig']['default'] in manifest['preconfig']['profiles'], (
-        'the default profile must name a profile that exists, or resolution raises at load'
-    )
+    assert manifest['properties'] == [], 'the engine refuses an old-format manifest (no "properties") at load'
+    assert manifest['propertyDefinitions'] == {}
+    for old_key in ('preconfig', 'fields', 'shape'):
+        assert old_key not in manifest, f'{old_key} is the old format'
+
+
+@pytest.mark.asyncio
+async def test_the_skeleton_follows_the_package_contract(catalog_engine):
+    """The engine imports IGlobal/IInstance as submodules; the config is the base class's view."""
+    result = await _scaffold(catalog_engine, name='my_node')
+
+    init = result['files']['nodes/my_node/__init__.py']
+    assert 'import' not in init, '__init__.py is empty by contract (comment only)'
+
+    iglobal = result['files']['nodes/my_node/IGlobal.py']
+    assert 'self.config' in iglobal
+    assert 'ai.common.config' not in iglobal and 'getNodeConfig' not in iglobal
+    assert 'OPEN_MODE' not in iglobal, 'config mode is the IValidator loader path, not a beginGlobal early return'
 
 
 @pytest.mark.asyncio
@@ -77,7 +91,7 @@ async def test_the_provider_is_the_protocol(catalog_engine):
     """Naming a component by its title instead of its protocol is the issue's own example."""
     result = await _scaffold(catalog_engine, name='my_node')
 
-    assert result['provider'] == 'my_node'
+    assert result['provider'] == 'rocketride.my_node'
     assert any('provider is the protocol' in step for step in result['next_steps'])
 
 
@@ -200,3 +214,46 @@ async def test_lane_in_is_checked_against_the_live_catalog(catalog_engine):
 
     assert result['ok'] is False
     assert 'lane_in' in result['message'], result
+
+
+@pytest.mark.asyncio
+async def test_an_empty_catalog_refuses_the_node_rather_than_writing_unchecked_values(fake_engine):
+    """With no components, class_type and the lanes cannot be checked, so nothing is written."""
+    for empty in ({}, {'services': {}}, {'services': {'bare': {}}}):
+        fake_engine._services = empty
+        result = await _scaffold(fake_engine, class_type='text', lane_out='text')
+        assert result['ok'] is False, empty
+        assert 'no components' in result['message']
+        assert 'files' not in result
+
+
+#: A value holding a quote, a brace and a backslash: written raw, it would end its string and open structure.
+HOSTILE = 'te"x}t\\{'
+
+
+@pytest.mark.asyncio
+async def test_a_quote_or_a_brace_in_a_field_stays_inside_its_json_string(fake_engine):
+    """Every templated value is written as a JSON literal, so the manifest parses to exactly the values given."""
+    fake_engine._services = {
+        'services': {'odd': {'classType': [HOSTILE], 'lanes': {'text': [HOSTILE]}}},
+    }
+
+    result = await _scaffold(fake_engine, name='my_node', lane_in='text', lane_out=HOSTILE, class_type=HOSTILE)
+
+    assert result['ok'] is True, result
+    manifest = json.loads(result['files']['nodes/my_node/services.json'])
+    assert manifest['classType'] == [HOSTILE]
+    assert manifest['lanes'] == {'text': [HOSTILE]}
+    assert (manifest['title'], manifest['protocol'], manifest['path']) == (
+        'My Node',
+        'rocketride.my_node://',
+        'nodes.my_node',
+    )
+
+
+@pytest.mark.asyncio
+async def test_lane_in_with_a_quote_or_a_brace_is_refused_before_any_template(catalog_engine):
+    """lane_in picks the handler template, so only a lane with a template passes, whatever the catalog holds."""
+    result = await _scaffold(catalog_engine, lane_in=HOSTILE)
+    assert result['ok'] is False
+    assert 'no handler template' in result['message']

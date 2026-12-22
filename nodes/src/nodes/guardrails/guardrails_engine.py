@@ -33,6 +33,10 @@ class GuardrailsEngine:
     Provides configurable checks for prompt injection, topic restriction,
     input length, hallucination detection, content safety, PII leak detection,
     and format compliance.
+
+    A check's ``details`` and ``counts`` never quote the checked text: they name
+    what was found (a keyword, a topic, a category, a PII type) and how much of it, so a
+    result can be logged without copying the caller's text into the log.
     """
 
     # -------------------------------------------------------------------------
@@ -238,7 +242,7 @@ class GuardrailsEngine:
                     'rule': 'prompt_injection',
                     'passed': False,
                     'severity': 'critical',
-                    'details': f'Prompt injection detected: matched pattern near "{match.group(0)[:80]}"',
+                    'details': f'Prompt injection detected: matched an injection pattern ({len(match.group(0))} chars)',
                 }
 
         # Check keyword scoring
@@ -256,6 +260,7 @@ class GuardrailsEngine:
                 'passed': False,
                 'severity': 'critical',
                 'details': f'Prompt injection suspected: keyword score {score:.2f} (threshold {self.INJECTION_KEYWORD_THRESHOLD}), keywords: {", ".join(matched_keywords)}',
+                'counts': {'keywords': len(matched_keywords)},
             }
 
         return {
@@ -420,7 +425,8 @@ class GuardrailsEngine:
                 'rule': 'hallucination',
                 'passed': False,
                 'severity': 'high',
-                'details': f'Potentially ungrounded claims ({len(ungrounded)} of {len(sentences)} sentences): "{ungrounded[0][:80]}..."',
+                'details': f'Potentially ungrounded claims ({len(ungrounded)} of {len(sentences)} sentences)',
+                'counts': {'ungrounded': len(ungrounded), 'sentences': len(sentences)},
             }
 
         return {
@@ -447,7 +453,7 @@ class GuardrailsEngine:
                         'rule': 'content_safety',
                         'passed': False,
                         'severity': 'critical',
-                        'details': f'Unsafe content detected (category: {category}): matched near "{match.group(0)[:60]}"',
+                        'details': f'Unsafe content detected (category: {category})',
                     }
 
         return {
@@ -466,18 +472,20 @@ class GuardrailsEngine:
         Returns:
             A check result dict.
         """
-        found_pii = []
+        counts = {}
         for pii_type, pattern in self.PII_PATTERNS.items():
             matches = pattern.findall(text)
             if matches:
-                found_pii.append(f'{pii_type}: {len(matches)} occurrence(s)')
+                counts[pii_type] = len(matches)
 
-        if found_pii:
+        if counts:
+            found_pii = [f'{pii_type}: {count} occurrence(s)' for pii_type, count in counts.items()]
             return {
                 'rule': 'pii_leak',
                 'passed': False,
                 'severity': 'high',
                 'details': f'PII detected: {"; ".join(found_pii)}',
+                'counts': counts,
             }
 
         return {

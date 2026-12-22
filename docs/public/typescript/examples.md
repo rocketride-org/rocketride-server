@@ -31,7 +31,7 @@ await client.disconnect();
 ```typescript
 import { RocketRideClient } from 'rocketride';
 
-const myPipelineConfig = { components: [] }; // your pipeline object, e.g. JSON.parse of a .pipe file
+const myPipelineConfig = { components: [], schema: 2 }; // your pipeline object, e.g. JSON.parse of a .pipe file
 
 const status = await RocketRideClient.withConnection({ auth: 'my-key', uri: 'wss://api.rocketride.ai' }, async (client) => {
 	const { token } = await client.use({ pipeline: myPipelineConfig });
@@ -66,7 +66,7 @@ await client.connect();
 // in onDisconnected.
 ```
 
-## 4. Upload multiple files and poll until pipeline completes
+## 4. Upload multiple files and read the run's counts
 
 ```typescript
 import { RocketRideClient } from 'rocketride';
@@ -83,14 +83,17 @@ const uploadResults = await client.sendFiles(
 	files.map((file) => ({ file })),
 	token
 );
-console.log('Uploaded:', uploadResults.filter((r) => r.action === 'complete').length);
+const failed = uploadResults.filter((r) => r.action !== 'complete');
+console.log(`Uploaded: ${uploadResults.length - failed.length}, failed: ${failed.length}`);
 
-while (true) {
-	const status = await client.getTaskStatus(token);
-	console.log(`Progress: ${status.completedCount}/${status.totalCount}`);
-	if (status.completed) break;
-	await new Promise((r) => setTimeout(r, 2000));
-}
+// uploadResults is the answer for each file: read failures from it, as above.
+// The run's own counts say what the pipeline processed, and are not a second copy
+// of it: a file whose stream failed after its pipe opened is a failed upload here
+// and may not be counted as failed there. Do not wait for status.completed
+// either: a pipeline whose source takes uploads keeps running for the next one,
+// and reads completed only after it is terminated (or stops on its idle ttl).
+const status = await client.getTaskStatus(token);
+console.log(`The run processed ${status.completedCount} object(s) so far`);
 await client.terminate(token);
 await client.disconnect();
 ```
@@ -164,7 +167,7 @@ await client.connect();
 
 const services = await client.getServices();
 console.log('Available:', Object.keys(services.services));
-const ocr = await client.getService('ocr'); // throws if the service is unknown
+const ocr = await client.getService('rocketride.ocr'); // throws if the service is unknown
 
 const myToken = 'existing-task-token'; // token from an earlier client.use() call
 const req = client.buildRequest('rrext_ping', { token: myToken });

@@ -62,6 +62,8 @@ def _ensure_rocketlib_stubs() -> None:
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
     if not hasattr(rocketlib, 'ToolDescriptor'):
         rocketlib.ToolDescriptor = dict
+    if not hasattr(rocketlib, 'Ec'):
+        rocketlib.Ec = types.SimpleNamespace(PreventDefault=67, Exception=12)
     rl_types = types.ModuleType('rocketlib.types')
     rl_types.IInvokeOp = IInvokeOp
     rl_types.IInvokeTool = IInvokeTool

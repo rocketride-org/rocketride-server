@@ -6,15 +6,16 @@
 """Unit tests for the tool_skills node.
 
 Covers SKILL.md parsing, the catalog rules (names, descriptions, duplicates),
-reading a skills folder from a file store, and the two agent tools. Pure
-Python: ``rocketlib``, ``ai.common.config`` and ``ai.account.store`` are
-stubbed and the file store is an in-memory fake, so no engine is needed.
+reading a skills folder from a file store, the catalog each call builds from
+its settings, and the two agent tools. Pure Python: ``rocketlib`` and
+``depends`` are stubbed, a call's settings are bound the way the engine binds
+them, and the call's file store (``self.files``) is an in-memory fake, so no
+engine is needed.
 """
 
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 import types
 from pathlib import Path
@@ -25,8 +26,6 @@ import pytest
 _NODE_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_skills'
 
 _WARNINGS: list[str] = []
-_CONFIG: dict = {}
-_STORE: dict = {'store': None}
 
 
 def _build_stubs() -> dict:
@@ -56,43 +55,29 @@ def _build_stubs() -> dict:
     rocketlib.IGlobalBase = _IGlobalBase
     rocketlib.IInstanceBase = _IInstanceBase
     rocketlib.tool_function = _tool_function
-    rocketlib.OPEN_MODE = types.SimpleNamespace(CONFIG='config', RUN='run')
     rocketlib.warning = _WARNINGS.append
 
-    config = types.ModuleType('ai.common.config')
-    store = types.ModuleType('ai.account.store')
+    # IGlobal installs the node's requirements through the engine's `depends`
+    # at import; the test interpreter already has pyyaml.
+    depends = types.ModuleType('depends')
+    depends.depends = lambda *_args, **_kwargs: None
 
-    class _Config:
-        @staticmethod
-        def getNodeConfig(*_args, **_kwargs):
-            return dict(_CONFIG)
-
-    class _Store:
-        @staticmethod
-        def engine_file_store():
-            return _STORE['store']
-
-    config.Config = _Config
-    store.Store = _Store
-
-    # Import the node as a bare package so its __init__ (which loads
-    # requirements through the engine's `depends`) does not run.
+    # Import the node as a bare package, the way the engine imports its
+    # submodules (its __init__ holds only the license header).
     package = types.ModuleType('tool_skills')
     package.__path__ = [str(_NODE_SRC)]
 
     return {
         'rocketlib': rocketlib,
-        'ai.common.config': config,
-        'ai.account.store': store,
+        'depends': depends,
         'tool_skills': package,
     }
 
 
 _STUBS = _build_stubs()
 
-# The node modules bind rocketlib and Config at import time, so the stubs are
-# only needed in sys.modules while importing. ai.account.store is imported
-# lazily by IGlobal, so _begin patches it in again for each run.
+# The node modules bind rocketlib at import time, so the stubs are only needed
+# in sys.modules while importing.
 with mock.patch.dict(sys.modules, _STUBS):
     catalog_mod = importlib.import_module('tool_skills.skill_catalog')
     glb_mod = importlib.import_module('tool_skills.IGlobal')
@@ -102,13 +87,15 @@ SkillError = catalog_mod.SkillError
 
 
 class FakeFileStore:
-    """In-memory stand-in for ai.account.file_store.FileStore (list_dir and read only)."""
+    """In-memory stand-in for the node's ``self.files`` door (list_dir and read only)."""
 
     def __init__(self, files: dict[str, bytes]):
         self.files = files
         self.reads: list[str] = []
+        self.listings = 0
 
-    async def list_dir(self, path: str = '') -> dict:
+    def list_dir(self, path: str = '') -> dict:
+        self.listings += 1
         prefix = f'{path.strip("/")}/' if path.strip('/') else ''
         children: dict[str, str] = {}
         for full in self.files:
@@ -119,12 +106,22 @@ class FakeFileStore:
         entries = [{'name': name, 'type': kind} for name, kind in sorted(children.items())]
         return {'entries': entries, 'count': len(entries)}
 
-    async def read(self, path: str, max_size: int = 100) -> bytes:
+    def read(self, path: str, max_size: int = 100) -> bytes:
         self.reads.append(path)
         data = self.files[path]
         if len(data) > max_size:
             raise RuntimeError(f'File exceeds max_size ({len(data)} > {max_size})')
         return data
+
+
+class RefusingFileStore:
+    """A ``self.files`` door the server refuses, as it does a call it cannot tie to a control."""
+
+    def list_dir(self, path: str = '') -> dict:
+        raise RuntimeError('this call has no owner to read files for')
+
+    def read(self, path: str, max_size: int = 100) -> bytes:
+        raise RuntimeError('this call has no owner to read files for')
 
 
 SKILL_MD = b"""---
@@ -137,24 +134,19 @@ Group the changes by area. See references/style.md for the house style.
 """
 
 
-def _endpoint(mode='run'):
-    return types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode=mode))
+def _call(settings: dict, store=None, glb=None):
+    """One call's instance, bound to its settings and its file store as the engine binds them.
 
-
-def _begin(config: dict, store=None):
-    """Run IGlobal.beginGlobal against a config and an optional file store."""
+    ``settings`` holds the call's values of the node's two keys, ``skills``
+    and ``folder``; a key it leaves out takes the schema default. ``glb`` is
+    the control's IGlobal, shared by every call of the control.
+    """
     _WARNINGS.clear()
-    _CONFIG.clear()
-    _CONFIG.update(config)
-    _STORE['store'] = store
-    glb = glb_mod.IGlobal()
-    glb.IEndpoint = _endpoint()
-    glb.glb = types.SimpleNamespace(logicalType='tool_skills', connConfig={})
-    with mock.patch.dict(sys.modules, {'ai.account.store': _STUBS['ai.account.store']}):
-        glb.beginGlobal()
     inst = inst_mod.IInstance()
-    inst.IGlobal = glb
-    return glb, inst
+    inst.IGlobal = glb if glb is not None else glb_mod.IGlobal()
+    inst.settings = types.SimpleNamespace(skills=settings.get('skills'), folder=settings.get('folder', ''))
+    inst.files = store if store is not None else FakeFileStore({})
+    return inst
 
 
 def _describe(inst, method_name):
@@ -286,7 +278,7 @@ def test_load_folder_skips_folders_with_unusable_frontmatter():
             'skills/yes/SKILL.md': b'---\nname: yes\ndescription: d\n---\nbody',
         }
     )
-    skills, problems = _run(catalog_mod.load_folder, store, 'skills')
+    skills, problems = catalog_mod.load_folder(store, 'skills')
     assert [s.name for s in skills] == ['good']
     joined = '\n'.join(problems)
     assert "'skills/bomb'" in joined and 'may not use aliases' in joined
@@ -349,10 +341,6 @@ def test_relative_file_path(raw, expected):
 # ---------------------------------------------------------------------------
 
 
-def _run(coro_fn, *args):
-    return glb_mod.run_async(coro_fn, *args)
-
-
 def test_load_folder_reads_one_skill_per_subfolder_with_its_files():
     store = FakeFileStore(
         {
@@ -363,7 +351,7 @@ def test_load_folder_reads_one_skill_per_subfolder_with_its_files():
             'skills/notes.txt': b'not a skill',
         }
     )
-    skills, problems = _run(catalog_mod.load_folder, store, '/skills/')
+    skills, problems = catalog_mod.load_folder(store, '/skills/')
     assert problems == []
     by_name = {s.name: s for s in skills}
     assert set(by_name) == {'release-notes', 'triage'}
@@ -376,7 +364,7 @@ def test_load_folder_reads_one_skill_per_subfolder_with_its_files():
 
 def test_load_folder_accepts_a_folder_that_is_one_skill():
     store = FakeFileStore({'my-skill/SKILL.md': b'---\ndescription: d\n---\nbody', 'my-skill/ref.md': b'r'})
-    skills, problems = _run(catalog_mod.load_folder, store, 'my-skill')
+    skills, problems = catalog_mod.load_folder(store, 'my-skill')
     assert problems == []
     assert [(s.name, list(s.files)) for s in skills] == [('my-skill', ['ref.md'])]
 
@@ -390,7 +378,7 @@ def test_load_folder_reports_subfolders_it_cannot_use():
             'skills/binary/SKILL.md': b'\xff\xfe\x00',
         }
     )
-    skills, problems = _run(catalog_mod.load_folder, store, 'skills')
+    skills, problems = catalog_mod.load_folder(store, 'skills')
     assert [s.name for s in skills] == ['good']
     joined = '\n'.join(problems)
     assert "'skills/no-skill-md' was skipped" in joined
@@ -399,13 +387,17 @@ def test_load_folder_reports_subfolders_it_cannot_use():
 
 
 def test_load_folder_warns_on_an_empty_or_missing_folder():
-    skills, problems = _run(catalog_mod.load_folder, FakeFileStore({}), 'skills')
+    """An empty or missing skills folder loads nothing and says where it looked."""
+    # A folder nothing was written to: no skills, one warning naming where it was looked for
+    skills, problems = catalog_mod.load_folder(FakeFileStore({}), 'skills')
     assert skills == []
-    assert problems == ["no skills found: folder 'skills' is empty or does not exist in your files"]
+    assert problems == [
+        "no skills found: folder 'skills' is empty or does not exist in your node storage (.node-storage)"
+    ]
 
 
 def test_load_folder_warns_when_a_folder_holds_only_loose_files():
-    skills, problems = _run(catalog_mod.load_folder, FakeFileStore({'skills/readme.md': b'x'}), 'skills')
+    skills, problems = catalog_mod.load_folder(FakeFileStore({'skills/readme.md': b'x'}), 'skills')
     assert skills == []
     assert 'expected a SKILL.md, or subfolders that each hold one' in problems[0]
 
@@ -414,7 +406,7 @@ def test_load_folder_caps_the_files_listed_per_skill(monkeypatch):
     monkeypatch.setattr(catalog_mod, 'MAX_FILES_PER_SKILL', 3)
     files = {'s/SKILL.md': b'---\ndescription: d\n---\nbody'}
     files.update({f's/ref/{i}.md': b'x' for i in range(10)})
-    skills, problems = _run(catalog_mod.load_folder, FakeFileStore(files), 's')
+    skills, problems = catalog_mod.load_folder(FakeFileStore(files), 's')
     assert len(skills) == 1
     assert len(skills[0].files) == 3
     assert any('more than 3 files' in p for p in problems)
@@ -425,51 +417,79 @@ def test_the_file_cap_never_drops_skill_md(monkeypatch):
     monkeypatch.setattr(catalog_mod, 'MAX_FILES_PER_SKILL', 3)
     files = {'s/SKILL.md': b'---\ndescription: d\n---\nbody'}
     files.update({f's/A{i}.md': b'x' for i in range(5)})
-    skills, problems = _run(catalog_mod.load_folder, FakeFileStore(files), 's')
+    skills, problems = catalog_mod.load_folder(FakeFileStore(files), 's')
     assert [s.name for s in skills] == ['s']
     assert len(skills[0].files) == 3
     assert not any('has no SKILL.md' in p for p in problems)
     assert any('more than 3 files' in p for p in problems)
 
 
+def test_load_folder_reads_files_five_folder_levels_deep():
+    files = {'s/SKILL.md': b'---\ndescription: d\n---\nbody', 's/a/b/c/d/e/ref.md': b'fifth level'}
+    skills, problems = catalog_mod.load_folder(FakeFileStore(files), 's')
+    assert problems == []
+    assert skills[0].files == {'a/b/c/d/e/ref.md': 's/a/b/c/d/e/ref.md'}
+
+
+def test_load_folder_leaves_out_files_below_the_fifth_folder_level():
+    files = {
+        's/SKILL.md': b'---\ndescription: d\n---\nbody',
+        's/a/b/c/d/e/ref.md': b'fifth level',
+        's/a/b/c/d/e/f/deep.md': b'sixth level',
+    }
+    store = FakeFileStore(files)
+    skills, _ = catalog_mod.load_folder(store, 's')
+    assert list(skills[0].files) == ['a/b/c/d/e/ref.md']
+    # The sixth level is not even listed
+    assert store.listings == 7
+
+
 # ---------------------------------------------------------------------------
-# IGlobal: building the catalog at pipeline start
+# The catalog a call builds from its settings
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_skips_work_in_config_mode():
-    glb = glb_mod.IGlobal()
-    glb.IEndpoint = _endpoint('config')
-    glb.beginGlobal()
-    assert glb.catalog is None
-
-
-def test_begin_global_loads_config_skills_then_folder_skills():
+def test_a_call_loads_config_skills_then_folder_skills():
     store = FakeFileStore(
         {
             'skills/release-notes/SKILL.md': b'---\ndescription: folder copy\n---\nfolder body',
             'skills/triage/SKILL.md': b'---\ndescription: Label new issues.\n---\nRead the issue.',
         }
     )
-    glb, _ = _begin(
+    inst = _call(
         {'skills': [{'skillInstructions': SKILL_MD.decode()}], 'folder': 'skills'},
         store=store,
     )
-    assert glb.catalog.names() == ['release-notes', 'triage']
+    catalog = inst._catalog()
+    assert catalog.names() == ['release-notes', 'triage']
     # The config panel's skill keeps its name; the folder copy is reported.
-    assert glb.catalog.get('release-notes').instructions.startswith('# Release notes')
+    assert catalog.get('release-notes').instructions.startswith('# Release notes')
     assert any('was skipped' in w and 'release-notes' in w for w in _WARNINGS)
 
 
-def test_begin_global_accepts_skill_rows_as_json_text():
-    glb, _ = _begin({'skills': json.dumps([{'skillInstructions': SKILL_MD.decode()}])})
-    assert glb.catalog.names() == ['release-notes']
+def test_a_call_builds_its_catalog_once():
+    store = FakeFileStore({'skills/triage/SKILL.md': b'---\ndescription: Label new issues.\n---\nRead the issue.'})
+    inst = _call({'folder': 'skills'}, store=store)
+    inst._collect_tool_methods()
+    listings, reads = store.listings, len(store.reads)
+    _describe(inst, 'load_skill')
+    inst.load_skill({'name': 'triage'})
+    inst._collect_tool_methods()
+    assert (store.listings, len(store.reads)) == (listings, reads)
 
 
-def test_begin_global_warns_when_the_folder_cannot_be_read():
-    glb, _ = _begin({'folder': 'skills'}, store=None)
-    assert len(glb.catalog) == 0
-    assert any('no running task with an identity' in w for w in _WARNINGS)
+def test_each_call_of_one_control_builds_its_own_catalog_from_its_settings():
+    glb = glb_mod.IGlobal()
+    first = _call({'skills': [{'skillInstructions': SKILL_MD.decode()}]}, glb=glb)
+    second = _call({'skills': [{'skillName': 'triage', 'skillDescription': 'd', 'skillInstructions': 'b'}]}, glb=glb)
+    assert first._catalog().names() == ['release-notes']
+    assert second._catalog().names() == ['triage']
+
+
+def test_a_call_warns_when_the_folder_cannot_be_read():
+    inst = _call({'folder': 'skills'}, store=RefusingFileStore())
+    assert len(inst._catalog()) == 0
+    assert any("the skills folder 'skills' could not be read" in w for w in _WARNINGS)
     assert any('no skills loaded' in w for w in _WARNINGS)
 
 
@@ -487,7 +507,9 @@ def _folder_instance():
             'skills/triage/SKILL.md': b'---\ndescription: Label new issues.\n---\nRead the issue.',
         }
     )
-    glb, inst = _begin({'folder': 'skills'}, store=store)
+    inst = _call({'folder': 'skills'}, store=store)
+    # The agent discovers the tools first, which builds the call's catalog.
+    inst._catalog()
     return store, inst
 
 
@@ -546,8 +568,8 @@ def test_tools_offered_follow_the_catalog():
     _, folder_inst = _folder_instance()
     assert set(folder_inst._collect_tool_methods()) == {'load_skill', 'read_skill_file'}
 
-    _, inline_inst = _begin({'skills': [{'skillInstructions': SKILL_MD.decode()}]})
+    inline_inst = _call({'skills': [{'skillInstructions': SKILL_MD.decode()}]})
     assert set(inline_inst._collect_tool_methods()) == {'load_skill'}
 
-    _, empty_inst = _begin({})
+    empty_inst = _call({})
     assert empty_inst._collect_tool_methods() == {}

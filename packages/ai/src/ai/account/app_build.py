@@ -51,7 +51,8 @@ toolchain never touches it. Each job:
                tsconfig, their @types; baked fallback when undeclared)
   BUNDLE       the PLATFORM's rsbuild + Module Federation (the artifact
                format is a runtime contract with the shell — never the
-               user's bundler)
+               user's bundler), run with ``--no-env``: no .env file is
+               ever loaded into the bundle
   HARVEST      dist tree + manifest-referenced assets (icon/readme) ->
                store dist/; full output -> build.log
   FINALIZE     metadata.build ok|failed (review state is NEVER touched — a
@@ -741,6 +742,21 @@ def _emit_config(build_dir: str, app_dir: str, out_dir: str, module_id: str) -> 
     return config_path
 
 
+def _bundle_argv(node: str, rsbuild: str, config_path: str) -> List[str]:
+    """The bundle phase's command line: ``rsbuild build`` with env loading OFF.
+
+    The rsbuild CLI loads ``.env``, ``.env.local``, ``.env.<mode>`` and
+    ``.env.<mode>.local`` from the project root by default and folds every
+    ``PUBLIC_*`` key into ``source.define``. That load is a ``createRsbuild``
+    option the CLI drives, not a config key, so the generated config cannot
+    turn it off; the CLI's own ``--no-env`` switch does (rsbuild 2.x:
+    ``loadEnv: false !== options.env && {...}``). A store build never reads a
+    developer's env file: public build-time settings live in the app's
+    own source, not in ``.env`` files.
+    """
+    return [node, rsbuild, 'build', '--no-env', '--config', config_path]
+
+
 def _link_toolchain(job_dir: str, env_dir: str) -> None:
     """Link the baked toolchain env at the jobdir's node_modules.
 
@@ -1252,14 +1268,47 @@ class AppBuildWorker:
         # ONE store fetch: the retained transport zip, unpacked locally with
         # the receipt guards re-applied. NOT per-file reads of source/ —
         # that would be up to 2000 S3 round-trips.
+        # Read through the SAME layer the deploy wrote it with: the file
+        # store's handle API, at the deploy's own path form, which returns
+        # the bytes exactly as written on every backend. The raw store's
+        # read_bytes does not (a text backend decodes the blob as UTF-8).
         import io
         import zipfile
 
+        from ai.account.app_deploy import _ZIP_MAX_ZIPPED
+        from ai.account.file_store import MAX_READ_SIZE
+        from ai.account.models import RequestContext
+        from ai.account.roots import KIND_ORG, format_root
+
         try:
-            zip_bytes = await raw.read_bytes(f'{content_root}/bundle/{app_id}-v{version:06d}.zip')
+            org_prefix = f'orgs/{org_id}/files/'
+            if not content_root.startswith(org_prefix):
+                raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
+            home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
+            deployer = str(((entry.get('publishedBy') or {}).get('userId')) or '')
+            # An internal identity on an org root by id never reads client_id; None, not '', when the row has none
+            fs = Store.file_store(RequestContext.internal('app-build'), client_id=deployer or None)
+            # Never below the deploy's upload cap: every zip it accepted reads back.
+            zip_bytes = await fs.read(
+                f'{home}/bundle/{app_id}-v{version:06d}.zip', max_size=max(MAX_READ_SIZE, _ZIP_MAX_ZIPPED)
+            )
         except Exception as exc:
             raise BuildInfraFailure('materialize', f'retained transport zip unreadable: {exc}')
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        # A zip retained before the deploy door refused .env files is
+        # refused here by the same rule, before any entry reaches the scratch
+        # workspace: the build never reads a developer's env file either. An
+        # .npmrc holding a registry credential, retained before the door read
+        # its content, is refused the same way.
+        from ai.account.app_deploy import env_file_refusal, npmrc_token_refusal
+        from ai.account.file_store import is_env_file, is_npmrc_file, npmrc_holds_token
+
+        for env_name in archive.namelist():
+            if is_env_file(env_name):
+                raise BuildFailure('materialize', env_file_refusal(env_name))
+        for item in archive.infolist():
+            if not item.is_dir() and is_npmrc_file(item.filename) and npmrc_holds_token(archive.read(item)):
+                raise BuildFailure('materialize', npmrc_token_refusal(item.filename))
         for item in archive.infolist():
             name = item.filename.replace('\\', '/')
             if name.startswith('/') or '..' in name.split('/') or (len(name) > 1 and name[1] == ':'):
@@ -1373,11 +1422,10 @@ class AppBuildWorker:
         if not rsbuild:
             raise BuildInfraFailure('bundle', 'baked rsbuild missing from the toolchain env')
         await feed.set_phase('bundle')
-        code, out = await _exec(
-            [node, rsbuild, 'build', '--config', config_path], app_dir, _PHASE_TIMEOUTS['bundle'], on_line=feed.line
-        )
+        bundle_argv = _bundle_argv(node, rsbuild, config_path)
+        code, out = await _exec(bundle_argv, app_dir, _PHASE_TIMEOUTS['bundle'], on_line=feed.line)
         await feed.flush()
-        log_parts.append(f'== bundle ==\n$ node {rsbuild} build --config {config_path}\n{out}')
+        log_parts.append(f'== bundle ==\n$ node {" ".join(bundle_argv[1:])}\n{out}')
         if code != 0:
             raise BuildFailure('bundle', f'rsbuild build failed (exit {code})', _tail_errors('bundle', out))
         if not os.path.isfile(os.path.join(out_dir, 'remoteEntry.js')):
@@ -1473,7 +1521,10 @@ class AppBuildWorker:
             from ai.account.store import Store
 
             text = _scrub_paths('\n\n'.join(log_parts), scrub_roots or [])
-            await Store.instance()._store.write_bytes(f'{content_root}/build.log', text.encode('utf-8'))
+            # write_object stores the UTF-8 bytes as given: the build_log verb reads them back through the handle API
+            # (open_read / read_chunk), and write_bytes would store them re-encoded on Azure, so a ✓ or … in the
+            # build output read back garbled there
+            await Store.instance()._store.write_object(f'{content_root}/build.log', text.encode('utf-8'))
         except Exception as exc:
             debug(f'[app_build] build.log write failed: {exc}')
 

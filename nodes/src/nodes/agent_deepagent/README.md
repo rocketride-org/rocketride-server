@@ -91,9 +91,11 @@ When `agent_description` is non-empty it is included in the tool's description s
 
 ## Configuration
 
-Both variants are steered the same way: by default you add **Instructions**,
-and turning on **Advanced Mode** swaps them for direct prompt fields. The
-field-level details:
+Both variants are steered the same way: you add **Instructions**, and the
+direct **System prompt** field waits under **More options** in the node panel.
+The field-level details:
+
+Every setting of the agent and the subagent is a per-call parameter: a pipeline can expose any of them in its `parameters` map, and each call then runs with its own values on the same running node, which keeps nothing of them between calls. A caller may set them; an LLM may not, through a tool call.
 
 ### Description (Subagent)
 
@@ -111,16 +113,14 @@ agent, this text is folded into the `run_agent` tool description so the
 caller can decide when to invoke it. Leave it blank if nothing calls this
 agent as a tool.
 
-### Instructions, System prompt & Advanced Mode
+### Instructions & System prompt
 
-With Advanced Mode **off** (the default), you steer the agent by adding
-Instructions — each non-empty line is appended, on its own line, to the
-built-in system prompt that already handles planning and state. With Advanced
-Mode **on**, the Instructions list is replaced by the raw prompt fields
-(`system_prompt`, and `agent_description` on the orchestrator) for full
-control; a blank `system_prompt` falls back to the built-in default. Stay in
-default mode unless the built-in prompt is actively in your way — replacing
-it discards the planning behavior that makes Deep Agents worth choosing.
+You steer the agent by adding Instructions — each non-empty line is appended,
+on its own line, to the system prompt. The **System prompt** field, under
+**More options** in the node panel, replaces the node's own opening prompt; a
+blank one falls back to the built-in default, and the Instructions are
+appended to whichever is in use. Leave it blank unless the built-in prompt is
+actively in your way.
 
 ### Require tool call
 
@@ -174,7 +174,7 @@ Connect one or more Deep Agent Subagent nodes to the `deepagent` invoke channel 
 3. The orchestrator builds a `deepagents.middleware.subagents.SubAgent` record per descriptor, wiring each sub-agent's LLM and tools to its own channels, and passes them to `create_deep_agent(subagents=...)`.
 4. The orchestrator's LLM gains a `task(description, subagent_type)` tool it calls to delegate work. Each sub-agent runs in its own `AgentContext` that inherits the run metadata, so SSE events route back to the same logical run.
 
-Give each sub-agent its own LLM, tools, and a clear `description`: the description is the only signal the orchestrator uses to choose a delegate. A Subagent can be connected to multiple orchestrators simultaneously; each orchestrator independently includes it in its own hierarchical run. A `describe` failure on one node is logged and skipped, not fatal to the run.
+Give each sub-agent its own LLM, tools, and a clear `description`: the description is the only signal the orchestrator uses to choose a delegate. A Subagent can be connected to multiple orchestrators simultaneously; each orchestrator independently includes it in its own hierarchical run. A connected Subagent that fails to describe itself, or whose own channels cannot be wired (no LLM connected to it, for example), fails the run with an error naming that Subagent's node id: the orchestrator never runs short of a delegate it was given.
 
 ### Observability
 

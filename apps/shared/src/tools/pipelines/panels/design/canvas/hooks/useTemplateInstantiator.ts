@@ -43,12 +43,14 @@ import { Node, useReactFlow, useUpdateNodeInternals } from '@xyflow/react';
 
 import { useFlowGraph } from '../context/FlowGraphContext';
 import { useFlowProject } from '../context/FlowProjectContext';
+import { useFlowConnections } from '../context/FlowConnectionsContext';
+import { credentialsOf, withInitialConnection } from '../../../../connectionCheck';
 import { generateNodeId, getEdgesFromNodes, getProjectComponents } from '../util/graph';
-import type { IProject } from '../types';
-import { PIPELINE_SCHEMA_VERSION } from '../types';
-import { hasConfigurableSchema, resolveDefaultFormData } from '../util/helpers';
-import { validateFormData } from 'shared/components/node-config';
-import type { ITemplate } from '../templates/types';
+import type { IProject, IService } from '../types';
+import { hasConfigurableSchema } from '../util/helpers';
+import { PIPELINE_SCHEMA_VERSION, constantMarkers, dottedNames, setAtPath, validateConfig } from 'shell';
+import type { IConfigTree, IConnection, IConnectionType } from 'shell';
+import type { ITemplate, ITemplateSettings } from '../templates/types';
 import type { INodeData } from '../types';
 
 /**
@@ -80,14 +82,32 @@ export function claimPostReadyBatch(handled: { current: readonly string[] | null
 }
 
 /**
+ * The config a template writes for a new node of a service, before the
+ * settings the person gives in the dialog: its constant markers (defaults
+ * are ghosts, never written) and the connection name it starts with, the
+ * same as addNode in FlowGraphContext. The dialog reads it to know which
+ * settings to ask for.
+ *
+ * @param service - The service's full definition, or undefined.
+ * @param connectionTypes - The connection types.
+ * @param connections - The connections the person can see, or null before they are known.
+ * @returns The config.
+ */
+export function templateNodeConfig(service: IService | undefined, connectionTypes: readonly IConnectionType[], connections: readonly IConnection[] | null): IConfigTree {
+	return withInitialConnection(credentialsOf(service), constantMarkers(service), connectionTypes, connections);
+}
+
+/**
  * Instantiates a template onto the canvas.
  *
- * @returns `instantiateTemplate` — call with a template and a map
- *          of slot-name → chosen provider key.
+ * @returns `instantiateTemplate` — call with a template, a map of
+ *          slot-name → chosen provider key, and the settings the person
+ *          gave for each slot's service.
  */
 export function useTemplateInstantiator() {
 	const { nodes, edges, loadCanvas, isFlowReady } = useFlowGraph();
 	const { servicesJson, onContentChanged, currentProject } = useFlowProject();
+	const { connections, types: connectionTypes } = useFlowConnections();
 	const { fitView } = useReactFlow();
 	const updateNodeInternals = useUpdateNodeInternals();
 
@@ -143,7 +163,7 @@ export function useTemplateInstantiator() {
 	// instantiateTemplate — builds nodes with template positions
 	// -----------------------------------------------------------------
 	const instantiateTemplate = useCallback(
-		(template: ITemplate, resolvedProviders: Record<string, string>): number => {
+		(template: ITemplate, resolvedProviders: Record<string, string>, settings: ITemplateSettings): number => {
 			const newIds: string[] = [];
 			let unconfiguredCount = 0;
 
@@ -180,22 +200,13 @@ export function useTemplateInstantiator() {
 				// Use template position, fall back to horizontal stagger
 				const position = comp.position ?? { x: i * 230, y: 0 };
 
-				// Resolve default config from the service JSON schema
-				// (same logic as addNode in FlowGraphContext)
+				// The settings the person gave for the slot's service in the dialog.
+				// Non-configurable definitions never need configuration.
 				const service = servicesJson?.[provider];
-				const pipe = service?.Pipe as { schema?: Record<string, unknown> } | undefined;
-				let formData: Record<string, unknown> = {};
-				let formDataValid = true;
-
-				if (pipe?.schema) {
-					formData = resolveDefaultFormData(nodeId, pipe.schema);
-					// hideForm/no-properties schemas render no config form — seed
-					// their defaults but never flag the node as needing configuration
-					if (hasConfigurableSchema(pipe)) {
-						const validation = validateFormData(pipe.schema, formData);
-						formDataValid = validation.errors.length === 0;
-					}
-				}
+				const dotted = dottedNames(service?.properties);
+				const given = Object.entries((comp.ref && settings[comp.ref]) || {});
+				const config = given.reduce((tree, [path, value]) => setAtPath(tree, path, value, dotted), templateNodeConfig(service, connectionTypes, connections));
+				const formDataValid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 
 				if (!formDataValid) unconfiguredCount++;
 
@@ -207,8 +218,7 @@ export function useTemplateInstantiator() {
 						provider,
 						name: '',
 						description: '',
-						config: formData,
-						formData,
+						config,
 						formDataValid,
 						input,
 						control,
@@ -231,7 +241,7 @@ export function useTemplateInstantiator() {
 
 			return unconfiguredCount;
 		},
-		[nodes, edges, loadCanvas, servicesJson]
+		[nodes, edges, loadCanvas, servicesJson, connectionTypes, connections]
 	);
 
 	/**

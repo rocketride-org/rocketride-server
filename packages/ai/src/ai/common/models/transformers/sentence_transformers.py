@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 if TYPE_CHECKING:
     import numpy as np
 
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
-from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..base import BaseLoader, get_model_server_address, ModelClient, refusing_remote_code, remote_code_allowed
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
 
@@ -133,15 +134,17 @@ class SentenceTransformerLoader(BaseLoader):
         if model_name.startswith('sentence-transformer/'):
             model_name = model_name[21:]
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         exclude_gpus = exclude_gpus or []
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first for accurate memory measurement ===
             logger.info(f'Loading SentenceTransformer {model_name} to CPU...')
-            model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
+            with refusing_remote_code(model_name):
+                model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
             model.eval()
 
             memory_gb = SentenceTransformerLoader._get_memory_footprint(model)
@@ -161,7 +164,8 @@ class SentenceTransformerLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             logger.info(f'Loading SentenceTransformer {model_name} to {device}')
-            model = ST(model_name_or_path=model_name, device=device, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ST(model_name_or_path=model_name, device=device, **kwargs)
             model.eval()
 
             gpu_index = int(device.split(':')[1]) if ':' in device else (0 if device == 'cuda' else -1)
@@ -348,6 +352,12 @@ class SentenceTransformer:
         embeddings  - Same result (auto-serialized for JSON transport)
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+    # Its model-server connection (none in local mode, nor before one is made), so disconnect is safe at any point
+    _client: Any = None
+
     def __init__(
         self,
         model_name_or_path: str,
@@ -379,18 +389,28 @@ class SentenceTransformer:
             self._client = ModelClient(server_addr)
             self._model = None
             self._metadata = {}
-            self._init_proxy()
+            # The caller never receives a facade whose load was refused, so it
+            # cannot close the connection the load opened: close it here.
+            try:
+                self._init_proxy()
+            except Exception:
+                self.disconnect()
+                raise
         else:
             # === LOCAL MODE ===
             self._proxy_mode = False
             self._client = None
 
             # Use loader to load model
-            self._model, self._metadata, _ = SentenceTransformerLoader.load(
+            self._shared = acquire(
+                SentenceTransformerLoader,
                 model_name_or_path,
                 device=device if device != 'server' else None,
                 **kwargs,
+                owner=self,
             )
+            self._model, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def _init_proxy(self) -> None:
         """Initialize proxy connection and load model on server."""
@@ -425,7 +445,7 @@ class SentenceTransformer:
             sentences = [sentences]
 
         # Count inference call — perf timing handled per-mode below
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
             # Model server mode — ModelClient.send_command handles perf timing
@@ -497,7 +517,7 @@ class SentenceTransformer:
         # Queue wait stays inside inference_sec: the model still occupies GPU
         # memory while a thread waits, so GB-seconds are unchanged.
         inference_sec = (t_pre + t_gpu + t_queue + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
@@ -560,3 +580,27 @@ class SentenceTransformer:
     def metadata(self) -> Dict:
         """Get model metadata."""
         return self._metadata
+
+    def disconnect(self) -> None:
+        """Release the shared local weights, or close the model-server connection.
+
+        Safe to call more than once, and on a facade that never connected: each
+        resource is dropped the first time and skipped after.
+
+        Returns:
+            None.
+        """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
+            # Nor does it keep them alive itself, if its owner holds on to it
+            self._model = None
+        if self._client is not None:
+            # A close that fails leaves nothing more to do, and must not mask
+            # the error that led a failed load here
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None

@@ -3,19 +3,23 @@
 The single reference for writing RocketRide `.pipe` files — format, wiring,
 configuration, patterns, and pitfalls in one place.
 
-Everything you need while authoring lives in your workspace:
+The connected server's catalog lists every pipeline component. The client's `getServices()`
+gives each one's name, classType, lanes, and invoke, and `getService(provider)` gives one
+component's full detail, config schema included. A local checkout keeps everything you need
+while authoring in the workspace:
 
 ```text
 .rocketride/services-catalog.json   # ALL pipeline components: name, classType, lanes, invoke
-.rocketride/schema/<provider>.json  # per-component detail: lanes, invoke, config profiles
+.rocketride/schema/<provider>.json  # per-component detail: lanes, invoke, config schema
 .rocketride/docs/                   # these documentation files
 ./pipelines/                        # conventional home for your .pipe files
-.env                                # ROCKETRIDE_* variables (keys, hosts, collections)
+.env                                # this machine's client settings (ROCKETRIDE_URI, ROCKETRIDE_APIKEY); never pipeline keys
 ```
 
 **The catalog is the source of truth.** It is generated from the connected server and may list
 pipeline components this document does not mention. Always confirm a provider name, its lanes,
-and its `invoke` requirements in `.rocketride/services-catalog.json` before wiring it. For
+and its `invoke` requirements in the catalog (`getServices()`, or `.rocketride/services-catalog.json`
+locally) before wiring it. For
 client SDK usage (`client.use()`, `client.chat()`, `client.send()`), read
 ROCKETRIDE_python_API.md or ROCKETRIDE_typescript_API.md.
 On RocketRide Cloud there are no custom nodes (it runs only the catalog's),
@@ -33,7 +37,7 @@ in `ROCKETRIDE_APPS.md`.
 
 ### Exact field order
 
-`components` **must be the first field**. `project_id`, `viewport`, and `version` go at the
+`components` **must be the first field**. `project_id`, `viewport`, `schema` and `version` go at the
 bottom. This is the canonical layout the editor tooling expects and every shipped example uses.
 
 > **Pitfall 2 — `project_id` at the top.** Files with `project_id` or `source` before
@@ -45,13 +49,14 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" } },
-		{ "id": "response_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "response_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "webhook_1" }] }
 	],
-	"project_id": "85be2a13-ad93-49ed-a1e1-4b0f763ca618",
+	"project_id": "echo",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -61,20 +66,139 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | Field | Required | Position | Rules |
 | --- | --- | --- | --- |
 | `components` | yes | FIRST | Array of pipeline component objects; every `id` unique |
-| `project_id` | yes | bottom | Literal, unique GUID per file. Never a variable |
+| `project_id` | yes | bottom | Literal short id, unique per file: one dot-free segment of letters, digits, `_` or `-`. Never a variable |
 | `viewport` | yes | bottom | Editor pan/zoom state; default `{ "x": 0, "y": 0, "zoom": 1 }` |
-| `version` | yes | bottom | Pipeline format version; write `1` |
+| `schema` | yes | bottom | The pipeline format marker; write `2` |
+| `version` | optional | bottom | Not read: the format is the `schema` marker. Shipped files carry `1`; leaving it out changes nothing |
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
+| `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
+| `store` | optional | — | The store listing block; a pipe deployed without one gets the default block (see below) |
+| `roots` | optional | — | Team or org storage places the run's owner must be able to reach for the run to start (see below); a node's `self.files` never reaches them |
 
 **`project_id`** is the permanent identity of the pipeline (runtime events and deploy history
-key on it): a literal GUID, unique per file, generated with `uuidgen` /
-`python -c "import uuid; print(uuid.uuid4())"` / `crypto.randomUUID()`. Never reuse one.
+key on it): a literal short id, unique per file, one dot-free segment of letters, digits, `_`
+or `-`, which also names the file (`pipelines/<id>/<id>.pipe`; `rocketride pipe new <id>`
+writes both). The deploying organization attaches its developer id. Never reuse one.
 
-> **Pitfall 3 — variable in `project_id`.** `"project_id": "${ROCKETRIDE_PROJECT_ID}"` is not
-> allowed: tooling reads `project_id` straight from the file without environment resolution.
+> **Pitfall 3 — placeholder in `project_id`.** `project_id` is written as a literal: tooling
+> reads it straight from the file, and nothing fills a `${...}` placeholder anywhere in a pipeline.
 
 **Wrapper note:** some existing files wrap the pipeline as `{ "pipeline": { ... } }`; the
 client unwraps this on load. Author the flat form.
+
+### Where a node's state and files live
+
+A node keeps what must survive a call behind two doors the server answers,
+`self.state` (small JSON values) and `self.files` (files). Neither is keyed by
+the pipeline: whose data a door reaches is decided by the server for every
+request, never across an organization.
+
+- **A request with a caller** (a webhook, a chat, a tool call), on every rung
+  (`@me`, a team, `@org`, `@public`, a pipeline you sent included): the default door is the
+  **caller's own**; `@team` is the caller's default team; `@org` the caller's
+  organization; `@<team name>` that team of the caller's organization, for a
+  member only. Two people calling one team deployment never see each other's
+  state or files, and a caller from another organization reaches that
+  organization's data, never the publisher's.
+- **A run with no caller** (a listener, a scan): the rung it was started from
+  (a person's run that person, a team deployment the team, an org deployment
+  the organization); `@team` and `@org` where the rung has them, `@me` only on
+  a person's, never a team name.
+
+A node chooses another scope with `self.state.team`, `self.files.org` or
+`.scope(word)`, such as `self.state.scope('@Development')` (`at(word)` is the
+same call on these two doors); a files path
+may also begin with the word (`@team/reports/q3.txt`). The managed database
+nodes reach their database through three more doors resolved the same way
+(`self.database`, `self.vector`, `self.graph`); their `scope` setting is the
+word they pass.
+
+- **State** is one pool per scope: up to 64 keys shared by every node of
+  every pipeline that reaches the scope, with no pipeline address and no node
+  id in a key. A node names its keys `<provider>.<key>` (the node lint checks
+  it); the write that would add a 65th key is refused, naming the key prefixes
+  holding the most. Every value expires within 7 days of its last write.
+- **Files** live in one reserved folder of the scope's file space,
+  `.node-storage`, beside `.projects` and `.agents`. A node reaches anything
+  inside it and nothing outside it; the folder is shared by every node that
+  reaches the scope, so nodes name their files and folders after their
+  provider (`tool_gcs/...`). To hand a node files (skills for `tool_skills`,
+  documents for the File Store Source), put them in `.node-storage` of the
+  right file space with the file browser or the SDK's `fs_*` methods. In a
+  person's own file space the folder holds one folder an org, named by the
+  org's id (`.node-storage/<org id>/...`): a member of two orgs has a set of
+  node files in each. A team's and an org's `.node-storage` hold the files
+  directly.
+
+### The `roots` list
+
+```json
+"roots": ["@Development/kb", "@org/shared"]
+```
+
+`roots` names team or org storage places (`@<team>/...` by name,
+`=team/<tid>/...` by id, `@org/...`) that the run's owner must be able to
+reach: when the run's control starts, every entry is resolved through the
+run's OWNER (a user reaches the teams where they hold `task.store` and the org
+with `org.admin`; a team its own tree; the org the org tree), and an entry the
+owner could not reach refuses the start, naming it. A pipeline that declares
+roots cannot be published to `@public`. A node's `self.files` does not reach a
+declared root: node files live in `.node-storage` only.
+
+### The `store` block (store listing)
+
+A pipeline's store listing is a root block `store` beside `project_id`, `name`,
+`description` and `source` — never duplicating them. It mirrors an app's `appManifest`
+listing fields and carries exactly these keys (an unknown key is an error naming it). The
+listing's title is the pipe's `name` (at most 300 characters) and its description the pipe's
+`description` (at most 1000); an app's `appManifest` `name`, `description` and `categories`
+keep the same bounds. A deploy past a bound is refused naming the field:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `version` | string | The pipeline's own version, `major.minor.patch` (optional pre-release tag), as an app's package version: what its tile shows. The registry's version number is counted by each deploy |
+| `tagline` | string | One line for the store card, at most 300 characters |
+| `categories` | string[] | Store categories: at most 20, each at most 64 characters |
+| `tags` | string[] | Free tags: at most 20, each at most 64 characters |
+| `icon` | relative path | The icon, relative to the pipe file's directory. Optional: a pipeline without an icon leaves it unset |
+| `readme` | relative path | The store page (markdown), relative to the pipe file's directory |
+| `links` | `{ label: url }` | Links the listing shows: at most 20, each label at most 300 characters and each URL at most 2048 |
+| `mode` | `free` \| `subscription` \| `paywall` | Monetization mode |
+| `billing` | `{ plans: BillingPlan[] }` | Pricing plans, the app's plan shape (`nickname`, `amountCents`, `currency`, `interval`, `metadata?`) |
+
+`rocketride pipe new <id>` stamps the default block:
+
+```json
+"store": { "version": "1.0.0", "tagline": "", "categories": ["pipeline"], "tags": [],
+           "readme": "./README.md", "links": {}, "mode": "free", "billing": { "plans": [] } }
+```
+
+The default block names no icon, and the scaffold writes no icon file. Declare `icon` only
+when the file is beside the pipe: a declared icon must be in the pack.
+
+**Every pipeline carries the block when it is deployed.** A version stored by an earlier release can lack it. A pipe without one still validates and runs.
+When it is deployed, the packer (`rocketride deploy add`, `addPipe` / `add_pipe`, the DEPLOY
+card) adds the default block, keeping `readme` only when `README.md` sits beside the pipe;
+the file on disk is not rewritten. A pipeline dict sent to `deploy.add` without a block gets
+the default block on the server, without `readme`. The engine never sees the block (the
+server drops it from the task file).
+
+**What a deploy packs** (`rocketride deploy add pipelines/<id>/<id>.pipe`,
+`client.deploy.addPipe(pipePath)` / `add_pipe(pipe_path)`): the `.pipe` itself, the declared
+`readme` and `icon`, and every file the README references through a markdown image
+`![alt](path)`, a markdown link `[text](path)` or an HTML `<img src="path">`, resolved
+relative to the README and laid out as the files sit relative to the pipe (a readme at
+`docs/README.md` referencing `../images/a.png` packs `docs/README.md` and `images/a.png`).
+`http(s)://`, `data:`, `mailto:`, `#anchor` and protocol-relative references are skipped.
+Nothing unreferenced is packed; two pipes in one folder are two pipes and may share files.
+A declared or referenced file that is missing, or whose real location is outside the pipe
+file's directory tree, fails the pack with an error naming it; an undeclared readme is only
+a warning, and an undeclared icon is not reported at all. The README must be UTF-8 text: one
+in another encoding (Latin-1, UTF-16) or with a NUL character is refused by name before
+anything is sent. Caps: readme 1 MiB, icon 256 KiB, each referenced file 10 MiB. The
+server holds a packed file that is the readme or the icon under another spelling (another
+letter case, `./`, `//`) to that file's cap: a store that folds names writes it as that
+file.
 
 ---
 
@@ -82,12 +206,15 @@ client unwraps this on load. Author the flat form.
 
 ### `id` (string, required)
 
-Unique within the pipeline. Convention: `<provider>_<n>` (`chat_1`, `llm_openai_1`). Other
+Unique within the pipeline, with no dot. Convention: the node's name without its namespace,
+then `_<n>` (`chat_1`, `llm_openai_1`). Other
 components reference it in their `input`/`control` arrays.
 
 ### `provider` (string, required)
 
-The exact `name` of a pipeline component from `.rocketride/services-catalog.json`. A provider
+The exact `name` of a pipeline component from the catalog (`getServices()`): the node's full
+name, `<namespace>.<name>`. Every node RocketRide ships is `rocketride.<name>`
+(`rocketride.webhook`, `rocketride.llm_openai`); a bare `webhook` is refused. A provider
 not in the catalog does not exist — never guess provider names.
 
 ### `config` (object, required)
@@ -95,11 +222,12 @@ not in the catalog does not exist — never guess provider names.
 **Every component must have a `config` object**, even `{}` — a missing `config` is rejected
 with `missing 'config' object`. Common shapes:
 
-- Profile-based (LLMs, embeddings, vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides }, "parameters": {} }`
-- Source nodes: `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }`
-- Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{ "type": "memory_internal" }`
+- LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) declares no connection: `{ "serverbase": "<url>", "model": "<id>" }`
+- Profile-based (`embedding_transformer`, some vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides } }`
+- Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
+- Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
 
-String values support `${ROCKETRIDE_*}` substitution (see Profiles & Config).
+String values are written as they are; nothing fills a `${...}` placeholder (see Profiles & Config).
 
 ### `input` (array; required on non-source, non-invoked components)
 
@@ -203,88 +331,409 @@ expect a media lane to deliver multiple items per input object.
 
 ### Discovering lanes
 
-`.rocketride/services-catalog.json` has every component's `lanes` map in one file;
-`.rocketride/schema/<provider>.json` adds one component's description, invoke requirements,
-and config detail.
+`getServices()` (local copy: `.rocketride/services-catalog.json`) has every component's `lanes`
+map in one result; `getService(provider)` (local copy: `.rocketride/schema/<provider>.json`) adds
+one component's description, invoke requirements, and config detail.
 
 ---
 
 ## Profiles & Config
 
-### The profile system
+### Config is a tree addressed by the schema's paths
 
-Most configurable components select a named **profile** and optionally override its fields:
+A component's `config` stores ONLY the values you set, at the paths the node's schema
+declares. A **selector** (an enum whose values carry their own property sets, e.g.
+`strategy`, `model`, `authType`) is stored at its own path; the leaves of the chosen branch
+live under the branch value; leaves shared by every branch sit at the root. Defaults are
+never written: an absent key means "the node's default", so a better default shipped later
+flows through.
 
 ```json
 "config": {
-	"profile": "openai-5",
-	"openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
-	"parameters": {}
+	"model": "gpt-5.5",
+	"temperature": 0.2
 }
 ```
 
-- `profile` picks a preset defined by the component; the preset's defaults (model id, token
-  limits, hosts, ports) merge in automatically.
-- The section named after the profile is **optional**; when present it must be an object, and
-  its fields override the preset's defaults. Typically you only supply `apikey`.
-- Include `"parameters": {}` in profile-based configs — all shipped examples carry it.
-- Discover a component's profiles in `.rocketride/schema/<provider>.json`.
+- Switching a selector writes ONE key. The other branch's block stays in the file (not
+  validated, not read) so switching back finds its values intact.
+- A key the schema does not declare is a HARD error at validate, start and publish, naming
+  the key. The only tolerated extra is the editor's `name`.
+- The resolver validates every reachable leaf (type, min, max, enum, required, minLength).
+- Discover a component's schema with `get_service(provider)` / `getService(provider)`; the
+  catalog summary carries no config schema.
+
+### Pipelines written against the old format
+
+Pipelines saved before this format stored a `profile` key, a block named after the profile
+and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root (a
+number with an integer value of at least 2: write `2`; `2.0` is the same marker; a fraction,
+a number below 2, a boolean, a string and `null` do not count) is
+refused at validate, start and publish with `This pipeline was saved without its format
+marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
+The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
+task file, a loader), and it reads only that marker: a `version` key is ignored.
+Rewrite such a file in the current format: each setting at its schema path, the old
+`profile` replaced by the node's own selector value, and no `parameters` stub. Then add the
+marker. A setting the node no longer declares is refused by name, so the editor's node panel
+points at each leftover.
 
 ### LLM model selection (`llm_openai`)
 
-Current profiles — each preset already carries the correct model id and token limits, so do
-not override `model`/`modelTotalTokens` except with the `custom` profile:
+`model` selects the model, and each value already carries its token limits, so set
+`modelTotalTokens` only under `custom`:
 
-| Profile | Model | Context (total/output tokens) |
-| --- | --- | --- |
-| `openai-5-4`, `openai-5-4-pro` | gpt-5.4 / gpt-5.4-pro | 1,050,000 / 128,000 |
-| `openai-5-4-mini`, `openai-5-4-nano` | gpt-5.4-mini / -nano | 400,000 / 128,000 |
-| `openai-5-2` | gpt-5.2 (default profile) | 400,000 / 128,000 |
-| `openai-5-1` | gpt-5.1 | 400,000 / 128,000 |
-| `openai-5` | gpt-5 | 400,000 / 128,000 |
-| `openai-5-mini`, `openai-5-nano` | gpt-5-mini / gpt-5-nano | 400,000 / 128,000 |
-| `openai-4o`, `openai-4o-mini` | gpt-4o / gpt-4o-mini | 128,000 / 16,384 |
-| `custom` | you supply `model` and `apikey` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
+| `model` | Context (total/output tokens) |
+| --- | --- |
+| `gpt-6.3-astra`, `gpt-6.2-astra` | 1,050,000 / 128,000 |
+| `gpt-6.2-sol` (default), `gpt-6.1-sol`, `gpt-6-sol` | 1,050,000 / 128,000 |
+| `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-astra` | 1,050,000 / 128,000 |
+| `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` | 1,050,000 / 128,000 |
+| `gpt-5.5`, `gpt-5.5-pro` | 1,050,000 / 128,000 |
+| `gpt-5.4-mini` | 400,000 / 128,000 |
+| `chat-latest` | 400,000 / 128,000 |
+| `custom` | you supply `customModel` and `modelTotalTokens` under `custom` (see also `llm_openai_api` for OpenAI-compatible endpoints) |
 
-The schema lists more presets; check `.rocketride/schema/llm_openai.json` when you need one.
-Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to profile
-`claude-sonnet-4-6` and takes `"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" }`.
+The schema also lists deprecated models, which a pipeline that already names one keeps; check
+`getService('rocketride.llm_openai')` when you need one.
+Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to
+`claude-sonnet-5-5`. Every LLM provider node takes a connection and holds no key: its config
+names the connection (`"connection": "OpenAI"`), and `model` must be one the connection allows
+(see Connections).
 
 ### Embedding model selection (`embedding_transformer`)
 
 Profiles: `miniLM` (fast), `miniAll` (balanced), `mpnet` (quality), `custom`. Server-side —
-no API key: `"config": { "profile": "miniLM", "parameters": {} }`.
+no API key: `"config": { "profile": "miniLM" }`.
 
 **Ingestion and search must use the same embedding model** (same vectors, same dimensions),
 and **every vector store needs an embedding component in front of it** — for `documents` being
 stored and for `questions` being searched.
 
-### Environment variable substitution
+### No placeholders: where values go
 
-Any string value inside `config` may reference `${ROCKETRIDE_<NAME>}`; the value is injected
-server-side when the pipeline starts.
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder, or a `${...}` of any other name. In a
+pipeline it is ordinary text: neither the server, the engine nor a client fills it, and its
+setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
+it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
+refused at validate and every start, naming the node and the field, its sentence ending "Put
+the value in the node's settings or its connection." Stored org, team and user environment
+variables have been removed: nothing reads them, and the account calls that read or wrote them
+are refused.
 
-1. **Only variables prefixed `ROCKETRIDE_` are substituted.** Any other `${VAR}` reference is
-   replaced with `<REDACTED>` (anti-exfiltration guard) — it does NOT pass through.
-2. A `${ROCKETRIDE_*}` reference with no defined value stays as literal text.
-3. Values come from the merged environment: your workspace `.env` plus org/team/user secrets
-   configured server-side. The client forwards its `ROCKETRIDE_*` variables on `use()`.
-4. `project_id` never takes a variable (Pitfall 3).
+Every value goes in one of three places:
 
-```env
-ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
-ROCKETRIDE_APIKEY=MYAPIKEY              # set your own for cloud
-ROCKETRIDE_OPENAI_KEY=sk-...
-ROCKETRIDE_QDRANT_HOST=localhost
-ROCKETRIDE_COLLECTION_NAME=documents
+1. **A secret (API key, token, password, sign-in grant) is a field of the node's connection.**
+   A node never holds a secret in its settings. A node that needs one takes a connection, and the
+   pipeline file names it: `"config": { "connection": "OpenAI", ... }`. The person who runs it
+   (or their team, or the workspace) holds a connection of the node's type by that name in
+   Settings > Agent Connections; over MCP, `list_integrations` gives the setup steps. See
+   "Connections" below.
+2. **Any other value is written in the node's setting:** model name, URL, collection, ids, paths
+   and prompts (`"instructions": ["Answer questions about our refund policy."]`). A setting the
+   connection narrows (the `model` of an LLM node, the `database` of a database node) is written
+   here too, and must be one the connection allows.
+3. **A value that should vary per request is a pipeline parameter:** a field the node marks
+   `"param": true`, mapped in the pipeline's `parameters` and passed per call with
+   `submit`/`pipe`/`send` params. Only a param field can be one, never a secret, and never
+   `connection`. A setting the connection narrows may be a parameter: the node refuses a value
+   its connection does not allow.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
+
+Two fields are always written in: `project_id` (Pitfall 3) and a node's `connection`.
+
+Keys do not go in `.env` or any other file: a node that needs a key names its connection
+(point 1), and validate's `credentials[]` says, per node, whether that connection is `bound`,
+`unbound`, `insufficient` or `unchecked`.
+
+> **Pitfall 6 — a placeholder for a prompt.** `"instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]`
+> is not filled: the agent gets those characters as its prompt. Write the prompt itself in
+> `instructions`.
+
+---
+
+## Connections
+
+A **connection** holds what a node needs to reach an outside service: an API key, a database
+login, a token, a sign-in. It is kept in the server's keyring, never in a pipeline file. A
+connection has:
+
+- a **type**, the kind of service (`openai`, `anthropic`, `qdrant`, `postgres`);
+- a **name**, 1 to 64 characters: letters A to Z in either case, digits, space, `-`, `_` and `.`.
+  Names compare without regard to case, and one owner cannot have two connections of one type
+  whose names differ only by case;
+- an **owner**: a person, a team, or the workspace (the organization);
+- its **fields**: plain fields (a host, a region) and secret fields (a key, a password);
+- **what it allows** (`scopes`): which values of the node's own settings it may be used for, such
+  as which models.
+
+Three places hold JSON about connections. Each example below says which one it is:
+
+- a node's **`services.json`**, written by the node's author and shipped with the node;
+- a **connection**, stored in the keyring and created on the connection screen (Settings > Agent
+  Connections) or with `client.credentials.create`;
+- the **pipeline file** (`.pipe`), written by whoever builds the pipeline.
+
+### A node names its connection
+
+A node that takes a connection names it at the root of its `config`, as the first key by
+convention. Pipeline file:
+
+```json
+{
+	"id": "llm_1",
+	"provider": "rocketride.llm_openai",
+	"config": { "connection": "OpenAI", "model": "gpt-5.5" },
+	"input": [{ "lane": "questions", "from": "chat_1" }]
+}
 ```
 
-Keep `.env` gitignored; mirror variable names with placeholders in `.env.example`. When a
-pipeline references `${ROCKETRIDE_*}` variables, add them to `.env` in the same change so it
-can run immediately.
+- The value is a name, never a key. The pipeline holds no secret.
+- `connection` is never a parameter: no caller can choose it per request.
+- **Standard name.** Each type has one: its `label` from the node's `services.json`, with every
+  character outside `A-Z a-z 0-9 space - _ .` turned into a space, ends trimmed and runs of spaces
+  made one. `Anthropic` gives `Anthropic`; `SharePoint (app)` gives `SharePoint app`.
+  `client.credentials.types()` answers it as `standardName`. Write the standard name unless the
+  person keeps their connection under another name. The canvas writes it into a dropped node
+  when a connection of that name is available. A run never assumes it: a node that names
+  nothing is refused.
+- **Which nodes take one.** A node takes a connection when its `services.json` has a
+  `credentials` block. A block with a `when` applies only while the node's own settings match it:
+  `"when": { "authType": ["connection"] }` means the node takes a connection only when its root
+  setting `authType` is `connection` (`tool_http_request`, `tool_git`). The services list and
+  `getService` carry the block, `when` included, as `credentials`. Validation answers per node,
+  in `credentials[]`, exactly the nodes that take one with the config given.
+- A `connection` key on a node that takes none is refused: `Node "<id>": unknown config key
+  "connection": the node takes no connection here`.
+- A node that takes one and names none is refused at a run (`no_connection_name`), and at publish
+  and deploy: `Node "<id>" takes a <Label> connection and names none: set the name of the
+  connection it runs on`.
 
-> **Pitfall 6 — wrong prefix.** `"apikey": "${OPENAI_KEY}"` does not substitute (it arrives as
-> `<REDACTED>`). Name it `ROCKETRIDE_OPENAI_KEY` and reference `${ROCKETRIDE_OPENAI_KEY}`.
+Standard names you will write often: `OpenAI`, `Anthropic`, `Google Gemini`, `Mistral AI`,
+`Qdrant`, `Pinecone`, `PostgreSQL`, `MySQL`, `Telegram bot`, `Slack bot`, `n8n`, `HTTP API`,
+`MCP server`, `Landing.ai`, `Cognee`, `Google`, `Microsoft 365`. For any other node, read its
+`credentials.label` in `getService(provider)` and apply the rule.
+
+### How the name is found
+
+- **A person's run** looks the name up for the node's type as the person's own connection, then
+  their home team's, then the workspace's. The first one found is used. This holds for every
+  pipeline they run, whoever published it: a person from another organization who runs a public
+  pipeline uses their own organization's connections, never the publisher's.
+- **A run with no person** (a schedule, a webhook, run-now) starts at the level the pipeline was
+  published on: a team publication reads the team, then the workspace; a workspace or public
+  publication reads the workspace; a personal publication reads its publisher's own three
+  levels. A personal publication's unattended run is refused once its publisher has left the
+  organization (`TASK_AUTH_REQUIRED` with `reason: "publisher_left"`).
+- **Nothing falls through.** When the name finds a connection that is disabled, needs signing in
+  again, or does not allow what the node asks for, the run is refused, even when a level further
+  up holds a usable one.
+- A connection added or overridden is found at the next start. An edit to a connection a run is
+  using reaches that run's next request; work already running keeps the old secret until it ends,
+  and a source that drives itself (a listener, a scan) keeps it for its whole run, so restart such
+  a run to use the edit. Disabling or deleting the connection ends the runs using it. A person
+  removed from the team or organization that owns a connection (or who leaves it) has their own
+  runs that found it ended, with reason `connection no longer reachable`; other people's runs on
+  it go on. This holds on the server process that takes the change and on every process its
+  message reaches; a run on a process the message does not reach continues until it ends, and
+  the failure is logged.
+
+### What a connection allows
+
+A node's author says which of the node's own settings a connection may narrow. The node's
+`services.json`, in its `credentials` block:
+
+```json
+"scopes": [{ "field": "model" }]
+```
+
+The allowed values are held in the connection, by setting name. A connection in the keyring:
+
+```json
+{ "scopes": { "model": ["claude-haiku-5-5", "claude-sonnet-5-5"] } }
+```
+
+`{ "model": "*" }` allows every choice, including ones added later; `{ "database": ["sales",
+"inventory"] }` lists text values; `{ "tenant": ["acme"], "database": ["sales"] }` narrows two
+settings. A setting absent from the map allows nothing. How the node declares the setting decides
+what the connection stores for it:
+
+| The node's setting is | The connection stores |
+|---|---|
+| an enum, a selector, or an array of enum (a choice) | `"*"`, or a list of the choices' values |
+| a number with `minimum` and `maximum` | `{ "min": n, "max": m }` inside the declared range |
+| text, or an array of text | a list of values; a value holding `*`, `?`, `[` or `]` is a pattern, such as `logs-*` |
+
+- A new connection starts allowing everything: `"*"` for each choice setting, the whole range for a number, and `["*"]` (every value) for each text setting. An owner narrows it from there; an empty list allows nothing.
+- The pipeline file holds only the connection's name and the node's own choice
+  (`"model": "claude-haiku-5-5"`).
+- The canvas offers only what the connection allows. A model id typed by hand (the Custom choice)
+  is accepted when the connection allows every choice (`"*"`) or lists that id among its choices; a
+  choice list holds only declared choices, never patterns. A value of a text setting is accepted when
+  the connection lists it or a pattern admits it. With exactly one allowed value the
+  field is not shown, and the node uses that value.
+- The server checks the stored value at start and in validation. The node checks every use, so a
+  narrowed setting may be a pipeline parameter: a caller can pass a model with a request, and the
+  node refuses one its connection does not allow (`<name> (<whose>) does not allow <value>`).
+- A start judges only a stored value. A node that stores no value for a narrowed setting is not
+  checked at start against the setting's declared default: the node checks the value it actually
+  uses, on each use, and refuses one its connection does not allow. Such a node is refused
+  `not_allowed` at start only when its connection allows nothing for the setting. With no
+  default, it uses the one value when its connection allows exactly one; when the connection
+  allows several, the start passes and validation warns that each call must name one the
+  connection allows.
+- **May write.** PostgreSQL, MySQL and MariaDB connections have a plain field `mayWrite` ("May
+  write", on for a new connection: one that must only read sets it to false). A connection with a read-only login hands the node that login always
+  and its main login only when May write is on. A connection with no read-only login hands its
+  main login to read with, and the node writes only when May write is on.
+
+### Sharing and overriding
+
+- A person adds, edits and deletes their own connections. A team's takes an admin of that team;
+  the workspace's takes a workspace admin.
+- A connection provided for a team or the workspace is shared with every member of that level,
+  in any pipeline they run, within what it allows. Only the name decides which connection a node
+  gets: a connection meant for fewer people is provided to a smaller team.
+- Adding one of the same type and name as a team's or the workspace's is an **override**: yours is
+  used wherever you run that name. Deleting yours puts you back on the one above. A team admin
+  can override a workspace connection for the team the same way.
+- A connection may be renamed. A pipeline that names the old name does not find it after the
+  rename.
+
+### Consent
+
+Some runs ask the connection's owner before a node is handed the connection:
+
+- an agent or app published by another organization, before its first run (an app is asked for
+  once, as a whole);
+- any run in which a node that takes a connection is not a platform node (a node outside the
+  `rocketride` namespace receives the key itself), even inside your own organization;
+- a pipeline sent by an installed app or by the AI assistant.
+
+Nothing is asked for a pipeline you build and run with your own key, one published inside your
+organization, or one published by RocketRide, while every node that takes a connection is a
+platform node. The open-source server never asks. A run with no person behind it (a schedule, a
+webhook, run-now) is not asked either: it needs the same consents, already given by each
+connection's owner for the pipeline, and is refused with `admin_consent_needed` until then.
+
+The question lists each connection the run will use and what for. The answers are **allow this
+agent**, **trust this publisher** (never covers a node that is not a platform node), or cancel.
+You answer for your own connections; only an admin of a team or the workspace answers for that
+level's. A member who is not an admin can send the request to the admins, where it waits, or
+override with a connection of their own. Consent is asked again when a later version uses another
+connection or asks for more, or when the name finds a different connection than the one allowed.
+Grants and waiting requests are listed in Settings, where a grant can be revoked; revoking ends
+the runs that rest on it, and their next start asks again. A revoke ends the runs on the server
+process that takes it and on every process its message reaches; a run on a process the message
+does not reach continues until it ends, and the failure is logged. Until consent is given the start is refused with `TASK_AUTH_REQUIRED`, reasons
+`consent_needed` or `admin_consent_needed`.
+
+### What an agent uses
+
+When a pipeline is published or an app is deployed, the server reads the pipeline (every pipeline
+in an app's bundle) and records, in the version's metadata under `uses`, one entry per node that
+takes a connection: `{ node, title, provider, type, label, name, settings, platformNode }`, plus
+`pipe` (the file in the bundle) for an app. The author does not declare it and cannot change it.
+A version without `uses` was made before the record existed: "not recorded", never "uses nothing".
+
+- The page that shows an app's or pipeline's README ends with "What this agent uses", drawn from
+  that record, and tells the reader which of those connections they already have.
+- The consent question and its "asks for more" check read the same record.
+- Publishing checks each name in the record against the level being published to and answers
+  `unavailable`: the uses no active connection provides there or above (a team publication: the
+  team and the workspace; workspace or public: the workspace; personal: the publisher's own
+  levels). It warns; it does not block.
+
+### Sign-in connections
+
+Google (`google`, standard name `Google`) and Microsoft 365 (`microsoft`, standard name
+`Microsoft 365`) are sign-in connections. Their owner signs in on the connection screen; the grant
+is a secret field of the connection, and the accesses it covers are what the connection allows
+(the node's `gmailAccess`, `driveAccess`, `excelAccess`, ...). The grant is never in a pipeline
+file or a node setting. The server refreshes it; when the provider refuses it, the connection
+needs signing in again and runs naming it are refused `sign_in_needed`. App registrations stay
+their own types: `microsoft_users` (`Microsoft 365 users app`), `google_cloud` (`Google Cloud`,
+a service account's key), `sharepoint` (`SharePoint app`).
+
+One kind of key is one type, whichever nodes use it, so a key is entered once. `google_cloud`
+(standard name `Google Cloud`) serves Firestore, Google Cloud Storage, Vertex AI Vector Search and
+the Google Workspace `(app)` services (`tool_gmail_app`, `tool_drive_app`, `tool_docs_app`,
+`tool_calendar_app`, `tool_sheets_app`), which act for the user their `actAsUser` setting names
+through the account's domain-wide delegation, for runs with no person behind them. `aws`
+(standard name `AWS`: `accessKeyId`, `secretAccessKey`, optional `sessionToken`) serves Amazon
+Bedrock. The C++ S3 sources (`aws`, `objstore`) keep their own `s3` type.
+
+### When a run is refused
+
+A start refused for connections throws `TASK_AUTH_REQUIRED`. Its `missing` lists one entry per
+node: `{ node, type, label, name?, reason, level?, credentialId?, scopes?, text }`. `text` is a
+short sentence; `<whose>` in it is `yours`, `your team's` or `the organization's`.
+
+| `reason` | `text` | Fix |
+|---|---|---|
+| `no_connection_name` | `has no connection yet: pick one in its settings, or add one` | Add `"connection": "<name>"` to the node's config. |
+| `name_not_found` | `no <Label> connection called "<name>" is available to you` | Add a connection of that type and name, or name one the person has. |
+| `connection_disabled` | `<name> (<whose>) is disabled` | Its owner enables it, or the person adds their own of that name. |
+| `sign_in_needed` | `<name> (<whose>) needs signing in again` | Its owner signs in again on the connection screen. |
+| `not_allowed` | `<name> (<whose>) does not allow <what>` | Use a value the connection allows, or its owner allows the value. |
+| `connection_mismatch` | `<name> (<whose>) is for the <field> "<wanted>", not "<held>"` | Name a connection for that value, or set the node to the connection's. |
+| `no_keyring` | `no keyring on this server` | The server cannot read connections; ask its operator. |
+| `unavailable` | `the node has no connection of this type in this run` | The run is another person's; its owner fixes it. |
+| `consent_needed` | `<name> (<whose>) has not been allowed for this agent` | Answer the consent question. |
+| `admin_consent_needed` | `<name> (<whose>) needs an admin's approval for this agent` | Send the request to the admins, or override with your own connection. |
+
+Validate before you run: `client.validate(...)` answers `credentials[]`, one entry per node that
+takes a connection, with `status` `bound` (found, active, allowed), `unbound`, `insufficient`
+(`not_allowed`, `connection_mismatch`) or `unchecked` (`no_keyring`), and the same `reason` and
+sentence. Validation writes nothing and never reports consent.
+
+### For node authors
+
+A node that needs a secret declares a connection type in its `services.json`, and its settings
+hold no secret:
+
+```json
+"credentials": {
+	"type": "anthropic",
+	"label": "Anthropic",
+	"description": "The Anthropic API, with an API key.",
+	"properties": ["llm_anthropic.apikey"],
+	"scopes": [{ "field": "model" }]
+}
+```
+
+- `properties` are the connection's fields, secret ones included; they are never node settings.
+  A secret setting outside the connection is refused.
+- `scopes` names the node's own root settings a connection may narrow. Nothing else goes in an
+  entry.
+- A node whose other mode needs no secret at all (a database with authentication off, a request
+  with no auth) keeps a selector with that mode and a connection mode, and adds a `when` naming
+  the connection mode. A root setting, group, or selector choice with properties named
+  `connection` is refused when the service loads.
+- In code, ask for the connection in `beginGlobal` and check each use of a narrowed setting:
+
+```python
+creds = self.server.credentials('anthropic')
+client = Anthropic(api_key=creds.fields['apikey'])
+creds.require('model', model)  # raises CredentialRefused, code 'not_allowed'
+```
+
+`creds.allows(setting, value)` answers without raising; `creds.only(setting)` is the one value
+the connection allows, or `None`; `creds.name` and `creds.level` say which connection it is.
+The model nodes check in their shared base class. The full format is in
+`docs/development/nodes/services-schema.md`.
+
+**`deprecated`.** In a node's `services.json`, a field, a group, a selector branch, or a list
+choice may carry `"deprecated": true` (a list choice as a third member: `["echo", "Echo",
+{ "deprecated": true }]`). It keeps working where it is already used and is not offered: a
+form hides a deprecated field unless a value is stored for it, a dropdown leaves out a deprecated
+choice, it is never a default and never required, and validation gives a warning (`<Title> is
+deprecated`), never an error.
 
 ---
 
@@ -295,14 +744,14 @@ data. The complete set in the current catalog:
 
 | Provider | Produces | Purpose / client method |
 | --- | --- | --- |
-| `chat` | `questions` | ALL conversational interfaces — `client.chat()` |
-| `webhook` | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | HTTP intake of uploads/data — `client.send()`, `client.send_files()` |
-| `dropper` | `tags` | Web drag-and-drop uploads — `client.send_files()` |
-| `filestore_source` | `tags` | Reads from a RocketRide file store |
-| `filesys` | `tags` | Reads from the local file system |
-| `telegram` | `text`, `image`, `audio`, `video`, `tags` | Telegram Bot messages, routed per message type |
-| `scraper_beautifulsoup_source` | `answers`, `text` | Run-once web scraping of configured JSON APIs, RSS/Atom feeds and HTML pages (no input; schedulable). `answers` carries one JSON row list per source — wire it to a SQL node's `answers` lane to load a table |
-| `tools` | — (nothing) | Transfers no data; exists to **host tool nodes** via invoke |
+| `rocketride.chat` | `questions` | ALL conversational interfaces — `client.chat()` |
+| `rocketride.webhook` | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | HTTP intake of uploads/data — `client.send()`, `client.send_files()` |
+| `rocketride.dropper` | `tags` | Web drag-and-drop uploads — `client.send_files()` |
+| `rocketride.filestore_source` | `tags` | Reads from a RocketRide file store |
+| `rocketride.filesys` | `tags` | Reads from the local file system |
+| `rocketride.telegram` | `text`, `image`, `audio`, `video`, `tags` | Telegram Bot messages, routed per message type |
+| `rocketride.scraper_beautifulsoup_source` | `answers`, `text` | Run-once web scraping of configured JSON APIs, RSS/Atom feeds and HTML pages (no input; schedulable). `answers` carries one JSON row list per source — wire it to a SQL node's `answers` lane to load a table |
+| `rocketride.tools` | — (nothing) | Transfers no data; exists to **host tool nodes** via invoke |
 
 (`remote` is NOT a source — it is an infrastructure transport for distributed pipelines.)
 
@@ -312,19 +761,21 @@ to the wrong source is a common integration failure — see the SDK docs.
 
 ### The non-empty source config rule
 
-Source node `config` must include all four fields, with `type` set to the provider name:
+Source node `config` must include all three fields, with `type` set to the provider name:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" }
 ```
 
 Why it matters mechanically: when a pipeline has **no top-level `source` field**, the server
 finds the entry point by scanning for exactly one component with `"mode": "Source"` (exact
-case). The visual editor also keys off these fields to render the node correctly.
+case). The visual editor also keys off these fields to render the node correctly. A source
+whose schema declares no `mode` (`telegram`, `filestore_source`) refuses `hideForm` and
+`mode` as unknown keys: name it in the top-level `source` field instead.
 
-> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "chat", "config": {} }`
+> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "rocketride.chat", "config": {} }`
 > can fail source resolution and renders incorrectly on the canvas. Always write the full
-> four-field source config.
+> three-field source config.
 
 ### The `source` field and multiple starts
 
@@ -348,7 +799,7 @@ lane-specific — `response_answers`, `response_text`, `response_documents`,
 `response_video` — use the one matching your output lane.
 
 ```json
-{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
+{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 ```
 
 - `laneName` sets the **key in the JSON response**. Default config `{}` yields the standard
@@ -374,16 +825,16 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
 
 ```json
 // The AGENT has no control array — only input lanes:
-{ "id": "agent_rocketride_1", "provider": "agent_rocketride",
-  "config": { "instructions": [], "max_waves": 10, "parameters": {} },
+{ "id": "agent_rocketride_1", "provider": "rocketride.agent_rocketride",
+  "config": { "instructions": [], "max_waves": 10 },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
-{ "id": "llm_openai_1", "provider": "llm_openai",
-  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
+  "config": { "model": "gpt-5" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
-{ "id": "tool_http_request_1", "provider": "tool_http_request",
-  "config": { "type": "tool_http_request" },
+{ "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -433,11 +884,11 @@ Each pipeline component runs its lifecycle exactly once per object, in dependenc
 
 - A component is **opened before any upstream component may emit to it** (including data
   emitted during an upstream's own open).
-- A component is **flushed (`closing`) only after ALL of its upstream inputs have flushed**,
+- A component is **flushed (`flush`; the engine's `closing` lane) only after ALL of its upstream inputs have flushed**,
   and closed after they close.
 
 This matters for a **merging (join)** component that buffers its inputs and emits on flush
-(for example an embedder or chunker that accumulates and writes on `closing`): it is
+(for example an embedder or chunker that accumulates and writes on `flush`): it is
 guaranteed to receive every upstream branch's flush-time output before it flushes itself, so
 no branch is dropped regardless of the order components were added on the canvas.
 
@@ -494,10 +945,10 @@ message points straight at the wiring to fix:
 `tool_pipe` turns an inline sub-pipeline into an agent tool:
 
 ```json
-{ "id": "pipe_tool_1", "provider": "tool_pipe",
-  "config": { "profile": "default", "default": {
+{ "id": "pipe_tool_1", "provider": "rocketride.tool_pipe",
+  "config": {
       "tool_description": "Runs the input through the sub-pipeline and returns the merged answer.",
-      "return_type": "answers" } },
+      "return_type": "answers" },
   "control": [{ "classType": "tool", "from": "agent_1" }] }
 ```
 
@@ -602,11 +1053,11 @@ chat → agent_deepagent → response_answers
 ```
 
 ```json
-{ "id": "agent_deepagent_1", "provider": "agent_deepagent",
-  "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator", "parameters": {} },
+{ "id": "agent_deepagent_1", "provider": "rocketride.agent_deepagent",
+  "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator" },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_deepagent_subagent_1", "provider": "agent_deepagent_subagent",
-  "config": { "description": "Researches topics on the web and reports findings.", "instructions": [], "parameters": {} },
+{ "id": "agent_deepagent_subagent_1", "provider": "rocketride.agent_deepagent_subagent",
+  "config": { "description": "Researches topics on the web and reports findings.", "instructions": [] },
   "control": [{ "classType": "deepagent", "from": "agent_deepagent_1" }] }
 ```
 
@@ -625,11 +1076,11 @@ chat → agent_crewai_manager → response_answers
 ```
 
 ```json
-{ "id": "agent_crewai_manager_1", "provider": "agent_crewai_manager",
-  "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."], "parameters": {} },
+{ "id": "agent_crewai_manager_1", "provider": "rocketride.agent_crewai_manager",
+  "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."] },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_crewai_subagent_1", "provider": "agent_crewai_subagent",
-  "config": { "role": "Financial Analyst", "instructions": [], "parameters": {} },
+{ "id": "agent_crewai_subagent_1", "provider": "rocketride.agent_crewai_subagent",
+  "config": { "role": "Financial Analyst", "instructions": [] },
   "control": [{ "classType": "crewai", "from": "agent_crewai_manager_1" }] }
 ```
 
@@ -646,35 +1097,40 @@ chat → agent_llamaindex → response_answers
 	[controlled by agent: llm (required), tools (optional)]
 ```
 
-Config fields: `agent_description`, `instructions`, `parameters` (no `max_waves`, no memory).
+Config fields: `agent_description`, `instructions` (no `max_waves`, no memory).
 Wiring is identical to `agent_crewai`/`agent_langchain` — LLM and tools declare `control`
 pointing at `agent_llamaindex_1`.
 
 ### Pattern 13: MCP tools via `mcp_client`
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
-  "config": { "profile": "streamable_http", "streamable_http": { "serverName": "mcp", "endpoint": "${ROCKETRIDE_MCP_ENDPOINT}" }, "parameters": {} },
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
+  "config": { "connection": "MCP server", "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "https://mcp.example.com/mcp" }, "authMode": "connection" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
-Connects to an external MCP server and exposes its tools to the controlling agent. Profiles:
-`RocketRide` (stdio, default — the bundled RocketRide MCP server), `streamable_http`
-(`endpoint` field), `sse` (legacy, `sse_endpoint` field). A plain `tool` node: control wiring
-only, no lanes.
+Connects to an external MCP server and exposes its tools to the controlling agent. Transports
+(`transport`): `streamable-http` (default, `endpoint` field), `stdio` (`commandLine`, default
+the bundled RocketRide MCP server), `sse` (legacy, `sse_endpoint` field). A plain `tool` node:
+control wiring only, no lanes. The endpoint is written in. A server that takes a token is
+reached with `"authMode": "connection"` and the name of an MCP server connection (type `mcp`,
+standard name `MCP server`) in `connection`: the token is the connection's, and the endpoint
+must be on the connection's server. With `authMode` `none` (the default) the node takes no
+connection and names none.
 
-A published stdio server usually reads its API key from an environment variable: set it in
-`env`, which is added to the engine's environment for that process. `allowedTools` exposes
+A stdio server's `env` is added to the engine's environment for that process. The stdio
+transport has no connection, so a server that needs a key is reached over HTTP on an MCP server
+connection instead; keep stdio for servers that take none. `allowedTools` exposes
 only the listed tools; the agent never sees the others and a call to one is refused before it
-reaches the server. Leave it empty to expose every tool. Stdio servers do not run on
-RocketRide Cloud.
+reaches the server. Leave it empty to expose every tool. `allowedTools` is a parameter of the
+call: a pipeline can expose it in its `parameters` map so each caller narrows the tools
+differently; an agent cannot set it. Stdio servers do not run on RocketRide Cloud.
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
-  "config": { "serverName": "github", "transport": "stdio",
-    "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-github",
-               "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${ROCKETRIDE_GITHUB_TOKEN}" } },
-    "allowedTools": [{ "toolName": "search_issues" }, { "toolName": "get_issue" }], "parameters": {} },
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
+  "config": { "serverName": "files", "transport": "stdio",
+    "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-filesystem /data" },
+    "allowedTools": [{ "toolName": "list_directory" }, { "toolName": "read_file" }] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -687,12 +1143,15 @@ chat → graph_falkordb → response_answers
 ```
 
 All three share the shape: `questions` in; `table`, `text`, `answers` out; an `llm` control
-connection is REQUIRED (it crafts Cypher from the question). Config is profile-based —
-`graph_falkordb` profile `default` takes `host`, `port`, `graph`, and a `db_description`
+connection is REQUIRED (it crafts Cypher from the question). The database server's address
+and login are the node's connection's (`"connection": "FalkorDB"`, `"connection": "Neo4j"`):
+`graph_falkordb` takes `graph` and a `db_description`
 (describe the schema so the LLM writes good Cypher); `graph_neo4j` defaults
-`database: "neo4j"`; `rocketride_graph` requires a configured RocketRide database broker,
-available on RocketRide Cloud or a self-hosted engine configured with that broker. It takes
-no database connection settings in the pipeline. Their classType also includes `tool`, so
+`database: "neo4j"`; `rocketride_graph` takes no connection, only a `scope`
+naming whose managed database it queries (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
+Database Nodes"). It needs PostgreSQL with Apache AGE: RocketRide Cloud, or a self-hosted
+server with `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set; without them every call is
+refused. Their classType also includes `tool`, so
 an agent can control a graph store as a tool instead.
 
 **Writing to a graph store** goes through its `execute` tool (node config
@@ -734,14 +1193,14 @@ Three distinct mechanisms — choose deliberately:
 
 | Provider | Kind | Wiring |
 | --- | --- | --- |
-| `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{ "type": "memory_internal" }`. Required (exactly 1) by `agent_rocketride` only |
-| `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. Profiles: `memory` (in-process, default), `redis`, `custom`. Do not use it for conversation memory |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus profile fields (`api_key`, `user_id`). Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
+| `rocketride.memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
+| `rocketride.memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
+| `rocketride.tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "connection": "Mem0", "type": "rocketride.tool_mem0" }` plus `user_id`; the key is the Mem0 connection's (type `mem0`). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question
-(`Question.addHistory(...)`); the chat page sends up to six of the latest chat messages
-as history with each question. Across separate chats there is no built-in store yet: keep the history in
+(`Question.addHistory(...)`); the chat page sends the current question and up to five
+earlier messages. Across separate chats there is no built-in store yet: keep the history in
 the application. Do not wire one `memory_persistent` node on both sides of an LLM or agent:
 the engine refuses the pipeline with "Cycle detected in the pipeline connections".
 
@@ -757,23 +1216,25 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 ```
 
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
-text/table` step. All take an API key (field name `api_key`, not `apikey`):
+text/table` step. None of them holds a key: each one's key (and region) is its connection's,
+and the node's config names the connection (`"connection": "LlamaParse"`, `"Landing.ai"`,
+`"Reducto"`). An `api_key` setting is refused at validate, start and publish, naming it:
 
-| Provider | Strengths | Key config (profile `default`) |
+| Provider | Strengths | Key config |
 | --- | --- | --- |
-| `llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `api_key`, `parse_mode` (default `parse_page_with_lvm`), `lvm_model` |
-| `landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `api_key` (falls back to `${ROCKETRIDE_LANDING_AI_KEY}`), `region` |
-| `reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `api_key`, `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text` |
+| `rocketride.llamaparse` | Complex layouts via LVM/agentic modes, markdown output | `parse_mode` (default `parse_page_with_lvm`), `lvm_model`; the key is a `llamaparse` connection (region North America or EU, or a Custom endpoint for a self-hosted LlamaCloud) |
+| `rocketride.landing_ai_parse` | Landing.ai ADE (DPT-2): clean Markdown + tables | `model` (default `dpt-2-latest`); the key is a `landing_ai` connection (region US (production) or EU (eu-west-1)) |
+| `rocketride.reducto` | Handwriting (agentic OCR), multilingual, figure summaries | `Contains_Handwritten_Text`, `Contains_Non_English_Text`, `Summarize_Text`; the key is a connection |
 
 `landing_ai_extract` extends the pair into schema-driven extraction: it consumes the parser's
 `text` and emits `answers`/`documents` shaped by a JSON Schema you supply (`schema_file` — in a
 `.pipe` file a `data:application/json;base64,...` URI; `strict: true` fails instead of
-returning partial results):
+returning partial results). It reaches Landing.ai on a `landing_ai` connection, named in its
+config as for the parser, and holds no key:
 
 ```json
-{ "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
-  "config": { "profile": "default", "default": { "api_key": "${ROCKETRIDE_LANDING_AI_KEY}",
-      "schema_file": "data:application/json;base64,...", "strict": false }, "parameters": {} },
+{ "id": "landing_ai_extract_1", "provider": "rocketride.landing_ai_extract",
+  "config": { "connection": "Landing.ai", "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
 
@@ -794,13 +1255,12 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 
 | Provider | Output | Key config |
 | --- | --- | --- |
-| `audio_tts` (Kokoro-82M, on-server, no key) | WAV | profile `kokoro`; `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); `apikey` (host fallback `OPENAI_API_KEY`) |
-| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); `apikey` (host fallback `ELEVENLABS_API_KEY`) |
+| `rocketride.audio_tts` (Kokoro-82M, on-server, no key) | WAV | `kokoro_voice` (default `af_heart`) |
+| `rocketride.tts_openai` | MP3 | `model` `gpt-4o-mini-tts` (default; `tts-1` and `tts-1-hd` are deprecated, and OpenAI shuts all three down on January 6, 2027); `voice` (default `alloy`); the key is the node's OpenAI connection |
+| `rocketride.tts_elevenlabs` | MP3 | `model` `eleven_multilingual_v2` (default), `eleven_flash_v2_5`, `eleven_v3` (`eleven_turbo_v2_5` is deprecated); `voice` (a voice_id); the key is the node's ElevenLabs connection |
 
-Config follows the standard profile shape — `{ "profile": "eleven_multilingual_v2",
-"eleven_multilingual_v2": { "apikey": "${ROCKETRIDE_ELEVENLABS_KEY}" }, "parameters": {} }` —
-with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
+The two cloud nodes take no `apikey`: each one's key is its connection, which the config names.
+Config is flat — `{ "connection": "ElevenLabs", "model": "eleven_multilingual_v2" }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
 `{ "lane": "audio", "from": "tts_1" }` with config `{ "laneName": "audio" }`.
 
 **Returning the artifact:** `response_audio` returns the audio inline — under the response
@@ -816,12 +1276,13 @@ max 3600s), `path` stays fetchable later via the SDK's `fs_*` methods (Pattern 1
 dropper → parse → ...processing... → filestore → response_json
 ```
 
-`dropper` serves its own drag-and-drop upload page (URL and auth key are printed to the
-Project Log on start, form `{host}/dropper/{project_id}/{source}?auth=...`); it also accepts
-`client.send()` / `client.send_files()`. Uploads flow through the pipeline as raw objects on
+`dropper` is a drag-and-drop upload source: its front end is the Playground, `rocketride.playground`
+(the **Open in Playground** button on the node in the Builder; a signed-in deep link
+`?appid=rocketride.playground&pipe=<address>` once published — no credential rides a URL); it also
+accepts `client.send()` / `client.send_files()`. Uploads flow through the pipeline as raw objects on
 `tags` — **the dropper does not save them anywhere**. Anything you want to keep must be
 written explicitly, and the sink for that is `filestore`, config
-`{ "profile": "default", "default": { "targetDir": "output/", "emitUrl": true }, "parameters": {} }`:
+`{ "targetDir": "output/", "emitUrl": true }`:
 
 - `filestore` accepts `documents`/`text`/`table`/`image`/`audio`/`video` — not `tags`, so it
   persists processed lane data, not the raw upload (media lanes do carry the original bytes;
@@ -831,8 +1292,8 @@ written explicitly, and the sink for that is `filestore`, config
   `skip`. One `{ "path": ..., "url"? }` reference per file goes out on `json`.
 - **Fetching afterwards:** the same store is the one the client SDK reaches — `fs_list_dir()`,
   `fs_read()` / `fs_read_string()`, `fs_get_url()` (signed browser URL) — or re-ingest with
-  `filestore_source` (config `path`, optional `recursive`). Development runs anchor to your
-  user file tree, deployed runs to the task's team subtree; relative paths behave identically.
+  `filestore_source` (config `path`, optional `recursive`). Runs of a pipeline you sent anchor
+  to your user file tree, deployed runs to the task's team subtree; relative paths behave identically.
 
 ### Pattern 19: Video understanding (`twelvelabs`)
 
@@ -841,10 +1302,10 @@ webhook → twelvelabs → response_text
 ```
 
 `twelvelabs` sends each incoming `video` stream to the TwelveLabs Pegasus model and emits the
-generated analysis as `text`. Config is profile `default` with `apikey` and `instructions` —
-an array used as the analysis prompt, default `Describe this video.`:
-`"config": { "profile": "default", "default": { "apikey": "${ROCKETRIDE_TWELVELABS_KEY}",
-"instructions": ["List the key scenes and summarize the narrative."] }, "parameters": {} }`.
+generated analysis as `text`. Config is `instructions` — an array used as the analysis
+prompt, default `Describe this video.` — and no `apikey`: the key is a TwelveLabs connection,
+which the config names:
+`"config": { "connection": "TwelveLabs", "instructions": ["List the key scenes and summarize the narrative."] }`.
 
 Know what it is: **per-video analysis, not a search index.** Each video is uploaded to a
 temporary index that is deleted after the answer returns — nothing accumulates or stays
@@ -867,8 +1328,8 @@ validation (`expected_format`: `json`, `markdown`, lists), and a hallucination c
 answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 ```json
-{ "id": "guard_out_1", "provider": "guardrails",
-  "config": { "profile": "strict", "strict": { "policy_mode": "block" }, "parameters": {} },
+{ "id": "guard_out_1", "provider": "rocketride.guardrails",
+  "config": { "profile": "strict", "strict": { "policy_mode": "block" } },
   "input": [
     { "lane": "answers", "from": "llm_openai_1" },
     { "lane": "documents", "from": "qdrant_1" } ] }
@@ -876,7 +1337,8 @@ answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 Profiles: `basic` (injection + PII, `warn`), `strict` (all checks, `block`), `custom`
 (individual `enable_*` flags). `policy_mode` sets the reaction: `block` drops the offending
-item entirely, `warn` logs and forwards, `log` records silently.
+item entirely (the run goes on; nothing downstream receives it), `warn` logs a warning and
+forwards, `log` forwards with no warning.
 
 > **Pitfall 13 — one guardrails node for both directions.** Feeding the LLM's `answers` back
 > into the node that fed it `questions` creates a cycle (Pitfall 4) — use two nodes, one per
@@ -891,19 +1353,22 @@ chat → agent_rocketride → response_answers
 ```
 
 Research needs two capabilities: finding sources and reading them; the agent's LLM does the
-synthesis. Search tools (pick one): `tool_tavily` (`apikey`, `maxResults`, `searchDepth`
-`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`apikey`,
-`numResults`, `searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`). Page
-reader: `tool_firecrawl` (`apikey`; exposes `firecrawl.scrape_url` and `firecrawl.map_url`), or the
+synthesis. Search tools (pick one): `tool_tavily` (`maxResults`, `searchDepth`
+`basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`numResults`,
+`searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`); neither takes an
+`apikey`: each one's key is a Tavily or Exa connection, which the config names. Page
+reader: `tool_firecrawl` (exposes `<nodeId>.scrape_url` and `<nodeId>.map_url`; its key is a
+Firecrawl connection, named the same way), or the
 key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
-Tool configs are flat — `{ "type": "tool_tavily", "apikey": "${ROCKETRIDE_TAVILY_KEY}" }` —
+Tool configs are flat — `{ "connection": "Tavily", "type": "rocketride.tool_tavily", "maxResults": 5 }` —
 and each tool declares `"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]`
 exactly as in Pattern 13.
 
 No-agent variant: `search_exa` is a **data-lane** search node — `chat → search_exa →
 response_answers` returns the raw Exa result JSON (`questions` in, `answers`/`text` out;
-profile `default` with `apikey`, `type`, `numResults`, `includeHighlights`). One search per
-question, no LLM, no synthesis — deterministic lookups; use the agent form for research.
+settings `type`, `numResults`, `includeHighlights` (no `profile` selector); its key is an Exa
+connection, `"connection": "Exa"`). One search per question, no LLM, no
+synthesis — deterministic lookups; use the agent form for research.
 
 ### Pattern 22: GraphRAG shared memory with Cognee (`tool_cognee`)
 
@@ -913,16 +1378,19 @@ chat → agent_rocketride → response_answers
 ```
 
 `tool_cognee` connects to a running Cognee server (self-hosted, default
-`http://localhost:8000`, or Cognee Cloud) and gives the agent graph-backed semantic memory as
+`http://localhost:8000`, or Cognee Cloud). The node sends its requests from its engine,
+so `localhost` is the engine's host: today every engine is a subprocess of the server, so that
+is the RocketRide server's machine. The node gives the agent graph-backed semantic memory as
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
-`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). Config
-is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset_override`):
+`GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). The
+server's URL and its optional key are the node's Cognee connection's, which the config names,
+never its config. Config is flat (other fields: `search_type`, `top_k`,
+`request_timeout`, `allow_dataset_override`):
 
 ```json
-{ "id": "tool_cognee_1", "provider": "tool_cognee",
-  "config": { "type": "tool_cognee", "base_url": "${ROCKETRIDE_COGNEE_URL}",
-    "api_key": "${ROCKETRIDE_COGNEE_KEY}", "dataset": "shared-research" },
+{ "id": "tool_cognee_1", "provider": "rocketride.tool_cognee",
+  "config": { "connection": "Cognee", "type": "rocketride.tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -936,11 +1404,11 @@ is flat (other fields: `search_type`, `top_k`, `request_timeout`, `allow_dataset
 ### Pattern 23: Agent running Python safely (`tool_python`)
 
 ```json
-{ "id": "tool_python_1", "provider": "tool_python", "config": { "type": "tool_python" },
+{ "id": "tool_python_1", "provider": "rocketride.tool_python", "config": { "type": "rocketride.tool_python" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
-Exposes one tool, `python.execute`: the agent submits a script and gets back
+Exposes one tool, `execute` (the agent calls it as `<nodeId>.execute`, here `tool_python_1.execute`): the agent submits a script and gets back
 `{ stdout, stderr, exit_code, timed_out, result }` (assign a variable named `result` to return
 a structured value). The sandbox is RestrictedPython: safe builtins, guarded attribute access,
 and an import allowlist of pure-computation stdlib modules (`math`, `json`, `re`, `datetime`,
@@ -958,23 +1426,23 @@ webhook → image_vision_openai → response_text
 `image_vision_openai` / `image_vision_gemini` / `image_vision_mistral` / `image_vision_ollama`
 are **data-lane** nodes, not chat LLMs: they consume the `image` lane (emitting the model's
 answer as `text`) or image `documents` (each `Image` document becomes a `Text` document,
-metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` live
-in the profile alongside `apikey` (default prompt: `Describe this image in detail.`):
+metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` sit
+beside the `model` (default prompt: `Describe this image in detail.`). The cloud ones hold no
+key: each one's key is its connection, which the config names, and `model` must be one the
+connection allows. Pipeline file, `image_vision_openai`:
 
 ```json
-"config": { "profile": "openai-4-1", "openai-4-1": {
-    "apikey": "${ROCKETRIDE_OPENAI_KEY}",
-    "prompt": "Extract every visible serial number and label." }, "parameters": {} }
+"config": { "connection": "OpenAI", "model": "gpt-6.1-terra", "prompt": "Extract every visible serial number and label." }
 ```
 
 How they differ from `llm_*`: `llm_openai` and friends consume `questions` and answer
 per-question (or serve agents via `control`); `image_vision_*` cannot be invoked by an agent
 and take no `questions` — they apply one configured prompt to every image that flows past.
 Use them for batch annotation/OCR/description; use a vision-capable `llm_*` behind `chat` for
-free-form questions. Default profiles: OpenAI `gpt-4.1`, Gemini `2.5 Flash`, Mistral `Large
-3`, Ollama `llama3.2-vision:11b` (local; profile carries `serverbase`). The `documents` route
-feeds indexing: vision text → `preprocessor_langchain` → embedding → store makes video frames
-or image sets searchable.
+free-form questions. Default models: OpenAI `gpt-6.1-terra`, Gemini `models/gemini-helium`,
+Mistral `mistral-large-4-0`, Ollama `gemma4:12b` (local; `serverbase` sets its
+server). The `documents` route feeds indexing: vision text → `preprocessor_langchain` →
+embedding → store makes video frames or image sets searchable.
 
 ### Pattern 25: Image operations in batch
 
@@ -1006,8 +1474,8 @@ Both are `image → image` + `text` nodes, one result pair per frame:
 
 | Provider | `image` out | `text` out | Config |
 | --- | --- | --- | --- |
-| `pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | profiles `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
-| `depth_estimate` | Colorized depth map (red = near, blue = far) | JSON stats `{min, max, mean}` | profile `v2-small` (Depth Anything V2); `maxEdge` (default 1024) |
+| `rocketride.pose_estimation` | Frame annotated with skeleton + keypoints | JSON array of persons (box + 17 COCO keypoints) | `model` `rtmpose-tiny`/`-medium` (default)/`-large`; `threshold` (default 0.3); `max_persons` (default 20) |
+| `rocketride.depth_estimate` | Colorized depth map (red = near, blue = far) | JSON stats `{min, max, mean}` | profile `v2-small` (Depth Anything V2); `maxEdge` (default 1024) |
 
 Each output lane is produced only when something downstream listens on it — wire `text` to a
 response/store node for the machine-readable result. For video, put `frame_grabber` in front
@@ -1026,10 +1494,10 @@ emitted per object at close — on `answers` as a single answer, and/or on `docu
 document per extracted row (feed that to embedding → store to index rows):
 
 ```json
-{ "id": "extract_data_1", "provider": "extract_data",
-  "config": { "profile": "default", "default": { "fields": [
+{ "id": "extract_data_1", "provider": "rocketride.extract_data",
+  "config": { "fields": [
       { "column": "invoice_number", "type": "text", "defval": "" },
-      { "column": "total", "type": "decimal", "defval": "" } ] }, "parameters": {} },
+      { "column": "total", "type": "decimal", "defval": "" } ] },
   "input": [{ "lane": "text", "from": "parse_1" }] }
 ```
 
@@ -1058,14 +1526,22 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 | Role | Vector store INSIDE your Postgres (pgvector extension) | Text-to-SQL over existing tables |
 | Lanes | `documents` in (terminal); `questions` in → `documents`/`answers`/`questions` | `questions` in → `table`/`text`/`answers` |
 | LLM | No `llm` port — never wire `control` to it | `llm` control connection only for natural-language questions (writes the SQL; `max_attempts` retries via EXPLAIN); raw SQL through `execute` needs none (`allow_execute` off by default) |
-| Config | profile `local`: `host`, `port`, `user`, `password`, `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | profile `default`: `host`, `user`, `password`, `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Config | `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | `database`, `table`, `db_description` (describe the schema — better SQL) |
+| Login | a `postgres` connection, named in the config (`"connection": "PostgreSQL"`) | the same |
+
+Neither node holds a host, user or password: each logs in with the `postgres` connection its
+config names, which holds the server's address and logins and allows the node's `database`
+(see "Connections"). Its "May write" field (`mayWrite`) decides whether the node may write.
+A node that writes no `database` uses the one database its connection allows, when it
+allows exactly one. A run whose name finds no `postgres` connection (yours, your home team's or
+the workspace's) is refused (`TASK_AUTH_REQUIRED`, `name_not_found`), and a
+pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start
+and publish, naming each as a setting the node does not declare.
 
 Wiring is identical to `qdrant` (Starter 2 / Pattern 3) — only the config block changes:
-`{ "profile": "local", "local": { "host": "${ROCKETRIDE_PG_HOST}", "port": 5432, "user":
-"postgres", "password": "${ROCKETRIDE_PG_PASSWORD}", "database": "rocketride", "collection":
-"documents" }, "parameters": {} }`. Both can also serve an agent as a tool (`postgres` exposes
-`search`/`upsert`/`delete`). Use `postgres` to avoid running a separate vector database when
-you already operate Postgres.
+`{ "connection": "PostgreSQL", "database": "rocketride", "collection": "documents", "similarity": "cosine" }`. Both can also
+serve an agent as a tool (`postgres` exposes `search`/`upsert`/`delete`). Use `postgres` to
+avoid running a separate vector database when you already operate Postgres.
 
 > **Pitfall 15 — vector store wired like a SQL node (or vice versa).** `db_postgres` without
 > an `llm` control connection cannot answer natural-language questions (raw SQL through
@@ -1085,22 +1561,24 @@ inventories, transactions → relational (give the LLM a good `db_description`).
 relationships → graph — noting the graph nodes only QUERY a graph; to build one from text,
 use `tool_cognee` (Pattern 22). The families compose: an agent can control any of these as
 tools, so RAG plus a `db_postgres` tool on one agent is a common shape. The built-in
-`rocketride_sql`, `rocketride_vector` and `rocketride_graph` variants require a configured
-RocketRide database broker, on RocketRide Cloud or a self-hosted engine configured with
-that broker. They take no database connection settings in the pipeline; being built in
-does not make a database available on an unconfigured local engine. For your own database,
-use `db_postgres` for SQL, PostgreSQL (pgvector), provider `postgres`, for vectors, or
+`rocketride_sql`, `rocketride_vector` and `rocketride_graph` variants take no database
+connection settings in the pipeline, only a `scope` (default `@org`) naming whose managed
+database they use; the server picks the database and runs every statement, and no
+connection string reaches the task (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
+Database Nodes"). On RocketRide Cloud they use PostgreSQL. A self-hosted server without a
+database broker serves `rocketride_sql` and `rocketride_vector` from a SQLite file per scope
+and refuses `rocketride_graph`. For your own database,
+use `db_postgres` for SQL, PostgreSQL (pgvector), provider `rocketride.postgres`, for vectors, or
 `graph_neo4j` / `graph_falkordb` for graphs.
 
 ### Pattern 30: Custom skills for an agent (`tool_skills`)
 
 ```json
-{ "id": "tool_skills_1", "provider": "tool_skills",
+{ "id": "tool_skills_1", "provider": "rocketride.tool_skills",
   "config": { "folder": "skills", "skills": [
     { "skillName": "release-notes",
       "skillDescription": "Write release notes from merged changes. Use when asked for release notes or a changelog.",
-      "skillInstructions": "Group the changes into Added, Fixed and Changed. One short sentence per change." } ],
-    "parameters": {} },
+      "skillInstructions": "Group the changes into Added, Fixed and Changed. One short sentence per change." } ] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1108,8 +1586,10 @@ Gives the agent skills in the `SKILL.md` format: rows in `skills` (paste a whole
 frontmatter included, into `skillInstructions` and leave the name and description empty), or
 a `folder` in the RocketRide file store with one subfolder per skill, each holding a
 `SKILL.md` and any reference files. The agent gets `load_skill`, whose description lists every
-skill, and `read_skill_file` for a folder skill's bundled files. Skills load when the pipeline
-starts. Works with every agent node; a plain `tool` node with control wiring only.
+skill, and `read_skill_file` for a folder skill's bundled files. Skills are read on each call,
+from the caller's file store, so a changed folder needs no restart; `skills` and `folder` are
+parameters of the call, which a pipeline can expose in its `parameters` map. Works with every
+agent node; a plain `tool` node with control wiring only.
 
 ---
 
@@ -1126,24 +1606,25 @@ through `ocr`, whose text merges into the same `ner` node.
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" } },
-		{ "id": "parse_1", "provider": "parse", "config": {},
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "parse_1", "provider": "rocketride.parse", "config": {},
 		  "input": [{ "lane": "tags", "from": "webhook_1" }] },
-		{ "id": "ocr_1", "provider": "ocr", "config": {},
+		{ "id": "ocr_1", "provider": "rocketride.ocr", "config": {},
 		  "input": [{ "lane": "image", "from": "parse_1" }] },
-		{ "id": "ner_1", "provider": "ner", "config": {},
+		{ "id": "ner_1", "provider": "rocketride.ner", "config": {},
 		  "input": [
 			{ "lane": "text", "from": "parse_1" },
 			{ "lane": "text", "from": "ocr_1" }
 		  ] },
-		{ "id": "anonymize_text_1", "provider": "anonymize_text", "config": {},
+		{ "id": "anonymize_text_1", "provider": "rocketride.anonymize_text", "config": {},
 		  "input": [{ "lane": "text", "from": "ner_1" }] },
-		{ "id": "response_text_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "response_text_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "anonymize_text_1" }] }
 	],
 	"project_id": "6744c740-0cdb-4667-b471-6c31d17d92d2",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
@@ -1156,43 +1637,63 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```json
 {
 	"components": [
-		{ "id": "chat_1", "provider": "chat",
-		  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" } },
-		{ "id": "embedding_transformer_1", "provider": "embedding_transformer",
-		  "config": { "profile": "miniLM", "parameters": {} },
+		{ "id": "chat_1", "provider": "rocketride.chat",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" } },
+		{ "id": "embedding_transformer_1", "provider": "rocketride.embedding_transformer",
+		  "config": { "profile": "miniLM" },
 		  "input": [{ "lane": "questions", "from": "chat_1" }] },
-		{ "id": "qdrant_1", "provider": "qdrant",
-		  "config": { "profile": "local", "local": {
-			  "host": "${ROCKETRIDE_QDRANT_HOST}", "port": 6333,
-			  "collection": "${ROCKETRIDE_COLLECTION_NAME}" }, "parameters": {} },
+		{ "id": "qdrant_1", "provider": "rocketride.qdrant",
+		  "config": { "connection": "Qdrant", "collection": "documents" },
 		  "input": [{ "lane": "questions", "from": "embedding_transformer_1" }] },
-		{ "id": "prompt_1", "provider": "prompt",
-		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."], "parameters": {} },
+		{ "id": "prompt_1", "provider": "rocketride.prompt",
+		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."] },
 		  "input": [
 			{ "lane": "documents", "from": "qdrant_1" },
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
-		{ "id": "llm_openai_1", "provider": "llm_openai",
-		  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+		{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
+		  "config": { "connection": "OpenAI", "model": "gpt-5" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
-		{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" },
+		{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 	],
 	"project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
 	"version": 1
 }
 ```
+
+The Qdrant server and its key are not in the file, and neither is the OpenAI key. The file names
+two connections, `Qdrant` and `OpenAI`. Set them up in two steps:
+
+1. In Settings > Agent Connections, add a Qdrant connection named `Qdrant` that allows the
+   collection `documents`, and an OpenAI connection named `OpenAI` that allows `gpt-5` (a new
+   one allows every model). A team admin or workspace admin may add them for a team or the
+   workspace instead; a run finds yours first, then your home team's, then the workspace's.
+2. Validate the pipeline: each entry of `credentials[]` must be `bound`.
+
+A call may pass another collection the connection allows, through the pipeline's `parameters`
+map; the node refuses one the connection does not allow. A run whose name finds no connection
+of a node's type does not start, and the refusal names the node.
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).
 
 ### Driving pipelines from code (pointers)
 
-- Start once with `client.use(filepath='...')` and reuse the returned token; pass
-  `use_existing=True` in long-running services to avoid `Pipeline is already running`. A task
-  is keyed by owner + `project_id` + source, so to run the same pipe more than once at a
-  time give each `use()` its own unguessable `tk_` token.
+- Start once with `client.use(filepath='...')` and reuse the returned token (the CONTROL ID:
+  transient, valid for the life of the control, never persisted; the address rides beside it
+  as `address`). The same spec reuses your live control; `use_existing=True` attaches to the
+  control live for the `project_id` whatever its configuration. A control is keyed by owner +
+  `project_id` + resolved configuration, so to run the same pipe more than once at a time give
+  each `use()` its own `token=` segment (it becomes that instance's `project_id`). `project_id`
+  is required on every spec.
+- One ENGINE serves every control of one shape: your spec runs share your own engine per
+  shape (a `threads`/`args` value off the server's policy gets an engine of its own), and a
+  published pipe's callers share one engine per shape, each with their own configuration
+  (ROCKETRIDE_CONCEPTS.md, "Engines are shared by shape"). A listener or poller source keeps
+  an engine per owner on every rung; a RocketRide cloud database node does not.
 - **Never block the async event loop** (`input()`, `readFileSync()`, `time.sleep()`): a
   blocked loop starves the websocket keepalive and the connection dies after ~60s idle with
   `Connection closed` / `Connection timeout`. Use the async I/O patterns in
@@ -1209,11 +1710,11 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 ## Validation Checklist
 
 - [ ] File named with `.pipe` extension
-- [ ] `components` is the FIRST field; `project_id`, `viewport`, `version` at the bottom
-- [ ] `project_id` is a fresh literal GUID (never a variable, never reused)
-- [ ] Every component `id` unique; every `provider` exists in `.rocketride/services-catalog.json`
+- [ ] `components` is the FIRST field; `project_id`, `viewport`, `schema: 2`, `version` at the bottom
+- [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
+- [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `parameters`, `type`
+- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
@@ -1221,8 +1722,11 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
       (`agent_rocketride`: exactly 1 llm + exactly 1 memory; managers: their sub-agent channels)
 - [ ] Sub-pipelines self-contained: no data input into `tool_pipe`, no node shared between two
       control roots, no merge back into the main flow; each branch ends in its own response node
-- [ ] `memory_internal` config includes `"type": "memory_internal"`; agent configs include `"parameters": {}`
-- [ ] Secrets via `${ROCKETRIDE_*}` only; variables present in `.env` (and named in `.env.example`)
+- [ ] Every config key is one the node's schema declares: no `"parameters": {}` stub, no
+      `apikey`, token or password in any node; `memory_internal` config is `{}`
+- [ ] Every node that takes a connection names one first in its config
+      (`"connection": "<standard name>"`), and no other node names one; validate's
+      `credentials[]` reports each `bound`; no `${...}` placeholder anywhere (nothing fills one)
 - [ ] Ingestion-only pipelines end in a store; response nodes only where results return to the client
 - [ ] Media-lane smoke tests use CONTENT-BEARING fixtures — an image with
       visible text, audio with speech. A blank/1×1 file proves the branch
@@ -1262,13 +1766,14 @@ Runtime errors:
 | --- | --- |
 | `Connection closed` / `Connection timeout` | **Blocked async event loop** — async I/O only; see the SDK docs |
 | `KeyError: 'answers'` | Custom `laneName` changed the response key — read keys via `result_types` |
-| `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token` per instance |
+| `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token=` segment per instance |
 | `Component not found` / `Lane not supported` | Provider or lane not in the catalog — check spelling and `lanes` |
-| `Connection refused` / `Invalid API key` | External service down, or wrong `.env` values — check hosts, ports, `${ROCKETRIDE_*}` names |
+| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the values written in the node's settings, and the fields of the connection its config names (Agent Connections); a wrong key shows on the node's first call |
+| `TASK_AUTH_REQUIRED` / `The pipeline needs a credential for "<node>" (<type>: <sentence>)` | A node's connection cannot serve it — read each `missing` entry's `reason` and `text`, and fix it as the table in "Connections > When a run is refused" says |
 
 ---
 
 **Remember:** every `.pipe` file is a complete, self-contained pipeline definition. When in
-doubt: read `.rocketride/services-catalog.json` for what exists,
-`.rocketride/schema/<provider>.json` for how to configure it, start minimal
+doubt: check `getServices()` for what exists and `getService(provider)` for how to
+configure it (local copies under `.rocketride/`), start minimal
 (source → response), and add one pipeline component at a time.

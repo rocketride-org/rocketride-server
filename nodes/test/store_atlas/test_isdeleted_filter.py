@@ -52,7 +52,7 @@ class DocFilter:
 # ---------------------------------------------------------------------------
 
 # pymongo is stubbed only while atlas.py runs: the module binds the names it uses
-# at import, and the tests patch atlas_mod.MongoClient. Afterwards sys.modules
+# at import, and the tests patch atlas_mod.OperationFailure. Afterwards sys.modules
 # holds what it held before (the real pymongo or nothing).
 # Do NOT stub pydantic: atlas.py imports ai.common.store -> rocketlib, and
 # rocketlib.types needs the real pydantic (BaseModel, ConfigDict, Field).
@@ -89,33 +89,26 @@ Store = atlas_mod.Store
 @pytest.fixture
 def store():
     """Create a Store instance with all MongoDB calls mocked out."""
-    mock_config = MagicMock()
-    mock_config.get = lambda key, default=None: {
+    # The resolved config: the keys the driver reads, flat
+    config = {
         'database': 'testdb',
         'collection': 'testcol',
-        'host': 'mongodb://localhost:27017',
-        'vectorIndexName': 'vector_index',
-        'textIndexName': 'text_index',
-        'similarity': 'cosine',
         'score': 0.5,
-        'payloadLimit': 32 * 1024 * 1024,
-        'renderChunkSize': 32 * 1024 * 1024,
-    }.get(key, default)
+        'serverName': 'atlas',
+    }
 
-    with patch.object(atlas_mod.Config, 'getNodeConfig', return_value=mock_config):
-        with patch.object(atlas_mod, 'MongoClient') as MockClient:
-            mock_client = MagicMock()
-            mock_db = MagicMock()
-            mock_collection = MagicMock()
-            mock_client.__getitem__ = MagicMock(return_value=mock_db)
-            mock_db.__getitem__ = MagicMock(return_value=mock_collection)
-            MockClient.return_value = mock_client
+    # The caller's client, which the IGlobal builds once and hands to every store
+    mock_client = MagicMock()
+    mock_db = MagicMock()
+    mock_collection = MagicMock()
+    mock_client.__getitem__ = MagicMock(return_value=mock_db)
+    mock_db.__getitem__ = MagicMock(return_value=mock_collection)
 
-            s = Store('atlas', {}, {})
-            s.collection = mock_collection
-            s.database = mock_db
-            s.doesCollectionExist = lambda *_a, **_kw: True
-            yield s
+    s = Store('mongodb', config, {}, mock_client)
+    s.collection = mock_collection
+    s.database = mock_db
+    s.doesCollectionExist = lambda *_a, **_kw: True
+    yield s
 
 
 # ============================================================================
@@ -202,6 +195,36 @@ class TestEmptyListGuards:
             {'meta.objectId': {'$in': ['id-1']}},
             {'$set': {'meta.isDeleted': True}},
         )
+
+
+# ============================================================================
+# A failed semantic search
+# ============================================================================
+
+
+class _OperationFailure(Exception):
+    """A real exception class standing in for pymongo's, which is mocked here."""
+
+
+class TestSemanticSearchFailure:
+    """A vector search MongoDB refuses reaches the caller as that error."""
+
+    def test_a_failed_search_raises_its_own_error(self, store):
+        """An OperationFailure is raised as itself, never an UnboundLocalError over unset results."""
+        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
+        store.collection.aggregate.side_effect = _OperationFailure('index not ready')
+        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
+            with pytest.raises(_OperationFailure, match='index not ready'):
+                store.searchSemantic(query, DocFilter())
+
+    def test_a_search_that_succeeds_returns_its_documents(self, store):
+        """The raise is on the failure only: a search that answers goes through the conversion."""
+        query = MagicMock(embedding=[0.1, 0.2], embedding_model='model')
+        store.collection.aggregate.return_value = iter([])
+        store._convertToDocs = MagicMock(return_value=['converted'])
+        with patch.object(atlas_mod, 'OperationFailure', _OperationFailure):
+            assert store.searchSemantic(query, DocFilter()) == ['converted']
+        store._convertToDocs.assert_called_once_with([], include_score=True)
 
     def test_markActive_calls_mongodb_with_ids(self, store):
         """markActive() with IDs should call update_many."""

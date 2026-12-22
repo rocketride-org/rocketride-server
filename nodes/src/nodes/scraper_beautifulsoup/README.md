@@ -12,14 +12,14 @@ Two services share this node's code:
 
 | Service | Protocol | Role |
 |---|---|---|
-| **Web Scraper Source** | `scraper_beautifulsoup_source://` | pipeline source that fetches configured sources and emits normalized rows |
-| **Web Scraper** | `scraper_beautifulsoup://` | agent tools: read a page, extract items, read a feed, call a JSON API |
+| **Web Scraper Source** | `rocketride.scraper_beautifulsoup_source://` | pipeline source that fetches configured sources and emits normalized rows |
+| **Web Scraper** | `rocketride.scraper_beautifulsoup://` | agent tools: read a page, extract items, read a feed, call a JSON API |
 
 The source needs no input, so it can start a **scheduled deployment**: each fire fetches every enabled source once and then completes. Wire its `answers` lane into a SQL node such as `rocketride_sql` or `db_postgres` to load a table with no LLM in between. Each row carries a `url_hash` so you can deduplicate across runs. Choose the tool service when an agent should decide what to read. Choose `tool_firecrawl` instead when you need JavaScript-rendered pages, and a search node (`tool_tavily`, `tool_exa_search`) when you need to find pages rather than read known ones.
 
 ## Lanes
 
-Web Scraper Source (`scraper_beautifulsoup_source://`):
+Web Scraper Source (`rocketride.scraper_beautifulsoup_source://`):
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ A blocked or failed request raises an error that names the reason: a non-public 
 
 ## Configuration
 
-### Web Scraper Source (`scraper_beautifulsoup_source://`)
+### Web Scraper Source (`rocketride.scraper_beautifulsoup_source://`)
 
 Most of the work is the **Sources (JSON)** field. The network fields below it have safe defaults.
 
@@ -73,7 +73,7 @@ This field holds a JSON array of sources. Each source becomes one pipeline objec
 | `url` / `urls` | all | One URL, or a list of URLs. Each entry may be a string or `{url, name, extra}`. |
 | `platform` | all | Value for the `platform` column. |
 | `maxItems` | all | Item cap for the source, split evenly across its URLs (default: **Max items per source**). |
-| `headers` | all | Request headers. Put secrets in `${ROCKETRIDE_*}` variables here. |
+| `headers` | all | Request headers, sent as written once the template tokens listed below the table (`{today}`, `{now}`, ...) are filled in. The Sources setting is saved in the pipeline in clear, so a source with an `Authorization`, `Proxy-Authorization`, `Cookie`, `X-API-Key`, `Api-Key` or `X-Auth-Token` header, or a URL with a user name or password before its host, is refused (an `@` in a URL's path is fine). For an API that needs a login, use the HTTP Request tool with an HTTP API connection. A key in a query string or a POST body is not looked for. |
 | `extra` | all | Static columns added to every row (for example `{"category": "ai-lab"}`); reserved column names are rejected. |
 | `enabled` | all | `false` skips the source. |
 | `method`, `body` | json | Use `POST` with a JSON `body`, for example a GraphQL query. |
@@ -114,15 +114,15 @@ When loading into `rocketride_sql` or `db_postgres`, it is best to create the ta
 #### Network limits
 
 The source and the tools share these fields:
-- **Timeout**: one limit for the whole fetch, including the DNS lookup, redirects, connecting, the TLS handshake, the response headers, and reading the body. A server that sends any of them a byte at a time is cut off at the limit.
+- **Timeout**: one limit for the whole fetch, including the DNS lookup, redirects, connecting, the TLS handshake, the response headers, and reading the body. A server that sends any of them a byte at a time is cut off at the limit. The wait that paces requests to one host (below) is not counted.
 - **Max response size**: the body is read up to this size and the rest is dropped.
 - **Delay between requests to one host**: politeness pacing, 250 ms by default.
 - **User agent**: some sites, such as Reddit, reject generic agents.
-- **URL allow-list**: optional regex patterns. When any are set, every URL and every redirect target must match one. A pattern is matched from the start of the URL. It must begin with the literal scheme and an exact host (or `[^/]+` for any host), closed by `/`, `\?`, `(?=/|$)` or `$`. For example, `^https://news\.ycombinator\.com/` is valid. `news\.ycombinator\.com` is rejected when the node starts, because it would also match `https://evil.example/?u=news.ycombinator.com`. Patterns are matched against the URL exactly as it is sent, and a URL with a `.` or `..` path segment (also percent-encoded) is refused, so a path-scoped pattern such as `^https://api\.example\.com/public/` cannot be escaped with `/public/../private`.
+- **URL allow-list**: optional regex patterns. When any are set, every URL and every redirect target must match one. It is the node's setting in both services, never a per-call parameter, so a call cannot widen where the node reaches. A pattern is matched from the start of the URL. It must begin with the literal scheme and an exact host (or `[^/]+` for any host), closed by `/`, `\?`, `(?=/|$)` or `$`. For example, `^https://news\.ycombinator\.com/` is valid. `news\.ycombinator\.com` is rejected (a warning when the node is saved that names the pattern, an error when the source runs, and for the tool service a failed pipeline start that names the setting), because it would also match `https://evil.example/?u=news.ycombinator.com`. Patterns are matched against the URL exactly as it is sent, and a URL with a `.` or `..` path segment (also percent-encoded) is refused, so a path-scoped pattern such as `^https://api\.example\.com/public/` cannot be escaped with `/public/../private`.
 
-### Web Scraper (`scraper_beautifulsoup://`)
+### Web Scraper (`rocketride.scraper_beautifulsoup://`)
 
-Leave the defaults for general page reading. Add allow-list patterns when an agent should only reach a fixed set of sites. The tool service has no **Sources (JSON)** field.
+Leave the defaults for general page reading. Add allow-list patterns when an agent should only reach a fixed set of sites. The tool service has no **Sources (JSON)** field. Timeout, Max response size, Delay between requests to one host, Max item body characters, Max characters per tool result and User agent are per-call parameters an agent cannot set; the URL allow-list is the node's setting, read when the pipeline starts.
 
 ## Notes
 
@@ -148,4 +148,40 @@ The unit tests need `beautifulsoup4` and `requests`; they use a local HTTP serve
 - [Soup Sieve CSS selectors](https://facelessuser.github.io/soupsieve/)
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
+<!-- Generated by nodes:docs-generate. Do not edit by hand. -->
+
+## Schema
+
+### Web Scraper Source (`services.source.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `parameters.sources` | `string` | **Sources (JSON)**<br/>JSON array of sources. Each: name, kind (json \| feed \| html), url or urls (string or {url, name, extra}), optional platform, method (GET/POST, json only), headers, body (POST JSON), itemsPath (json), itemSelector (html), fields (output field -> dot path for json, CSS selector[@attr] for html; value may be a list of fallbacks), maxItems, extra (static columns), enabled. URLs, headers and bodies may use {today}, {now}, {days_ago:N}, {hours_ago:N}, {unix_days_ago:N}, {unix_hours_ago:N} (epoch seconds), {per_url}, {max}. Headers are sent as written once those are filled in. This setting is saved in the pipeline in clear, so a source that carries a login is refused: a user name or password in a URL, or an Authorization, Cookie or API key header. For an API that needs a login, use the HTTP Request tool with an HTTP API connection. | `"[\n  {\n    \"name\": \"Hacker News\",\n    \"kind\": \"json\",\n    \"platform\": \"hackernews\",\n    \"url\": \"https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>{unix_days_ago:1}&hitsPerPage={per_url}\",\n    \"itemsPath\": \"hits\",\n    \"fields\": {\"title\": \"title\", \"url\": \"url\", \"author\": \"author\", \"published\": \"created_at\", \"score\": \"points\", \"comments\": \"num_comments\", \"body\": \"story_text\"}\n  }\n]"` |
+| `parameters.maxItemsPerSource` | `number` | **Max items per source**<br/>Default cap for sources that do not set maxItems (split evenly across a source's URLs). | `100` |
+| `parameters.timeout` | `number` | **Timeout (seconds)**<br/>Time limit for one whole fetch, 1-120 seconds: DNS lookup, connecting, the TLS handshake, response headers, redirects and the body all count toward it. | `20` |
+| `parameters.maxResponseKB` | `number` | **Max response size (KB)**<br/>Response bodies are read up to this size; anything beyond is dropped and the result is marked truncated. | `5120` |
+| `parameters.requestIntervalMs` | `number` | **Delay between requests to one host (ms)**<br/>Politeness pacing: minimum gap between two requests to the same host. 0 disables pacing. | `250` |
+| `parameters.maxBodyChars` | `number` | **Max item body characters**<br/>Item bodies are trimmed to this many characters. | `20000` |
+| `parameters.userAgent` | `string` | **User agent**<br/>User-Agent header sent with every request. Leave blank for the default. Some sites (e.g. Reddit) reject generic agents. | `""` |
+| `parameters.urlAllowList` | `array` | **URL allow-list**<br/>Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked. |  |
+
+### Web Scraper (`services.tool.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `timeout` | `number` | **Timeout (seconds)**<br/>Time limit for one whole fetch, 1-120 seconds: DNS lookup, connecting, the TLS handshake, response headers, redirects and the body all count toward it. | `20` |
+| `maxResponseKB` | `number` | **Max response size (KB)**<br/>Response bodies are read up to this size; anything beyond is dropped and the result is marked truncated. | `5120` |
+| `requestIntervalMs` | `number` | **Delay between requests to one host (ms)**<br/>Politeness pacing: minimum gap between two requests to the same host. 0 disables pacing. | `250` |
+| `maxBodyChars` | `number` | **Max item body characters**<br/>Feed item bodies are trimmed to this many characters. | `20000` |
+| `maxToolChars` | `number` | **Max characters per tool result**<br/>Ceiling on what one tool call returns to the agent, 1000-200000 characters. The agent's max_chars can only lower it; longer content and item lists are cut and marked truncated. | `20000` |
+| `userAgent` | `string` | **User agent**<br/>User-Agent header sent with every request. Leave blank for the default. | `""` |
+| `urlAllowList` | `array` | **URL allow-list**<br/>Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked. The node's setting: a call cannot change it. |  |
+
+## Dependencies
+
+- `beautifulsoup4`
+
+## Source
+
+[<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-0.15em;margin-right:0.35em"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> View source](https://github.com/rocketride-org/rocketride-server/tree/develop/nodes/src/nodes/scraper_beautifulsoup)
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

@@ -21,6 +21,13 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini Vision binding for accessibility scene descriptions.
+
+The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
+and hands the key to this chat, which talks to the Gemini API with google-genai.
+"""
+
 import os
 import time
 import base64
@@ -28,35 +35,48 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+
 from google import genai
 from google.genai.types import Part, Content
 
-# Default system prompt optimized for accessibility descriptions
-DEFAULT_SYSTEM_PROMPT = """You are an accessibility-focused scene analyzer designed to help blind and visually impaired users understand their surroundings through image descriptions.
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
 
-Your descriptions must be:
-1. SAFETY-FIRST: Always lead with potential hazards (stairs, obstacles, vehicles, uneven ground, wet floors, construction)
-2. SPATIALLY ORIENTED: Use clock positions (12 o'clock = straight ahead) and relative distances (within arm's reach, a few steps away, across the room)
-3. TEXT-AWARE: Read ALL visible text (signs, labels, screens, menus, buttons) exactly as written
-4. CONCISE BUT COMPLETE: Prioritize actionable information over aesthetic details
-5. CONTEXTUALLY RICH: Identify the type of environment (indoor/outdoor, store, street, office) and notable landmarks for orientation"""
 
-DEFAULT_PROMPT = """Describe this image for a blind person. Structure your response as:
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
 
-1. ENVIRONMENT: What type of place is this? (one sentence)
-2. HAZARDS: Any obstacles, stairs, vehicles, or dangers? (list with positions)
-3. KEY OBJECTS: What's notable in the scene? (list with clock positions and distances)
-4. TEXT: Any visible text, signs, or labels? (read them verbatim)
-5. PEOPLE: Anyone present? (approximate count, positions, and relevant actions)
-6. NAVIGATION: Clear path forward? Any turns or barriers?
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
 
-Keep the total description under 150 words. Prioritize safety-relevant details."""
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
+
+#: The cap on a reply of a model that answers without thinking first: the description the
+#: default prompt asks for (under 150 words) fits well inside it
+DESCRIPTION_TOKENS = 1024
 
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
@@ -73,6 +93,24 @@ SPATIAL_PROMPTS = {
 }
 
 
+def system_prompt_for(settings: Any) -> str:
+    """
+    Compose one call's system instruction: its text plus the hazard and spatial modifiers.
+
+    Args:
+        settings: The call's settings (systemPrompt, prioritizeHazards, spatialFormat);
+            the schema default of systemPrompt is the full accessibility prompt.
+
+    Returns:
+        The instruction sent with the request.
+    """
+    return (
+        settings.systemPrompt
+        + HAZARD_PROMPTS.get(settings.prioritizeHazards, '')
+        + SPATIAL_PROMPTS.get(settings.spatialFormat, '')
+    )
+
+
 class AccessibilityVisionError(Exception):
     """Raised when accessibility vision analysis fails."""
 
@@ -82,51 +120,38 @@ class Chat(ChatBase):
 
     _model: str = ''
     _client: genai.Client
-    _system_prompt: str = ''
-    _prompt: str = ''
 
-    def __init__(self, provider: str, connConfig: dict[str, Any], bag: dict[str, Any]):
-        """Initialize the Gemini Vision accessibility chat instance."""
+    def __init__(self, provider: str, connConfig: Any, bag: dict[str, Any], apikey: str):
+        """Initialize the Gemini Vision accessibility chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved config (defaults applied, flat): model,
+                modelTotalTokens. The prompts and their modifiers are each
+                call's (see ``system_prompt_for``; the question carries the prompt).
+            bag: The endpoint's shared runtime state.
+            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
+        """
         super().__init__(provider, connConfig, bag)
-        config = Config.getNodeConfig(provider, connConfig)
+        config = connConfig
 
-        self._model = config.get('model', 'gemini-2.5-flash')
-        api_key = config.get('apikey')
-
-        # Get accessibility-specific config
-        hazard_priority = config.get('accessibility.prioritizeHazards', 'high')
-        spatial_format = config.get('accessibility.spatialFormat', 'clock')
-
-        # Build system prompt with config modifiers
-        self._system_prompt = (
-            config.get('accessibility.systemPrompt') or config.get('systemPrompt') or DEFAULT_SYSTEM_PROMPT
-        )
-        self._system_prompt += HAZARD_PROMPTS.get(hazard_priority, '')
-        self._system_prompt += SPATIAL_PROMPTS.get(spatial_format, '')
-
-        self._prompt = config.get('accessibility.prompt') or config.get('prompt') or DEFAULT_PROMPT
-
-        if not api_key:
-            raise ValueError('Missing Google AI API key. Get one at https://aistudio.google.com/apikey')
-
-        # Validate the API key format
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. This appears to be an OpenAI key. Please provide a Google AI API key.'
-            )
+        self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
         except Exception as e:
-            raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(
+                f'Failed to initialize Google AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
-        self._modelTotalTokens = config.get('modelTotalTokens', 1048576)
-        bag['chat'] = self
+        self._modelTotalTokens = config.modelTotalTokens
 
-    @property
-    def prompt(self) -> str:
-        """Get the current analysis prompt."""
-        return self._prompt
+    def close(self) -> None:
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
+        self._client.close()
+        close_async_client(self._client.aio)
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
@@ -139,10 +164,16 @@ class Chat(ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Convert API error messages to user-friendly format.
+
+        A known case gets its fixed sentence; any other carries the provider's
+        text sanitized (no URL, host or key, one bounded line), never raw: it
+        reaches the caller and the log.
+        """
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return 'Authentication failed. Please check your Google AI API key.'
+            return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(phrase in error_lower for phrase in ['invalid input', 'bad request', '400']):
@@ -153,7 +184,7 @@ class Chat(ChatBase):
             return 'Request timed out. Please try again.'
         if any(phrase in error_lower for phrase in ['content policy', 'safety', 'blocked']):
             return 'Image was blocked by safety filters. Please try a different image.'
-        return f'Google AI error: {error_msg}'
+        return f'Google AI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -161,15 +192,24 @@ class Chat(ChatBase):
         retryable = ['timeout', 'connection', '500', '502', '503', '504', 'internal server error']
         return any(phrase in error_msg for phrase in retryable)
 
-    def chat(self, question: Question) -> Answer:
-        """Send an image to Gemini for accessibility-focused scene description."""
+    def chat(self, question: Question, system_prompt: str = '') -> Answer:
+        """Send an image to Gemini for accessibility-focused scene description.
+
+        Args:
+            question: The call's question: its first question is the prompt (the
+                call's ``settings.prompt``), its context carries the image.
+            system_prompt: The call's composed system instruction (``system_prompt_for``).
+
+        Returns:
+            The model's description.
+        """
         max_retries = 3
         base_delay = 1.0
         last_error = None
 
         # Extract image data from context
         image_data = None
-        prompt_text = self._prompt
+        prompt_text = ''
         if not question.context:
             raise ValueError('No image provided for accessibility description.')
         for context_item in question.context:
@@ -203,15 +243,21 @@ class Chat(ChatBase):
             )
         ]
 
+        # The reply's cap. A short description needs DESCRIPTION_TOKENS; a model that thinks first
+        # (its branch's reasoning flag) spends its thinking from the same cap, so it gets its
+        # declared output window (modelOutputTokens) to answer in after it thinks
+        call = self.call
+        max_output_tokens = call.output_tokens if call.reasoning else DESCRIPTION_TOKENS
+
         for attempt in range(max_retries + 1):
             try:
                 response = self._client.models.generate_content(
                     model=self._model,
                     contents=contents,
                     config={
-                        'system_instruction': self._system_prompt,
+                        'system_instruction': system_prompt,
                         'temperature': 0.3,
-                        'max_output_tokens': 1024,
+                        'max_output_tokens': max_output_tokens,
                     },
                 )
 
@@ -227,5 +273,6 @@ class Chat(ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise AccessibilityVisionError(user_friendly_error) from last_error
+        raise AccessibilityVisionError(user_friendly_error) from None

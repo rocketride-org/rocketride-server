@@ -29,6 +29,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import { getLogger } from './shared/util/output';
 import { icons } from './shared/util/icons';
 import { createCatalogueReporter } from 'shared/utils/catalogueDiagnostic';
@@ -334,10 +335,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						settingsOps.setOpenArgs({
 							focus: typeof args[0] === 'string' ? args[0] : undefined,
 							authError: typeof args[1] === 'string' ? args[1] : undefined,
-							// The pre-run env gate's missing keys (focus 'environment').
-							// setOpenArgs replaces WHOLE args each open, so a plain
-							// open clears a previous gate by construction.
-							envPrefill: Array.isArray(args[2]) ? (args[2] as string[]) : undefined,
 						});
 						settingsOps.pageOpened('settings');
 					},
@@ -413,9 +410,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 						return vscode.commands.executeCommand('rocketride.page.settings.open', focus);
 					})
 				);
-				// (The standalone Environment page is gone — Environment Variables
-				// is a Settings section; the pre-run env gate's keys ride the
-				// Settings open args, replaced on every open.)
 				// Dev tools: the tool panels (MF host webviews) + the modules
 				// flow's details page (README + Install/Remove — Remove also
 				// closes the tool's open panel). Each registers its own command.
@@ -434,14 +428,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					page: 'devtool-readme',
 					command: 'rocketride.devtool.readme',
 					viewType: 'rocketride.page.devToolReadme',
-					title: 'Dev Tool',
+					title: 'Module',
 					instanceKey: (args) => (typeof args[0] === 'string' ? args[0] : ''),
 					instanceTitle: (args) => {
 						// Best effort, synchronous (account row, else the raw
 						// id) — the page itself renders from the catalog.
 						const apps = (connectionManager?.getClient()?.getAccountInfo()?.apps ?? []) as Array<{ id: string; name?: string }>;
 						const name = apps.find((a) => a?.id === args[0])?.name ?? String(args[0]);
-						return `Dev Tool: ${name}`;
+						return `Module: ${name}`;
 					},
 					instanceArgs: (args) => ({ appId: String(args[0]) }),
 				});
@@ -450,6 +444,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				registerVscodeDevToolOps(busHost.rootBus, {
 					context,
 					devTools,
+					// The README fetch for the details page: engine origin + the
+					// connection's credential (undefined when none resolves).
+					engineBase: () => (connectionManager?.getHttpUrl() || '').replace(/\/$/, ''),
+					authCredential: () => (connectionManager ? connectionManager.resolveAuthCredential().catch(() => undefined) : Promise.resolve(undefined)),
 					closeToolPanel: (appId) => devToolPanels.close(appId),
 					// The RESET is owned by the sidebar provider (it reboots the
 					// sidebar's own page last) — resolved lazily: the sidebar is
@@ -514,6 +512,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Showing welcome...' });
 					barStatus.setNeedsSetup();
 					FrameworkProvider.openPage('welcome');
+					// No first connect begins until the user confirms: the
+					// webviews may read "disconnected" as it is (R526)
+					busHost.settleFirstConnect();
 				} else {
 					// Normal flow: initialize CMs first so they validate credentials
 					// and set their connection mode. This must happen BEFORE reconcile
@@ -524,12 +525,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					progress.report({ increment: 110, message: 'Starting engines...' });
 					barStatus.setReady();
 					await connectionManager.initialize();
+					// No credentials: no first connect will begin, so the webviews
+					// may read "disconnected" as it is (R526)
+					if (!connectionManager.hasCredentials()) busHost.settleFirstConnect();
 					await deployManager.initialize();
 					// Reconcile kicks off engine downloads/starts. Engines emit 'ready'
 					// events which handleEngineStatus() picks up to connect the WebSocket.
-					engineRegistry.reconcile().catch((err) => {
-						getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
-					});
+					// Once it has finished, the first connect has begun (its status
+					// already ended the window) or will not begin from it (R526).
+					engineRegistry
+						.reconcile()
+						.catch((err) => {
+							getLogger().error(`[ROCKETRIDE] Initial engine reconcile failed: ${String(err)}`);
+						})
+						.finally(() => busHost.settleFirstConnect());
 				}
 
 				//-------------------------------------
@@ -599,7 +608,7 @@ async function createUntitledPipeline(): Promise<void> {
 	try {
 		// step: open a NAMELESS untitled document seeded with the empty-pipeline
 		// template (born dirty), then show it in the pipeline grid editor.
-		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [] }, null, 2) });
+		const doc = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify({ components: [], schema: PIPELINE_FORMAT_SCHEMA }, null, 2) });
 		await vscode.commands.executeCommand('vscode.openWith', doc.uri, 'rocketride.page.project');
 	} catch (error) {
 		vscode.window.showErrorMessage(`Failed to create pipeline: ${error}`);
@@ -644,10 +653,11 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				vscode.window.showErrorMessage(`RocketRide: failed to reconnect: ${msg}`);
 			}
 		}),
-		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string) => {
+		vscode.commands.registerCommand('rocketride.page.status.open', (projectId: string, sourceId: string, _displayName?: string, run?: { controlId?: string; address?: string }) => {
 			// Readonly live-task viewer — the pipeline page served with a
-			// task: doc (the StatusProvider replacement).
-			pipeline?.openTaskStatus(projectId, sourceId);
+			// task: doc (the StatusProvider replacement). `run` names the run
+			// the sidebar's row is, when it knows it.
+			pipeline?.openTaskStatus(projectId, sourceId, run);
 		}),
 		vscode.commands.registerCommand('rocketride.app.open', (appId: string) => {
 			// Fire-and-forget: a rejection has no other surface here — say it.
@@ -681,8 +691,13 @@ function registerUtilityCommands(context: vscode.ExtensionContext): void {
 				return;
 			}
 			try {
-				await agentManager.uninstallAll(workspaceFolder.uri);
-				vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				const leftInPlace = await agentManager.uninstallAll(workspaceFolder.uri);
+				if (leftInPlace) {
+					// The stubs went; the docs and catalog under .rocketride were not touched
+					vscode.window.showWarningMessage(`RocketRide agent stubs removed; the documentation under .rocketride was left in place: ${leftInPlace}`);
+				} else {
+					vscode.window.showInformationMessage('RocketRide agent documentation removed.');
+				}
 			} catch (err) {
 				vscode.window.showErrorMessage(`Failed to remove agent documentation: ${err}`);
 			}
@@ -798,7 +813,7 @@ function setupConnectionEventHandlers(): void {
 	// update exactly once, however many editors are open. See
 	// catalogueDiagnostic for what is said and what is deliberately not.
 	const reportCatalogue = createCatalogueReporter();
-	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; servicesError?: string }) => {
+	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; version?: number; session?: number; servicesError?: string }) => {
 		const diagnostic = reportCatalogue(payload);
 		if (diagnostic?.level === 'error') {
 			getLogger().error(diagnostic.message);
@@ -813,8 +828,16 @@ function setupConnectionEventHandlers(): void {
 		}
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		if (!workspaceFolder) return;
+		// The connection that returned this list answers for each node: once it
+		// is gone (a reconnect, the SDK's own included) no definition of another
+		// connection is mixed in, and the new connection's list starts its own sync
+		const manager = connectionManager;
+		const client = manager?.getClient();
+		if (!manager || !client || payload.session === undefined) return;
+		const session = payload.session;
+		const isCurrent = (): boolean => manager.currentSession() === session && manager.isConnected();
 
-		syncServiceCatalog(workspaceFolder.uri, payload.services).catch((err) => {
+		syncServiceCatalog(workspaceFolder.uri, payload.services, client, payload.version, isCurrent).catch((err) => {
 			const logger = getLogger();
 			logger.output(`${icons.warning} Failed to sync service catalog: ${err}`);
 		});

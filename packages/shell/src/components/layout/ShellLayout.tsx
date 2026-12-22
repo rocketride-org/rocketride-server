@@ -40,12 +40,13 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { PrefsProvider } from '../contexts/PrefsContext';
 import { ConnectionManager } from '../../connection/connection';
-import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS } from '../../util/appLoader';
+import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS, loadedRegistryVersion } from '../../util/appLoader';
 import { ShellApiConfigProvider } from '../../connection/ShellApiConfigContext';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { OverlayManager, useOverlay } from './OverlayManager';
 import { HostChromeProvider, useHostChromeState } from './HostChromeContext';
 import { AppFrame } from './AppFrame';
+import { AppClientScope } from '../../connection/appClient';
 import RocketRideWordmark from '../../assets/icons/RocketRideWordmark';
 import Sidebar, { useHasSidebarContent } from './Sidebar';
 import SidebarWorkbench from './SidebarWorkbench';
@@ -59,10 +60,12 @@ import { ConsentBannerHost } from '../../telemetry/ConsentBannerHost';
 import { TelemetryProvider } from '../../telemetry/TelemetryContext';
 import { appReporter } from '../../telemetry/host';
 import { ConnectionErrorBanner } from './ConnectionErrorBanner';
+import { ToastHost } from '../toast/Toast';
 import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
 import { explainUnbuiltApp, type UnbuiltAppText } from '../../util/unbuiltApp';
+import { awaitsSubscription, checkoutAppOf, checkoutFallback } from '../../util/appServing';
 
 /**
  * Whether the tab's auth phase demands the signed-out SURFACE instead of an
@@ -435,7 +438,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		const ok = await retryApp(loadFailure.appId);
 		if (ok) {
 			dismissLoadFailure();
-			ConnectionManager.getInstance().emit('shell:switchApp', { appId: loadFailure.appId });
+			// With the parameters of the switch that failed: a retried agent
+			// launch opens its host app bound to the agent, not the bare host
+			ConnectionManager.getInstance().emit('shell:switchApp', { appId: loadFailure.appId, ...(loadFailure.params ? { params: loadFailure.params } : {}) });
 		}
 	};
 
@@ -571,25 +576,49 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	}, [identity, activeAppId, activeManifest, defaultAppId]);
 
 	// --- Subscription gate: auto-trigger checkout for subscription apps ------
+	// Fires for EVERY status the server does not serve a subscription app
+	// under (never subscribed, past due, canceled, first payment not made):
+	// the bundle is withheld for all of them, so each leads to the one
+	// checkout path instead of a load that can only fail.
 	const subGateTriggeredRef = useRef<string | null>(null);
 	const subGateActive = identity
 		&& activeManifest
 		&& activeAppId !== defaultAppId
-		&& activeManifest.appStatus === 'unsubscribed';
+		&& awaitsSubscription(activeManifest);
 
 	useEffect(() => {
-		// When a logged-in user navigates to an app they haven't subscribed to,
-		// open the checkout flow automatically. Skip the default app (always accessible).
+		// When a logged-in user navigates to an app their organization is not
+		// subscribed to, open the checkout flow automatically. Skip the default app (always accessible).
 		if (subGateActive && activeManifest) {
 			if (subGateTriggeredRef.current === activeAppId) return;
 			subGateTriggeredRef.current = activeAppId;
-			// AppManifestEntry structurally satisfies the minimal ShellAppEntry
-			// contract, so it is passed directly.
-			ConnectionManager.getInstance().emit('shell:subscribe', { app: activeManifest });
+			// The checkout is the app's own, or the platform plan's for a dev
+			// tool (checkoutAppOf). AppManifestEntry structurally satisfies the
+			// minimal ShellAppEntry contract, so it is passed directly.
+			ConnectionManager.getInstance().emit('shell:subscribe', { app: checkoutAppOf(activeManifest) });
 		} else {
 			subGateTriggeredRef.current = null;
 		}
 	}, [subGateActive, activeAppId, activeManifest]);
+
+	// A dismissed checkout must not leave the user on an app that has no
+	// bundle to show. The last active app that WAS served is remembered; when
+	// the checkout of the active, still-withheld app is closed without a
+	// purchase, the shell switches back to it while it is another app and is
+	// still served, else home (checkoutFallback). A withheld dev tool's
+	// checkout is the platform plan's (checkoutAppOf), so the dismissed id is
+	// matched against the active app's checkout, not the active app.
+	const lastServedAppRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (activeManifest && !awaitsSubscription(activeManifest)) lastServedAppRef.current = activeAppId;
+	}, [activeAppId, activeManifest]);
+	useEffect(() => {
+		const cm = ConnectionManager.getInstance();
+		return cm.on('shell:checkoutDismissed', ({ appId }: { appId: string }) => {
+			if (!activeManifest || appId !== checkoutAppOf(activeManifest).id || !awaitsSubscription(activeManifest)) return;
+			cm.emit('shell:switchApp', { appId: checkoutFallback(lastServedAppRef.current, activeAppId, appManifest) });
+		});
+	}, [activeAppId, activeManifest, appManifest]);
 
 	// --- Boot watchdog -------------------------------------------------------
 	// The client area must always resolve to SOMETHING — a mounted app, a load
@@ -785,6 +814,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		<CompactNavProvider value={compactNav}>
 		<div style={styles.shell}>
 			<ConnectionErrorBanner />
+			{/* The frame's toast host, for every app (the home app's Catalog page has no Desktop and so no host of
+			    its own). Mounted before the app, it is the one that draws; a Desktop's own host renders nothing. */}
+			<ToastHost />
 			{/* The consent banner, shell-owned: renders nothing with no key (no
 			    probe key) or when the embedding host owns the switch (VS Code,
 			    where the editor's telemetry setting governs), and waits for the
@@ -819,13 +851,25 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 							// The reporter is bound to the DESCRIPTOR via appReporter
 							// (a first-party telemetryId alias, else its id), so a late
 							// event from a backgrounded app stamps its true emitter.
+							// The app scope is keyed by the id the app was LOADED under
+							// (its registry name for a deployed app): the descriptor
+							// carries only the slug. Inside it the shell client stamps
+							// that id on the app's spec runs, and the id and the
+							// registry version its LOADED descriptor came from on a
+							// run of the app's own pipe by reference (appClient.tsx):
+							// not the manifest entry's, which an override of an
+							// unloaded app or a refused repoint can move ahead of
+							// the code running. None (a local or dev build) stamps
+							// none, and the client refuses such a call.
 							<AppErrorBoundary key={activeAppId} appName={appName}>
 								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
-									<AppFrame
-										app={activeApp}
-										isConnected={isConnected}
-										identity={identity}
-									/>
+									<AppClientScope appId={activeAppId} version={loadedRegistryVersion(activeAppId)}>
+										<AppFrame
+											app={activeApp}
+											isConnected={isConnected}
+											identity={identity}
+										/>
+									</AppClientScope>
 								</TelemetryProvider>
 							</AppErrorBoundary>
 					) : devPending ? (
@@ -1060,9 +1104,10 @@ const SidebarWithOverlay: React.FC<{
  * accessibility tree.
  */
 const FullScreenWatermark: React.FC = () => {
-	const { sidebarContent, statusBarContent } = useHostChromeState();
+	const { sidebarContent, statusBarContent, hideWatermark } = useHostChromeState();
 	// Any registered chrome zone means shell branding is on screen — no mark.
-	if (sidebarContent != null || statusBarContent != null) return null;
+	// A host that draws its own frame asks for none either (useHideWatermark).
+	if (hideWatermark || sidebarContent != null || statusBarContent != null) return null;
 	return (
 		<div style={styles.fullScreenWatermark} aria-hidden="true">
 			{/* currentColor fills from the wrapper's --rr-text-primary */}
@@ -1089,10 +1134,10 @@ const StatusBarWithChrome: React.FC<{
 	statusMessage: string | null;
 	onToggleBottomPanel: () => void;
 }> = (props) => {
-	const { statusBarContent } = useHostChromeState();
+	const { statusBarContent, statusBarCenter } = useHostChromeState();
 	// Presence rule: the app declared a status bar, or there is no bar.
 	if (statusBarContent == null) return null;
-	return <StatusBar {...props} appContent={statusBarContent} />;
+	return <StatusBar {...props} appContent={statusBarContent} centerContent={statusBarCenter} />;
 };
 // COMPACT CHROME BAR — the only way to the navigation below the breakpoint
 // =============================================================================

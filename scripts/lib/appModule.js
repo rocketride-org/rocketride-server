@@ -49,7 +49,7 @@
 const fs = require('fs');
 const path = require('path');
 const {
-	execCommand,
+	execLocalBin,
 	syncDir,
 	formatSyncStats,
 	removeDir,
@@ -58,8 +58,13 @@ const {
 	setState,
 	exists,
 } = require('./index');
-const { BUILD_ROOT, DIST_ROOT, PROJECT_ROOT } = require('./paths');
-const { registerApp, assertSafeAppId } = require('./registerApp');
+const { BUILD_ROOT, SEED_DIR, PROJECT_ROOT } = require('./paths');
+const { registerApp, assertSafeAppId, servedAppIdOf, PLATFORM_DEVELOPER_ID } = require('./registerApp');
+
+// The rsbuild config names the registry name from RR_DEVELOPER_ID (the
+// manifest carries only the slug); for the apps this repo serves itself the
+// namespace is the platform's, the same one registerApp.js writes to apps.json.
+const BUILD_ENV = { ...process.env, RR_DEVELOPER_ID: PLATFORM_DEVELOPER_ID };
 const registry = require('./registry');
 
 // Shared dependency sources — same for every remote app. Dual-layout:
@@ -78,8 +83,8 @@ const SHARED_UI_SRC = fs.existsSync(path.join(PROJECT_ROOT, 'apps', 'shared', 's
 /**
  * Read an app's id from its package.json (appManifest.id), falling back to the
  * source folder name when absent/unreadable. The SERVED directory keys on this
- * so bundles live at dist/server/static/apps/<appId>/ and the server can
- * authorize each fetch by app id.
+ * so bundles live at dist/server/seed/apps/<appId>/, where the seed reads them,
+ * and the server can authorize each fetch by app id.
  *
  * Emits a build WARNING whenever the fallback is used: the served directory then
  * carries the folder name instead of an app id, so apps_static answers every
@@ -94,7 +99,7 @@ function readAppId(appRoot, fallback) {
 	try {
 		const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 		const id = pkg.appManifest && pkg.appManifest.id;
-		if (id) return id;
+		if (id) return servedAppIdOf(id);
 		// No appManifest.id — serve under the folder name and warn loudly.
 		console.warn(
 			`  Warning: ${appRoot} has no appManifest.id — serving under "${fallback}"; ` +
@@ -125,16 +130,17 @@ function readAppId(appRoot, fallback) {
  */
 function createAppModule({ name, description, appRoot, dev = false }) {
 	// Derived paths — EVERYTHING keys on the app id (rsbuild's distPath, the
-	// served static dir, apps.json URLs): build/apps/<appId> -> copied to
-	// dist/server/static/apps/<appId>/ so the server serves + authorizes
-	// bundles by id, matching the apps.json entry that registerApp writes.
+	// seed dir, apps.json URLs): build/apps/<appId> -> copied to
+	// dist/server/seed/apps/<appId>/, which the seed copies into the store, so
+	// the server serves + authorizes bundles by id, matching the apps.json
+	// entry that registerApp writes.
 	const appId = readAppId(appRoot, name);
 	// appId is joined into the build/dist paths and public URLs below, so it
 	// MUST be a filesystem-safe slug — the same guard registerApp enforces, so
 	// a manifest id with a path separator or ".." can't escape build/apps/.
 	assertSafeAppId(appId);
 	const buildDir = path.join(BUILD_ROOT, 'apps', appId);
-	const serverStaticDir = path.join(DIST_ROOT, 'server', 'static', 'apps', appId);
+	const serverStaticDir = path.join(SEED_DIR, 'apps', appId);
 
 	// Build input tracking
 	const srcDir = path.join(appRoot, 'src');
@@ -165,7 +171,7 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 
 				// Clean build output before rebuilding to prevent stale chunks
 				await removeDir(buildDir);
-				await execCommand('npx', ['rsbuild', 'build'], { task, cwd: appRoot });
+				await execLocalBin('rsbuild', ['build'], { task, cwd: appRoot, env: BUILD_ENV });
 
 				// Persist the pre-build hash so any concurrent edits force a rebuild next time
 				await saveSourceHash(buildHashKey, hash);
@@ -174,7 +180,7 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 	}
 
 	/**
-	 * Copy the built output to the server's static directory.
+	 * Copy the built output to the server's seed directory.
 	 */
 	function makeCopyAction() {
 		return {
@@ -228,6 +234,8 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 				run: async (ctx, task) => {
 					await removeDir(buildDir);
 					await removeDir(serverStaticDir);
+					// The pipes registerApp copies beside the bundle (R303)
+					await removeDir(`${serverStaticDir}.source`);
 					await removeDir(path.join(appRoot, 'dist'));
 					await setState(buildHashKey, null);
 					task.output = `Cleaned ${name}`;
@@ -244,7 +252,7 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 				description: `Start ${name} (dev)`,
 				run: async (ctx, task) => {
 					task.output = 'Starting development server...';
-					await execCommand('npx', ['rsbuild', 'dev'], { task, cwd: appRoot });
+					await execLocalBin('rsbuild', ['dev'], { task, cwd: appRoot, env: BUILD_ENV });
 				},
 			}),
 		});

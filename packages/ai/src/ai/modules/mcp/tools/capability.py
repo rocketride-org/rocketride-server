@@ -15,7 +15,6 @@ enable/disable/remove act on one team's deployment, addressed by
 
 from typing import Any, Dict, Optional
 
-from ..credentials import TEAM_DEPLOY_WARNING, fetch_hosted_models
 from ..errors import _bad
 from ..tooling import ToolHints, ToolRegistry
 from ._common import engine_call as _engine_call
@@ -87,8 +86,8 @@ _TEAM_ID_PROP = {
     'team_id': {
         'type': 'string',
         'description': (
-            'Team id -- the environment (e.g. Staging, Production): teamId on a deploy_list row, '
-            "or '@me' for your personal space"
+            'The deploy target -- the environment (e.g. Staging, Production): teamId on a deploy_list row, '
+            "'@<team>' (a team by name), or '@me' for your personal space; a bare team id is refused"
         ),
     },
 }
@@ -119,8 +118,8 @@ _DEPLOY_ADD_SCHEMA = {
         'deploy_to': {
             'type': 'string',
             'description': (
-                'Optional team id to point at the new version in the same call '
-                "(same as deploy_to_team; '@me' for your personal space)"
+                'Optional target to point at the new version in the same call '
+                "(same as deploy_to_team: a row's teamId, '@<team>', or '@me' for your personal space)"
             ),
         },
     },
@@ -175,7 +174,9 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
         **_PROJECT_ID_PROP,
         'source_id': {
             'type': 'string',
-            'description': 'Id of the source component the schedule fires; must exist in the deployed version',
+            'description': 'Id of the source the schedule fires, in the deployed version: one that runs by itself, '
+            "never a request source (webhook, chat), a listener only with ttl. To clear ('manual'), any component "
+            'of that version',
         },
         'schedule': {
             'type': 'string',
@@ -185,7 +186,8 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
         'ttl': {
             'type': 'integer',
             'minimum': 1,
-            'description': 'Optional run window in seconds; omit to run each task until the pipeline finishes',
+            'description': 'Optional run window in seconds; omit to run each task until the pipeline finishes. '
+            "Required to set one on a listener source, which never finishes by itself; not needed to clear ('manual')",
         },
     },
     'required': ['project_id', 'source_id', 'schedule', 'team_id'],
@@ -194,7 +196,8 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
 _MISSING_HINTS = {
     'project_id': "pass the pipeline's project_id (or projectId from a deploy_list row)",
     'team_id': "pass teamId from a deploy_list row, or '@me' for your personal space",
-    'source_id': 'pass the id of a source component in the deployed pipeline',
+    'source_id': 'pass the id of a source in the deployed pipeline that runs by itself '
+    "(to clear with 'manual', of the component whose schedule goes)",
     'schedule': "pass a 5-field cron expression, or 'manual' to clear the schedule",
 }
 
@@ -312,38 +315,6 @@ def list_envelope_payload(envelope: Optional[Dict[str, Any]], rows_key: str) -> 
     }
 
 
-# The team_id of a user's personal space, which hosted models do cover.
-_PERSONAL_SPACE = '@me'
-
-
-async def _team_deploy_warning(client, team_id: Any, pipeline: Any) -> Optional[str]:
-    """TEAM_DEPLOY_WARNING for a deploy to a team whose pipeline has an OpenAI node
-    with no key, on an engine with hosted models; else None.
-
-    ``pipeline`` is the pipeline, or a no-argument function that fetches it (called
-    only on an engine with hosted models). Never raises: the deploy already
-    happened, and a failed check only means no warning.
-    """
-    if not isinstance(team_id, str) or not team_id or team_id == _PERSONAL_SPACE:
-        return None
-    try:
-        if not await fetch_hosted_models(client):
-            return None
-        if callable(pipeline):
-            pipeline, err = await _engine_call(pipeline(), 'deploy_to_team')
-            if err:
-                return None
-        if not isinstance(pipeline, dict):
-            return None
-        from ai.common.model_gateway import wants_hosted_openai
-        from ai.modules.task import node_store
-
-        keyless = wants_hosted_openai(pipeline.get('pipeline', pipeline), node_store.served)
-        return TEAM_DEPLOY_WARNING if keyless else None
-    except Exception:
-        return None
-
-
 async def _deploy_add(client, tasks, args: Dict[str, Any]) -> dict:
     pipeline = load_pipeline(args)  # raises ValueError -> normalized by the dispatch layer
     result, err = await _engine_call(
@@ -358,9 +329,6 @@ async def _deploy_add(client, tasks, args: Dict[str, Any]) -> dict:
     payload = {'ok': True, 'artifact': result.get('artifact')}
     if result.get('deployment') is not None:
         payload['deployment'] = result['deployment']
-        warning = await _team_deploy_warning(client, args.get('deploy_to'), pipeline)
-        if warning:
-            payload['warnings'] = [warning]
     return payload
 
 
@@ -423,13 +391,7 @@ async def _deploy_to_team(client, tasks, args: Dict[str, Any]) -> dict:
     )
     if err:
         return err
-    payload = {'ok': True, 'deployment': deployment}
-    warning = await _team_deploy_warning(
-        client, args['team_id'], lambda: client.deploy_artifact(args['project_id'], version)
-    )
-    if warning:
-        payload['warnings'] = [warning]
-    return payload
+    return {'ok': True, 'deployment': deployment}
 
 
 async def _deploy_set_schedule(client, tasks, args: Dict[str, Any]) -> dict:
@@ -589,8 +551,10 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         'deploy_set_schedule',
         "Set or clear ('manual') the cron schedule of one source on a team's deployment (deploy_to_team "
-        'first). source_id must be a source component of the deployed version; schedules fire only '
-        'while the deployment is enabled.',
+        'first). To set one, source_id must be a source of the deployed version that runs by itself (a scan); '
+        'a request source (webhook, chat, dropper, tools) is started by its callers and takes no schedule, and '
+        "a listener (Telegram, Discord) takes one only with ttl. Clearing ('manual') works on any component of "
+        'the deployed version, without ttl. Schedules fire only while the deployment is enabled.',
         _DEPLOY_SET_SCHEDULE_SCHEMA,
         hints=ToolHints(
             read_only=False,

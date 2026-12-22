@@ -60,7 +60,7 @@ bearer_token_env_var = "ROCKETRIDE_APIKEY"
 
 To check the connection, ask the agent "Which RocketRide components can I use?" It should call the `list_components` tool and list them.
 
-Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from its model node's `apikey`, usually a `${ROCKETRIDE_...}` placeholder filled from your environment, as in [Build your first agent](/quickstart/first-agent).
+Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). `list_integrations` gives each node's standard connection name (`connectionName`) and whether it finds a connection for you.
 
 ## What RocketRide is
 
@@ -97,16 +97,17 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   --restart unless-stopped \
-  -e ROCKETRIDE_APIKEY=rr_local \
-  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
+  -e RR_APIKEY=rr_local \
+  -e RR_MCP_ENGINE_URI=ws://127.0.0.1:5565 \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
 
-To run it next to an existing engine, change only `--name` and the host side of `-p` (for example `127.0.0.1:5566:5565`). Leave `-e ROCKETRIDE_URI=ws://127.0.0.1:5565` in the Docker command as it is: that address is inside the container. Then use the new host port everywhere below that shows `localhost:5565`: the health check, the `ROCKETRIDE_URI` you export in your shell, and the MCP address.
+To run it next to an existing engine, change only `--name` and the host side of `-p` (for example `127.0.0.1:5566:5565`). Leave `-e RR_MCP_ENGINE_URI=ws://127.0.0.1:5565` in the Docker command as it is: that address is inside the container. Add `-e MCP_RESOURCE_IDENTIFIER=http://localhost:5566/mcp` (with your host port): the links the MCP server returns for uploads name the port inside the container otherwise, which on your machine is the other engine. The file-drop page link the same tools return keeps the port inside the container; open it on your host port. Then use the new host port everywhere below that shows `localhost:5565`: the health check, the `ROCKETRIDE_URI` you export in your shell, and the MCP address.
 
 - The command is the same on every machine. The image is amd64 only: `--platform linux/amd64` is required on Apple Silicon (Docker runs it under emulation, and the port can take 15 seconds or more to answer there) and has no effect on Intel or AMD machines.
-- `ROCKETRIDE_APIKEY=rr_local` sets the key clients must send. The value can be any string that starts with `rr_`: the built-in MCP server refuses other values, and the CLI and SDK must send the same one.
-- `ROCKETRIDE_URI=ws://127.0.0.1:5565` tells the engine's MCP server to run tool calls against this engine. Engine image 3.6.0 and earlier need it: without it (and without `MCP_RESOURCE_IDENTIFIER`), an engine that is not bound to localhost connects tool calls to RocketRide Cloud instead. Setting it is always safe (see [Use it over MCP locally](#use-it-over-mcp-locally)).
+- `RR_APIKEY=rr_local` sets the key clients must send. It is the engine's own setting: `ROCKETRIDE_APIKEY` is what a client sends, and an engine that has `ROCKETRIDE_APIKEY` without `RR_APIKEY` refuses to start. The value can be any string that starts with `rr_`: the built-in MCP server refuses other values, and the CLI and SDK must send the same one.
+- `RR_MCP_ENGINE_URI=ws://127.0.0.1:5565` tells the engine's MCP server to run tool calls against this engine. Setting it is always safe (see [Use it over MCP locally](#use-it-over-mcp-locally)).
+- Engine images before 4.0 read these two settings as `ROCKETRIDE_APIKEY` and `ROCKETRIDE_URI`. On image 3.6.0 and earlier, an engine that is not bound to localhost and has neither that address nor `MCP_RESOURCE_IDENTIFIER` connects tool calls to RocketRide Cloud instead.
 
 More: [Run the Engine in Docker](/operate/self-hosting/docker).
 
@@ -138,21 +139,23 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
 ```
 
-Save this pipeline as `code.pipe`. It reads a source file, splits it into its functions and classes, and fingerprints it, all in two branches from one input. It needs no model provider key and no account:
+Save this pipeline as `code.pipe`. Its `project_id` names the pipeline; the engine refuses a pipeline without one. It reads a source file, splits it into its functions and classes, and fingerprints it, all in two branches from one input. It needs no model provider key and no account:
 
 ```bash
 cat > code.pipe <<'EOF'
 {
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
-    { "id": "parse", "provider": "parse", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
-    { "id": "code", "provider": "preprocessor_code", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
-    { "id": "parts", "provider": "response_documents", "config": {}, "input": [{ "lane": "documents", "from": "code" }] },
-    { "id": "text", "provider": "response_text", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
-    { "id": "hash", "provider": "hash", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
-    { "id": "sum", "provider": "response_hash", "config": {}, "input": [{ "lane": "tags", "from": "hash" }] }
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
+    { "id": "parse", "provider": "rocketride.parse", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
+    { "id": "code", "provider": "rocketride.preprocessor_code", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
+    { "id": "parts", "provider": "rocketride.response_documents", "config": {}, "input": [{ "lane": "documents", "from": "code" }] },
+    { "id": "text", "provider": "rocketride.response_text", "config": {}, "input": [{ "lane": "text", "from": "parse" }] },
+    { "id": "hash", "provider": "rocketride.hash", "config": {}, "input": [{ "lane": "tags", "from": "in" }] },
+    { "id": "sum", "provider": "rocketride.response_hash", "config": {}, "input": [{ "lane": "tags", "from": "hash" }] }
   ],
-  "source": "in"
+  "source": "in",
+  "schema": 2,
+  "project_id": "code-example"
 }
 EOF
 ```
@@ -249,7 +252,7 @@ Claude Code:
 claude mcp add --transport http rocketride-local http://localhost:5565/mcp --header "Authorization: Bearer rr_local"
 ```
 
-On engine image 3.6.0 and earlier, when neither `ROCKETRIDE_URI` nor `MCP_RESOURCE_IDENTIFIER` is set on a Docker engine (or any engine not bound to localhost), `initialize` and `tools/list` still work, but every tool call connects to RocketRide Cloud and fails with `Invalid or revoked API key`. Start the engine with the command above to avoid this. A local Docker engine offers 32 tools (`send_files` needs a loopback bind).
+On engine image 3.6.0 and earlier, when neither `ROCKETRIDE_URI` (the name those images read; it is `RR_MCP_ENGINE_URI` from 4.0) nor `MCP_RESOURCE_IDENTIFIER` is set on a Docker engine (or any engine not bound to localhost), `initialize` and `tools/list` still work, but every tool call connects to RocketRide Cloud and fails with `Invalid or revoked API key`. Start the engine with the command above to avoid this. A local Docker engine offers 32 tools (`send_files` needs a loopback bind).
 
 ## Use the CLI with RocketRide Cloud
 
@@ -282,5 +285,5 @@ Take a pipeline's `provider` values from the MCP `list_components` tool or from 
 - [Quickstart](/quickstart): pick the IDE, SDK or CLI path.
 - [Pipelines](/concepts/pipelines) and [Nodes](/concepts/nodes): the core concepts.
 - [Agents & Tools](/concepts/agents-tools-skills): how agents are wired.
-- [Build your first agent](/quickstart/first-agent): an agent built as a pipeline, from a short Python program.
+- [Build your first agent](/quickstart/first-agent) and [Agent Templates](/examples/agent-templates): an agent built as a pipeline, from a short Python program or a tested template.
 - [Pipeline JSON Reference](/reference/pipeline-reference): the `.pipe` format.

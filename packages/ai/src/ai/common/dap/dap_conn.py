@@ -1,4 +1,7 @@
 from typing import Dict, Any, Optional
+
+from rocketride.core.redaction import traced
+
 from . import DAPBase
 
 
@@ -80,7 +83,7 @@ class DAPConn(DAPBase):
                 await self.send(response)
         else:
             # Handle non-request messages (responses, events, etc.)
-            self.debug_message(f'Unhandled message type: {message_type} - {message}')
+            self.debug_message(traced(f'Unhandled message type: {message_type}', message))
 
     async def send(self, message: Dict[str, Any]) -> None:
         """

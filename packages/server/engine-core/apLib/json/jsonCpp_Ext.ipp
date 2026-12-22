@@ -155,16 +155,30 @@ bool Value::getStr(TextView path, Text &str) noexcept(false) {
 
 // Walks the entire json tree and expands any variables
 void Value::expandTree(const util::Vars &vars) noexcept(false) {
+    expandTreeStrings(vars, true);
+}
+
+// The same walk with the environment step left out
+void Value::expandVarsTree(const util::Vars &vars) noexcept(false) {
+    expandTreeStrings(vars, false);
+}
+
+void Value::expandTreeStrings(const util::Vars &vars,
+                              bool environment) noexcept(false) {
+    // STRING VALUES ONLY, and member NAMES are not touched - which is worth
+    // knowing for a caller reasoning about what a pass can produce: no
+    // substitution can ever build text into a key
     auto expandVal = [&](auto &val) noexcept {
         if (val.isString()) {
             Text str = val.asString();
-            val = vars.expandInplace(str);
+            val = environment ? vars.expandInplace(str)
+                              : vars.expandVarsInplace(str);
         }
     };
 
     for (auto &val : *this) {
         expandVal(val);
-        val.expandTree(vars);
+        val.expandTreeStrings(vars, environment);
     }
 }
 

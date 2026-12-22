@@ -58,7 +58,9 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core import DAPClient, PipeException
-from ..types import PIPELINE_RESULT, UPLOAD_RESULT
+from ..core import constants
+from ..core.constants import FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_EVENT, SUBMIT_INLINE_MAX
+from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
 # A just-registered pipeline's per-pipe data listener can occasionally still be
 # binding when `open()` reaches it - observed under heavy concurrent load (e.g. many
@@ -94,7 +96,8 @@ class DataMixin(DAPClient):
     and stream large datasets. It handles both simple data sending and complex
     multi-file uploads with progress tracking.
 
-    Data operations work with pipeline tokens - you first start a pipeline with
+    Data operations name a control by its control id (the ``token`` a
+    ``use()``/``submit()`` result returns) - you first start a pipeline with
     client.use(), then send data to it using the methods in this class.
 
     Key Capabilities:
@@ -139,28 +142,67 @@ class DataMixin(DAPClient):
             mime_type: str = None,
             provider: str = None,
             on_sse=None,
+            params: Dict[str, Any] = None,
+            pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         ):
             """
             Create a new data pipe (usually called via client.pipe()).
 
             Args:
                 client: The RocketRide client instance
-                token: Pipeline token for data destination
+                token: The control id (a ``use()``/``submit()`` result's
+                    ``token``) of the control receiving the data, or an
+                    address, bare or rooted (``@<team>/...``,
+                    ``=team/<tid>/...``), the open resolves (its answer's
+                    control id then names the pipe on every later frame)
                 objinfo: Optional metadata about the data
                 mime_type: MIME type of data (e.g., "text/csv", "application/json")
                 provider: Optional provider specification
                 on_sse: Optional async callback(type: str, data: dict) called for each SSE
                         event emitted by the pipeline node for this specific pipe
+                params: Per-call parameter values by public name; they ride
+                        the open, the one door every per-call value enters by
+                pipeline_trace_level: The trace level of this pipe's transaction
+                        (open, writes, close): 'none', 'metadata', 'summary' or
+                        'full'. It rides the open and the engine binds the pipe
+                        at it, so the request's flow events follow it even on an
+                        engine shared by every caller of a published pipeline.
+                        None uses the control's own level
             """
             self._client = client
             self._token = token
+            self._params = dict(params) if params else None
+            self._pipeline_trace_level = pipeline_trace_level
             self._objinfo = objinfo or {}
             self._mime_type = mime_type or 'application/octet-stream'
             self._provider = provider
             self._pipe_id = None
+            self._trace_id = None
             self._opened = False
             self._closed = False
             self._on_sse = on_sse
+            # The next frame's place in this pipe's stream (write_streamed)
+            self._stream_seq = 0
+            # One write of the pipe at a time (_one_write); made on first use, in the loop that writes
+            self._write_lock: Optional[asyncio.Lock] = None
+
+        def _one_write(self) -> 'asyncio.Lock':
+            """
+            The lock a whole write of this pipe holds, from its first frame to its last answer.
+
+            A pipe's writes reach the pipeline in the order they were called.
+            Two calls that overlap (``asyncio.gather`` over one pipe) would
+            otherwise interleave: the frames of two streamed writes share the
+            pipe's numbering, so the frame that ends one would end a value
+            holding frames of both. The close holds it too, so it is sent
+            after every write called before it.
+
+            Returns:
+                The pipe's write lock.
+            """
+            if self._write_lock is None:
+                self._write_lock = asyncio.Lock()
+            return self._write_lock
 
         @property
         def is_opened(self) -> bool:
@@ -169,8 +211,36 @@ class DataMixin(DAPClient):
 
         @property
         def pipe_id(self) -> Optional[int]:
-            """Get the unique ID assigned to this pipe by the server."""
+            """Get the slot the server assigned to this pipe (reused across bindings)."""
             return self._pipe_id
+
+        @property
+        def trace_id(self) -> Optional[str]:
+            """
+            The request tree this pipe started, as the wire names it (``nodeId.engineId.n``).
+
+            Never reused: every event of this request (flow, SSE) carries it.
+            Opaque to callers.
+            """
+            return self._trace_id
+
+        def _binding_args(self) -> Dict[str, Any]:
+            """
+            The binding every frame after the open names: the slot, and the request tree the open answered with.
+
+            The server hands a slot out again once its pipe ends (an idle reap
+            included) and never reuses a tree, so naming the tree makes a frame
+            from a pipe that already ended fail with the server's error instead
+            of reaching the request that took the slot.
+
+            Returns:
+                ``{'pipeId': ..., 'traceId': ...}``; no ``traceId`` before the open answered with one.
+            """
+            # The slot always; the tree once the open answered with it
+            named: Dict[str, Any] = {'pipeId': self._pipe_id}
+            if self._trace_id is not None:
+                named['traceId'] = self._trace_id
+            return named
 
         async def open(self) -> 'DataMixin.DataPipe':
             """
@@ -210,6 +280,12 @@ class DataMixin(DAPClient):
                         'object': self._objinfo,
                         'mimeType': self._mime_type,
                         'provider': self._provider,
+                        **({'params': self._params} if self._params else {}),
+                        **(
+                            {'pipelineTraceLevel': self._pipeline_trace_level}
+                            if self._pipeline_trace_level is not None
+                            else {}
+                        ),
                     },
                     token=self._token,
                 )
@@ -246,13 +322,29 @@ class DataMixin(DAPClient):
                 )
                 raise PipeException(response)
 
-            self._pipe_id = response.get('body', {}).get('pipe_id')
+            body = response.get('body', {})
+            self._pipe_id = body.get('pipeId')
+            self._trace_id = body.get('traceId')
             self._opened = True
 
-            # If an SSE callback was provided, subscribe and register for this pipe
-            if self._on_sse is not None and self._pipe_id is not None:
-                await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
-                self._client._register_sse_pipe(self._pipe_id, self._on_sse)
+            # The open answers with the control it opened on: a pipe opened by
+            # an address names that control's id on every later frame (the
+            # server takes a control id only once the pipe is open)
+            if body.get('controlId'):
+                self._token = body['controlId']
+
+            # If an SSE callback was provided, register it under the request
+            # tree: the slot is reused by the next binding once this pipe
+            # closes, the traceId never is. A server that names one-frame
+            # requests delivers a tree's events to the connection that opened
+            # it, whatever that connection subscribed to, so no subscription
+            # is sent; any other server narrows a subscription by slot
+            if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
+                if not self._client._one_frame():
+                    # Set before the await: the server can have stored the entry even when the request fails
+                    self._subscribed = True
+                    await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
+                self._client._register_sse_pipe(self._trace_id, self._on_sse)
 
             return self
 
@@ -286,13 +378,15 @@ class DataMixin(DAPClient):
                 'rrext_process',
                 arguments={
                     'subcommand': 'write',
-                    'pipe_id': self._pipe_id,
+                    **self._binding_args(),
                     'data': buffer,
                 },
                 token=self._token,
             )
 
-            response = await self._client.request(request)
+            # After the pipe's earlier writes: a streamed write still sending its frames ends first
+            async with self._one_write():
+                response = await self._client.request(request)
 
             if self._client.did_fail(response):
                 msg = response.get('message') or 'Failed to write to a data pipe.'
@@ -300,18 +394,160 @@ class DataMixin(DAPClient):
                 response['message'] = msg
                 raise PipeException(response)
 
+        async def write_streamed(self, buffer: bytes) -> None:
+            """
+            Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+
+            The buffer goes out in frames of
+            ``STREAM_CHUNK`` bytes. ``STREAM_WINDOW`` of them travel as
+            ``rrext_write_stream`` events, which have no response; the next is an
+            ordinary acknowledged ``write``; and so on, the last frame always a
+            ``write``. Every frame names its place in the pipe's stream
+            (``streamSeq``), so the task puts them in order whatever order they
+            arrive in. A ``write`` is answered once every frame before it has
+            reached the pipeline, with the first error any of them hit. The last
+            ``write`` says the streamed write ends with it (``streamEnd``): a
+            lane that takes one value per write (JSON, a question) gets the
+            buffer as one value then, so each call is one write to the pipeline
+            and keeps its place among the pipe's other writes.
+
+            The sender does not stop at a window's edge: it sends the ``write``
+            and goes on with the next window, and waits only while
+            ``STREAM_ACKS_OUTSTANDING`` writes are unanswered. Every
+            acknowledgement is in before this returns.
+
+            Only for a server that names ``FEATURE_STREAM`` in its ``serverFeatures``.
+
+            One write of a pipe runs at a time: a call made while another write of
+            the pipe is still out starts when that one has ended, so two streamed
+            writes never mix their frames.
+
+            A stream that does not finish (a refused frame, a timeout, the caller's own
+            cancellation) leaves frames that are part of an object, not the object. The
+            server finishes no such object: a ``close()`` on a streamed write it did not
+            take whole fails. The SDK also asks it to cancel the pipe's request, as a
+            best effort: a refusal of the cancel is ignored, and when the caller's own
+            task is cancelled the cancel is sent without being waited for.
+
+            Args:
+                buffer: Data to send (bytes).
+
+            Raises:
+                RuntimeError: If the pipe is not opened.
+                PipeException: If the server reports a write failure, for any frame.
+                ValueError: If buffer is not bytes.
+            """
+            if not self._opened:
+                raise RuntimeError('Pipe not opened')
+            if not isinstance(buffer, bytes):
+                raise ValueError('Buffer must be bytes')
+
+            # The stream's settings are read at the call, so a caller can set them per run
+            chunk = max(1, int(constants.STREAM_CHUNK))
+            window = max(0, int(constants.STREAM_WINDOW))
+            outstanding = max(1, int(constants.STREAM_ACKS_OUTSTANDING))
+
+            def check(response: Dict[str, Any]) -> None:
+                if self._client.did_fail(response):
+                    failed = dict(response)
+                    failed['message'] = response.get('message') or 'Failed to write to a data pipe.'
+                    raise PipeException(failed)
+
+            # Frames are views of the caller's buffer: nothing is copied to cut it
+            view = memoryview(buffer)
+            total = len(view)
+            acks: List['asyncio.Future'] = []
+            # After the pipe's earlier writes, and held until this one's last answer is in
+            lock = self._one_write()
+            await lock.acquire()
+            try:
+                since_ack = 0
+                for offset in range(0, max(total, 1), chunk):
+                    piece = view[offset : offset + chunk]
+                    seq = self._stream_seq
+                    self._stream_seq += 1
+                    last = offset + chunk >= total
+
+                    if last or since_ack >= window:
+                        # The acknowledged write of this window: sent, and answered later. The last
+                        # one says the streamed write ends with it
+                        arguments = {'subcommand': 'write', **self._binding_args(), 'streamSeq': seq, 'data': piece}
+                        if last:
+                            arguments['streamEnd'] = True
+                        request = self._client.build_request('rrext_process', arguments=arguments, token=self._token)
+                        acks.append(asyncio.ensure_future(self._client.request(request)))
+                        since_ack = 0
+                        # Wait only while too many acknowledgements are out
+                        while len(acks) >= outstanding and not last:
+                            check(await acks.pop(0))
+                    else:
+                        event = self._client.build_event(
+                            STREAM_EVENT,
+                            body={'token': self._token, **self._binding_args(), 'streamSeq': seq, 'data': piece},
+                        )
+                        # Within the client's request_timeout: a server that stops reading holds the send
+                        await self._client._send_within(event)
+                        since_ack += 1
+
+                # Every acknowledgement, in order: the first failure is the stream's
+                while acks:
+                    check(await acks.pop(0))
+            except BaseException as interrupted:
+                # A failure leaves no request of this stream running unobserved
+                for ack in acks:
+                    ack.cancel()
+                # What arrived is part of the object, not the object: the request is cancelled, so
+                # the close that releases the pipe commits nothing. The stream's own error is the
+                # one raised, whatever the cancel answers
+                if isinstance(interrupted, asyncio.CancelledError):
+                    # The caller's task is ending and cannot wait here: the cancel is sent on its own
+                    task = asyncio.ensure_future(self._cancel_interrupted())
+                    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                else:
+                    await self._cancel_interrupted()
+                raise
+            finally:
+                lock.release()
+
+        async def _cancel_interrupted(self) -> None:
+            """Cancel the pipe's request after a stream that did not finish; a refusal changes nothing."""
+            try:
+                await self.cancel()
+            except Exception:
+                pass  # The pipe may already have ended; the stream's own error is what the caller gets
+
         async def close(self) -> PIPELINE_RESULT:
             """
             Close the pipe and get the processing results.
 
             Must be called after finishing data transmission to signal
-            completion and retrieve the pipeline's output.
+            completion and retrieve the pipeline's output. After an accepted
+            ``cancel()``, ``close()`` raises ``PipeException`` code
+            ``TASK_CANCELLED`` instead of returning a result; it still releases
+            the pipe.
+
+            The close takes its turn among the pipe's writes: called while a
+            write of the pipe is still out (a write on another task, or one not
+            awaited), it is sent once that write has ended, so it never reaches
+            the server ahead of the write's data. It waits for as long as the
+            write does; ``cancel()`` is how a caller ends a write that does not
+            return. When that write failed, the close is still sent, to release
+            the pipe, and answers as the server left the object: a streamed
+            write that did not finish has cancelled the pipe's request, so the
+            close raises ``PipeException`` code ``TASK_CANCELLED``; the write's
+            own error goes to whoever awaits the write. A close cancelled while
+            it still waits for that write (``asyncio.wait_for`` over it, say)
+            has sent nothing: the pipe stays open, and the caller closes or
+            cancels it again.
 
             Returns:
                 Dict: Results from processing the data you sent
 
             Raises:
-                PipeException: If the server reports a failure while finalizing the pipe.
+                PipeException: If the server reports a failure while finalizing
+                    the pipe; ``code`` is ``TASK_CANCELLED`` after an accepted
+                    cancel (the object counts as failed), which includes the
+                    cancel a failed streamed write sends.
 
             Example:
                 pipe = await client.pipe(token, mimetype="text/csv")
@@ -323,17 +559,23 @@ class DataMixin(DAPClient):
             if not self._opened or self._closed:
                 return {}
 
+            # Whether the close request went out: only a sent close ends the pipe's binding on the server
+            sent = False
             try:
                 request = self._client.build_request(
                     'rrext_process',
                     arguments={
                         'subcommand': 'close',
-                        'pipe_id': self._pipe_id,
+                        **self._binding_args(),
                     },
                     token=self._token,
                 )
 
-                response = await self._client.request(request)
+                # After the pipe's writes: a close sent while a write is still out would reach the
+                # server before the write's data, which answers it for an object with nothing in it
+                async with self._one_write():
+                    sent = True
+                    response = await self._client.request(request)
 
                 if self._client.did_fail(response):
                     msg = response.get('message') or 'Failed to close a data pipe.'
@@ -344,15 +586,90 @@ class DataMixin(DAPClient):
                 return response.get('body', {})
 
             finally:
-                self._closed = True
+                # A close given up before it was sent left the server's pipe bound: the pipe stays open
+                # (and its SSE callback registered) so the caller can close or cancel it again
+                if sent:
+                    self._closed = True
 
-                # Unregister SSE callback and scoped monitor subscription
-                if self._on_sse is not None and self._pipe_id is not None:
-                    self._client._unregister_sse_pipe(self._pipe_id)
+                    # Unregister the SSE callback, and the subscription an older server needed
+                    if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
+                        self._client._unregister_sse_pipe(self._trace_id)
+                        if getattr(self, '_subscribed', False):
+                            self._subscribed = False
+                            try:
+                                await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
+                            except Exception:
+                                pass  # Best-effort cleanup
+
+        async def cancel(self) -> None:
+            """
+            Cancel the request this pipe is running.
+
+            Sets a flag on the pipe inside the engine. The ``write()`` (or
+            ``tool()``) in flight fails at the next node boundary with a
+            ``PipeException`` whose ``code`` is ``TASK_CANCELLED``; a node in
+            the middle of its own work finishes that step first. The pipe
+            stays open: call ``close()`` afterwards to release it. After an
+            accepted cancel, ``close()`` finishes nothing (what the pipe still
+            held is dropped, and no node's close-time work completes the
+            object) and raises a ``PipeException`` whose ``code`` is
+            ``TASK_CANCELLED``. A cancel is accepted until the engine's close
+            pass begins: while ``close()`` frames the end of the object and
+            while the nodes' flush pass runs (where a text body is worked on,
+            and the nodes finish their output), it still lands. A cancel sent
+            once the close pass has begun is refused with a ``PipeException``
+            saying it is too late, because a node may already have committed
+            the object, and ``close()`` then returns the object's result as
+            usual. Work a node finished before the
+            cancel landed is not undone. Cancelling a pipe with nothing in
+            flight makes its next write fail at once. This is how a caller stops a
+            request: neither the SDK nor the server adds a deadline of its own
+            (a ``request_timeout`` configured on the client still applies, as
+            the caller's own bound). Cancellation is cooperative: a node in the
+            middle of its step finishes it first, and a cancel that arrives
+            while the LAST node runs lets that write complete.
+
+            Raises:
+                RuntimeError: If the pipe is not open.
+                PipeException: If the server refuses the cancel, among others
+                    because it is too late: the engine's close pass has begun
+                    (the flush pass before it still takes a cancel).
+
+            Example:
+                async def bounded(pipe, data, seconds):
+                    writer = asyncio.create_task(pipe.write(data))
                     try:
-                        await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
-                    except Exception:
-                        pass  # Best-effort cleanup
+                        done, _ = await asyncio.wait({writer}, timeout=seconds)
+                        if not done:
+                            await pipe.cancel()
+                        return await writer
+                    finally:
+                        # The writer is observed on every path, a refused
+                        # cancel included, and the pipe is always closed
+                        if not writer.done():
+                            writer.cancel()
+                        await asyncio.gather(writer, return_exceptions=True)
+                        await pipe.close()
+            """
+            if not self._opened or self._closed:
+                raise RuntimeError('Pipe not opened')
+
+            request = self._client.build_request(
+                'rrext_process',
+                arguments={
+                    'subcommand': 'cancel',
+                    **self._binding_args(),
+                },
+                token=self._token,
+            )
+
+            response = await self._client.request(request)
+
+            if self._client.did_fail(response):
+                msg = response.get('message') or 'Failed to cancel a data pipe.'
+                response = dict(response)
+                response['message'] = msg
+                raise PipeException(response)
 
         async def tool(self, *, tool: str, node_id: str = '', input: dict = None) -> Any:
             """
@@ -383,7 +700,7 @@ class DataMixin(DAPClient):
                     'tool': tool,
                     'nodeId': node_id,
                     'input': input or {},
-                    'pipe_id': self._pipe_id,
+                    **self._binding_args(),
                 },
                 token=self._token,
             )
@@ -392,7 +709,9 @@ class DataMixin(DAPClient):
 
             if self._client.did_fail(response):
                 msg = response.get('message') or f'Tool "{tool}" invocation failed.'
-                raise RuntimeError(msg)
+                response = dict(response)
+                response['message'] = msg
+                raise PipeException(response)
 
             body = response.get('body', {})
             return body.get('result')
@@ -417,7 +736,14 @@ class DataMixin(DAPClient):
         return out
 
     async def pipe(
-        self, token: str, objinfo: Dict[str, Any] = None, mime_type: str = None, provider: str = None, on_sse=None
+        self,
+        token: str,
+        objinfo: Dict[str, Any] = None,
+        mime_type: str = None,
+        provider: str = None,
+        on_sse=None,
+        params: Dict[str, Any] = None,
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
     ) -> DataPipe:
         r"""
         Create a data pipe for streaming operations.
@@ -427,10 +753,19 @@ class DataMixin(DAPClient):
         control than the simple send() method.
 
         Args:
-            token: Pipeline token to send data to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to send data to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
             objinfo: Optional metadata about your data (e.g., {"name": "my_data.csv"})
-            mime_type: MIME type of your data (auto-detected if not provided)
+            mime_type: MIME type of your data (``application/octet-stream`` when not
+                given: a pipe is opened before any data is written, so there is nothing
+                here to detect from -- unlike ``send()``, which has the payload)
             provider: Optional provider specification
+            params: Per-call parameter values by public name (the pipeline's
+                ``parameters`` map); an unknown name is refused by the server
+            pipeline_trace_level: The trace level of the pipe's transaction
+                ('none', 'metadata', 'summary' or 'full'); it rides the open and
+                the engine binds the pipe at it. None uses the control's own level
 
         Returns:
             DataPipe: A pipe object for streaming data
@@ -451,7 +786,16 @@ class DataMixin(DAPClient):
                 results = await pipe.close()
             # Results available after context exits
         """
-        return self.DataPipe(self, token=token, objinfo=objinfo, mime_type=mime_type, provider=provider, on_sse=on_sse)
+        return self.DataPipe(
+            self,
+            token=token,
+            objinfo=objinfo,
+            mime_type=mime_type,
+            provider=provider,
+            on_sse=on_sse,
+            params=params,
+            pipeline_trace_level=pipeline_trace_level,
+        )
 
     async def send(
         self,
@@ -460,6 +804,7 @@ class DataMixin(DAPClient):
         objinfo: Dict[str, Any] = None,
         mimetype: str = None,
         on_sse=None,
+        params: Dict[str, Any] = None,
     ) -> PIPELINE_RESULT:
         """
         Send data to a running pipeline.
@@ -467,15 +812,20 @@ class DataMixin(DAPClient):
         This is the simple way to send data when you have all the data ready
         at once. For streaming or multiple chunks, use pipe() instead.
 
-        The data is sent to the pipeline specified by the token, processed
+        The data is sent to the control named by the control id, processed
         according to the pipeline's configuration, and results are returned.
 
         Args:
-            token: Pipeline token (from client.use()) to send data to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to send data to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
             data: Your data as string or bytes to process
             objinfo: Optional metadata about the data (e.g., {"name": "data.txt"})
-            mimetype: MIME type of the data (auto-detected if not specified)
+            mimetype: MIME type of the data. Not given, a str is sent as ``text/plain``
+                and bytes as ``application/octet-stream``
 
+            params: Per-call parameter values by public name (the pipeline's
+                ``parameters`` map); an unknown name is refused by the server
         Returns:
             Dict: Results from processing your data
 
@@ -506,17 +856,78 @@ class DataMixin(DAPClient):
         # Convert string to bytes if needed
         if isinstance(data, str):
             buffer = data.encode('utf-8')
+            # The documented detection, finally done. A string with no mimetype opened the
+            # pipe as application/octet-stream -- the pipe's own default, for data nothing
+            # has looked at -- so a node that branches on text took the branch for bytes,
+            # and the one call shape where the type is not a guess was the one that
+            # guessed wrong: a str IS text, and this method has just encoded it as UTF-8.
+            # Bytes keep the octet-stream default, because there nothing can be detected
+            # without reading the payload.
+            mimetype = mimetype or 'text/plain'
         elif isinstance(data, bytes):
             buffer = data
         else:
             raise ValueError('data must be either a string or bytes')
 
-        # Create and use a temporary pipe for the data
-        pipe = await self.pipe(token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse)
+        # A small payload goes in ONE request: the server opens, writes and
+        # closes for it (a streamed pipe is three round trips for the same
+        # result). A larger payload, and a server that does not name the
+        # request among its features, keep the pipe below
+        if len(buffer) <= SUBMIT_INLINE_MAX and self._one_frame():
+            return await self._process(
+                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
+            )
+
+        # Any other payload goes through a pipe of its own
+        return await self._send_through_pipe(token, buffer, objinfo, mimetype, on_sse, params)
+
+    async def _send_through_pipe(
+        self,
+        token: str,
+        buffer: bytes,
+        objinfo: Optional[Dict[str, Any]],
+        mimetype: Optional[str],
+        on_sse,
+        params: Optional[Dict[str, Any]],
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+    ) -> PIPELINE_RESULT:
+        """
+        Send a whole payload through a temporary pipe: open, write (streamed to a server that takes it), close.
+
+        Args:
+            token: The control id, or an address the open resolves.
+            buffer: The payload.
+            objinfo: The object info; its size is set from the payload.
+            mimetype: The MIME type; None is the pipe's own default.
+            on_sse: async ``callback(type, data)`` for the pipe's SSE events, or None.
+            params: Per-call parameter values by public name.
+            pipeline_trace_level: The trace level the open binds the pipe at; None is the control's own.
+
+        Returns:
+            The close body.
+
+        Raises:
+            PipeException: The server refused the open, a write or the close.
+        """
+        # Create and use a temporary pipe for the data, bound at the caller's trace level
+        pipe = await self.pipe(
+            token,
+            self._objinfo_with_size(objinfo, len(buffer)),
+            mimetype,
+            on_sse=on_sse,
+            params=params,
+            pipeline_trace_level=pipeline_trace_level,
+        )
 
         try:
             await pipe.open()
-            await pipe.write(buffer)
+            # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+            # gets the payload as a stream of frames; any other, one
+            # write of the whole payload, as before
+            if self._streams() and len(buffer) > constants.STREAM_CHUNK:
+                await pipe.write_streamed(buffer)
+            else:
+                await pipe.write(buffer)
             return await pipe.close()
 
         except Exception:
@@ -528,6 +939,96 @@ class DataMixin(DAPClient):
                     pass  # Ignore cleanup errors
             raise
 
+    def _streams(self) -> bool:
+        """
+        Whether the connected server takes streamed writes (``write_streamed``).
+
+        Returns:
+            bool: True when the server named ``FEATURE_STREAM`` at this login.
+        """
+        connected = getattr(self, '_connect_result', None) or {}
+        return FEATURE_STREAM in (connected.get('serverFeatures') or ())
+
+    def _one_frame(self) -> bool:
+        """
+        Whether the connected server runs a whole small request in one ``process`` frame.
+
+        It says so in its login answer (``serverFeatures`` of the connect result,
+        which a disconnect clears). Such a server numbers its request trees and delivers a tree's
+        SSE events to the connection that opened it, stamped with the
+        request's own number. A server that does not say so gets a pipe
+        (open, write, close) and the pipe's own SSE subscription.
+
+        Returns:
+            bool: True when the server named the feature at this login.
+        """
+        connected = getattr(self, '_connect_result', None) or {}
+        return FEATURE_ONE_FRAME in (connected.get('serverFeatures') or ())
+
+    async def _process(
+        self,
+        token: str,
+        objinfo: Optional[Dict[str, Any]],
+        mimetype: Optional[str],
+        buffer: bytes,
+        params: Optional[Dict[str, Any]] = None,
+        on_sse=None,
+    ) -> Dict[str, Any]:
+        """
+        Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
+
+        The request's SSE events reach ``on_sse`` by the request's own
+        number: the callback is registered under it before the request is
+        sent, and the server stamps the number on this connection's copy of
+        each event (``requestSeq``), so none is missed while the request runs.
+
+        Args:
+            token: The control id, or an address the server resolves as an open does.
+            objinfo: The object info as the pipe's open would send it.
+            mimetype: The MIME type; None is ``application/octet-stream``, the pipe's own default.
+            buffer: The payload.
+            params: Per-call parameter values by public name.
+            on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+
+        Only for a server that names the request among its ``serverFeatures`` (``_one_frame``).
+
+        Returns:
+            The close body.
+
+        Raises:
+            PipeException: The server refused the request or the pipeline failed it, or it kept failing
+                with a transient connect error past the retry.
+        """
+        arguments = {
+            'subcommand': 'process',
+            'object': objinfo if objinfo is not None else {},
+            'mimeType': mimetype or 'application/octet-stream',
+            **({'params': params} if params else {}),
+            'data': buffer,
+        }
+        for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
+            request = self.build_request('rrext_process', arguments=dict(arguments), token=token)
+            seq = request.get('seq')
+            if on_sse is not None and isinstance(seq, int):
+                self._register_sse_request(seq, on_sse)
+            try:
+                response = await self.request(request)
+            finally:
+                if on_sse is not None and isinstance(seq, int):
+                    self._unregister_sse_request(seq)
+            if not self.did_fail(response):
+                return response.get('body', {})
+            message = response.get('message')
+            message = '' if message is None else str(message)
+            # The pipeline's data listener was still starting: the frame never reached it, so
+            # nothing ran, and it is sent once more as a pipe's open is (see the note above)
+            if attempt < _PIPE_OPEN_RETRY_ATTEMPTS and _is_transient_pipe_open_error(message):
+                await asyncio.sleep(_PIPE_OPEN_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            response = dict(response)
+            response['message'] = message or 'Failed to process the data.'
+            raise PipeException(response)
+
     async def send_files(
         self,
         files: List[
@@ -538,6 +1039,7 @@ class DataMixin(DAPClient):
             ]
         ],
         token: str,
+        max_concurrent: int = 5,
     ) -> UPLOAD_RESULT:
         """
         Upload multiple files to a pipeline with progress tracking.
@@ -552,13 +1054,17 @@ class DataMixin(DAPClient):
 
         Args:
             files: List of files to upload (see formats above)
-            token: Pipeline token to upload files to
+            token: The control id (a ``use()``/``submit()`` result's ``token``) to upload files to,
+                or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
+                the open resolves the way ``submit()`` resolves a name
+            max_concurrent: Most files uploading at once, a positive integer (default 5)
 
         Returns:
             List[Dict]: Upload results for each file with status, timing, and processing results
 
         Raises:
-            ValueError: If files list is empty, file paths invalid, or token missing
+            ValueError: If files list is empty, file paths invalid, token missing,
+                or max_concurrent is not a positive integer
             FileNotFoundError: If any specified file doesn't exist
             RuntimeError: If API key is not configured
 
@@ -596,7 +1102,7 @@ class DataMixin(DAPClient):
             - Use specific MIME types for better processing
             - Add descriptive metadata to help with organization
             - Monitor progress events for user feedback
-            - Server handles queuing automatically - all files uploaded in parallel
+            - At most max_concurrent files upload at once
         """
         # Fixed chunk size for optimal performance
         chunk_size = 1024 * 1024  # 1MB
@@ -607,6 +1113,9 @@ class DataMixin(DAPClient):
 
         if not token or not isinstance(token, str):
             raise ValueError('Token must be a non-empty string')
+
+        if isinstance(max_concurrent, bool) or not isinstance(max_concurrent, int) or max_concurrent < 1:
+            raise ValueError('max_concurrent must be a positive integer')
 
         if not self._apikey:
             raise RuntimeError('API key is required for file uploads')
@@ -660,7 +1169,7 @@ class DataMixin(DAPClient):
                 }
 
                 if self._caller_on_event:
-                    await self._caller_on_event(event_message)
+                    await self._call_user(self._caller_on_event, event_message)
 
             except Exception as e:
                 self.debug_message(f'Error sending upload event: {e}')
@@ -764,11 +1273,17 @@ class DataMixin(DAPClient):
             else:
                 self.debug_message(f'Upload completed: {filepath} ({bytes_sent} bytes, {upload_time:.2f}s)')
 
-        # Create a coroutine for every file - let server handle queuing
-        self.debug_message(f'Starting upload of {len(normalized_files)} files (token={token})')
+        # Create a coroutine for every file; at most max_concurrent run at once
+        self.debug_message(f'Starting upload of {len(normalized_files)} files')
+
+        semaphore = asyncio.Semaphore(max_concurrent)
+
+        async def upload_bounded(*args) -> None:
+            async with semaphore:
+                await upload_file(*args)
 
         upload_tasks = [
-            upload_file(index, filepath, objinfo, mimetype)
+            upload_bounded(index, filepath, objinfo, mimetype)
             for index, (filepath, objinfo, mimetype) in enumerate(normalized_files)
         ]
 
@@ -781,7 +1296,7 @@ class DataMixin(DAPClient):
         total_bytes = sum(r.get('bytes_sent', 0) for r in results if r and r.get('action') == 'complete')
 
         self.debug_message(
-            f'Upload completed: {successful_uploads} successful, {failed_uploads} failed, {total_bytes} total bytes transferred (token={token})'
+            f'Upload completed: {successful_uploads} successful, {failed_uploads} failed, {total_bytes} total bytes transferred'
         )
 
         return results

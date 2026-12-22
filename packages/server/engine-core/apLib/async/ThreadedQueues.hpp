@@ -63,10 +63,15 @@ public:
                                    queue);
         }
 
-        // Now start them
+        // Now start them. Each thread serves a queue of its own, so all must
+        // run: a refusal fails the start, naming which thread and the OS's reason
+        uint32_t index = 0;
         for (auto &thread : m_threads) {
+            index++;
             if (auto ccode = thread.start())
-                return APERRT(ccode, "Failed to start thread for", namePrefix);
+                return APERRT(ccode, _ts("Failed to start thread ", index, " of ",
+                                         threadCount, " for ", namePrefix, ": ",
+                                         ccode.message()));
         }
 
         // Abort the fail safe

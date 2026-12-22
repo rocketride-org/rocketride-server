@@ -14,7 +14,6 @@
 
 import React from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import PadlockIcon from '../../../../../../assets/icons/PadlockIcon';
 import type { ITaskStatus } from 'shell';
 import { ITaskState } from 'shell';
 import { commonStyles } from 'shell';
@@ -74,15 +73,11 @@ export interface StatusHeaderProps {
 	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void;
 	/** Extra content rendered to the left of the Run/Stop button. */
 	extraActions?: ReactNode;
-	/** When false, the Run button shows "Subscribe" instead of "Run". */
-	isSubscribed?: boolean;
 }
 
 export interface StatusActionsProps {
 	taskStatus: ITaskStatus | null | undefined;
 	onPipelineAction: (action: 'run' | 'stop' | 'restart', source?: string) => void;
-	/** When false, the Run button shows "Subscribe" instead of "Run". */
-	isSubscribed?: boolean;
 }
 
 // =============================================================================
@@ -202,7 +197,7 @@ export const StatusElapsed: React.FC<Pick<StatusHeaderProps, 'taskStatus' | 'cur
  *   Row 2:   Status message
  *   Row 3:   Started Xs ago (when running)
  */
-export const StatusHeader: React.FC<StatusHeaderProps> = ({ name, taskStatus, currentElapsed, onPipelineAction, extraActions, isSubscribed }) => {
+export const StatusHeader: React.FC<StatusHeaderProps> = ({ name, taskStatus, currentElapsed, onPipelineAction, extraActions }) => {
 	return (
 		<div style={commonStyles.cardHeader}>
 			{/* Left column: name, state, status */}
@@ -211,7 +206,7 @@ export const StatusHeader: React.FC<StatusHeaderProps> = ({ name, taskStatus, cu
 			<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
 				<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
 					{extraActions}
-					{onPipelineAction && <StatusActions taskStatus={taskStatus} onPipelineAction={onPipelineAction} isSubscribed={isSubscribed} />}
+					{onPipelineAction && <StatusActions taskStatus={taskStatus} onPipelineAction={onPipelineAction} />}
 				</div>
 				<StatusElapsed taskStatus={taskStatus} currentElapsed={currentElapsed} />
 			</div>
@@ -223,24 +218,15 @@ export const StatusHeader: React.FC<StatusHeaderProps> = ({ name, taskStatus, cu
  * StatusActions — Run/Stop button for the tab bar actions slot.
  * Renders in the host's tab-bar actions area, not inside the panel content.
  */
-export const StatusActions: React.FC<StatusActionsProps> = ({ taskStatus, onPipelineAction, isSubscribed }) => {
+export const StatusActions: React.FC<StatusActionsProps> = ({ taskStatus, onPipelineAction }) => {
 	const state = taskStatus?.state ?? ITaskState.NONE;
-	let btn = getControlButton(state);
-	// Not subscribed — show "Subscribe" instead of "Run"
-	if (isSubscribed === false && btn.action === 'run') {
-		btn = { ...btn, label: 'Subscribe' };
-	}
+	const btn = getControlButton(state);
 
 	// Stock Button, per the Card-header rule: header buttons are plain
-	// <Button small> — danger for Stop, primary for Run/Subscribe.
+	// <Button small> — danger for Stop, primary for Run.
 	return (
 		<Button small variant={btn.variant === 'stop' ? 'danger' : 'primary'} disabled={btn.disabled} onClick={() => onPipelineAction(btn.action, taskStatus?.source)}>
 			{btn.label}
-			{isSubscribed === false && btn.action === 'run' && (
-				<span style={{ marginLeft: 6, display: 'inline-flex', verticalAlign: 'middle' }}>
-					<PadlockIcon size={18} />
-				</span>
-			)}
 		</Button>
 	);
 };

@@ -1,35 +1,30 @@
 {
 	"title": "Google Sheets",
-	"protocol": "tool_sheets://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_sheets://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.sheets",
-	"prefix": "sheets",
 	"icon": "sheets.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/sheets",
-	"description": ["Exposes Google Sheets operations as agent tools.", "Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run arbitrary batchUpdate requests (formatting, charts, conditional formatting).", "Authenticates via a Google service account or user OAuth."],
-	"tile": ["Google Sheets (${parameters.sheets.access})"],
+	"description": [
+		"Exposes Google Sheets operations as agent tools.\n",
+		"Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run ",
+		"arbitrary batchUpdate requests (formatting, charts, conditional formatting).\n",
+		"Signs in with a Google connection: a person's Google sign-in. For runs with no one signing in (schedules, ",
+		"webhooks), use Google Sheets (app)."
+	],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Google Sheets",
-				"authType": "service",
-				"serviceKey": "",
-				"adminEmail": "",
-				"userToken": "",
-				"access": "write"
-			}
-		}
-	},
-	"fields": {
-		"sheets.access": {
+	"propertyDefinitions": {
+		"sheetsAccess": {
 			"type": "string",
 			"title": "Access level",
-			"description": "Sheets scopes to request. readonly: read values and metadata only. write: full read/write (create, update, append, clear, and structure changes such as add/delete/duplicate sheet).",
+			"description": [
+				"Sheets scopes to request. readonly: read values and metadata only. write: full read/write (create, update, ",
+				"append, clear, and structure changes such as add/delete/duplicate sheet)."
+			],
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
@@ -37,11 +32,21 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Sheets",
-			"properties": ["type", "google.authType", "sheets.access"]
-		}
-	]
+	"properties": ["type", "sheetsAccess"],
+	//
+	// Required:
+	//		The node's Google sign-in connection: the grant the person signed in
+	//		with and the accesses it allows (core/services.common.google.json).
+	//		beginGlobal reads its token with self.server.credentials('google').
+	//		What the connection allows of sheetsAccess (the Google accesses this
+	//		service may use) is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["google.grant"],
+		"scopes": [{ "field": "sheetsAccess" }]
+	}
 }

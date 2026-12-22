@@ -108,6 +108,9 @@ class IInstance(
         which for full Pipedrive coverage is far more than an agent can choose
         between. Filtering here covers both ``tool.query`` (the agent never sees
         a disabled tool) and ``tool.invoke`` (calling one anyway is refused).
+
+        The tool groups and the raw-request switch are the node's settings (``IGlobal``),
+        never a call's, so no call can publish a group or the raw request tool the node did not.
         """
         methods = super()._collect_tool_methods()
         enabled = self.IGlobal.tool_groups

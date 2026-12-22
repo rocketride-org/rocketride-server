@@ -26,41 +26,41 @@
 # For larger workloads, revisit with PyAV (Option 2) or object store (Option 3).
 
 import base64
-import logging
 import subprocess
 from typing import ClassVar
 
-from rocketlib import IInstanceBase, AVI_ACTION, Entry
+from hosting import bundled_ffmpeg, media_ffmpeg
+from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug, warning
 
 from .IGlobal import IGlobal
 
-_logger = logging.getLogger(__name__)
+
+def _ffmpeg_exe() -> str:
+    """
+    Return the FFmpeg executable: the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``), else the bundled one, else ``ffmpeg``.
+
+    ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
+    bundled binary the bare name is resolved on PATH when the process starts.
+    """
+    return media_ffmpeg() or bundled_ffmpeg() or 'ffmpeg'
 
 
-def _log(msg: str) -> None:
-    _logger.debug(msg)
-
-
-_PLOG = '/tmp/brandy_pipeline.log'
-
-
-def _plog(msg: str) -> None:
-    import datetime
-
-    line = f'[{datetime.datetime.now().isoformat(timespec="milliseconds")}] [video_composer] {msg}\n'
-    try:
-        with open(_PLOG, 'a') as f:
-            f.write(line)
-    except OSError as e:
-        # Read-only FS / disk full / permissions must not crash the pipeline.
-        _logger.debug(f'_plog disabled due to file I/O error: {e}')
+# Maps MIME type to the FFmpeg image2pipe input codec name
+_MIME_CODEC: dict[str, str] = {
+    'image/png': 'png',
+    'image/jpeg': 'mjpeg',
+    'image/jpg': 'mjpeg',
+    'image/webp': 'webp',
+    'image/bmp': 'bmp',
+    'image/tiff': 'tiff',
+}
 
 
 class IInstance(IInstanceBase):
     """Pipeline instance for the video composer node.
 
     Accumulates incoming image frames in memory and encodes them into an
-    MP4 video via FFmpeg when the object is closed. The encoded video is
+    MP4 video via FFmpeg when the object is flushed. The encoded video is
     streamed to downstream nodes via AVI and to the UI client via SSE chunks.
 
     Attributes:
@@ -69,16 +69,6 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal
 
-    # Maps MIME type to the FFmpeg image2pipe input codec name
-    _MIME_CODEC: ClassVar[dict[str, str]] = {
-        'image/png': 'png',
-        'image/jpeg': 'mjpeg',
-        'image/jpg': 'mjpeg',
-        'image/webp': 'webp',
-        'image/bmp': 'bmp',
-        'image/tiff': 'tiff',
-    }
-
     def beginInstance(self):
         """Initialise per-instance state and load encoding settings from IGlobal.config."""
         self._frames: list[bytes] = []
@@ -86,7 +76,7 @@ class IInstance(IInstanceBase):
         self._image_mime = 'image/png'
         self._filename = 'output.mp4'
 
-        cfg = self.IGlobal.config
+        cfg = self.settings
         # Normalize numeric types up front so the range checks in _encode_video
         # can't blow up with TypeError/ValueError on non-numeric config values.
         try:
@@ -101,31 +91,54 @@ class IInstance(IInstanceBase):
         self._cleanup()
 
     def open(self, obj: Entry):
-        """Reset the frame buffer and capture the output filename from the entry."""
-        self._frames = []
-        self._filename = (obj.name if obj.hasName else None) or 'output.mp4'
-        _log('open: in-memory frame buffer initialised')
-        _plog(f'open: filename={self._filename!r} obj.hasName={obj.hasName}')
+        """Reset the frame buffers and capture the output filename from the entry.
 
-    def close(self):
-        """Encode accumulated frames to MP4 and stream the result; no-op if no frames."""
-        frame_count = len(self._frames)
-        _log(f'close: frame_count={frame_count}')
-        _plog(f'close: frame_count={frame_count} filename={self._filename!r}')
-        if frame_count == 0:
-            _plog('close: no frames -- skipping encode')
-            self._cleanup()
+        The partial-frame buffer is reset here too (stream-reset convention): a
+        stream that ended without its END action must not leak into the next object.
+        """
+        self._frames = []
+        self._image_buf = bytearray()
+        self._filename = (obj.name if obj.hasName else None) or 'output.mp4'
+        debug(f'video_composer open: filename={self._filename!r} obj.hasName={obj.hasName}')
+
+    def flush(self):
+        """Encode the frames that arrived since the previous flush to MP4 and stream the result; nothing when none did.
+
+        May run more than once per object: each run encodes only the frames
+        gathered since the previous one, as one video, and starts gathering
+        again. A cancelled request skips the flush pass, so nothing is encoded
+        for it.
+        """
+        # Step 1: the frames since the previous flush; gathering starts again whatever the encode does
+        frames, self._frames = self._frames, []
+        debug(f'video_composer flush: frame_count={len(frames)} filename={self._filename!r}')
+        if not frames:
+            debug('video_composer flush: no frames, skipping encode')
             return
 
-        mp4_bytes = self._encode_video()
-        if mp4_bytes:
-            _log(f'close: encoded ok size={len(mp4_bytes)} bytes, streaming')
-            _plog(f'close: encoded ok size={len(mp4_bytes)} bytes -- sending SSE')
-            self._output_video(mp4_bytes)
-        else:
-            _log('close: encode failed')
-            _plog('close: ENCODE FAILED')
+        # Step 2: one video of them, streamed downstream and to the client; a failed encode fails the object
+        mp4_bytes = self._encode_video(frames)
+        if not mp4_bytes:
+            raise RuntimeError(f'video_composer: encoding {len(frames)} frame(s) into {self._filename!r} gave no video')
+        debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
+        self._output_video(mp4_bytes)
 
+    def close(self):
+        """Release the object's frame buffers; output went in flush().
+
+        The base ends an image stream the producer never ended before each
+        flush once it holds every byte it declared, so its frame is in that
+        flush's video. A frame still buffered here came from a stream that
+        became complete only after the last flush: the base ended it as the
+        object closed, after the video was encoded, so it is reported and
+        dropped. close writes nothing.
+        """
+        # Report the frames no flush took, then let every buffer go
+        if self._frames:
+            warning(
+                f'video_composer: {len(self._frames)} frame(s) completed after the last flush (their image stream '
+                'became complete only after it and was ended as the object closed) and are not in the video'
+            )
         self._cleanup()
 
     # ------------------------------------------------------------------
@@ -165,29 +178,26 @@ class IInstance(IInstanceBase):
         }
     )
 
-    def _encode_video(self) -> bytes | None:
+    def _encode_video(self, frames: list[bytes]) -> bytes:
+        """Encode ``frames`` to MP4 with ffmpeg.
+
+        Raises:
+            RuntimeError: invalid settings, a missing ffmpeg, a failed run or a
+                timeout, with the cause; flush lets it fail the object.
+        """
         # Validate config values before building the subprocess command.
         if self._codec not in self._ALLOWED_CODECS:
-            _log(f'_encode_video: unsupported codec={self._codec!r}')
-            return None
+            raise RuntimeError(f'video_composer: unsupported codec {self._codec!r}')
         if not (0 <= self._crf <= 51):
-            _log(f'_encode_video: crf={self._crf} out of range [0, 51]')
-            return None
+            raise RuntimeError(f'video_composer: crf {self._crf} is out of range [0, 51]')
         if not (0 < self._fps <= 240):
-            _log(f'_encode_video: fps={self._fps} out of valid range (0, 240]')
-            return None
+            raise RuntimeError(f'video_composer: fps {self._fps} is out of range (0, 240]')
 
-        try:
-            import imageio_ffmpeg as iff
-        except ImportError:
-            ffmpeg = 'ffmpeg'
-        else:
-            try:
-                ffmpeg = iff.get_ffmpeg_exe()
-            except AttributeError:
-                ffmpeg = 'ffmpeg'
+        # The server's RR_MEDIA_FFMPEG, else the bundled ffmpeg, else the one on PATH
+        ffmpeg = _ffmpeg_exe()
 
-        input_codec = self._MIME_CODEC.get(self._image_mime, 'png')
+        # Frames go in on stdin in their own image codec; MP4 comes out on stdout
+        input_codec = _MIME_CODEC.get(self._image_mime, 'png')
 
         cmd = [
             ffmpeg,
@@ -215,42 +225,69 @@ class IInstance(IInstanceBase):
             'pipe:1',
         ]
 
-        stdin_data = b''.join(self._frames)
-        _log(f'_encode_video: frame_count={len(self._frames)} input_codec={input_codec} cmd={" ".join(cmd)}')
+        # Run ffmpeg over every frame at once, bounded by a timeout
+        stdin_data = b''.join(frames)
+        debug(f'video_composer _encode_video: frame_count={len(frames)} input_codec={input_codec} cmd={" ".join(cmd)}')
         try:
-            proc = subprocess.Popen(
+            proc = self.process.popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
             stdout, stderr = proc.communicate(input=stdin_data, timeout=300)
-            _log(f'_encode_video: returncode={proc.returncode}')
+            debug(f'video_composer _encode_video: returncode={proc.returncode}')
             if proc.returncode != 0:
-                _log(f'_encode_video: stderr={stderr.decode(errors="replace")[-500:]}')
-                return None
+                raise RuntimeError(
+                    f'video_composer: ffmpeg exited with {proc.returncode}: {stderr.decode(errors="replace")[-500:]}'
+                )
             return stdout
         except subprocess.TimeoutExpired as e:
-            _log(f'_encode_video: timed out: {e}')
-            proc.kill()
-            proc.wait()
-            return None
+            # Stop the stuck encoder this call started; a failure to stop it is
+            # logged, so the timeout is the error raised
+            debug(f'video_composer _encode_video: timed out: {e}')
+            try:
+                proc.kill()  # flush-release-ok: the timed-out encoder this flush itself started
+                proc.wait()
+            except OSError as kill_error:
+                debug(f'video_composer _encode_video: could not stop ffmpeg: {kill_error}')
+            raise RuntimeError(f'video_composer: encoding {len(frames)} frame(s) timed out: {e}') from e
         except OSError as e:
-            _log(f'_encode_video: ffmpeg not found or not executable: {e}')
-            return None
+            raise RuntimeError(f'video_composer: ffmpeg {ffmpeg!r} not found or not executable: {e}') from e
         except subprocess.SubprocessError as e:
-            _log(f'_encode_video: subprocess error: {e}')
-            return None
+            raise RuntimeError(f'video_composer: ffmpeg failed: {e}') from e
 
     # ------------------------------------------------------------------
     # Write the encoded video to downstream nodes via the engine AVI mechanism
     # ------------------------------------------------------------------
 
     def _output_video(self, video_data: bytes) -> None:
+        # Imported here, not at module scope: `ai.common.avi` pulls its frame extractor
+        # in its package __init__, which imports rocketlib's own names, and this node is
+        # loaded against a stubbed rocketlib by its tests. discord and media_inspect
+        # import these helpers inside their methods for the same reason
+        from ai.common.avi.descriptor import description_to_payload, next_stream_index
+
         chunk_size = 48 * 1024
         total_chunks = (len(video_data) + chunk_size - 1) // chunk_size
 
-        self.instance.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+        # THE WHOLE DESCRIPTOR, because this node knows all of it before the first byte
+        # goes out: it holds the encoded video. It sent `b''` while the engine built a
+        # descriptor from the object being read, and with that injection gone an empty
+        # BEGIN reaches a receiver as no metadata at all (`description_from_payload`
+        # answers None), so a composed video arrived in the response describing nothing.
+        # `origin` is `generated`: this video is made here, not extracted from anything
+        self.instance.writeVideo(
+            AVI_ACTION.BEGIN,
+            'video/mp4',
+            description_to_payload(
+                size=len(video_data),
+                source_mime='video/mp4',
+                origin='generated',
+                stream_index=next_stream_index(self, 'video'),
+                name=self._filename,
+            ),
+        )
         offset = 0
         chunk_index = 0
         while offset < len(video_data):
@@ -267,12 +304,12 @@ class IInstance(IInstanceBase):
                 )
             except Exception as e:
                 # A transport hiccup on one SSE send shouldn't abort the whole stream.
-                _log(f'_output_video: sendSSE failed at chunk {chunk_index}: {e}')
+                debug(f'video_composer _output_video: sendSSE failed at chunk {chunk_index}: {e}')
             offset += chunk_size
             chunk_index += 1
         self.instance.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
         self.instance.sendSSE('video_complete', filename=self._filename)
-        _plog(f'output_video: done -- sent {total_chunks} SSE chunks filename={self._filename!r}')
+        debug(f'video_composer output_video: done, sent {total_chunks} SSE chunks filename={self._filename!r}')
 
     # ------------------------------------------------------------------
     # Cleanup

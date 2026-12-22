@@ -38,28 +38,38 @@
 #   * State flips to 'uploaded' BEFORE any spool delete (ordering invariant).
 #   * Spool deletes are lease-deferred so readers never lose a file mid-read.
 #   * Recovery is STORE-SIDE ONLY: the spool is ephemeral (K8s container);
-#     stale spool files are deleted at startup, never salvaged.
+#     the spool of a server process that is gone is deleted at startup,
+#     never salvaged.
+#   * A server process spools under a folder of its own, named with its pid:
+#     a starting server never touches the spool of one that is running.
+#   * One writer per stream in a process; the next open waits on the stream
+#     lock, which the previous writer holds until its final catalog is stored.
 #   * No tokens in paths or log content — identity is projectId.source.runKind.
 # =============================================================================
 
 import os
 import re
 import json
+import posixpath
+import stat
 import time
 import shutil
 import asyncio
+import tempfile
+import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
     CONST_LOG_BACKSTOP_SEAL_SECONDS,
+    CONST_LOG_RETAINED_BYTES,
     CONST_LOG_SEGMENTS,
     CONST_LOG_CHAPTERS,
     CONST_LOG_EVENT_PAYLOAD_BYTES,
-    CONST_LOG_HISTORY_SECONDS_DEV,
-    CONST_LOG_HISTORY_SECONDS_DEPLOY,
+    CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
+    CONST_LOG_STOP_SEAL_SECONDS,
     CONST_LOG_READ_MAX_EVENTS,
     CONST_LOG_READ_MAX_BYTES,
     CONST_LOG_SEGMENT_FETCH_BYTES,
@@ -69,7 +79,11 @@ from ai.constants import (
     CONST_LOG_KF_OPEN_CEILING,
 )
 
+from ai.account.audience import parse_owner
+from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
+from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
+from .task_home import _is_link_status, _server_running
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
@@ -86,17 +100,60 @@ LOG_SCHEMA_VERSION = 2
 # How often the background worker checks the backstop seal and drains uploads.
 _WORKER_INTERVAL_SECONDS = 60.0
 
-# Spool root default — the system temp dir itself unless overridden via env
-# (flat spool files directly in $TEMP, no nesting). K8s deployments point
-# the env override at an emptyDir.
+# Spool root default — the system temp dir itself unless overridden via env.
+# K8s deployments point the env override at an emptyDir. Every server process
+# spools under a folder of its own inside the root (process_spool_dir).
 _SPOOL_ROOT_ENV = 'RR_LOG_SPOOL_ROOT'
+
+# The start of a server process's spool folder name, in the spool root:
+# 'rocketride-log-spool-{server pid}-{random}'. The pid lets a starting
+# server tell a running server's spool from one whose server is gone; the
+# random part keeps a later process that got the same pid out of its folder.
+_SPOOL_DIR_PREFIX = 'rocketride-log-spool-'
+
+# How long a spool file lying directly in the spool root (where a server that
+# has no folder of its own spools) must be unmodified before the startup
+# sweep deletes it: such a server may be running, and nothing names it.
+_FLAT_SPOOL_STALE_SECONDS = 24 * 60 * 60
+
+# This process's spool folder per spool root: root -> (pid that made it, path).
+_PROCESS_SPOOL_DIRS: Dict[str, Tuple[int, str]] = {}
 
 
 def default_spool_root() -> str:
     """Resolve the spool root directory (env override or system temp)."""
-    import tempfile
-
     return os.environ.get(_SPOOL_ROOT_ENV) or tempfile.gettempdir()
+
+
+def process_spool_dir(spool_root: Optional[str] = None) -> str:
+    """
+    This server process's own spool folder under the spool root, made on first use.
+
+    Writer and reader of one process both resolve spool files here, so they
+    agree on every path; another server on the machine has another folder,
+    and neither reads, writes nor sweeps the other's while it runs
+    (``sweep_spool_root``).
+
+    Args:
+        spool_root: The spool root; defaults to ``default_spool_root()``.
+
+    Returns:
+        The folder's path: ``{root}/rocketride-log-spool-{pid}-{random}``.
+
+    Raises:
+        OSError: The folder could not be made.
+    """
+    root = spool_root or default_spool_root()
+    pid = os.getpid()
+    # One folder per process and root: a child forked from a server has
+    # another pid, and makes its own
+    made = _PROCESS_SPOOL_DIRS.get(root)
+    if made is not None and made[0] == pid:
+        return made[1]
+    os.makedirs(root, exist_ok=True)
+    path = tempfile.mkdtemp(prefix=f'{_SPOOL_DIR_PREFIX}{pid}-', dir=root)
+    _PROCESS_SPOOL_DIRS[root] = (pid, path)
+    return path
 
 
 # =============================================================================
@@ -108,9 +165,11 @@ def default_spool_root() -> str:
 # appears in log paths; the logs land in the user's visible file area):
 #     .logs/{projectId}/{source}.{runKind}.{segmentId:06d}.jsonl
 #     .logs/{projectId}/{source}.{runKind}.json            (control)
-# Spool files are FLAT in the spool root and DO carry the userId (one shared
-# temp dir serves every user on the host):
-#     {userId}.{projectId}.{source}.{runKind}.{segmentId:06d}.jsonl
+# Spool files are FLAT in the server process's spool folder
+# (process_spool_dir) and DO carry the owner's scope id (one folder serves
+# every owner the process runs for):
+#     {spoolRoot}/rocketride-log-spool-{pid}-{random}/
+#         {scopeId}.{projectId}.{source}.{runKind}.{segmentId:06d}.jsonl
 
 
 def _sanitize(part: str) -> str:
@@ -123,76 +182,82 @@ def _sanitize(part: str) -> str:
     return re.sub(r'[^A-Za-z0-9_\-]', '_', part or '')
 
 
-def stream_name(project_id: str, source: str, run_kind: str) -> str:
-    """Build the stream's base name: '{projectId}.{source}.{runKind}'."""
-    return f'{_sanitize(project_id)}.{_sanitize(source)}.{_sanitize(run_kind)}'
+def _version_segment(version: Optional[int]) -> str:
+    """The pinned-version segment of a stream (plan 7.5, C.36): ``.v000012``, or '' for the published version."""
+    return '' if version is None else f'.v{int(version):06d}'
 
 
-def control_store_path(project_id: str, source: str, run_kind: str) -> str:
+def stream_name(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
+    """Build the stream's base name: '{projectId}.{source}.{runKind}', plus '.v{NNNNNN}' for a pinned version."""
+    return f'{_sanitize(project_id)}.{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}'
+
+
+def control_store_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
     """FileStore-relative path of a stream's control file (per stream)."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}.json'
+    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.json'
 
 
-def segment_store_path(project_id: str, source: str, run_kind: str, segment_id: int) -> str:
+def segment_store_path(
+    project_id: str, source: str, run_kind: str, segment_id: int, version: Optional[int] = None
+) -> str:
     """FileStore-relative path of one sealed segment object."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}.{segment_id:06d}.jsonl'
+    return (
+        f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}'
+        f'{_version_segment(version)}.{segment_id:06d}.jsonl'
+    )
 
 
-# Spool filename pattern (startup sweep) — 6-digit segment id + our runKind
-# token; anchored so the sweep can NEVER touch anything but our own files in
-# the shared temp dir.
-_SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)\.\d{6}\.jsonl$')
+# Spool filename pattern — our runKind token, an optional pinned-version
+# segment, then the 6-digit segment id. The startup sweep matches it against
+# files lying directly in the spool root (the layout of a server that has no
+# folder of its own); anchored so the sweep can NEVER touch anything but
+# run-log spool files in the shared temp dir.
+_SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)(?:\.v\d{6})?\.\d{6}\.jsonl$')
 
 
-def spool_path(spool_root: str, scope_id: str, stream: str, segment_id: int) -> str:
-    """Flat local spool file for one segment: '{scopeId}.{stream}.{id}.jsonl'.
+def spool_path(spool_dir: str, scope_id: str, stream: str, segment_id: int) -> str:
+    """Flat local spool file for one segment: '{scopeId}.{stream}.{id}.jsonl' in ``spool_dir``.
 
-    The scope id (owner user id for dev, team id for deploy — see
-    scope_paths) qualifies the flat name so equal streams in different
-    scopes never collide on one host.
+    The scope id (the owner's kind and id — see scope_paths) qualifies the
+    flat name so equal streams in different scopes never collide in one
+    folder. ``spool_dir`` is the folder itself: the server process's own
+    (``process_spool_dir``) for every writer and reader of a server.
     """
-    return os.path.join(spool_root, f'{_sanitize(scope_id)}.{stream}.{segment_id:06d}.jsonl')
+    return os.path.join(spool_dir, f'{_sanitize(scope_id)}.{stream}.{segment_id:06d}.jsonl')
 
 
-def scope_paths(run_kind: str, client_id: str, team_id: str) -> 'tuple[str, str]':
-    """The continuum's scope: (store path prefix, scope id) — ONE helper.
+def scope_paths(owner: str) -> 'tuple[str, str]':
+    """The continuum's scope: (store path prefix, scope id) — ONE helper, from the run's OWNER (plan 7.5).
 
-    Dev runs live in the OWNER's user tree ('' prefix: the FileStore's
-    client anchor). Deploy runs live in the TEAM tree so teammates can
-    watch/replay — the prefix is the internal-identity scope grammar
-    ('@/Team/=<id>/'), resolved by the store to teams/<id>/files/.
+    A run's log lives in its OWNER's tree: ``=user/<uid>/`` for a user-owned
+    run (a pipeline the caller sent, a personal @me deploy, a caller's own @public run),
+    ``=team/<tid>/`` for a team-owned one (teammates with monitor rights
+    watch and replay it), ``=org/<oid>/`` for an org-owned one (@org, an
+    unattended @public run; the org's admins watch it). The prefix is the
+    owner's id root (plan 2.5), which the internal identity the writer and
+    the reader act through resolves by id. A sent pipeline's continuum and a
+    publication's of one owner are told apart by the run kind (``dev`` or
+    ``deploy``) already in every stream name.
 
-    The scope id qualifies SPOOL filenames and the writer registry so the
-    same stream name in two scopes (Staging vs Production deploying one
-    project) can never collide on one host.
+    The scope id (``<kind>-<id>``) qualifies SPOOL filenames and the writer
+    registry so the same stream name in two scopes (Staging vs Production
+    deploying one project; the OSS user, team and org, all ``local``) can
+    never collide on one host.
 
     Both RunLogWriter and RunLogReader derive their paths from this single
-    function — writer and reader cannot disagree about where a stream lives.
+    function, and a reader of a completed run passes the owner string its
+    task row carried — writer and reader cannot disagree about where a
+    stream lives.
+
+    Args:
+        owner: ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
 
     Raises:
-        ValueError: The team id is not usable as a path segment.
+        ValueError: The text is no owner, or its id is not usable as a path
+            segment (AudienceError and RootError are ValueErrors).
     """
-    if run_kind == 'deploy':
-        # A deploy continuum is team-scoped only when the run is TEAM-owned
-        # (@team). A user-owned deploy (@me) passes team_id='' and lives in
-        # the OWNER's user tree like a dev run — private — distinguished from
-        # the dev continuum by the '.deploy.' segment already in every
-        # stream name and store path.
-        if not team_id:
-            return ('', client_id)
-        # team_id is embedded into the store's id-reference grammar below —
-        # reject anything that could escape the '=<id>' segment (same rule
-        # the deployment backend applies to path-segment ids). Upstream
-        # callers validate membership, so this is defense in depth.
-        if '/' in team_id or '\\' in team_id or team_id in ('.', '..') or team_id.startswith(('@', '=', '.')):
-            raise ValueError(f'team_id contains invalid characters: {team_id!r}')
-        return (f'@/Team/={team_id}/', team_id)
-    return ('', client_id)
-
-
-def history_seconds(run_kind: str) -> int:
-    """Retention age for a stream by run kind (dev shorter than deploy)."""
-    return CONST_LOG_HISTORY_SECONDS_DEPLOY if run_kind == 'deploy' else CONST_LOG_HISTORY_SECONDS_DEV
+    decoded = parse_owner(owner)
+    return (format_root(decoded.kind, decoded.id, by_id=True) + '/', f'{decoded.kind}-{decoded.id}')
 
 
 # =============================================================================
@@ -253,14 +318,207 @@ def _try_remove(path: str) -> None:
 LEASES = SegmentLeases()
 
 # Registry of ACTIVE writers by (scope_id, stream) — lets rrext_log's delete
-# coordinate with a live stream (route the mutation through the writer's lock)
-# and lets L5 compose reads with a live in-memory tail.
+# coordinate with a live stream (change the live writer's catalog under the
+# stream's lock) and lets L5 compose reads with a live in-memory tail.
 WRITERS: Dict[str, 'RunLogWriter'] = {}
 
 
 def writer_key(scope_id: str, stream: str) -> str:
     """Registry key for an active writer (scope-qualified — see scope_paths)."""
     return f'{scope_id}/{stream}'
+
+
+# One lock per stream, shared by every writer of that stream in the process
+# (and by a reader's delete): keyed like WRITERS and by the event loop it serves,
+# and kept only while a writer or a delete in flight refers to it, so a stream
+# with no writer keeps no lock.
+_STREAM_LOCKS: 'weakref.WeakValueDictionary[Tuple[Any, str], asyncio.Lock]' = weakref.WeakValueDictionary()
+
+
+def stream_lock(key: str) -> asyncio.Lock:
+    """
+    The lock of the stream ``key`` on the running event loop, made on first use.
+
+    Every writer of one stream holds the same lock (``RunLogWriter._lock``):
+    the open's catalog read, the run end's seal, upload and final catalog
+    write, the worker's flush and a reader's delete all take it. A writer
+    opened while the stream's previous writer is closing therefore reads the
+    catalog that close stored, never the one from before its seal.
+
+    An asyncio lock binds to the loop of its first contended wait and
+    refuses any other loop after it, and a writer can outlive its loop (a
+    reference cycle keeps it until a collection): the lock is therefore one
+    per loop and stream, never handed to a writer made on another loop.
+
+    Args:
+        key: The stream's registry key (``writer_key``).
+
+    Returns:
+        The stream's lock.
+    """
+    # The loop the lock will serve: the running one (None outside any loop)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    # The stream's lock on that loop, while any writer or delete refers to it; else a new one
+    slot = (loop, key)
+    lock = _STREAM_LOCKS.get(slot)
+    if lock is None:
+        lock = asyncio.Lock()
+        _STREAM_LOCKS[slot] = lock
+    return lock
+
+
+def continuum_key(owner: str, project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
+    """
+    The registry key of a control's continuum (``writer_key``), from the control's identity.
+
+    Args:
+        owner: The control's owner string (``scope_paths``).
+        project_id: The control's project.
+        source: The control's source.
+        run_kind: The control's run kind.
+        version: The control's pinned version, or None.
+
+    Returns:
+        The key its writer registers under (``RunLogWriter.key``).
+
+    Raises:
+        ValueError: The owner text is no owner (``scope_paths``).
+    """
+    _prefix, scope_id = scope_paths(owner)
+    return writer_key(scope_id, stream_name(project_id, source, run_kind, version))
+
+
+def live_writer(
+    owner: str, project_id: str, source: str, run_kind: str, version: Optional[int] = None
+) -> 'Optional[RunLogWriter]':
+    """
+    The writer currently open on a control's continuum, whoever opened it, or None.
+
+    A control's continuum has ONE live writer. While the engine a dormant
+    control held is still tearing down, the one started again for it may
+    emit events for the same control; the second engine appends through this
+    writer instead of opening a competitor on the same stream (two writers
+    would rewrite one control record and issue sequences from one stored
+    lastSeq). A writer whose run end has closed it is not returned: the next
+    writer of the stream opens behind it on the stream lock (``stream_lock``).
+
+    Args:
+        owner: The control's owner string (``scope_paths``).
+        project_id: The control's project.
+        source: The control's source.
+        run_kind: The control's run kind.
+        version: The control's pinned version, or None.
+
+    Returns:
+        The open (or opening) writer, or None.
+    """
+    writer = WRITERS.get(continuum_key(owner, project_id, source, run_kind, version))
+    return writer if writer is not None and (writer.is_live or writer.is_opening) else None
+
+
+# =============================================================================
+# GRACEFUL STOP
+# =============================================================================
+
+
+async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, deadline: Optional[float] = None) -> int:
+    """
+    Complete every live run's recording when the server is stopped properly.
+
+    A run's unsealed tail lives only in the spool, and the spool is never
+    salvaged (see ``sweep_spool_root``): without this a server stopped with
+    a run in flight lost that run's recording even though nothing crashed.
+    Each live writer gets its run-end (outcome ``interrupted``, reason
+    ``shutdown``: what the next open would have written for it, with the
+    honest time), is sealed and uploaded, all of them at once and within
+    ``bound_seconds`` in total. The stop waits, in the same bound, for every
+    other writer still registered: one whose own end is in flight (a closed
+    connection ended its run as the stop began, the ordinary case for a dev
+    Play) finishes its upload, one still opening is opened and then ended,
+    and one whose engine is already tearing down (``mark_ending``: a clean
+    exit still sending its final status and end) is left to write its own
+    outcome rather than ``interrupted``.
+
+    A run whose end does not complete in the bound (a store that does not
+    answer) is cut off there: its writer is closed and deregistered without
+    its last upload (``end_run`` closes it on cancel too), the sealed tail
+    stays in the spool, and the next open of its stream closes its chapter
+    as interrupted, as after a kill. The stop never waits on it longer.
+
+    The engine that owns a writer may still end it too: ``end_run`` on a
+    closed writer does nothing, and an append to one is dropped.
+
+    Args:
+        bound_seconds: The total time the stop may spend here.
+        deadline: The loop time by which the stop must be done, shared by
+            every call of one stop (the lifespan hook, then
+            ``TaskServer.shutdown``); it wins over ``bound_seconds``.
+
+    Returns:
+        The number of registered runs whose recording is STORED: the run's
+        tail and its final catalog both accepted by the store. (No fsync is
+        asked for: on the filesystem store, "stored" means written, as for
+        every other file of the store.)
+    """
+    registered = list({id(w): w for w in WRITERS.values()}.values())
+    if not registered:
+        return 0
+    loop = asyncio.get_running_loop()
+    if deadline is not None:
+        # A later seal of the same stop spends what is left of the deadline,
+        # but never less than a floor: a run started between the seals (the
+        # build worker and the scheduler stop between them, unbounded) still
+        # gets its end, instead of a timeout of nothing and a swept tail
+        timeout = max(_STOP_SEAL_FLOOR_SECONDS, deadline - loop.time())
+    else:
+        timeout = max(0.0, bound_seconds)
+
+    async def end(writer: 'RunLogWriter') -> bool:
+        """One writer's run-end (or the end already in flight, waited for); a failure is that run's alone."""
+        try:
+            # A writer still opening is ended once it is open (an open that
+            # failed has nothing to end)
+            if writer.is_opening and not await writer.wait_opened():
+                return False
+            # An engine already tearing down writes its own outcome: its final
+            # status and end are on their way, and an "interrupted" now would
+            # close the chapter in front of them. It gets half the bound: an
+            # engine whose teardown never reaches its end_run is sealed after
+            # that, as a run still active is
+            if writer.is_ending:
+                try:
+                    return await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
+                except asyncio.TimeoutError:
+                    pass
+            # end_run takes the writer's lock, so an end already in flight is
+            # waited for here, and finds the writer closed
+            return await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+        except Exception:
+            return False
+
+    # The late ones are cancelled with a sliver of the bound left, and the
+    # stop waits for their cancellation no longer than that: a cancelled
+    # write's thread may outlive its task, and is abandoned to the exit
+    grace = min(_STOP_CANCEL_GRACE_SECONDS, timeout / 10)
+    ending = [asyncio.ensure_future(end(writer)) for writer in registered]
+    done, late = await asyncio.wait(ending, timeout=timeout - grace)
+    for task in late:
+        task.cancel()
+    if late:
+        await asyncio.wait(late, timeout=grace)
+    return sum(1 for task in done if not task.cancelled() and task.exception() is None and task.result())
+
+
+#: How long, at most, the stop waits for the runs it cut off at its bound to
+#: take their cancellation; carved out of the same bound (see end_live_runs).
+_STOP_CANCEL_GRACE_SECONDS = 1.0
+
+#: The least time a later seal of one stop gets, however little of the shared
+#: deadline is left (see end_live_runs).
+_STOP_SEAL_FLOOR_SECONDS = 2.0
 
 
 # =============================================================================
@@ -270,28 +528,76 @@ def writer_key(scope_id: str, stream: str) -> str:
 
 def sweep_spool_root(spool_root: Optional[str] = None) -> None:
     """
-    Delete stale spool FILES at supervisor startup.
+    Delete the spool folders of server processes that are gone, at supervisor startup.
 
     Recovery is store-side only (the spool is ephemeral in K8s and its
-    contents are unrecoverable state), so anything left by a previous process
-    is deleted, never salvaged. This prevents disk leaks on long-lived dev
-    machines where — unlike K8s — the filesystem survives restarts.
+    contents are unrecoverable state), so what a server process that is gone
+    left is deleted, never salvaged. This prevents disk leaks on long-lived
+    dev machines where — unlike K8s — the filesystem survives restarts.
 
-    The spool root is the SHARED system temp dir by default, so the sweep is
-    strictly pattern-anchored: only files matching our own
-    '{userId}.{stream}.{segId}.jsonl' naming are ever touched.
+    The spool root is the SHARED system temp dir by default, and other
+    servers may be running on the machine, so only this is ever touched:
+
+    * a real folder named ``rocketride-log-spool-{pid}-{random}``
+      (``process_spool_dir``) whose pid is no running process's; a running
+      server's folder is left whole, as is a link of that name and, on
+      POSIX, a folder another account owns. A folder named with this
+      process's own pid that is not the one this process made is a dead
+      predecessor's: a restarted container usually gets the same pid back
+      and keeps its temp dir, so that pid proves nothing about the folder;
+    * a file lying directly in the root under the spool file naming
+      (``_SPOOL_FILE_RE``: the layout of a server that has no folder of its
+      own), once it has been unmodified for ``_FLAT_SPOOL_STALE_SECONDS``.
+      Nothing names such a file's server, and a running one appends to its
+      active segment and retries its unsent ones, so a recent file is left.
+
+    A pid is judged in this server's own process namespace: a server running
+    in another container or on another host looks gone, so a spool root must
+    never be shared between containers or hosts.
 
     Args:
         spool_root: Override root (tests); defaults to default_spool_root().
     """
+    # The root may not exist yet (a custom RR_LOG_SPOOL_ROOT): made, so the
+    # writers find it; one that cannot be listed has nothing to sweep
     root = spool_root or default_spool_root()
     os.makedirs(root, exist_ok=True)
     try:
-        for name in os.listdir(root):
-            if _SPOOL_FILE_RE.match(name) and os.path.isfile(os.path.join(root, name)):
-                _try_remove(os.path.join(root, name))
+        names = os.listdir(root)
     except OSError:
-        pass
+        names = []
+    # One clock reading for every flat file's age, and the folders this
+    # process made itself: of the folders named with its pid, only those are its own
+    now = time.time()
+    pid_now = os.getpid()
+    own = {_same_path_key(path) for pid, path in _PROCESS_SPOOL_DIRS.values() if pid == pid_now}
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            status = os.lstat(path)
+        except OSError:
+            continue
+        if name.startswith(_SPOOL_DIR_PREFIX):
+            # A server's folder: removed only when it is a real folder of this
+            # account's whose server process is gone
+            if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+                continue
+            if hasattr(os, 'getuid') and status.st_uid != os.getuid():
+                continue
+            pid = _spool_dir_pid(name)
+            if pid is None:
+                continue
+            # This pid's folder is this process's only when it made it; any other server's while that one runs
+            if pid == pid_now:
+                if _same_path_key(path) in own:
+                    continue
+            elif _server_running(pid):
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+        elif _SPOOL_FILE_RE.match(name) and stat.S_ISREG(status.st_mode):
+            # A file in the root itself: its server is unknown, so only its age decides
+            if now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:
+                _try_remove(path)
 
     # Legacy cleanup: the previous layout nested everything under a
     # dedicated subdirectory — remove it wholesale if it still exists.
@@ -300,9 +606,76 @@ def sweep_spool_root(spool_root: Optional[str] = None) -> None:
         shutil.rmtree(legacy, ignore_errors=True)
 
 
+def _same_path_key(path: str) -> str:
+    """``path`` in the form two spellings of one folder share (absolute, and case-folded where the OS folds case)."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def release_process_spool_dirs() -> None:
+    """
+    Remove this process's own spool folders that hold nothing, at a clean stop.
+
+    The stop has ended every live run (``end_live_runs``), and each sealed
+    segment the store accepted left the spool with it. A folder still holding
+    a file keeps it: a tail the store refused stays for the next start's
+    sweep. Each removed folder is forgotten, so a writer opened after this
+    makes a new one (``process_spool_dir``). A failure is no failure of the
+    stop: the next start's sweep removes what is left.
+    """
+    pid_now = os.getpid()
+    for root, (pid, path) in list(_PROCESS_SPOOL_DIRS.items()):
+        # A folder another process made (a fork's parent) is that process's to remove
+        if pid != pid_now:
+            continue
+        # rmdir removes only an empty folder: one with an unsent segment in it
+        # stays; one already gone is forgotten as a removed one is
+        try:
+            os.rmdir(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        _PROCESS_SPOOL_DIRS.pop(root, None)
+
+
+def _spool_dir_pid(name: str) -> Optional[int]:
+    """
+    The pid of the server process that made a spool folder, read from its name.
+
+    Args:
+        name: The folder's name (``rocketride-log-spool-{pid}-{random}``).
+
+    Returns:
+        The pid, or None when the name carries none (no folder of a server's).
+    """
+    pid_text = name[len(_SPOOL_DIR_PREFIX) :].split('-', 1)[0]
+    return int(pid_text) if pid_text.isdigit() else None
+
+
 # =============================================================================
 # EVENT SHAPING
 # =============================================================================
+
+
+def _cut_whole(text: str, limit: int) -> str:
+    """
+    ``text`` cut to ``limit`` characters, never through a sealed span's token or after a lone escape.
+
+    A sealed record's string may hold tokens (``run_log_seal``): a cut inside one would leave a part of a token, which
+    no reader masks as one. The cut moves back to the token's start, and past a trailing escape character.
+    """
+    cut = text[:limit]
+    start = cut.rfind(TOKEN_START)
+    if start != -1 and TOKEN_END not in cut[start:] and not _escaped(cut, start):
+        cut = cut[:start]
+    if _escaped(cut, len(cut)):
+        cut = cut[:-1]
+    return cut
+
+
+def _escaped(text: str, end: int) -> bool:
+    """Whether ``text[end]`` is escaped: an odd run of escape characters stands right before it (a pair is one)."""
+    return (end - len(text[:end].rstrip(ESCAPE))) % 2 == 1
 
 
 def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAYLOAD_BYTES) -> Dict[str, Any]:
@@ -313,6 +686,26 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     truncation marker; the event's identity fields (event, body.logSeq,
     body.eventTime, op/component/ids) always survive so timing analysis
     works on truncated bodies. The original is never mutated.
+
+    A status event carries every error and warning the run has reported and
+    its status line, on every sampled line and in every segment's keyframe:
+    an oversized one keeps its newest errors and warnings within a quarter
+    of the cap each (``_bound_messages``) and the first
+    ``_STATUS_MESSAGE_CHARS`` characters of its ``status`` and ``message``.
+    A reader tells a cut record by its top-level ``__truncated``, a cut
+    message by its ``…[truncated]`` ending, and dropped list entries by the
+    body's ``__truncatedCount`` (list name to the number of its oldest
+    entries left out), so every entry a list keeps is a real message.
+
+    A reader takes a status for the whole snapshot, so a status is never cut
+    to its identity: one still over the cap keeps every scalar field
+    (``_shrink_status``), its counts and state among them.
+
+    Any other event still over the cap once those carriers are cut holds its
+    size somewhere no carrier names (a trace already replaced by its capped
+    preview, node narration, user notes): its body keeps only the fields a
+    reader orders and pairs events by (``_IDENTITY_FIELDS``), marked with
+    ``__truncated`` and ``__originalBytes`` as a cut trace payload is.
 
     Args:
         message: Stamped event message.
@@ -334,14 +727,165 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
         trace = body.get('trace')
         if isinstance(trace, dict) and 'data' in trace:
             trace['data'] = {'__truncated': True, '__originalBytes': len(line)}
-        # Output events: the output text itself is the carrier.
+        # Output events: the output text itself is the carrier. Only a sealed record holds tokens to keep whole; any
+        # other is still raw text, where a private-use character is the text's own.
         if 'output' in body and isinstance(body['output'], str):
-            body['output'] = body['output'][:1024] + '…[truncated]'
+            output = body['output']
+            body['output'] = (_cut_whole(output, 1024) if is_sealed_record(message) else output[:1024]) + '…[truncated]'
         # Status snapshots: notes/pipeflow can balloon.
         if 'pipeflow' in body:
             body['pipeflow'] = {'__truncated': True}
+    # Status snapshots: the run's message history and its status line, which no cap bounds at their source
+    status = clipped.get('event') == 'apaevt_status_update' and isinstance(body, dict)
+    if status:
+        sealed = is_sealed_record(message)
+        # The newest messages of each list; how many older ones were left out rides beside the lists, never in them
+        dropped: Dict[str, int] = {}
+        for name in ('errors', 'warnings'):
+            if isinstance(body.get(name), list):
+                bounded = _bound_messages(body[name], max_bytes // 4, sealed)
+                if len(bounded) < len(body[name]):
+                    dropped[name] = len(body[name]) - len(bounded)
+                body[name] = bounded
+        if dropped:
+            body['__truncatedCount'] = dropped
+        for name in ('status', 'message'):
+            if isinstance(body.get(name), str):
+                body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
+    if isinstance(body, dict) and len(json.dumps(clipped, separators=(',', ':'), default=str)) > max_bytes:
+        if status:
+            # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
+            _shrink_status(clipped, max_bytes, sealed)
+        else:
+            # The size is in a field no carrier above names, so the body keeps its identity alone (the keyframe and
+            # the readers take a body without trace data, as they take one whose data was cut)
+            kept = {name: body[name] for name in _IDENTITY_FIELDS if name in body}
+            clipped['body'] = {**kept, '__truncated': True, '__originalBytes': len(line)}
     return clipped
+
+
+def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> None:
+    """
+    Bring a status update still over the cap under it, keeping every scalar field (``truncate_event``).
+
+    Its text fields are cut to ``_STATUS_MESSAGE_CHARS`` characters
+    (``_cut_message``). Then its list and map fields go, largest first, until
+    the line fits: a list is emptied and its length added to the body's
+    ``__truncatedCount``, a map becomes ``{"__truncated": true}``, the marker
+    a cut ``pipeflow`` carries. Numbers, flags and the cut texts always stay,
+    so the counts and the state of the snapshot are never missing. A status
+    holds a fixed set of fields, each scalar a short value once its text is
+    cut, so it then fits.
+
+    Args:
+        clipped: The truncated copy of the event, changed in place.
+        max_bytes: Serialized-size cap.
+        sealed: Whether it is a sealed record, whose tokens a cut keeps whole.
+    """
+    body = clipped['body']
+    dropped: Dict[str, int] = dict(body.get('__truncatedCount') or {})
+
+    def size(value: Any) -> int:
+        """The serialized length of ``value``, as the line will hold it."""
+        return len(json.dumps(value, separators=(',', ':'), default=str))
+
+    # Every text field at most as long as a status message, the identity's short ones untouched by it
+    for name, value in list(body.items()):
+        if isinstance(value, str) and not name.startswith('__'):
+            body[name] = _cut_message(value, sealed)
+
+    # The largest list or map first, one at a time, until the line fits; the markers' own fields are never dropped
+    containers = [
+        name for name, value in body.items() if isinstance(value, (list, dict)) and value and not name.startswith('__')
+    ]
+    for name in sorted(containers, key=lambda name: size(body[name]), reverse=True):
+        if size(clipped) <= max_bytes:
+            break
+        value = body[name]
+        if isinstance(value, list):
+            dropped[name] = dropped.get(name, 0) + len(value)
+            body[name] = []
+            body['__truncatedCount'] = dropped
+        else:
+            body[name] = {'__truncated': True}
+
+
+#: The body fields an event cut to its identity keeps (``truncate_event``): its continuum stamps, what pairs a flow
+#: frame and names its trace, its lifecycle action, and the receiving control. Each is a short scalar or a pipe list.
+_IDENTITY_FIELDS = (
+    'logSeq',
+    'eventTime',
+    'id',
+    'op',
+    'pipeId',
+    'traceId',
+    'component',
+    'componentId',
+    'pipes',
+    'type',
+    'state',
+    'action',
+    'final',
+    'controlId',
+    '__id',
+)
+
+#: How many characters of one status message (an error, a warning, the status line) a clipped status event keeps.
+_STATUS_MESSAGE_CHARS = 1024
+
+
+def _cut_message(text: str, sealed: bool) -> str:
+    """
+    One status message cut to ``_STATUS_MESSAGE_CHARS`` characters, marked when it was cut.
+
+    Args:
+        text: The message.
+        sealed: Whether it comes from a sealed record, whose tokens are kept whole (``_cut_whole``).
+
+    Returns:
+        ``text`` when it fits; else its start followed by ``…[truncated]``.
+    """
+    if len(text) <= _STATUS_MESSAGE_CHARS:
+        return text
+    cut = _cut_whole(text, _STATUS_MESSAGE_CHARS) if sealed else text[:_STATUS_MESSAGE_CHARS]
+    return cut + '…[truncated]'
+
+
+def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]:
+    """
+    A status event's message list (its errors or its warnings) bounded to ``budget`` serialized bytes.
+
+    The newest messages are the ones kept (the list is oldest first, and a
+    run's latest failure is what a reader looks for): each is cut to
+    ``_STATUS_MESSAGE_CHARS`` characters (``_cut_message``), then messages
+    are kept from the newest back while they fit. The newest one is always
+    kept. Every entry kept is one of the messages: how many were dropped is
+    the caller's to record beside the list (``__truncatedCount``), so a
+    consumer that counts the list's entries never counts a marker.
+
+    Args:
+        messages: The list, oldest first.
+        budget: The serialized size the kept messages may add up to.
+        sealed: Whether the list comes from a sealed record (``_cut_message``).
+
+    Returns:
+        A new list of the newest messages, oldest first; ``messages`` is not changed.
+    """
+    kept: List[Any] = []
+    used = 0
+    for item in reversed(messages):
+        # Each message at its capped length, counted as the line will hold it (escapes included)
+        if isinstance(item, str):
+            item = _cut_message(item, sealed)
+        size = len(json.dumps(item, separators=(',', ':'), default=str)) + 1
+        if kept and used + size > budget:
+            break
+        kept.append(item)
+        used += size
+    # Back to oldest first, the order the status lists every message in
+    kept.reverse()
+    return kept
 
 
 # =============================================================================
@@ -394,7 +938,7 @@ class RunLogWriter:
     def __init__(
         self,
         store: 'FileStore',
-        client_id: str,
+        owner: str,
         project_id: str,
         source: str,
         run_kind: str,
@@ -402,8 +946,8 @@ class RunLogWriter:
         raise_seq_floor: Any,
         *,
         team_id: str = '',
-        owner_kind: str = 'team',
         org_id: str = '',
+        version: Optional[int] = None,
         spool_root: Optional[str] = None,
         debug: Any = None,
     ) -> None:
@@ -411,53 +955,66 @@ class RunLogWriter:
         Bind the writer to a task identity and its stamping callbacks.
 
         Args:
-            store: The account-scoped FileStore (Store.get_file_store) — all
-                store paths here are relative ('.logs/…'); the FileStore puts
-                them under the calling user itself.
-            client_id: Owning user id (spool filenames + writer registry —
-                never in store paths; the FileStore owns that scoping).
+            store: An internal-identity FileStore (the run-log writer is the
+                only legal writer of .logs content); every store path here is
+                the owner's id root plus '.logs/…' (``scope_paths``).
+            owner: The run's OWNER (``=user/<uid>``, ``=team/<tid>`` or
+                ``=org/<oid>``): the tree the continuum lives in, the spool
+                filenames and the writer registry.
             project_id: Pipeline project id.
             source: Source component id.
             run_kind: 'dev' or 'deploy' — separate continua per kind.
-            team_id: The run's BILLING/secrets team — recorded verbatim as the
-                control record's team provenance, ALWAYS (even for an @me
-                deploy, whose billing team is real). It does NOT decide where
-                logs live; owner_kind does. Ignored for provenance on dev runs.
-            owner_kind: 'team' | 'user' — the STORAGE scope selector. A
-                team-owned deploy writes the team tree (teammates watch/replay);
-                a user-owned (@me) deploy writes the owner's private user tree.
-                Kept SEPARATE from team_id so a private @me log never lands in
-                the billing team's tree AND its billing provenance is not lost.
+            team_id: The run's LEDGER team — recorded verbatim as the control
+                record's team provenance (the billing stamp of an @me deploy,
+                the serving team of a team run, '' on @org and @public). It
+                does NOT decide where logs live; the owner does.
+            version: The pinned registry version of a pinned run (plan 3.2):
+                its continuum is a stream of its own (``.v{NNNNNN}``), never
+                the published-version run's.
             stamp: Callable(message, *, event_time=None) -> message; the
                 task's stamp_log_event (synthetic events go through it too).
             raise_seq_floor: Callable(int); the task's raise_log_seq_floor —
                 lifts the continuum seq to control.lastSeq + 1 on open.
-            spool_root: Override spool root (tests).
+            spool_root: The folder to spool in, used as it is (tests);
+                defaults to this server process's own (``process_spool_dir``).
             debug: Optional debug-message callable.
         """
         self._store = store
-        self._client_id = client_id
+        self._owner = owner
         self._project_id = project_id
         self._source = source
         self._run_kind = run_kind
-        # Provenance stamps for the control record (B14): the org+team
-        # context the stream's runs resolve secrets/billing under. team_id is
-        # the REAL billing team for every run kind, including @me deploys.
+        self._version = version
+        # Provenance stamps for the control record (B14): the org and the
+        # ledger team the stream's runs are billed under (plan 8.3).
         self._team_id = team_id
         self._org_id = org_id
         self._stamp = stamp
         self._raise_seq_floor = raise_seq_floor
         self._debug = debug or (lambda _msg: None)
+        # The open in flight: registered in WRITERS before the first storage
+        # await so a second engine joining this continuum finds it and waits
+        # (``wait_opened``) instead of opening a competitor
+        self._opening = False
+        self._opened = asyncio.Event()
+        # The highest logSeq offered to append (see last_offered_seq)
+        self._offered_seq = 0
+        # The engine that owns this run is tearing down (mark_ending): its own
+        # end_run is coming, and the stop lets it write its own outcome
+        self._ending = False
+        # Set when the writer is torn down after its run ended (wait_ended)
+        self._ended = asyncio.Event()
+        # Whether the run that ended is durable: its tail and final catalog in the store
+        self._durable = False
 
-        # Identity-derived names/paths. STORAGE scope is chosen by owner_kind,
-        # NOT by the billing team: a team-owned deploy lives in the team tree
-        # (teammates watch/replay); a user-owned (@me) deploy scopes to '' so
-        # its logs stay in the owner's private user tree even though its
-        # billing team above is real. The scope id qualifies spool + registry.
-        scope_team = team_id if owner_kind == 'team' else ''
-        self._scope_prefix, self._scope_id = scope_paths(run_kind, client_id, scope_team)
-        self._stream = stream_name(project_id, source, run_kind)
-        self._spool_root = spool_root or default_spool_root()
+        # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
+        # NOT the ledger team's: a team-owned deploy lives in the team tree
+        # (teammates watch/replay), a user-owned run in the owner's private
+        # tree, an org-owned run in the org tree. The scope id qualifies
+        # spool + registry.
+        self._scope_prefix, self._scope_id = scope_paths(owner)
+        self._stream = stream_name(project_id, source, run_kind, version)
+        self._spool_root = spool_root or process_spool_dir()
 
         # Control state (authoritative in-memory; persisted to the store).
         self._control: Dict[str, Any] = {}
@@ -473,7 +1030,10 @@ class RunLogWriter:
         # Status sampling + lifecycle.
         self._last_status_logged = 0.0
         self._open = False
-        self._lock = asyncio.Lock()
+        # The stream's lock, shared with every other writer of the stream in
+        # this process: an open waits here for the previous writer's close.
+        # Resolved at first use (``_lock``), on the loop the writer runs on
+        self._stream_lock: Optional[asyncio.Lock] = None
         self._worker: Optional[asyncio.Task] = None
         self._upload_queue: List[int] = []
 
@@ -512,15 +1072,101 @@ class RunLogWriter:
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind)
+        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
-        return self._scope_prefix + segment_store_path(self._project_id, self._source, self._run_kind, seg_id)
+        return self._scope_prefix + segment_store_path(
+            self._project_id, self._source, self._run_kind, seg_id, self._version
+        )
 
     # =========================================================================
     # OPEN / RECOVERY
     # =========================================================================
+
+    @property
+    def is_live(self) -> bool:
+        """Whether this writer is open (between ``open`` and ``end_run``)."""
+        return self._open
+
+    @property
+    def is_opening(self) -> bool:
+        """Whether this writer's ``open`` is in flight (registered, storage not yet read)."""
+        return self._opening
+
+    @property
+    def key(self) -> str:
+        """This writer's stream's registry key (``writer_key``; ``continuum_key`` of its control)."""
+        return writer_key(self._scope_id, self._stream)
+
+    @property
+    def _lock(self) -> asyncio.Lock:
+        """
+        The stream's lock (``stream_lock``), resolved at its first use and held from then on.
+
+        Every use is inside a coroutine, so the lock is the one of the loop
+        the writer runs on, the one a reader's delete of the stream takes on
+        that loop too. Resolved where the writer is made instead, a writer
+        made with no loop running would hold another lock than that delete.
+
+        Returns:
+            The stream's lock on the writer's loop.
+        """
+        # The writer keeps the lock it resolved: the stream's lock lives only while something refers to it
+        if self._stream_lock is None:
+            self._stream_lock = stream_lock(self.key)
+        return self._stream_lock
+
+    @property
+    def is_ending(self) -> bool:
+        """Whether the engine that owns this run has begun its teardown (``mark_ending``)."""
+        return self._ending
+
+    def mark_ending(self) -> None:
+        """
+        The owning engine has begun its teardown: its final status and end are on their way.
+
+        A stop that finds the writer so lets the engine write its own outcome
+        (``end_live_runs``) instead of closing the chapter as ``interrupted``
+        in front of those events.
+        """
+        self._ending = True
+
+    async def wait_ended(self) -> bool:
+        """
+        Wait for this writer's run to end and the writer to be torn down.
+
+        Returns:
+            True when the run's recording is durable (``end_run``).
+        """
+        await self._ended.wait()
+        return self._durable
+
+    async def wait_opened(self) -> bool:
+        """
+        Wait for an in-flight ``open`` to finish.
+
+        Returns:
+            True when the writer is open; False when its open failed.
+        """
+        await self._opened.wait()
+        return self._open
+
+    @property
+    def last_seq(self) -> int:
+        """The highest ``logSeq`` this continuum has recorded so far."""
+        return int(self._control.get('lastSeq', 0))
+
+    @property
+    def last_offered_seq(self) -> int:
+        """
+        The highest ``logSeq`` this continuum has been OFFERED: recorded, or sampled away (a status).
+
+        A sampled status was still delivered to clients under its seq, so a
+        second engine on this continuum must number above it too, or a live
+        client holding it would drop the event that repeats it.
+        """
+        return max(self._offered_seq, self.last_seq)
 
     async def open(
         self,
@@ -539,12 +1185,61 @@ class RunLogWriter:
         stream left off; a fresh stream starts at 1), then append the
         run-begin lifecycle marker and its chapter entry.
 
+        The catalog is read under the stream's lock (``stream_lock``): a
+        previous writer of the stream still closing holds it across its seal,
+        upload and final catalog write, so this open reads the catalog that
+        close stored, never the one from before its seal.
+
         Args:
             trigger: What started the run ('manual', 'scheduled', ...).
             user: Display identity of the run owner (never a token).
             pipeline_hash: Hash/version of the pipeline config for the header.
             trace_level: The run's pipeline trace level.
         """
+        # Announce the open BEFORE anything awaits: from here a joining engine
+        # finds this writer in the registry and waits for it
+        key = self.key
+        self._opening = True
+        self._opened.clear()
+        WRITERS[key] = self
+        try:
+            await self._open_stream(trigger, user, pipeline_hash, trace_level)
+        except BaseException:
+            self._abandon_open(key)
+            raise
+        finally:
+            self._opening = False
+            self._opened.set()
+
+    def _abandon_open(self, key: str) -> None:
+        """
+        Undo a failed or cancelled ``open``: nothing it set up survives, and the writer reports not open.
+
+        ``_open_stream`` marks the writer open and may have opened the spool
+        file and started the worker before the step that failed; a joining
+        engine waiting on ``wait_opened`` must see False, and a later open of
+        the stream must find no stale registration.
+
+        Args:
+            key: This writer's registry key.
+        """
+        self._open = False
+        if WRITERS.get(key) is self:
+            WRITERS.pop(key, None)
+        worker = self._worker
+        if worker is not None:
+            worker.cancel()
+            self._worker = None
+        active = self._active_file
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
+            self._active_file = None
+
+    async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
+        """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
             # not; the default system temp dir always does).
@@ -552,6 +1247,10 @@ class RunLogWriter:
 
             # ---- Load or initialize the control file -----------------------
             self._control = await self._load_control()
+
+            # Retention counts stored bytes: a segment listed without its
+            # size is measured now, before this run's first seal needs it
+            await self._measure_segments()
 
             # Seed the continuum from the catalog: the next issued logSeq is
             # control.lastSeq + 1 (a fresh stream starts at 1 — the task's
@@ -621,8 +1320,8 @@ class RunLogWriter:
             self._open = True
             await self._write_control()
 
-            # Register as the stream's live writer (delete coordination + L5
-            # live-tail composition).
+            # The stream's live writer (delete coordination + L5 live-tail
+            # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
 
             # Background worker: backstop seal + upload drain + retention.
@@ -650,8 +1349,10 @@ class RunLogWriter:
                 else None
             )
         except Exception:
-            # Unreadable control: rebuildable state, start fresh; segments
-            # without a control entry are collected by the age sweep.
+            # Unreadable control: rebuildable state, start fresh. The segment
+            # objects it listed stay in the store unlisted: nothing sweeps the
+            # store, and the fresh catalog numbers from 0 again, so its uploads
+            # replace the lowest of them and the rest are never read or removed
             control = None
         if control is None:
             # First run of this stream.
@@ -660,6 +1361,10 @@ class RunLogWriter:
                 'projectId': self._project_id,
                 'source': self._source,
                 'runKind': self._run_kind,
+                # The owner whose tree holds the stream (plan 7.5) and the
+                # pinned version of a pinned run's stream (C.36)
+                'owner': self._owner,
+                'version': self._version,
                 # Secret/billing provenance: which org+team context the
                 # stream's runs resolved under (B14) — auditable after an
                 # org switch changes what a re-run would resolve.
@@ -704,6 +1409,41 @@ class RunLogWriter:
                 control.pop('active', None)
         return control
 
+    async def _measure_segments(self) -> None:
+        """
+        Give every listed segment that has no recorded size its real one (``bytes``, in its catalog entry).
+
+        An entry sealed by this writer carries ``bytes`` from its seal; one
+        a server that recorded no sizes wrote does not. Its size is read from
+        where the segment is: its spool file while it is still spooled, else
+        its store object. A size that cannot be read (the store did not
+        answer, the object is not there) is left unrecorded, counts as zero
+        toward the byte budget, and is asked for again at the stream's next
+        open: retention never evicts on a guessed size.
+        """
+
+        async def measure(seg: Dict[str, Any]) -> None:
+            """Record one segment's size, from its spool file or its store object."""
+            seg_id = int(seg['id'])
+            # The spool copy is the segment itself until it is uploaded
+            try:
+                seg['bytes'] = os.path.getsize(self._spool_path(seg_id))
+                return
+            except OSError:
+                pass
+            # Uploaded: the store object's own size
+            try:
+                info = await self._store.stat(self._segment_path(seg_id))
+            except Exception as e:
+                self._debug(f'run-log {self._stream}: size of segment {seg_id} not read: {e}')
+                return
+            if info.get('exists') and isinstance(info.get('size'), int):
+                seg['bytes'] = info['size']
+
+        unsized = [seg for seg in self._control.get('segments', []) if not isinstance(seg.get('bytes'), int)]
+        if unsized:
+            await asyncio.gather(*(measure(seg) for seg in unsized))
+
     # =========================================================================
     # APPEND PATH
     # =========================================================================
@@ -734,6 +1474,11 @@ class RunLogWriter:
         if not self._open:
             return
 
+        # Offered, whether it is recorded or sampled away (last_offered_seq)
+        seq = (message.get('body') or {}).get('logSeq')
+        if isinstance(seq, int) and seq > self._offered_seq:
+            self._offered_seq = seq
+
         event_type = message.get('event', '')
 
         # Status snapshots are sampled: at most one per interval keeps coarse
@@ -749,6 +1494,16 @@ class RunLogWriter:
 
         self._append_event(truncate_event(message))
 
+    @property
+    def seal_scope(self) -> Tuple[str, str]:
+        """
+        ``(org id, stream identity)`` a sealed span of this continuum is bound to (``run_log_seal.associated_data``).
+
+        The org is the one this writer's runs resolve under (stamped on each run-begin as ``orgId``), the stream the
+        continuum's own key, so a span opens only in its own org's continuum.
+        """
+        return self._org_id, writer_key(self._scope_id, self._stream)
+
     def _append_event(self, message: Dict[str, Any]) -> None:
         """
         Encode + write + state-track one full event (the v2 codec pipeline).
@@ -756,14 +1511,25 @@ class RunLogWriter:
         Order matters: the segment (and its keyframe) must exist BEFORE the
         event is processed — the keyframe is the state at the segment's
         START, so it must not include this event's own state mutation.
+
+        Every record this writer writes is a sealed record (``run_log_seal``):
+        one the event path already sealed arrives stamped ``"seal": 1``; any
+        other (a lifecycle marker, an event with nothing held) has each of its
+        strings escaped and the stamp added here, so a reader can tell it from
+        a record written before sealing existed and read it back exactly.
         """
+        if not is_sealed_record(message):
+            message = escape_record(message)
         # 1. Ensure the active segment exists; a fresh segment gets its
         #    keyframe written from the CURRENT (pre-event) state.
         self._ensure_active(message)
 
-        # 2. Encode against the state (delta bodies where a same-segment base
-        #    exists) and update the state machine. Codec failures must never
-        #    break logging: fall back to the full event.
+        # 2. Track the continuum from the event AS STAMPED (the codec may move
+        #    a status body under its delta key, where the line writer would not
+        #    see the sequence), then encode against the state (delta bodies
+        #    where a same-segment base exists) and update the state machine.
+        #    Codec failures must never break logging: fall back to the full event.
+        self._track(message)
         seg_id = int(self._control.get('nextSegmentId', 0))
         try:
             encoded = self._kf_process(message, seg_id)
@@ -809,25 +1575,35 @@ class RunLogWriter:
         # standalone. A resumed active file already has content (its
         # keyframe was written when it was born).
         if self._active_bytes == 0:
-            line = json.dumps(self._keyframe_dict(), separators=(',', ':'), default=str) + '\n'
+            # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
+            line = (
+                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
+                + '\n'
+            )
             self._active_file.write(line)
             self._active_bytes += len(line)
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
 
-    def _append_line(self, message: Dict[str, Any]) -> None:
-        """Serialize one encoded line, append it, and run the seal check."""
-        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
-        self._active_file.write(line)
-        self._active_bytes += len(line)
-
-        # Track stream bookkeeping.
+    def _track(self, message: Dict[str, Any]) -> None:
+        """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
         body_stamps = message.get('body') or {}
         self._control['lastSeq'] = max(int(self._control.get('lastSeq', 0)), int(body_stamps.get('logSeq') or 0))
         self._control['endTime'] = float(body_stamps.get('eventTime') or time.time())
         if self._control.get('startTime') is None:
             self._control['startTime'] = self._control['endTime']
+
+    def _append_line(self, message: Dict[str, Any]) -> None:
+        """Serialize one encoded line, append it, and run the seal check."""
+        # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
+        if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
+            message = {**message, SEAL_STAMP: SEAL_VERSION}
+        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
+        self._active_file.write(line)
+        self._active_bytes += len(line)
+
+        # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
             self._active_has_chapter_start = True
 
@@ -919,6 +1695,8 @@ class RunLogWriter:
         # ---- Status: delta against the previous snapshot --------------------
         if event == 'apaevt_status_update' and isinstance(body, dict):
             prev = self._kf_prev_status
+            # The status as written is the delta base the decoder holds and the keyframes' snapshot: a cut one still
+            # carries every count and the state (truncate_event never cuts a status to its identity)
             self._kf_prev_status = body
             if prev is None:
                 return msg
@@ -1015,7 +1793,7 @@ class RunLogWriter:
         # list truthful so a sparse (touched-based) walk never skips a
         # segment whose only activity for the trace is SSE messages.
         if event == 'apaevt_sse' and isinstance(body, dict):
-            sse_doc = self._kf_docs.get(body.get('pipe_id'))
+            sse_doc = self._kf_docs.get(body.get('pipeId'))
             if sse_doc is not None:
                 sse_doc.setdefault('touched', set()).add(seg_id)
             return msg
@@ -1046,7 +1824,15 @@ class RunLogWriter:
         seg_id = int(self._control.get('nextSegmentId', 0))
         self._control['nextSegmentId'] = seg_id + 1
 
-        # Control entry — the agreed shape (+ id/state ledger fields).
+        # The sealed segment's size as stored (the file's bytes; the running
+        # count is in characters): what retention adds up
+        try:
+            size = os.path.getsize(self._active_path)
+        except OSError:
+            size = self._active_bytes
+
+        # Control entry — the agreed shape (+ id/state ledger fields, and the
+        # segment's size in bytes).
         self._control.setdefault('segments', []).append(
             {
                 'startTime': self._active_start_time,
@@ -1055,6 +1841,7 @@ class RunLogWriter:
                 'seq': self._active_start_seq,
                 'id': seg_id,
                 'state': 'spooled',
+                'bytes': size,
             }
         )
         self._active_path = None
@@ -1068,17 +1855,44 @@ class RunLogWriter:
 
     def _apply_retention(self) -> None:
         """
-        Evict segments beyond the ring size or older than the history age.
+        Evict the oldest segments: past the byte budget, older than the history age, or past the catalog's length.
+
+        The budget is ``CONST_LOG_RETAINED_BYTES`` of sealed segments, by
+        each entry's recorded ``bytes`` (an entry with none recorded counts
+        as zero: ``_measure_segments``). Every run end seals a segment, so a
+        stream of many small runs keeps them all; a run larger than the
+        budget keeps its newest segments, and the newest sealed segment is
+        never evicted for its size. A segment whose ``endTime`` is older
+        than the history age (``CONST_LOG_HISTORY_SECONDS``, 30 days for
+        every run) goes whatever the stream holds, and
+        the oldest goes while the catalog lists more than
+        ``CONST_LOG_SEGMENTS``.
 
         Eviction deletes the store object AND any spool copy (lease-deferred)
-        and advances the horizon; chapters that fell wholly off the horizon
-        are trimmed with them.
+        and advances the horizon to the first seq still held. A segment whose
+        upload is in flight is still spooled: the drain deletes its object
+        once the upload lands (``_drain_uploads``). Chapters that
+        fell wholly off the horizon are trimmed with them. A run whose first
+        segments went keeps its chapter (its end is not behind the horizon):
+        each segment kept opens with a keyframe naming that chapter, and a
+        read from the chapter's begin is answered from the horizon with
+        ``truncatedAtSeq``.
         """
         segments: List[Dict[str, Any]] = self._control.get('segments', [])
-        cutoff = time.time() - history_seconds(self._run_kind)
+        cutoff = time.time() - CONST_LOG_HISTORY_SECONDS
+        retained = sum(int(seg.get('bytes') or 0) for seg in segments)
+        evicted_any = False
 
-        while segments and (len(segments) > CONST_LOG_SEGMENTS or (segments[0].get('endTime') or 0) < cutoff):
+        while segments:
+            # Oldest first, for any of the three reasons; the size alone never takes the last segment
+            expired = (segments[0].get('endTime') or 0) < cutoff
+            over_length = len(segments) > CONST_LOG_SEGMENTS
+            over_budget = retained > CONST_LOG_RETAINED_BYTES and len(segments) > 1
+            if not (expired or over_length or over_budget):
+                break
             evicted = segments.pop(0)
+            evicted_any = True
+            retained -= int(evicted.get('bytes') or 0)
             seg_id = int(evicted['id'])
 
             # Store object (only exists once uploaded).
@@ -1087,6 +1901,10 @@ class RunLogWriter:
 
             # Spool copy — routed through the lease table (deferred delete).
             LEASES.delete(self._spool_path(seg_id))
+            # And its upload, if still queued: a queue head whose spool copy is
+            # gone would block every upload behind it
+            if seg_id in self._upload_queue:
+                self._upload_queue.remove(seg_id)
 
             # Horizon bookkeeping + chapter trim.
             self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(evicted.get('seq') or 0))
@@ -1096,6 +1914,12 @@ class RunLogWriter:
             ]
             self._control['startTime'] = segments[0].get('startTime') if segments else None
 
+        # The horizon is the first seq still held: a read from below it (the
+        # begin of a run whose first segments went) is told so, also when the
+        # evicted segment began exactly at that seq
+        if evicted_any and segments:
+            self._control['horizonSeq'] = max(int(self._control.get('horizonSeq', 0)), int(segments[0].get('seq') or 0))
+
     async def _delete_store_segment(self, seg_id: int) -> None:
         """Delete one evicted segment object from the store (best-effort)."""
         try:
@@ -1103,35 +1927,68 @@ class RunLogWriter:
         except Exception as e:
             self._debug(f'run-log {self._stream}: failed deleting evicted segment {seg_id}: {e}')
 
-    async def _drain_uploads(self) -> None:
+    async def _drain_uploads(self) -> bool:
         """
         Upload queued sealed segments (oldest first).
 
         Ordering invariant: the store object is fully written, THEN the
-        control entry flips to 'uploaded' (persisted), THEN the spool copy is
-        deleted via the lease table. A crash between any two steps leaves a
-        state reconciliation can resolve.
+        control entry flips to 'uploaded' AND that catalog is persisted, THEN
+        the spool copy is deleted via the lease table. A crash between any two
+        steps leaves a state reconciliation can resolve. A catalog that could
+        not be persisted keeps the spool copy and the queue entry: a catalog
+        that never listed the object must not lose its only other copy.
+
+        Returns:
+            True when the queue is empty: every sealed segment is in the store and listed.
         """
         while self._upload_queue:
             seg_id = self._upload_queue[0]
             path = self._spool_path(seg_id)
-            try:
-                with open(path, 'rb') as f:
-                    data = f.read()
-                await self._store.write(self._segment_path(seg_id), data)
-            except Exception as e:
-                # Leave it queued — reads still serve from the spool copy.
-                self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
-                return
+            entry = next((seg for seg in self._control.get('segments', []) if seg.get('id') == seg_id), None)
+            # A segment the catalog no longer lists (retention evicted it) has nothing to upload
+            if entry is None:
+                LEASES.delete(path)
+                self._upload_queue.pop(0)
+                continue
 
-            # Flip state BEFORE delete (never the other order).
-            for seg in self._control.get('segments', []):
-                if seg.get('id') == seg_id:
-                    seg['state'] = 'uploaded'
-                    break
-            await self._write_control()
+            # A segment already in the store (its catalog write failed last
+            # time) is not uploaded again
+            if entry.get('state') != 'uploaded':
+                try:
+                    with open(path, 'rb') as f:
+                        data = f.read()
+                    # One request: whole or not at all (FileStore.put_bytes)
+                    await self._store.put_bytes(self._segment_path(seg_id), data)
+                except Exception as e:
+                    # Leave it queued — reads still serve from the spool copy.
+                    self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
+                    return False
+                # Evicted while the upload was awaited (retention on an append,
+                # or a reader's delete): it was still spooled, so neither
+                # scheduled a store delete, and no catalog will ever list the
+                # object that just landed, nor anything else remove it. It goes
+                # now; its spool copy and its queue entry go with it
+                if not any(seg is entry for seg in self._control.get('segments', [])):
+                    await self._delete_store_segment(seg_id)
+                    LEASES.delete(path)
+                    if self._upload_queue and self._upload_queue[0] == seg_id:
+                        self._upload_queue.pop(0)
+                    continue
+                # In the store: flagged so in memory, so the next catalog
+                # written (this one, or the run's final one) lists it
+                entry['state'] = 'uploaded'
+
+            # The spool copy goes only once a stored catalog lists the object;
+            # until then it stays queued, and the next drain finishes it
+            if not await self._write_control():
+                return False
             LEASES.delete(path)
-            self._upload_queue.pop(0)
+            # Only this segment leaves the queue: retention may have evicted it
+            # (and dropped it from the queue) while the upload or the catalog
+            # was awaited, and the head is then the NEXT segment, not uploaded
+            if self._upload_queue and self._upload_queue[0] == seg_id:
+                self._upload_queue.pop(0)
+        return True
 
     def _maybe_backstop_seal(self) -> bool:
         """
@@ -1173,7 +2030,7 @@ class RunLogWriter:
     # RUN END / CLOSE
     # =========================================================================
 
-    async def end_run(self, outcome: str, exit_message: str = '', reason: 'str | None' = None) -> None:
+    async def end_run(self, outcome: str, exit_message: str = '', reason: 'str | None' = None) -> bool:
         """
         Complete the current run: end marker, chapter completion, SEAL, upload.
 
@@ -1182,46 +2039,104 @@ class RunLogWriter:
         the run's complete history the moment the task finishes, and the
         crash-loss window shrinks to "mid-run only". The cost — one store
         object per run even for small runs — is accepted; the continuum
-        (chapters over one stream, ring + age retention) is unchanged, runs
+        (chapters over one stream, size + age retention) is unchanged, runs
         simply no longer share a segment file.
 
         Args:
-            outcome: 'ok' | 'error' | 'cancelled'.
+            outcome: 'ok' | 'error' | 'cancelled', or 'interrupted' when the
+                server stopped under the run (``end_live_runs``).
             exit_message: Optional human detail for the end marker.
-            reason: WHY a requested stop happened ('user' | 'ttl'); kept on
-                the end marker and the chapter so the audit stays honest —
-                a ttl expiry arrives here as outcome 'ok', reason 'ttl'.
+            reason: WHY a requested stop happened ('user' | 'ttl', or
+                'shutdown' with 'interrupted'); kept on the end marker and
+                the chapter so the audit stays honest — a ttl expiry
+                arrives here as outcome 'ok', reason 'ttl'.
+
+        Returns:
+            True when this writer's run is durable: its tail and its final
+            catalog are in the store (this call's close, or an earlier one's).
         """
-        async with self._lock:
-            if not self._open:
-                return
+        # Set once the writer is closed: from then on it is torn down (the
+        # worker stopped, the registration dropped) whatever happens, a
+        # cancelled upload included (end_live_runs' bound). Torn down on
+        # cancel, the writer is closed and deregistered without its last
+        # upload, and its stream's next open closes the chapter as interrupted
+        closed = False
+        try:
+            async with self._lock:
+                if not self._open:
+                    return self._durable
+                closed = True
+                self._durable = await self._close_run(outcome, exit_message, reason)
+        finally:
+            if closed:
+                # A close that failed before it closed the writer (writing the
+                # run-end raised) still closes it before it is deregistered:
+                # nothing may append to a writer no registry or worker holds.
+                # The spool file stays on disk
+                if self._open:
+                    self._open = False
+                    self._close_spool_handle()
+                await self._tear_down()
+        return self._durable
 
-            end = self._stamp(
-                _lifecycle_event(
-                    'run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {})
-                )
-            )
-            self._append_event(end)
+    async def _close_run(self, outcome: str, exit_message: str, reason: 'str | None') -> bool:
+        """
+        Write the run-end, close the writer, seal and upload (``end_run``, under the stream's lock).
 
-            # Complete the newest open chapter.
-            for chapter in reversed(self._control.get('chapters', [])):
-                if chapter.get('endTime') is None:
-                    chapter['endTime'] = end['body']['eventTime']
-                    chapter['outcome'] = outcome
-                    if reason:
-                        chapter['reason'] = reason
-                    break
+        Args:
+            outcome: See ``end_run``.
+            exit_message: See ``end_run``.
+            reason: See ``end_run``.
 
-            self._control['completed'] = True
-            self._open = False
+        Returns:
+            True when the tail and the final catalog are both in the store.
+        """
+        # Above everything this continuum was OFFERED (a status it sampled
+        # away was still sent under its seq), not only what it recorded
+        self._raise_seq_floor(self.last_offered_seq + 1)
+        end = self._stamp(
+            _lifecycle_event('run-end', outcome=outcome, detail=exit_message, **({'reason': reason} if reason else {}))
+        )
+        self._append_event(end)
 
-            # Seal (closes the handle, records the 'spooled' control entry,
-            # queues the upload) and push it to the store NOW — the reader
-            # serves the finished run from durable segments, no active tail.
-            self._seal_active()
-            await self._drain_uploads()
-            await self._write_control()
+        # Complete the newest open chapter.
+        for chapter in reversed(self._control.get('chapters', [])):
+            if chapter.get('endTime') is None:
+                chapter['endTime'] = end['body']['eventTime']
+                chapter['outcome'] = outcome
+                if reason:
+                    chapter['reason'] = reason
+                break
 
+        self._control['completed'] = True
+        self._open = False
+
+        # Seal (closes the handle, records the 'spooled' control entry,
+        # queues the upload) and push it to the store NOW — the reader
+        # serves the finished run from durable segments, no active tail.
+        self._seal_active()
+        drained = await self._drain_uploads()
+        published = await self._write_control()
+        # A drain stopped by a catalog write that failed: the final catalog,
+        # stored now, lists what it uploaded; finishing the drain lets the
+        # spool copies go. A transient catalog failure never leaves a stored
+        # segment listed as only spooled
+        if published and not drained:
+            drained = await self._drain_uploads()
+        return drained and published
+
+    def _close_spool_handle(self) -> None:
+        """Close the active spool file's handle, leaving the file on disk."""
+        active = self._active_file
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
+            self._active_file = None
+
+    async def _tear_down(self) -> None:
+        """Stop the closed writer's worker and drop its registration (``end_run``, after the lock)."""
         if self._worker:
             self._worker.cancel()
             try:
@@ -1230,26 +2145,24 @@ class RunLogWriter:
                 pass
             self._worker = None
 
-        # Deregister as the stream's live writer.
-        WRITERS.pop(writer_key(self._scope_id, self._stream), None)
-
-    def note_restart(self) -> None:
-        """
-        Record a mid-run engine restart in the stream.
-
-        A restart is NOT a new run: the chapter continues and the seq base is
-        already re-anchored by the task's in-memory counter — this marker
-        just makes the restart visible on replay.
-        """
-        if self._open:
-            self._append_event(self._stamp(_lifecycle_event('restart')))
+        # Deregister as the stream's live writer, and only when it is still
+        # this writer: a replacement that registered meanwhile keeps its entry
+        key = writer_key(self._scope_id, self._stream)
+        if WRITERS.get(key) is self:
+            WRITERS.pop(key, None)
+        self._ended.set()
 
     # =========================================================================
     # CONTROL FILE
     # =========================================================================
 
-    async def _write_control(self) -> None:
-        """Persist the control file to the store (single-writer, whole-object)."""
+    async def _write_control(self) -> bool:
+        """
+        Persist the control file to the store (single-writer, whole-object).
+
+        Returns:
+            True when the store holds it; a failure is reported to the debug channel and is False.
+        """
         # Keep the ACTIVE (unsealed) segment visible to readers while a run
         # is executing: the reader includes this descriptor as a virtual
         # segment so the live tail is readable the moment it is written.
@@ -1268,12 +2181,15 @@ class RunLogWriter:
             self._control.pop('active', None)
 
         try:
-            await self._store.write(
+            # One request: cancelled (a bounded stop), it leaves the stored control as it was
+            await self._store.put_bytes(
                 self._control_path(),
                 json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
             )
+            return True
         except Exception as e:
             self._debug(f'run-log {self._stream}: control write failed: {e}')
+            return False
 
 
 # =============================================================================
@@ -1296,38 +2212,41 @@ class RunLogReader:
     def __init__(
         self,
         store: 'FileStore',
-        client_id: str,
+        owner: str,
         project_id: str,
         source: str,
         run_kind: str,
         *,
-        team_id: str = '',
+        version: Optional[int] = None,
         spool_root: Optional[str] = None,
     ) -> None:
         """
         Bind the reader to a stream identity.
 
         Args:
-            store: The CALLER's account-scoped FileStore — store paths are
-                relative ('.logs/…'); scoping to the authenticated user is
-                the FileStore's job, never built from input here.
-            client_id: Caller's user id (spool filenames + writer registry).
+            store: An internal-identity FileStore — store paths are the
+                owner's id root plus '.logs/…' (``scope_paths``); the command
+                layer verifies the caller may read the owner's logs first.
+            owner: The run's OWNER (``=user/<uid>``, ``=team/<tid>`` or
+                ``=org/<oid>``), as the task row carried it.
             project_id: Pipeline project id.
             source: Source component id.
             run_kind: 'dev' or 'deploy'.
-            team_id: REQUIRED for deploy streams — reads the TEAM continuum
-                (the command layer verifies team permissions first).
-            spool_root: Override spool root (tests).
+            version: The pinned version of a pinned run's stream, or None.
+            spool_root: The folder to read spool files in, used as it is
+                (tests); defaults to this server process's own
+                (``process_spool_dir``), where its writers spool.
         """
         self._store = store
-        self._client_id = client_id
+        self._owner = owner
         self._project_id = project_id
         self._source = source
         self._run_kind = run_kind
+        self._version = version
         # Same single scope helper as the writer — they cannot diverge.
-        self._scope_prefix, self._scope_id = scope_paths(run_kind, client_id, team_id)
-        self._stream = stream_name(project_id, source, run_kind)
-        self._spool_root = spool_root or default_spool_root()
+        self._scope_prefix, self._scope_id = scope_paths(owner)
+        self._stream = stream_name(project_id, source, run_kind, version)
+        self._spool_root = spool_root or process_spool_dir()
 
     def _spool_path(self, seg_id: int) -> str:
         """Flat spool file for one of this stream's segments (scope-qualified)."""
@@ -1335,11 +2254,13 @@ class RunLogReader:
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind)
+        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
-        return self._scope_prefix + segment_store_path(self._project_id, self._source, self._run_kind, seg_id)
+        return self._scope_prefix + segment_store_path(
+            self._project_id, self._source, self._run_kind, seg_id, self._version
+        )
 
     # -------------------------------------------------------------------------
     # CONTROL ACCESS
@@ -1357,14 +2278,40 @@ class RunLogReader:
             FileNotFoundError: If the stream has no control (never logged).
         """
         writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None:
+        if writer is not None and writer.is_live:
             return writer._control
+        # No live writer (or one still opening, whose catalog is not loaded
+        # yet): the persisted copy is the stream's history
         try:
             raw = await self._store.read(self._control_path())
         except StorageNotFoundError as exc:
             # Only a missing control means never logged; a failed read propagates.
             raise FileNotFoundError(f'No run log for stream {self._stream}') from exc
         return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+
+    async def pinned_versions(self) -> List[int]:
+        """
+        The pinned versions (C.36) whose stream of this source and run kind was logged in this scope, ascending.
+
+        A pinned run's continuum sits beside the published version's, its
+        control file named with the version's segment (``control_store_path``);
+        this lists that directory by name, without reading any file.
+
+        Returns:
+            The versions; empty when none was logged (or nothing was).
+        """
+        # Step 1: the directory and the base name every control file of this source and run kind starts with
+        published = control_store_path(self._project_id, self._source, self._run_kind)
+        directory = self._scope_prefix + posixpath.dirname(published)
+        pinned = re.compile(re.escape(posixpath.basename(published)[: -len('.json')]) + r'\.v(\d{6})\.json')
+
+        # Step 2: the names that are a pinned version's control file
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            return []
+        matches = (pinned.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+        return sorted(int(match.group(1)) for match in matches if match)
 
     async def chapters(self) -> Dict[str, Any]:
         """
@@ -1424,6 +2371,76 @@ class RunLogReader:
     # -------------------------------------------------------------------------
     # RANGED READ
     # -------------------------------------------------------------------------
+
+    async def read_unsealed(self, org_id: str, **query: Any) -> Dict[str, Any]:
+        """
+        :meth:`read`, each sealed record's tokens opened: for replay and the swarm work, inside the server only.
+
+        Never served to a client, and no command calls it (a static test holds that): a client reads through
+        ``rrext_log``, which serves every token as ``***``. Each token opens under ``org_id``'s run-log key of its
+        generation (``run_log_seal.KEYS``), bound to this continuum. A record written before sealing existed is
+        returned as stored. A token that does not open reads ``***`` and the page says so, once: under a key
+        generation the org no longer has (deleted, or lost with its store), or under one it has, but not this
+        record's (tampered, or copied from another stream). Never raises for a token.
+
+        Args:
+            org_id: The org the continuum's runs resolve under (its run-begin's ``orgId``).
+            **query: As :meth:`read`.
+
+        Returns:
+            :meth:`read`'s page, its events' values whole where they opened, with ``unopened``
+            (``{generations, message}``) when any did not.
+        """
+        from .run_log_seal import KEYS, _walk, associated_data, open_text, open_token, token_parts
+
+        page = await self.read(**query)
+        aad = associated_data(org_id, writer_key(self._scope_id, self._stream))
+        missing: List[int] = []
+        refused: List[int] = []
+
+        def unseal(events: List[Any]) -> List[Any]:
+            keys: Dict[int, Optional[bytes]] = {}
+
+            def opener(match: Any) -> Optional[str]:
+                generation = token_parts(match)[0]
+                if generation not in keys:
+                    keys[generation] = KEYS.key(org_id, generation)
+                key = keys[generation]
+                if key is None:
+                    missing.append(generation)
+                    return None
+                opened = open_token(match, key, aad)
+                if opened is None:
+                    refused.append(generation)
+                return opened
+
+            return [
+                _walk(event, lambda text: open_text(text, opener, [])) if is_sealed_record(event) else event
+                for event in events
+            ]
+
+        # The keyring may block on a database or a file: off the loop
+        page['events'] = await asyncio.to_thread(unseal, list(page.get('events') or []))
+        if missing or refused:
+            parts = []
+            if missing:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(missing)))
+                parts.append(f'values sealed under log key {names}, which no longer exists, cannot be opened')
+            if refused:
+                names = ', '.join(f'g{generation}' for generation in sorted(set(refused)))
+                parts.append(f"values that do not open under log key {names} (not this record's) were not opened")
+            message = '; '.join(parts) + '; they read as ***'
+            page['unopened'] = {'generations': sorted(set(missing) | set(refused)), 'message': message}
+            self._debug_unopened(message)
+        return page
+
+    def _debug_unopened(self, message: str) -> None:
+        """Say once per reader that some sealed values did not open (replay's sentence, in the server's log too)."""
+        if not getattr(self, '_said_unopened', False):
+            self._said_unopened = True
+            from rocketlib import warning
+
+            warning(f'Run-log replay of {self._stream}: {message}')
 
     async def read(
         self,
@@ -1619,7 +2636,14 @@ class RunLogReader:
     # RAW SEGMENT FETCH (DVR v2 bulk path)
     # -------------------------------------------------------------------------
 
-    async def segment_raw(self, seg_id: int, *, offset: int = 0, max_bytes: int = 0) -> Dict[str, Any]:
+    async def segment_raw(
+        self,
+        seg_id: int,
+        *,
+        offset: int = 0,
+        max_bytes: int = 0,
+        view: Optional[Callable[[bytes, int, int], str]] = None,
+    ) -> Dict[str, Any]:
         """
         Fetch one segment's raw JSONL bytes, chunked by byte offset.
 
@@ -1632,11 +2656,18 @@ class RunLogReader:
         single line larger than the chunk ceiling is returned whole (jumbo
         events yield jumbo chunks rather than split lines).
 
+        With ``view``, the chunk served is ``view(segment, offset, next_offset)``
+        (the whole stored segment and the chunk's stored bounds; F74, the
+        reader's view of status records). The offsets returned are the stored
+        ones either way.
+
         Args:
             seg_id: Segment number within this stream.
             offset: Byte offset to continue from (0 = start).
             max_bytes: Caller's chunk ceiling (clamped to the server ceiling;
                 0 = server default).
+            view: The text to serve for a chunk, from the stored segment and
+                the chunk's bounds; None serves the stored bytes.
 
         Returns:
             Dict with 'segment', 'offset', 'data' (raw JSONL text), 'size'
@@ -1670,7 +2701,7 @@ class RunLogReader:
         return {
             'segment': seg_id,
             'offset': offset,
-            'data': chunk.decode('utf-8'),
+            'data': view(raw, offset, next_offset) if view is not None else chunk.decode('utf-8'),
             'size': size,
             'nextOffset': None if final else next_offset,
             'final': final,
@@ -1712,9 +2743,11 @@ class RunLogReader:
         ``before_time``: drop segments wholly older (endTime < before_time),
         trim chapters, advance the horizon. ``delete_all``: remove every
         segment and the control file. Both honor the ordering + lease
-        disciplines and delete BOTH locations. When the stream has a LIVE
-        writer, the mutation routes through the writer's lock so it never
-        races the seal/upload path.
+        disciplines and delete BOTH locations. The mutation runs under the
+        stream's lock (``stream_lock``), which every writer of the stream
+        holds across its catalog read, seal, upload and catalog write, so it
+        never races them. When the stream has a LIVE writer, its in-memory
+        catalog is the one changed and stored.
 
         Args:
             before_time: Epoch-seconds cutoff (exclusive).
@@ -1723,12 +2756,16 @@ class RunLogReader:
         Returns:
             Dict with 'deletedSegments' count.
         """
-        writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None:
-            async with writer._lock:
+        key = writer_key(self._scope_id, self._stream)
+        async with stream_lock(key):
+            # Read under the lock: a writer still opening has not read its
+            # catalog (its open waits for this lock), and one closed has stored
+            # its last, so only a live writer's catalog is newer than the store's
+            writer = WRITERS.get(key)
+            if writer is not None and writer.is_live:
                 return await self._delete_locked(writer._control, before_time, delete_all, writer)
-        control = await self._load_control()
-        return await self._delete_locked(control, before_time, delete_all, None)
+            control = await self._load_control()
+            return await self._delete_locked(control, before_time, delete_all, None)
 
     async def _delete_locked(
         self,
@@ -1757,6 +2794,12 @@ class RunLogReader:
             control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), int(seg.get('seq') or 0))
 
         control['segments'] = [seg for seg in segments if seg not in to_drop]
+        # The horizon is the first seq still held, as retention sets it
+        # (RunLogWriter._apply_retention): a read from inside the dropped range
+        # is told where the kept events begin
+        if to_drop and control['segments']:
+            first_held = int(control['segments'][0].get('seq') or 0)
+            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
 
         if delete_all:
             control['chapters'] = []
@@ -1777,7 +2820,7 @@ class RunLogReader:
                 await writer._write_control()
             else:
                 try:
-                    await self._store.write(
+                    await self._store.put_bytes(
                         self._control_path(),
                         json.dumps(control, separators=(',', ':'), default=str).encode('utf-8'),
                     )

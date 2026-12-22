@@ -1,7 +1,7 @@
 ---
 title: Build your first agent
 sidebar_label: Build your first agent
-description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and the model key in an environment variable.
+description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and a named connection for the model key.
 ---
 
 # Build your first agent
@@ -36,7 +36,7 @@ environment:
 | Variable | RocketRide Cloud | Local engine |
 | --- | --- | --- |
 | `ROCKETRIDE_URI` | `wss://api.rocketride.ai` | `ws://localhost:5565` |
-| `ROCKETRIDE_APIKEY` | your `rr_` API key | the key in the engine's `ROCKETRIDE_APIKEY`; an engine started without one accepts any non-empty value |
+| `ROCKETRIDE_APIKEY` | your `rr_` API key | the key in the engine's `RR_APIKEY`; an engine started without `RR_APIKEY` accepts any non-empty value |
 
 ```bash
 export ROCKETRIDE_URI=wss://api.rocketride.ai
@@ -47,15 +47,10 @@ The Python client also reads a `.env` file in the current folder. A variable
 exported in the shell wins over the same name in `.env`. Keep `.env` out of
 version control.
 
-The model key goes in the environment too. The pipelines below name it with a
-`${...}` placeholder in the model node's `apikey`, and the client sends every
-`ROCKETRIDE_*` variable with `use()` so the engine can fill it in. The key never
-appears in the `.pipe` file. Export the one for your provider:
-
-```bash
-export ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...   # for llm_anthropic
-export ROCKETRIDE_OPENAI_API_KEY=sk-...      # for llm_openai
-```
+The model key is not in the environment or the pipeline: it is a field of a
+**connection**, stored encrypted in the keyring and managed in Settings > Agent
+Connections. The model node names the connection in the pipeline file; you add a
+connection by that name below.
 
 ## The pipeline
 
@@ -66,16 +61,17 @@ Anthropic:
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm",
-      "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6", "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+      "provider": "rocketride.llm_anthropic",
+      "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
   ],
   "source": "in"
 }
@@ -85,27 +81,52 @@ OpenAI:
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm",
-      "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini", "apikey": "${ROCKETRIDE_OPENAI_API_KEY}" },
+      "provider": "rocketride.llm_openai",
+      "config": { "connection": "OpenAI", "model": "gpt-6.1-terra" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
   ],
   "source": "in"
 }
 ```
 
-The two files differ only in the model node: `provider`, `profile` and the
-variable its `apikey` names. `profile` picks the model. Keep `"source": "in"`:
+The two files differ only in the model node: `provider`, `model`, and the
+connection it names. `"connection"` is the first key of the model node's config:
+it names the connection the node runs on, `Anthropic` or `OpenAI` (each type's
+standard name). `model` picks the model. Every pipeline file starts
+with `"schema": 2`, the format marker; the server refuses one without it. Keep `"source": "in"`:
 the webhook has an empty config, so the engine cannot work out the source by
 itself.
 
-To check the file without running it, run `rocketride validate agent.pipe`.
+Set up the connection before the first run.
+
+1. In Settings > Agent Connections, add an Anthropic (or OpenAI) connection with
+   your API key. The screen offers the type's standard name, `Anthropic` (or
+   `OpenAI`); keep it, so it matches the name the node gives.
+2. Validate the file:
+
+   ```bash
+   rocketride validate agent.pipe
+   ```
+
+   It reports `agent.pipe: valid` once the name finds a connection you may use.
+   A run looks the name up as your own connection, then your home team's, then
+   the workspace's, and uses the first it finds. When none has it, `validate`
+   reports `agent.pipe: invalid`, prints
+   `connection: llm: no Anthropic connection called "Anthropic" is available to you`,
+   and exits with status 1.
+
+If your home team or the workspace already has a connection by that name, the
+first step is not needed. A run whose model node cannot use the connection it
+names is refused (`TASK_AUTH_REQUIRED`). Once `validate` reports `valid`, run the
+script.
 
 ## The script
 
@@ -174,37 +195,39 @@ memory and tool nodes have no `input`. They attach to the agent through
 
 ```json
 {
+  "schema": 2,
   "project_id": "first-agent",
   "components": [
-    { "id": "in", "provider": "webhook", "config": {} },
+    { "id": "in", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "agent",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": { "instructions": ["Answer the question. Use the HTTP tool when you need a web page."] },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     {
       "id": "llm",
-      "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6", "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+      "provider": "rocketride.llm_anthropic",
+      "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
       "control": [{ "classType": "llm", "from": "agent" }]
     },
-    { "id": "memory", "provider": "memory_internal", "config": { "type": "memory_internal" }, "control": [{ "classType": "memory", "from": "agent" }] },
-    { "id": "http", "provider": "tool_http_request", "config": { "type": "tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
-    { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
+    { "id": "memory", "provider": "rocketride.memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent" }] },
+    { "id": "http", "provider": "rocketride.tool_http_request", "config": { "type": "rocketride.tool_http_request" }, "control": [{ "classType": "tool", "from": "agent" }] },
+    { "id": "out", "provider": "rocketride.response_answers", "config": {}, "input": [{ "lane": "answers", "from": "agent" }] }
   ],
   "source": "in"
 }
 ```
 
-The script does not change. `agent_rocketride` needs exactly one `llm` connection
-and a `memory` connection; `tool` connections are optional. The node is marked
+The script does not change. `agent_rocketride` needs exactly one node attached
+as its `llm` and one as its `memory`; `tool` nodes are optional. The node is marked
 experimental. For OpenAI, swap the model node as in the pipeline above. See
 [`agent_rocketride`](/nodes/agent_rocketride), [Agents & Tools](/concepts/agents-tools-skills)
 and [Advanced Agents](/guides/advanced-agents) for more patterns.
 
 ## Next
 
+- [Agent Templates](/examples/agent-templates): runnable agent pipelines to start from, such as support triage with a manager and specialists, and a write-and-review loop.
 - [Python SDK: Chat](/clients/python/chat): instructions, examples and JSON answers.
 - [Python SDK: Sending Data](/clients/python/data): `send()` for text and files.
 - [Webhook Pipeline](/examples/webhook-pipeline): call the same pipeline over HTTP with `curl`.

@@ -2,24 +2,22 @@
 	"components": [
 		{
 			"id": "chat_1",
-			"provider": "chat",
+			"provider": "rocketride.chat",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
-				"type": "chat"
+				"type": "rocketride.chat"
 			}
 		},
 		{
 			"id": "lead_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
 					"Combine the findings into a short answer with a Sources line listing the URLs you actually read. If a page could not be read, say so."
 				],
-				"max_waves": 10,
-				"parameters": {}
+				"max_waves": 10
 			},
 			"input": [
 				{
@@ -30,13 +28,12 @@
 		},
 		{
 			"id": "researcher_1",
-			"provider": "agent_rocketride",
+			"provider": "rocketride.agent_rocketride",
 			"config": {
 				"instructions": [
 					"You are a researcher. Use the HTTP request tool to read the page you are given, then report only what the page says, with the URL."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Researcher. Give it a question and a URL; it reads the page over HTTP and reports what it says."
 			},
 			"control": [
@@ -48,13 +45,10 @@
 		},
 		{
 			"id": "llm_1",
-			"provider": "llm_anthropic",
+			"provider": "rocketride.llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {
-					"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-				},
-				"parameters": {}
+				"connection": "Anthropic",
+				"model": "claude-haiku-5-5"
 			},
 			"control": [
 				{
@@ -69,10 +63,8 @@
 		},
 		{
 			"id": "memory_1",
-			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"provider": "rocketride.memory_internal",
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",
@@ -86,9 +78,9 @@
 		},
 		{
 			"id": "tool_http_request_1",
-			"provider": "tool_http_request",
+			"provider": "rocketride.tool_http_request",
 			"config": {
-				"type": "tool_http_request",
+				"type": "rocketride.tool_http_request",
 				"allowPOST": false,
 				"allowPUT": false,
 				"allowPATCH": false,
@@ -103,7 +95,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},
@@ -116,5 +108,6 @@
 		}
 	],
 	"project_id": "template-research-assistant",
+	"schema": 2,
 	"version": 1
 }

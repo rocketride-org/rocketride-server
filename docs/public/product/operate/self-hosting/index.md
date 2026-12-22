@@ -37,9 +37,6 @@ Download a release build, no build toolchain required.
    On Linux or macOS, this finds the latest server release and downloads the
    right archive for you (set `PLATFORM` to `darwin-arm64` on a Mac):
 
-   This downloads the engine archive only. It does not download the nodes zip
-   described below; download that separately from the same release.
-
    ```bash
    PLATFORM=linux-x64
    TAG=$(curl -fsSL "https://api.github.com/repos/rocketride-org/rocketride-server/releases?per_page=100" \
@@ -51,19 +48,18 @@ Download a release build, no build toolchain required.
 3. Extract it. The folder is your **runtime directory**: it contains the `engine`
    binary and its `ai/` runtime.
 
-The archive carries the engine and the nodes it needs itself. The other nodes
-are in `rocketride-nodes-<version>.zip` on the same release. Download it too and
-put it in a `nodes/` folder beside the runtime directory
-(`rocketride-engine/../nodes/`): a run gets the nodes its pipeline names from
-there, so no node code is downloaded at run time. A node's Python packages and
-models still install on first use; provision them in advance for an offline host.
-A release that predates the node archive, such as `server-v3.6.0`, has no
-`rocketride-nodes-<version>.zip` (its URL returns 404) and needs no `nodes/`
-folder: skip this step for it.
-To upgrade, extract the new release into a new, empty runtime directory, and put
-its node archive in the `nodes/` folder beside it. Do not copy the old runtime
-directory's `nodes/`: a `nodes/<name>/` folder an older release left there is
-loaded instead of the node in the archive, and nothing replaces it. Copy only the
+The archive is the whole install: it carries the engine and every node. The
+server publishes its nodes when it starts, and a run gets the nodes its pipeline
+names from the server, so no node code is downloaded from the internet at run
+time. A node's Python packages and models still install on first use; provision
+them in advance for an offline host.
+Upgrading from 3.6? The pipelines you saved there need rewriting before 4.0
+runs them: see [Upgrade from 3.6](/operate/self-hosting/upgrade-from-3-6).
+To upgrade, extract the new release into a new, empty runtime directory, and
+carry over the state the old one holds: see [Upgrade](#upgrade). Do not
+copy the old runtime directory's `nodes/`: a `nodes/<name>/` folder an older
+release left there is loaded instead of this release's node, and nothing
+replaces it. Copy only the
 nodes you wrote yourself into the new runtime directory's `nodes/`, from the old
 runtime directory's `nodes/` and from the `local_nodes/` folder inside the folder
 you passed with `--node_path`, which the engine no longer reads. A node from
@@ -150,7 +146,7 @@ WantedBy=multi-user.target
 ```
 
 A service does not inherit variables exported in your shell. Put the engine's
-settings, such as `ROCKETRIDE_APIKEY=<key>` and any provider keys, one `NAME=value` per
+settings, such as `RR_APIKEY=<key>` and any provider keys, one `NAME=value` per
 line in the file named by `EnvironmentFile`, and keep it private:
 `sudo install -d /etc/rocketride && sudo install -m 600 -o root -g root /dev/null /etc/rocketride/engine.env`
 creates it, then edit it as root (systemd reads it as root, so the service user
@@ -163,6 +159,131 @@ write there. Owning the runtime directory does not cover it, so create it:
 
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now rocketride`.
 
+## Where the engine keeps its state
+
+The engine keeps what it must not lose in four places. Back up all four, and
+keep them across an upgrade:
+
+| What               | Where                                                                                                              | Notes                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Saved connections  | `~/.rocketlib/credentials.json` and `credentials.key` beside it, in the home folder of the user the engine runs as | The connections added in Settings > Agent Connections, encrypted with the key in `credentials.key`. Keep the two files together: one is unreadable without the other. `credentials.key` is a secret: store the backup as you store passwords. The engine writes the two files readable by its user alone. |
+| Server variables   | `.env` in the runtime directory                                                                                    | Present once a client has saved a server variable; the engine reads it at start.                                                                                                                                                                                                                                          |
+| Account file store | `~/.rocketlib/store` in the home folder of the user the engine runs as                                             | What users and apps save on this server: their files, saved pipelines, published apps and run logs. `RR_STORE_URL` moves it (to another folder, or to S3 or Azure Blob); then back up that store instead.                                                                                                                 |
+| Task data          | `data/` beside the runtime directory (`/opt/data` for `/opt/rocketride-engine`)                                    | Every task's working folder.                                                                                                                                                                                                                                                                                              |
+
+The engine checks the account file store before it serves: it writes one
+small test file (`.store-probe-<random>`) under the store's prefix or folder,
+reads it back and deletes it, and refuses to start, naming the step that
+failed, when it cannot. For an S3 or Azure Blob store this means:
+
+- The store's identity needs write and delete permission under the
+  configured prefix, not only read.
+- On a versioned S3 bucket, each start leaves one delete-marked version of
+  the test object behind. A lifecycle rule that expires noncurrent versions
+  removes them.
+- A bucket or container under a policy that refuses deletes (S3 Object Lock,
+  an Azure immutability policy or legal hold) fails the delete, so the
+  engine refuses to start on it.
+
+The rest of the home folder holds caches (Python packages, downloaded models)
+that the engine fills again when they are missing.
+
+The home folder is the one of the user the engine runs as, so the saved
+connections are at:
+
+| Install                                        | Saved connections                                                                                                                                                              |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Runtime directory started from a shell         | `~/.rocketlib/` of that user (`%USERPROFILE%\.rocketlib\` on Windows)                                                                                                          |
+| Runtime directory under the systemd unit above | `.rocketlib/` in the home folder of the unit's `User=` (`rocketride`)                                                                                                          |
+| VS Code extension, local engine                | your own `~/.rocketlib/` (`%USERPROFILE%\.rocketlib\` on Windows)                                                                                                              |
+| VS Code extension, service mode                | the service's account: `C:\Windows\System32\config\systemprofile\.rocketlib\` (Windows, LocalSystem), `/var/root/.rocketlib/` (macOS, root), `/root/.rocketlib/` (Linux, root) |
+| Docker image                                   | `/home/rocketride/.rocketlib/` (`HOME` is `/home/rocketride`): see [Docker](/operate/self-hosting/docker#persistence)                                                          |
+| Kubernetes chart                               | `/home/rocketride/.rocketlib/`, on the pod's home volume: see [Kubernetes](/operate/self-hosting/kubernetes#what-survives-an-upgrade)                                          |
+
+They stay where they are across an engine upgrade wherever the home folder
+does: a container must keep its home folder on a volume.
+
+Every engine one user runs reads the same two files, so two engines of one
+user (a development server and the VS Code extension's local engine, for
+example) share their saved connections: a connection saved in one is listed
+in the other.
+
+An engine keeps no saved connections, and logs one warning at start saying
+why, when it has no home folder (`HOME` is not set, `USERPROFILE` on
+Windows, and none is known for its user), or, on Linux and macOS, when its
+`.rocketlib` folder is a symbolic link, is owned by another user, or can be
+written by other users. Every node that needs a connection then fails until
+that is fixed.
+
+## Upgrade
+
+The server variables are inside the runtime directory, so a new runtime
+directory starts without them. Copy them over before you start the new
+release:
+
+```bash
+# Stop the engine (systemd: sudo systemctl stop rocketride)
+
+# Extract the new release beside the old one, so both see the same data/ folder
+mkdir rocketride-engine-new && tar -xzf "$ARCHIVE" -C rocketride-engine-new
+
+# Carry over the server variables (.env may not exist)
+cp -p rocketride-engine/.env rocketride-engine-new/ 2>/dev/null || true
+
+# Only when RR_STORE_URL names a folder INSIDE the runtime directory (see below):
+# carry that folder over too, at the same path
+# cp -a rocketride-engine/<store folder> rocketride-engine-new/<store folder>
+
+# Swap the folders, then start the engine again
+mv rocketride-engine rocketride-engine-old && mv rocketride-engine-new rocketride-engine
+```
+
+The saved connections (`~/.rocketlib/credentials.json` and `credentials.key`),
+the account file store at its default place (`~/.rocketlib/store`) and the
+task data folder are outside the runtime directory and stay where they are.
+
+A store you placed yourself is where `RR_STORE_URL` says. When that is a
+folder inside the runtime directory (a `filesystem://` URL under
+`rocketride-engine/`, or a relative path, which is read against the folder
+the engine starts in), the swap above leaves it behind in the old folder:
+copy it into the new one at the same path before the swap, as the commented
+line shows, or move it outside the runtime directory and point
+`RR_STORE_URL` at its new place. Either way, check after the start that your
+pipelines, apps and files are listed before you remove anything.
+
+Remove `rocketride-engine-old` once the new release runs, your connections
+are listed in Settings > Agent Connections, and a store that lived inside it
+has been checked in its new place.
+
+**Upgrading from an engine that kept the saved connections in the runtime
+directory.** An older engine kept `credentials.json` and `credentials.key` in
+its runtime directory. This engine reads them only from `~/.rocketlib/` and
+does not move them: move them once, by hand, as the user the engine runs as,
+before you remove the old runtime directory, and before you save any new
+connection. Until you do, Settings > Agent Connections lists none. An engine
+that finds the two files beside itself and neither in `~/.rocketlib/` logs a
+warning at start naming both places; once a new connection is saved,
+`~/.rocketlib/` holds the two files and the warning stops. Moving the old
+files after that replaces the new file and its key, and the connections
+saved since are lost.
+
+```bash
+# As the engine's user; on Windows, move them into %USERPROFILE%\.rocketlib\ instead
+mkdir -p ~/.rocketlib && chmod 700 ~/.rocketlib
+mv rocketride-engine-old/credentials.json rocketride-engine-old/credentials.key ~/.rocketlib/
+```
+
+The [VS Code extension](/clients/vscode)'s local engine is a runtime directory
+too (`engine/` under `%LOCALAPPDATA%\RocketRide` on Windows,
+`~/Library/Application Support/RocketRide` on macOS, `~/.config/RocketRide` on
+Linux; for the service mode, under `C:\ProgramData\RocketRide`,
+`/Library/RocketRide` or `/opt/rocketride`), and installing a new engine
+version replaces that folder whole. The saved connections are not in it, so an
+update keeps them. An `engine/` folder an older engine ran from may still hold
+`credentials.json` and `credentials.key`: the update deletes them with the
+folder, so move them into the `.rocketlib` folder of the table above once,
+with the engine stopped, before you update.
+
 ## Verify it is running
 
 The engine serves a public version endpoint on port 5565:
@@ -174,13 +295,21 @@ curl http://localhost:5565/version
 ## Connect a client
 
 Point any [SDK](/clients/typescript) or the [CLI](/connect/cli) at the engine. The
-client must send a key. Use the key the engine was started with; an engine started
-without `ROCKETRIDE_APIKEY` accepts any non-empty value:
+client must send a key. Use the key the engine was started with. An engine started
+without `RR_APIKEY` accepts any non-empty value, and only starts that way when
+it listens on `127.0.0.1` or `localhost`; on any other address it refuses to start
+until the key is set:
 
 ```bash
-ROCKETRIDE_URI=ws://localhost:5565
-ROCKETRIDE_APIKEY=rr_local
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=rr_local
 ```
+
+These two are the client's. If you later start the engine from the same shell
+it inherits `ROCKETRIDE_APIKEY`, and an engine that has it without its own
+`RR_APIKEY` refuses to start. Give the engine the same key
+(`export RR_APIKEY=rr_local`), or start it from a shell that does not have the
+client's variable.
 
 ```typescript
 import { RocketRideClient } from 'rocketride';
@@ -190,19 +319,27 @@ await client.connect();
 ```
 
 Expose the engine beyond localhost and you should put it behind TLS and
-authentication (set `ROCKETRIDE_APIKEY`). For a clustered deployment, see the Helm
-chart under `deploy/helm/rocketride/`.
+authentication: set `RR_APIKEY` in the engine's environment, and clients send
+that key as `ROCKETRIDE_APIKEY`. An engine that has `ROCKETRIDE_APIKEY` but not
+`RR_APIKEY` refuses to start, so a key meant for it is never silently ignored.
+For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 
 ## Provider credentials
 
 Pipelines that call external models or stores need those providers' API keys.
-Supply them as environment variables in the engine's environment (never committed);
-a node's `config` references the variable rather than the literal secret. See
-[Nodes](/nodes) for each provider's required keys.
+A key is a field of a connection, added in Settings > Agent Connections and
+kept in the server's keyring; the pipeline never holds it. A node names its
+connection in its config (`"connection": "OpenAI"`), and a run looks the name up
+as the runner's own connection, else their home team's, else the workspace's.
+Nothing fills a `${...}` placeholder in a pipeline: the server and the engine
+fill nothing from an environment. See [Nodes](/nodes) for each provider's
+connection fields, and [Agent Connections](/concepts/how-agents-run#agent-connections).
 
 ## Related
 
 - [Cloud](/operate/cloud): the managed alternative.
+- [Tasks in containers](/operate/self-hosting/task-containers): run each
+  pipeline in a container of its own (`--runtime=docker`).
 - [WebSocket protocol](/connect/websocket): what clients speak to the engine.
 - [Runtime & engine](/concepts/runtime-engine): what the engine does with a
   pipeline.

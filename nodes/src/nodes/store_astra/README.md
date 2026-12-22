@@ -42,24 +42,23 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Profiles
-
-Default: **Astra DB cloud server** (`cloud`).
-
-| Profile | Endpoint | Collection |
-| --- | --- | --- |
-| Local test server | `http://localhost:8080` | `ROCKETRIDE` |
-| Astra DB cloud server **(default)** | Set an API endpoint | `ROCKETRIDE` |
-
 ## Configuration
 
-Choose the profile, then provide the endpoint, token, collection, similarity, and retrieval score for the Astra database. The profile supplies the initial connection values; most deployments only need to replace the cloud endpoint and token. Feed an embedding node before this store: an arriving document without an embedding raises an error instead of being stored.
+Configure the collection, the retrieval score and the tool-server name; where the database is and its token belong to the connection. Feed an embedding node before this store: an arriving document without an embedding raises an error instead of being stored.
 
-### Endpoint, token, and collection
+### Connection
 
-Set **API Endpoint** to the Astra Data API endpoint and **Application Token** to the token used by `DataAPIClient`. The local profile deliberately starts with a local endpoint and test token, so replace both values when it is not your test server. A bad endpoint or token surfaces when the client uses the API; this node does not make a save-time connection probe.
+The node reaches Astra DB through an Agent Connections connection of the `astra` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node's config holds no endpoint and no token; a run whose node names no Astra DB connection is refused at start. The connection holds:
 
-Set a collection name before ingesting. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
+- **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. The node sends to the address the connection holds, whatever it is; nothing in RocketRide decides which addresses a connection may name, so which hosts the engine can reach is the operator's network policy.
+- **Application token**: the database's application token (`AstraCS:...`), or the token your own Data API server expects.
+- **Collections**: the collections the connection may reach, in the database's `default_keyspace`. With none listed it reaches none.
+
+A bad endpoint or token surfaces when the node first calls the Data API; this node does not make a save-time connection probe.
+
+### Collection
+
+The collection is a parameter: a call may name another one. The node sends it to the Data API with the connection's token, so the token's own permissions decide which collections it reaches: list the node's collections on the connection, and give the token only those. It must start with a letter or number, and the remaining characters may only be letters, numbers, or underscores; startup rejects any other name. This matters before the first write because that write creates the collection—correct the name rather than expecting a later query to create it.
 
 ### Similarity and embedding dimension
 
@@ -69,9 +68,7 @@ The first successful ingest fixes the collection's vector dimension from the inc
 
 The generated configuration supplies the requested retrieval score, while the store also has a hard floor: semantic hits below `0.20` are discarded before they reach any output lane. Raise the configured score when loosely related context is polluting answers; lower it when relevant content is absent, while remembering that values below the hard floor cannot restore those results. Keyword search does not carry this vector-similarity filter.
 
-### Profile choice and first write
-
-The cloud profile is the default and begins with empty endpoint and token values, which is the right starting point for an Astra deployment. The local profile is specifically a test-server preset: it uses `http://localhost:8080`, `test-token`, and the `ROCKETRIDE` collection. Select it only when that is the server you intend to reach; it is not a discovery mode for a cloud database.
+### First write
 
 The first write has two responsibilities: it creates the collection and supplies the vector dimension used for it. Send a small, representative embedded document after configuration rather than letting the first production batch establish an accidental dimension. Reads, deletes, and renders before that first creation are safe but return no stored content.
 
@@ -87,7 +84,9 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-Set **API Endpoint** to the Astra Data API endpoint and **Application Token** to the token passed to the Data API client. The local profile also has endpoint and token values, so replace them when connecting to a different local server. The node passes the configured token directly to the Data API client; it does not offer a second authentication mode.
+The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
+
+The client is the caller's, and its handles' HTTP clients are closed when the control ends. The collection is a parameter: a call naming a collection the node's connection does not allow is refused before anything is sent, and the token's own permissions decide the rest. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 
@@ -128,14 +127,13 @@ Agent `search` needs an embedding for semantic retrieval, and agent `upsert` nee
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `astra_db.api_endpoint` | `string` | **API Endpoint**<br/>Enter the server API endpoint e.g. <instance-name>.<region>.apps.astra.datastax.com |  |
-| `astra_db.application_token` | `string` | **Application Token**<br/>Enter the server API application token |  |
-| `astra_db.provider` | `string` |  | const: `"astra_db"` |
-| `astra_db.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names astra.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"astra"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names astra.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"astra"` |
 
 ## Dependencies
 
-- `astrapy`
+- `astrapy` `==2.3.2`
 
 ## Source
 

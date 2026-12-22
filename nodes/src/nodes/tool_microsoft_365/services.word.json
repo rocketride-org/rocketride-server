@@ -1,6 +1,7 @@
 {
 	"title": "Word",
-	"protocol": "tool_word://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_word://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,26 +10,16 @@
 	"prefix": "word",
 	"icon": "word.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/word",
-	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Authenticates via an Entra app (client credentials) or user OAuth."],
-	"tile": ["Word (${parameters.word.access})"],
+	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Signs in with a Microsoft 365 connection."],
+	"tile": ["Word (${parameters.word.wordAccess})"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Word",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "write"
-			}
-		}
-	},
-	"fields": {
-		"word.access": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
+	//
+	"propertyDefinitions": {
+		"word.wordAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": "Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF).",
@@ -39,11 +30,21 @@
 			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Word",
-			"properties": ["type", "microsoft.authType", "word.access"]
-		}
-	]
+	"properties": ["type", "word.wordAccess"],
+	//
+	// Required:
+	//		The node's Microsoft 365 sign-in connection: the grant the person
+	//		signed in with and the accesses it allows
+	//		(core/services.common.microsoft.json). beginGlobal reads its token
+	//		with self.server.credentials('microsoft'). What the connection allows
+	//		of wordAccess is held by the connection; a node whose level it does not
+	//		allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["microsoft.grant"],
+		"scopes": [{ "field": "wordAccess" }]
+	}
 }

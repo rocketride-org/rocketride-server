@@ -14,8 +14,8 @@ response sink that appends one entry per document.
     webhook -> embedding_transformer -> response_documents  (node under test)
 
 64 documents in one write flushes inside writeDocuments, the path that doubled. 63
-leaves the buffer short so nothing flushes until close(), which must not
-preventDefault or Parent::close() is suppressed and the chunks never arrive.
+leaves the buffer short so nothing is forwarded until flush(), which must not
+preventDefault or the engine's flush is suppressed and the chunks never arrive.
 """
 
 import json
@@ -33,7 +33,7 @@ pytestmark = pytest.mark.skip_node
 # IInstance.maxDocuments, the buffer size that triggers a flush.
 MAX_DOCUMENTS = 64
 
-EMBEDDING = {'id': 'embed_1', 'provider': 'embedding_transformer', 'config': {'profile': 'miniLM'}}
+EMBEDDING = {'id': 'embed_1', 'provider': 'rocketride.embedding_transformer', 'config': {'profile': 'miniLM'}}
 
 
 def _documents_payload(count: int) -> bytes:
@@ -63,7 +63,7 @@ def _chain(middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
         A pipeline dict for `client.use()`, with a fresh `project_id` so repeated
         runs never collide with a still-registered pipeline.
     """
-    components = [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []}]
+    components = [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []}]
 
     prev = 'webhook_1'
     if middle is not None:
@@ -73,12 +73,12 @@ def _chain(middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
     components.append(
         {
             'id': 'response_1',
-            'provider': 'response_documents',
+            'provider': 'rocketride.response_documents',
             'config': {},
             'input': [{'lane': 'documents', 'from': prev}],
         }
     )
-    return {'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
+    return {'schema': 2, 'project_id': str(uuid.uuid4()), 'source': 'webhook_1', 'components': components}
 
 
 async def _deliveries(client, pipeline: Dict[str, Any], payload: bytes) -> int:
@@ -151,9 +151,9 @@ async def test_full_batch_delivered_once(client):
     )
 
 
-async def test_partial_batch_delivered_once_on_close(client):
+async def test_partial_batch_delivered_once_on_flush(client):
     """
-    One document below the threshold, so nothing flushes until close().
+    One document below the threshold, so nothing is forwarded until flush().
 
     Args:
         client: Connected RocketRide client (fixture).
@@ -161,6 +161,6 @@ async def test_partial_batch_delivered_once_on_close(client):
     await _assert_forwarded_once(
         client,
         MAX_DOCUMENTS - 1,
-        'Below maxDocuments the buffer is flushed from close(), which must forward without '
-        'preventDefault() so Parent::close() still runs',
+        'Below maxDocuments the buffer is forwarded from flush(), which must forward without '
+        'preventDefault() so the engine flush still runs',
     )

@@ -19,28 +19,26 @@ The node adds an `embedding` and `embedding_model` to documents and questions. C
 
 ## Profiles
 
-Default: **Text Small - A highly efficient model** (`text-embedding-3-small`).
+Default: **text-embedding-3-small** (`text-embedding-3-small`).
 
 | Profile | Model | Context tokens |
 |---|---|---|
 | `text-embedding-3-small` *(default)* | `text-embedding-3-small` | 8,191 |
 | `text-embedding-3-large` | `text-embedding-3-large` | 8,191 |
 | `text-embedding-ada-002` | `text-embedding-ada-002` | 8,191 |
-| `text-embedding-004` | `text-embedding-004` | 2,048 |
-| `text-embedding-005` | `text-embedding-005` | 2,048 |
-| `text-embedding-3-small-inference` | `text-embedding-3-small-inference` | 8,191 |
-| `text-embedding-ada-002-v2` | `text-embedding-ada-002-v2` | 8,191 |
-| `text-embedding-large-exp-03-07` | `text-embedding-large-exp-03-07` | 8,192 |
-| `text-embedding-preview-0409` | `text-embedding-preview-0409` | 3,072 |
 
-This node currently supports `text-embedding-3-small`, `text-embedding-3-large`,
-and `text-embedding-ada-002`. The other declared profiles require LiteLLM
-routing, which this node does not currently implement; selecting one sends its
-model name to the OpenAI endpoint and fails during the startup probe.
+This node supports `text-embedding-3-small`, `text-embedding-3-large` and
+`text-embedding-ada-002`, the embedding models OpenAI lists.
+
+Deprecated model: `text-embedding-ada-002`, OpenAI's older embedding model, which
+`text-embedding-3-small` improves on at a lower price. The settings form does not offer it
+for a new choice. A pipeline that already uses it keeps it, and the form shows it marked
+deprecated. Move such pipelines to `text-embedding-3-small`; stored vectors must be
+embedded again, since the two models' vectors differ.
 
 ## Configuration
 
-Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model and token limit, and probes the selected model with `dummy` at startup to discover the vector size; account for that small startup request.
+Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model. The token limit it windows long inputs by is LangChain's `OpenAIEmbeddings.embedding_ctx_length` (8191 tokens), not the profile's `tokens` value; for the three supported models the two agree. It probes a model with `dummy` the first time it is used, to discover its vector size; account for that one small request per model.
 
 ### Model
 
@@ -48,11 +46,11 @@ The model value is passed to `OpenAIEmbeddings`. Keep the same profile for inges
 
 ## Authentication
 
-Set the secure `llm.cloud.apikey` field for the selected profile. RocketRide
-resolves this field as `apikey` and passes it to `OpenAIEmbeddings`. If no
-configured key is available, `langchain-openai` can fall back to the engine
-process's `OPENAI_API_KEY` environment variable. The startup probe fails when
-neither source provides a usable key.
+The node has no `apikey` field and holds no key. Its service declares an `openai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
+key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"),
+and a model's first use (its probe) fails when the connection's key is not usable.
 
 ## Upstream docs
 
@@ -66,8 +64,7 @@ neither source provides a usable key.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `openai_embed.model` | `string` | **Model name**<br/>OpenAI model to use for embedding |  |
-| `openai_embed.profile` | `string` | **Model**<br/>OpenAI embedding model | `"text-embedding-3-small"` |
+| `model` | `string (selector)` | **Model**<br/>OpenAI embedding model<br/>One of: `text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002` | `"text-embedding-3-small"` |
 
 ## Dependencies
 

@@ -1,35 +1,82 @@
+# =============================================================================
+# MIT License
 # Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+LLMBase - the shared IInstance of every LLM node.
+
+The chat is the control's; the model, its limits and the tuning leaves are
+this call's (plan 4.1 rule 4): each request resolves them from
+``self.settings`` and serves them on the chat (``ChatBase.calling``), so one
+control answers a call on one model and the next on another without
+rebuilding its IGlobal.
+"""
 
 import inspect
 from typing import Callable, List, Optional
 
-from rocketlib import IInstanceBase, invoke_function, warning
+from rocketlib import IInstanceBase, IJson, getServiceDefinition, invoke_function, warning
+from ai.common.chat import ChatCall, SettingMissing
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Question, Answer, AnswerError
+from ai.common.scopes import setting_words
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
 from ai.common.llm_tools import InvalidTurn, ToolsUnsupported, is_turn
-from ai.common.model_gateway import HostedModelError
 
 
-def _turn_error(e: Exception) -> AnswerError:
+def _missing_text(e: SettingMissing, node: str) -> str:
+    """What a person reads of a call refused for a setting the node lacks: the node, the setting, where to set it."""
+    return f"{node} has no {setting_words(e.setting)}. Set it in the node's settings."
+
+
+def _failure_text(e: Exception, node: str) -> str:
+    """
+    A failed call as a person reads it after ``**LLM error** —``.
+
+    A setting the node lacks names the node and the setting; a refusal of the node's connection
+    (``Credential.require``) is its own sentence; any other failure keeps its kind beside its
+    words, sanitized, since the provider's text can echo the key it refused.
+
+    Args:
+        e: The failure.
+        node: The node's title.
+
+    Returns:
+        The words.
+    """
+    from rocketlib import CredentialRefused
+
+    if isinstance(e, SettingMissing):
+        return _missing_text(e, node)
+    said = sanitize_provider_message(str(e))
+    if isinstance(e, CredentialRefused):
+        return said
+    return f'{type(e).__name__}: {said}'
+
+
+def _turn_error(e: Exception, node: str) -> AnswerError:
     """Type a failed turn, so a client can tell its own mistake from the provider failing.
 
     Only our own messages go back. The provider's text can hold URLs, request ids and org
-    names, so a provider error names just the exception type; the full text is logged.
+    names, so a provider error names just the exception type; the full text is logged. A
+    value the node's connection does not allow (``Credential.require``) is answered
+    ``invalid_request`` with the reason ``not_allowed`` and the server's own sentence, which
+    names the connection, never a secret. A setting the node lacks is answered
+    ``invalid_request`` with the sentence naming the node (``node``) and the setting.
     """
+    from rocketlib import CredentialRefused
+
+    if isinstance(e, CredentialRefused) and e.code == 'not_allowed':
+        return AnswerError(code='invalid_request', reason='not_allowed', message=str(e))
+    if isinstance(e, SettingMissing):
+        return AnswerError(code='invalid_request', message=_missing_text(e, node))
     if isinstance(e, ToolsUnsupported):
         return AnswerError(code='tools_unsupported', message=str(e))
     if isinstance(e, InvalidTurn):
         return AnswerError(code='invalid_request', message=str(e))
-    if isinstance(e, HostedModelError):
-        # Our own sentence for a refusal of hosted models; it holds no provider text
-        return AnswerError(code='provider_error', message=str(e))
     return AnswerError(code='provider_error', message=f'the model provider call failed ({type(e).__name__})')
-
-
-def _shown_error(e: Exception) -> str:
-    """The error as a text answer and the log show it: a hosted refusal is already a sentence."""
-    return str(e) if isinstance(e, HostedModelError) else f'{type(e).__name__}: {e}'
 
 
 class LLMBase(IInstanceBase):
@@ -37,7 +84,33 @@ class LLMBase(IInstanceBase):
 
     This class is the canonical node-level base for LLM providers and adapters.
     Provider-specific request/retry behavior remains in ai.common.chat.ChatBase.
+
+    The chat client is the CONTROL's (plan 4.1 rule 1): the node's IGlobal
+    builds ``_chat`` once in ``beginGlobal`` from ``self.config``, the
+    control's resolved configuration, and every binding of that control
+    reads it through ``self.IGlobal``. The values of a call are this
+    binding's: ``_call`` resolves them from ``self.settings``.
     """
+
+    def _call(self) -> ChatCall:
+        """Return this call's generation values, resolved from ``self.settings``."""
+        return self.IGlobal._chat.resolve_call(self.settings)
+
+    def _node_title(self) -> str:
+        """
+        The node's title as the canvas shows it: the name it was given, else its service's title.
+
+        Returns:
+            The title; the provider's name when its service is not found.
+        """
+        glb = getattr(self.IGlobal, 'glb', None)
+        name = str(getattr(glb, 'name', '') or '').strip()
+        if name and name != str(getattr(glb, 'id', '') or ''):
+            return name
+        provider = str(getattr(glb, 'logicalType', '') or '')
+        definition = getServiceDefinition(provider) if provider else None
+        title = IJson.toDict(definition).get('title') if definition else None
+        return title if isinstance(title, str) and title.strip() else provider or 'The model node'
 
     def _question(
         self,
@@ -51,31 +124,33 @@ class LLMBase(IInstanceBase):
         # Every driver passes here, including those that override chat(), so the refusal
         # happens before any provider call and costs no tokens.
         if is_turn(question) and not getattr(chat, 'supports_tools', False):
-            raise ToolsUnsupported(getattr(chat, '_model', None) or type(chat).__name__)
+            raise ToolsUnsupported(self._call().model or type(chat).__name__)
         # Publish the stop sequences on the per-call contextvar so ChatBase's model sinks
         # forward them to the provider API. A contextvar (not a chat() kwarg) leaves the
         # many chat()/_chat() provider overrides untouched. Reset in finally so a stop from
         # one request never bleeds into the next on a reused chat instance.
         token = STOP_SEQUENCES_VAR.set(stop or None)
         try:
-            # Legacy drivers override chat(self, question) without streaming callbacks.
-            try:
-                accepts_stream = 'on_chunk' in inspect.signature(chat.chat).parameters
-            except (TypeError, ValueError):
-                accepts_stream = True
-            if not accepts_stream:
-                return chat.chat(question)
-            return chat.chat(
-                question,
-                on_chunk=on_chunk,
-                on_finish=on_finish,
-                on_reasoning_chunk=on_reasoning_chunk,
-            )
+            # Every request the chat sends for this question reads this call's values
+            with chat.calling(self._call()):
+                # Legacy drivers override chat(self, question) without streaming callbacks.
+                try:
+                    accepts_stream = 'on_chunk' in inspect.signature(chat.chat).parameters
+                except (TypeError, ValueError):
+                    accepts_stream = True
+                if not accepts_stream:
+                    return chat.chat(question)
+                return chat.chat(
+                    question,
+                    on_chunk=on_chunk,
+                    on_finish=on_finish,
+                    on_reasoning_chunk=on_reasoning_chunk,
+                )
         finally:
             STOP_SEQUENCES_VAR.reset(token)
 
     def writeQuestions(self, question: Question):
-        # Stream the model's reasoning live, one line at a time, on the chat-ui
+        # Stream the model's reasoning live, one line at a time, on the chat
         # 'thinking' lane (same channel as agents). The answer is written normally.
         buf: list = []
 
@@ -119,11 +194,13 @@ class LLMBase(IInstanceBase):
                     on_reasoning_chunk=on_reasoning_chunk,
                 )
             except Exception as e:
-                warning(f'writeQuestions: LLM call failed: {_shown_error(e)}')
+                # The provider's raw text can echo the key it refused: what is shown is sanitized
+                said = sanitize_provider_message(str(e))
+                warning(f'writeQuestions: LLM call failed: {type(e).__name__}: {said}')
                 if is_turn(question):
-                    answer = Answer(error=_turn_error(e))
+                    answer = Answer(error=_turn_error(e, self._node_title()))
                 else:
-                    err_msg = f'**LLM error** — {_shown_error(e)}'
+                    err_msg = f'**LLM error** — {_failure_text(e, self._node_title())}'
                     answer = Answer()
                     answer.setAnswer(err_msg)
                 # A turn that failed after burning tokens still spent them: the adapters
@@ -144,15 +221,29 @@ class LLMBase(IInstanceBase):
 
     @invoke_function
     def getContextLength(self, _param):
-        return self.IGlobal._chat.getTotalTokens()
+        """Return the context window of this call's model."""
+        chat = self.IGlobal._chat
+        with chat.calling(self._call()):
+            return chat.getTotalTokens()
 
     @invoke_function
     def getOutputLength(self, _param):
-        return self.IGlobal._chat.getOutputTokens()
+        """Return the most tokens one reply of this call's model may hold."""
+        chat = self.IGlobal._chat
+        with chat.calling(self._call()):
+            return chat.getOutputTokens()
 
     @invoke_function
     def getTokenCounter(self, _param):
-        return self.IGlobal._chat.getTokens
+        """Return a counter of this call's model's tokens; it keeps the call, so it counts the same wherever it runs."""
+        chat = self.IGlobal._chat
+        call = self._call()
+
+        def count(value: str) -> int:
+            with chat.calling(call):
+                return chat.getTokens(value)
+
+        return count
 
     @invoke_function
     def ask(self, param):

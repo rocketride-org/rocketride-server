@@ -24,19 +24,21 @@
 """
 Global (connection-level) state for the HydraDB database node.
 
-Reads config, builds the HydraDB REST client, and clears the API key on teardown.
-Building the client performs no network I/O, so it is safe in canvas config mode.
+Reads the resolved config, fetches the node's ``hydradb`` connection when the
+pipeline starts and builds the HydraDB REST client from its key: HydraDB's
+public API, or a private deployment at the connection's Custom endpoint (with
+its CA, when it names one). Building the client performs no network I/O.
 """
 
 from __future__ import annotations
 
-import os
-from typing import Optional
+from typing import Any, Optional
 
-from rocketlib import IGlobalBase, warning
-from ai.common.config import Config
+import httpx
 
-from .hydradb_client import HydraDBClient
+from rocketlib import IGlobalBase
+
+from .hydradb_client import DEFAULT_BASE_URL, HydraDBClient
 
 
 class IGlobal(IGlobalBase):
@@ -44,43 +46,70 @@ class IGlobal(IGlobalBase):
 
     client: Optional[HydraDBClient] = None
     database: str = ''
-    collection: str = 'default'
-    max_results: int = 10
+    #: The collection every call reads and writes in, trimmed (the node's setting, never a call's)
+    collection: str = ''
+    _http_client: Any = None
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Read config and build the HydraDB client (no network I/O here)."""
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        """Fetch the node's HydraDB connection and build the client from its key (no network I/O here).
 
-        api_key = (config.get('api_key') or os.environ.get('HYDRA_DB_API_KEY') or '').strip()
-        self.database = (config.get('database') or '').strip()
-        self.collection = (config.get('collection') or 'default').strip() or 'default'
+        The schema marks the database required, so the resolver has refused a
+        config without one. The collection is the node's setting too, read here
+        once, so a call cannot point the node at another collection; the
+        instance passes it to every client method. The result count is a
+        per-call parameter.
 
-        try:
-            self.max_results = max(1, min(100, int(config.get('max_results', 10))))
-        except (TypeError, ValueError):
-            self.max_results = 10
+        The node reads no environment variable (R427). An engine whose
+        environment still names a private deployment in HYDRA_DB_BASE_URL, which
+        chose this node's endpoint before, is refused before launch by the
+        server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
 
-        self.client = HydraDBClient(api_key, self.database, collection=self.collection)
+        Raises:
+            ValueError: The configured collection is absent or blank after
+                trimming; the start fails before the connection is fetched.
+        """
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import connection_httpx_kwargs
+
+        config = self.config
+
+        self.database = config.database.strip()
+
+        # The collection is the node's setting, not a param: a call cannot widen the node to
+        # another collection. An absent, None or blank value fails the start rather than let the
+        # client fall back to HydraDB's 'default' collection
+        collection = config.get('collection')
+        self.collection = collection.strip() if isinstance(collection, str) else ''
+        if not self.collection:
+            raise ValueError('graph_hydradb: the Collection setting is required: name the collection every call uses')
+
+        # The connection's key, and its private deployment and that deployment's CA when it names them
+        creds = self.server.credentials('hydradb')
+        fields = creds.fields
+        # A deployment that names its CA is trusted through it and the server's outbound CA only; one naming none
+        # through certifi's roots and the server's outbound CA
+        ca = str(fields.get('caCertificate') or '')
+
+        # One httpx client, its base URL the connection's endpoint and the key on every request, shared by every
+        # call of this control
+        self._http_client = httpx.Client(
+            # Nothing from the environment, the operator's outbound proxy, and those roots
+            **connection_httpx_kwargs(ca, base='system' if ca else 'certifi', pinned=True),
+            cookies=no_cookies(),
+            base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+            headers={'Authorization': f'Bearer {fields["apikey"]}'},
+        )
+        self.client = HydraDBClient(self.database, self._http_client)
 
     def endGlobal(self) -> None:
-        """Clear the API key from memory and drop the client."""
-        if self.client is not None:
-            self.client.api_key = ''
+        """Drop the client and close the HTTP client it sent through."""
         self.client = None
-
-    def validateConfig(self) -> None:
-        """Save-time validation. Must warn(), never raise (runs during canvas editing)."""
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        api_key = (config.get('api_key') or os.environ.get('HYDRA_DB_API_KEY') or '').strip()
-        database = (config.get('database') or '').strip()
-
-        if not api_key:
-            warning('HydraDB: an API key is required (set the API Key field or the HYDRA_DB_API_KEY env var).')
-            return
-        if not database:
-            warning('HydraDB: a database is required. Create one in the HydraDB dashboard.')
-            return
+        http, self._http_client = self._http_client, None
+        if http is not None:
+            http.close()

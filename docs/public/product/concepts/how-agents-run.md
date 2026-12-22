@@ -98,9 +98,9 @@ loop with its LLM, memory and tools, then returns its answer.
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "agent_2", "provider": "agent_rocketride",
+  { "id": "agent_2", "provider": "rocketride.agent_rocketride",
     "config": { "agent_description": "Specialist: does arithmetic with its Python tool." },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -120,6 +120,11 @@ loop with its LLM, memory and tools, then returns its answer.
 - The `agent_description` setting is what the parent reads when it decides
   whether to delegate.
 
+For a complete coordinator and specialists pipeline you can run, see
+`support-triage.pipe` in [Agent Templates](/examples/agent-templates): a
+manager agent reads a ticket and hands it to a billing or a technical specialist
+agent.
+
 `agent_rocketride` is the native agent. The `agent_crewai`, `agent_langchain`,
 `agent_deepagent` and `agent_llamaindex` nodes run those frameworks inside a
 pipeline instead.
@@ -132,7 +137,7 @@ What the agent remembers depends on where the memory lives:
 | --- | --- |
 | Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. When the run ends, it tries to delete what it stored there. A delete that fails is logged, and that value stays in the node. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
-| Chat in the chat page (the chat source in VS Code or a browser) | The page sends up to six of the latest chat messages as history with each question. |
+| Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
 | Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
 
 Send history from the Python SDK:
@@ -159,32 +164,32 @@ live:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "fs_1", "provider": "tool_filesystem",
+  { "id": "fs_1", "provider": "rocketride.tool_filesystem",
     "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
 ```
 
 The `pathWhitelist` refuses any call whose path does not start with `memory/`,
-and the store refuses paths that lead outside its folder. The pattern checks the
-path the agent names, not where the file really is, so do not treat it as a
-sandbox.
-Listing with no path still shows the top level of the storage folder, where
-other nodes keep files too; add `"allowList": false` to `fs_1` if the agent
-must not see it.
+and the store refuses paths with `..`. It checks the path the agent names, not
+where the file really is: the agent cannot create links, but a symbolic link
+that someone with access to the server places under `memory/` is followed. Do
+not treat it as a sandbox.
+Listing with no path still shows the top level of the node storage folder,
+where other nodes keep files too; add `"allowList": false` to `fs_1` if the
+agent must not see it.
 
 The agent reads the file at the start of a chat and writes to it when asked to
 remember something, so the notes carry over to later chats and engine
 restarts. Keep in mind:
 
 - It works because the agent follows its instructions; nothing forces it.
-- The folder comes from the running task. A pipeline you run yourself uses
-  your own file tree, which every chat and pipeline you run shares. A deployed
-  pipeline uses one team folder for that deployment, so everyone who chats with
-  it shares the same notes.
+- The server picks the folder from the caller: each caller has their own, so
+  two people chatting with one team deployment each get their own notes. Every
+  chat and every pipeline of the same caller shares that folder.
 - Two chats writing at the same moment can overwrite each other.
 - In Docker, the file store is inside the container (under
   `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
@@ -234,33 +239,41 @@ from rocketride import RocketRideClient
 from rocketride.schema import Question
 
 pipeline = {
+    'schema': 2,
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'agent_1',
-            'provider': 'agent_rocketride',
+            'provider': 'rocketride.agent_rocketride',
             'config': {'max_waves': 10},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
-            'config': {
-                'profile': 'claude-haiku-4-5',
-                'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
-            },
+            'provider': 'rocketride.llm_anthropic',
+            'config': {'connection': 'Anthropic', 'model': 'claude-haiku-5-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
             'id': 'mem_1',
-            'provider': 'memory_internal',
+            'provider': 'rocketride.memory_internal',
             'config': {},
             'control': [{'classType': 'memory', 'from': 'agent_1'}],
         },
-        {'id': 'py_1', 'provider': 'tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {
+            'id': 'py_1',
+            'provider': 'rocketride.tool_python',
+            'config': {},
+            'control': [{'classType': 'tool', 'from': 'agent_1'}],
+        },
+        {
+            'id': 'response_1',
+            'provider': 'rocketride.response',
+            'config': {},
+            'input': [{'lane': 'answers', 'from': 'agent_1'}],
+        },
     ],
 }
 
@@ -279,12 +292,13 @@ asyncio.run(main())
 ```
 
 The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
-The model key is the `llm_1` node's `apikey` field. Here it is
-`${ROCKETRIDE_ANTHROPIC_KEY}`, which the engine fills in from the variable of
-that name in your environment or `.env` file; only `ROCKETRIDE_` variables are
-filled in (see [Security](/operate/security#credential-isolation)). Validate
-the pipeline before the first run, for example with
-`await client.validate(pipeline=pipeline)`.
+The model key is not part of the pipeline: `llm_1` names a connection called
+`Anthropic` in its config, and you, your home team or your workspace must have an
+Anthropic connection by that name (see [Agent Connections](#agent-connections)).
+Validate the pipeline before the first run, for example with
+`await client.validate(pipeline=pipeline)`: its `credentials` says whether the
+name finds a connection you may use. A run whose model node cannot use the
+connection it names is refused (`TASK_AUTH_REQUIRED`).
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
 modules with no network or file access. On a self-hosted engine you can allow
@@ -292,6 +306,130 @@ more modules, and they keep their normal abilities, so allowing a networking
 module gives the code network access. To give the agent your own function, expose it
 through an MCP server and attach [`tool_mcp_client`](/nodes/tool_mcp_client),
 or call an HTTP endpoint with [`tool_http_request`](/nodes/tool_http_request).
+
+## Agent Connections
+
+An agent's model, vector store, database and other outside services are reached
+through **connections**. A connection holds a type's fields (an endpoint, an API
+key, a login), its secret fields sealed in the server's keyring. People and
+admins manage them in **Settings > Agent Connections**, in the RocketRide web app
+and the VS Code extension.
+
+### How a pipeline uses one
+
+A node names its connection in the pipeline file, as the first key of its config:
+
+```json
+{ "id": "llm_1", "provider": "rocketride.llm_openai", "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" } }
+```
+
+When a person runs the pipeline, the name is looked up among their own
+connections of the node's type, then their home team's, then the workspace's.
+The first one found is used, for every pipeline they run, whoever published it. A
+person from another organization who runs a public agent uses their own
+organization's connections, never the publisher's. A run with no person behind
+it (a schedule, a webhook, run-now) starts the lookup at the level the pipeline
+was published on: the team, then the workspace, for a team publication; the
+workspace for a workspace or public one; the publisher's own levels for a
+personal one, which is refused once the publisher has left the organization.
+
+A connection the name finds that is disabled, needs signing in again, or does not
+allow what the node asks for refuses the run: the next level is not tried. The
+refusal names each node and why, and opens this page.
+
+### Adding a connection
+
+1. Open Settings > Agent Connections and add a connection of the type the node
+   takes.
+2. Keep the name the screen offers: the type's **standard name** (`OpenAI`,
+   `Anthropic`, `Qdrant`), which is the name the builder writes into a newly
+   dropped node. Another name works when the node's config names it. A name is
+   1 to 64 letters, digits, spaces, `-`, `_` or `.`, compared without regard to
+   case.
+3. Enter its fields and secret fields.
+4. Set what it allows. For a node setting the connection may narrow, such as a
+   model or a collection, tick the choices it may use or list the values ("All,
+   including ones added later" allows every choice, or every value). A new
+   connection starts allowing everything: every choice, and any collection or
+   database, until you untick "All" and list the ones it may use. The PostgreSQL, MySQL and
+   MariaDB connections also have **May write**, on for a new connection. With May
+   write off, the node reads with the connection's read-only user when it has
+   one, else its main user, and refuses its own writes before anything is sent.
+   With May write on, the node uses the main user for its reads too, a vector
+   store's searches and the SQL a database node is given included; only the
+   queries a database node generates (SQL a model wrote) run as the read-only
+   user when the connection has one. Writes use the main user and need May write.
+
+A connection added is found at the next start of a run. An edit reaches the runs
+using it; disabling or deleting it ends its use. A process that hears of a disable
+after the connection was turned on again treats it as an edit. This holds on the server process
+that takes the change and on every process its message reaches; a run on a
+process the message does not reach continues until it ends, and the failure is
+logged.
+
+### Sharing and overriding
+
+- **Your own** connections take no role to add, edit or delete.
+- **A team's** connections take an admin of that team. A connection provided for
+  a team is shared with every member of that team, in any pipeline they run,
+  within what it allows. The screen says so: "Everyone in &lt;team&gt; can use this
+  connection in any pipeline they run."
+- **The workspace's** connections take a workspace admin, and are shared with
+  every member of the workspace in the same way.
+
+Only the name decides: a node always names its connection, and a run never
+picks one for it. A connection meant for fewer people is provided to a smaller
+team.
+
+Adding one of your own with the same type and name as a team's or the
+workspace's is an **override**: yours is used wherever you run that name.
+Deleting yours puts you back on the one above. A team admin can override a
+workspace connection for the team the same way. A connection may be renamed; the
+screen warns: "Pipelines that name &lt;old&gt; will no longer find this connection."
+
+### Consent
+
+Before the first run of an agent or app published by another organization, of a
+pipeline sent by an installed app or by the AI assistant, or of any run in which
+a node that is not a platform node takes a connection (such a node receives the
+key itself), the owner of each connection the run will use is asked. The question
+lists each connection and what for; the answers are allow this agent, trust this
+publisher, or cancel. "Trust this publisher" never covers a node that is not a
+platform node, and an app is asked for once, as a whole.
+
+You answer for your own connections. Only an admin of a team or the workspace
+answers for its connections; a member who is not an admin can send the request
+to the admins, where it waits, or override with their own connection. The
+question is asked again when a later version uses another connection or asks for
+more, or when the name finds a different connection than the one allowed. Every
+grant and waiting request is listed in Settings, under "Allowed agents and
+publishers", where a grant can be revoked; revoking ends the runs that rest on it,
+and their next start asks again. A revoke ends the runs on the server process that
+takes it and on every process its message reaches; a run on a process the message
+does not reach continues until it ends, and the failure is logged.
+
+No question is asked for a pipeline you build and Play with your own key, one
+published inside your organization, or one published by RocketRide, when every
+node that takes a connection is a platform node; nor for a run with no person
+behind it, nor on the open-source server.
+
+### Sign-in connections
+
+A **Google** or **Microsoft 365** connection is one you sign in to on the
+connection screen (a popup on the web, the system browser in VS Code); signing in
+again replaces the grant. The grant is never in a pipeline file or a node
+setting. When the provider refuses it, the connection waits for a new sign-in and
+runs that name it are refused until its owner signs in again.
+
+### Before you publish
+
+When a pipeline or app version is published, the server records what it uses:
+each node that takes a connection, the type and name it gives, and the settings
+the connection may narrow. Publishing to a team, the workspace or the store warns
+about each name no connection provides at that level or above: the people the
+agent is for will be refused until someone adds it. The README page of an agent
+or app ends with "What this agent uses", drawn from that record, and says which
+of those connections the reader already has.
 
 ## What agents do not do today
 

@@ -31,10 +31,10 @@
 //
 //   - `items`: the builtin tools, each an id + icon + render() — their
 //     bodies live in tools/<tool>/ (PipelinesSidebarPanel, …).
-//   - `toolTabs`: the pinned MF dev tools + the Dev Tools catalog, exactly
+//   - `toolTabs`: the pinned MF dev tools + the Modules catalog, exactly
 //     the contract the hosts already wire.
 //
-// The strip is one ordered list of ALL of it (persisted tabOrder re-ranks),
+// The strip is one ordered list of ALL of it, in the module list's order,
 // selection falls back to `fallbackId` when the requested id has no tab,
 // and selecting an MF tool tab REVEALS its open window, never creates one.
 //
@@ -46,9 +46,11 @@
 
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { commonStyles, ConnectionManager } from 'shell';
+import { Button, commonStyles, ConnectionManager, EmptyState, isStoreToolPin, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
+import { isModuleUsableOnPlan } from 'shared/tools/core/moduleAccess';
+import type { ModuleAccessAccount } from 'shared/tools/core/moduleAccess';
 import { BxGridAlt, BxTrash } from 'shell';
 import { SidebarMenu, TabControl, TabPanel } from 'shell';
 import type { ViewMenu } from 'shell';
@@ -111,7 +113,7 @@ const S = {
 		objectFit: 'contain' as const,
 	} as CSSProperties,
 
-	/** Modules-list row (the Dev Tools catalog) — two-line extensions-style. */
+	/** Modules-list row (the Modules catalog) — two-line extensions-style. */
 	storeRow: {
 		display: 'flex',
 		alignItems: 'center',
@@ -139,7 +141,7 @@ const S = {
 };
 
 // =============================================================================
-// TOOL STORE PANEL — the modules list behind the strip's Dev Tools tab
+// TOOL STORE PANEL — the modules list behind the strip's Modules tab
 // =============================================================================
 
 /** One catalog entry as a store row (icon resolved against the engine). */
@@ -216,13 +218,9 @@ const ToolStorePanel: React.FC<{
 									)}
 								</div>
 								{onToggleBuiltin && (
-									<button
-										type="button"
-										onClick={() => onToggleBuiltin(b.id, !b.enabled)}
-										style={{ border: '1px solid var(--rr-border)', background: 'transparent', color: 'var(--rr-text-primary)', fontSize: 11, cursor: 'pointer', padding: '2px 8px', borderRadius: 4, flexShrink: 0, fontFamily: 'inherit' }}
-									>
+									<Button variant="secondary" small onClick={() => onToggleBuiltin(b.id, !b.enabled)}>
 										{b.enabled ? 'Disable' : 'Enable'}
-									</button>
+									</Button>
 								)}
 							</div>
 						))}
@@ -230,28 +228,28 @@ const ToolStorePanel: React.FC<{
 				</>
 			)}
 			<div style={{ display: 'flex', alignItems: 'baseline' }}>
-				<div style={{ ...panelStyles.sectionLabel, flex: 1 }}>Dev Tools</div>
+				<div style={{ ...panelStyles.sectionLabel, flex: 1 }}>Modules</div>
 				{onRefresh && (
-					<button
-						type="button"
+					<Button
+						variant="ghost"
+						small
 						onClick={() => {
 							setAvailable(undefined);
 							onRefresh?.();
 						}}
-						title="Re-fetch the app registry from the server and reload every loaded tool (after publishing a new version)"
-						style={{ border: 'none', background: 'transparent', color: 'var(--rr-text-secondary)', fontSize: 11, cursor: 'pointer', padding: '6px 8px 4px', fontFamily: 'inherit' }}
+						title="Re-fetch the app registry from the server and reload every loaded module (after publishing a new version)"
 					>
 						Refresh
-					</button>
+					</Button>
 				)}
 			</div>
 			<div style={panelStyles.sectionList}>
 				{/* An empty list is only an ANSWER once the fetch resolved:
-				    claiming no tools exist is wrong at exactly the moment the
+				    claiming no modules exist is wrong at exactly the moment the
 				    panel first opens. */}
-				{available === undefined && <div style={panelStyles.emptyLine}>Loading tools…</div>}
+				{available === undefined && <div style={panelStyles.emptyLine}>Loading modules…</div>}
 				{available !== undefined && available.length === 0 && (
-					<div style={panelStyles.emptyLine}>No tools are available.</div>
+					<div style={panelStyles.emptyLine}>No modules are available.</div>
 				)}
 				{(available ?? []).map((t) => (
 					<div
@@ -293,7 +291,7 @@ export const ToolPanel: React.FC<{ tool: ToolTab; onOpen: (id: string) => void; 
 	const navMenu: ViewMenu = {
 		entries: [
 			{ id: 'open', label: `Open ${tool.name}`, icon: <BxGridAlt size={16} /> },
-			{ id: 'remove', label: 'Remove from tools', icon: <BxTrash size={16} /> },
+			{ id: 'remove', label: 'Remove from modules', icon: <BxTrash size={16} /> },
 		],
 	};
 	return (
@@ -357,25 +355,49 @@ export interface ISidebarChromeProps {
 	fallbackId?: string;
 	/** Pinned MF dev tools + the catalog (adds their tabs + the store tab). */
 	toolTabs?: ToolTabsSidebar;
-	/** Persisted strip order (re-ranks the default sequence). */
+	/** The module list as container ids: the strip draws its tabs in this order. */
 	tabOrder?: string[];
-	/** Wire to make every tab draggable; receives the full ordered id list. */
-	onReorderTabs?: (orderedIds: string[]) => void;
+	/** Wire to make every tab draggable: a drop moves the dragged tab beside the target. */
+	onMoveTab?: (dragId: string, targetId: string, after: boolean) => void;
+	/**
+	 * The connected account (the sign-in reply, or its mirror), for a host that
+	 * mounts the chrome outside the shell's identity context (the VS Code
+	 * sidebar webview); null while there is none. It decides which dev tools
+	 * are locked and who may choose a plan. Omitted, the shell's signed-in
+	 * identity (useAuthUser) is read.
+	 */
+	account?: (ModuleAccessAccount & { organization?: { developerId?: string | null; permissions?: string[] } | null }) | null;
+	/**
+	 * A locked dev tool's "Choose a plan", for a host whose realm has no
+	 * checkout of its own (the VS Code sidebar opens its settings' billing).
+	 * Omitted, the platform plan's checkout is asked for (`shell:subscribe`).
+	 */
+	onChoosePlan?: () => void;
 }
 
 /**
  * The generic sidebar chrome: one ordered strip of builtin-tool tabs, MF
- * dev-tool tabs, and the Dev Tools catalog tab, over a keep-mounted panel
+ * dev-tool tabs, and the Modules catalog tab, over a keep-mounted panel
  * stack. Knows nothing about what any tool renders.
  */
-export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot, footerSlot, showModeStrip = false, hideModeStrip = false, sidebarMode, onSidebarModeChange, fallbackId, toolTabs, tabOrder, onReorderTabs }) => {
+export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot, footerSlot, showModeStrip = false, hideModeStrip = false, sidebarMode, onSidebarModeChange, fallbackId, toolTabs, tabOrder, onMoveTab, account: hostAccount, onChoosePlan }) => {
 	const tools = toolTabs?.tools ?? [];
-	const reorderable = Boolean(onReorderTabs);
+	const reorderable = Boolean(onMoveTab);
 	const tabsVisible = !hideModeStrip && (items.length > 1 || Boolean(toolTabs) || showModeStrip);
 
-	// The default sequence: builtin items, then pinned MF tools (icon-only —
-	// a tab exists once its icon is in hand), then the Dev Tools catalog.
-	const baseEntries = [
+	// The account, from the sign-in reply: the host's when it passes one (a host
+	// outside the shell's identity context), else the shell's. Its plan, its apps'
+	// served statuses and its developer id decide whether a dev tool is usable
+	// (moduleAccess; a server that sells no plans locks nothing). Only an org
+	// admin can check out a plan, by the shell's own test.
+	const authUser = useAuthUser();
+	const account = hostAccount !== undefined ? hostAccount : authUser;
+	const isOrgAdmin = account?.organization?.permissions?.includes('org.admin') ?? false;
+
+	// The tabs: builtin items, pinned MF tools (icon-only — a tab exists once
+	// its icon is in hand) and the Modules catalog, drawn in the module list's
+	// order (a host that passes no order draws them in this sequence).
+	const entries = [
 		...items.map((item) => ({ id: item.id, label: item.label, ...(item.icon !== undefined && item.icon !== null ? { icon: item.icon } : {}), draggable: reorderable })),
 		...tools.filter((t) => t.iconUrl).map((t) => ({
 			id: `tool:${t.id}`,
@@ -383,21 +405,11 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 			icon: <span style={{ ...S.toolTabIcon, WebkitMaskImage: `url(${t.iconUrl})`, maskImage: `url(${t.iconUrl})` }} />,
 			draggable: reorderable,
 		})),
-		...(toolTabs ? [{ id: 'toolStore', label: 'Dev Tools', icon: <CodiconExtensions size={16} />, draggable: reorderable }] : []),
+		...(toolTabs ? [{ id: 'toolStore', label: 'Modules', icon: <CodiconExtensions size={16} />, draggable: reorderable }] : []),
 	];
 	const rank = new Map((tabOrder ?? []).map((id, i) => [id, i]));
 	const modeMenu: ViewMenu = {
-		entries: baseEntries
-			.map((entry, baseIndex) => ({ entry, baseIndex }))
-			.sort((a, b) => {
-				const ra = rank.get(a.entry.id);
-				const rb = rank.get(b.entry.id);
-				if (ra !== undefined && rb !== undefined) return ra - rb;
-				if (ra !== undefined) return -1;
-				if (rb !== undefined) return 1;
-				return a.baseIndex - b.baseIndex;
-			})
-			.map(({ entry }) => entry),
+		entries: tabOrder ? entries.filter((entry) => rank.has(entry.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!) : entries,
 	};
 
 	// A requested mode is honored only when its tab exists — membership in
@@ -455,15 +467,7 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 						onSidebarModeChange?.(id as SidebarMode);
 						if (id.startsWith('tool:')) (toolTabs?.onFocusTool ?? toolTabs?.onOpenTool)?.(id.slice('tool:'.length));
 					}}
-					onReorder={onReorderTabs ? (dragId, targetId, position) => {
-						// Rebuild the DISPLAYED order with the dragged tab beside
-						// the target; the host persists the full id list.
-						const order = modeMenu.entries.map((e) => e.id).filter((id) => id !== dragId);
-						const at = order.indexOf(targetId);
-						if (at < 0) return;
-						order.splice(position === 'before' ? at : at + 1, 0, dragId);
-						onReorderTabs(order);
-					} : undefined}
+					onReorder={onMoveTab ? (dragId, targetId, position) => onMoveTab(dragId, targetId, position === 'after') : undefined}
 				/>
 			)}
 
@@ -480,7 +484,32 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 								toolStore: { content: <ToolStorePanel installedIds={new Set(tools.map((t) => t.id))} onShowTool={toolTabs.onShowTool} {...(toolTabs.onRefreshTools ? { onRefresh: toolTabs.onRefreshTools } : {})} {...(toolTabs.builtins ? { builtins: toolTabs.builtins } : {})} {...(toolTabs.onToggleBuiltin ? { onToggleBuiltin: toolTabs.onToggleBuiltin } : {})} /> },
 								...Object.fromEntries(tools.filter((t) => mountedToolIds.has(t.id) || mode === `tool:${t.id}`).map((t) => [
 									`tool:${t.id}`,
-									{ content: toolTabs.renderToolPanel?.(t.id) ?? <ToolPanel tool={t} onOpen={toolTabs.onOpenTool} onRemove={toolTabs.onRemoveTool} /> },
+									{
+										// A dev tool the server does not serve the org keeps its tab and says so; its own sidebar never loads.
+										// These tabs are the module list's catalog modules, installed from the Modules list, which lists
+										// only dev tools, so a catalog id (not `builtin.`) is the test; the tab's categories, when its host
+										// sent them, carry the freeOnEveryPlan tag. Only RocketRide's own tools need its plan, and never in
+										// its own org (moduleAccess).
+										content: isModuleUsableOnPlan({ id: t.id, devTool: isStoreToolPin(t.id), categories: t.categories }, account)
+											? (toolTabs.renderToolPanel?.(t.id) ?? <ToolPanel tool={t} onOpen={toolTabs.onOpenTool} onRemove={toolTabs.onRemoveTool} />)
+											: (
+												<EmptyState
+													title={`${t.name} needs a plan`}
+													description={isOrgAdmin
+														? 'The developer tools are included with every RocketRide plan.'
+														: 'The developer tools are included with every RocketRide plan. Ask an admin of your organization to choose a plan.'}
+													{...(isOrgAdmin
+														? {
+															action: (
+																<Button variant="primary" onClick={onChoosePlan ?? (() => ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } }))}>
+																	Choose a plan
+																</Button>
+															),
+														}
+														: {})}
+												/>
+											),
+									},
 								])),
 							}
 							: {}),

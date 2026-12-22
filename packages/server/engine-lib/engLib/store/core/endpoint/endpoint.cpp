@@ -31,9 +31,6 @@ namespace engine::store {
 IServiceEndpoint::~IServiceEndpoint() {
     LOGPIPE();
 
-    // Remove it if we are registered
-    Debugger::deregisterDebugger(taskId);
-
     // Stop
     endEndpoint();
 };
@@ -55,6 +52,10 @@ Error IServiceEndpoint::beginEndpoint(OPEN_MODE _openMode) noexcept {
     if (config.openMode != OPEN_MODE::NONE)
         return APERR(Ec::InvalidCommand, "Endpoint already open");
 
+    // A new open: an earlier end's ending mark refuses nothing of it (an end
+    // that left the endpoint whole kept it open, and was refused above)
+    m_ending = false;
+
     // Set/reset open mode
     util::Guard pipes{[&] { config.openMode = _openMode; },
                       [&] {
@@ -73,9 +74,6 @@ Error IServiceEndpoint::beginEndpoint(OPEN_MODE _openMode) noexcept {
         // We have now finalized all of our stack components, so we
         // can build the connection list
         if (ccode = buildConnections()) return ccode;
-
-        // Build the breakpoint list
-        if (ccode = buildBreakpoints()) return ccode;
     }
 
     // And done
@@ -106,18 +104,84 @@ Error IServiceEndpoint::endEndpoint() noexcept {
 
     LOGPIPE();
 
-    // Clear our selection info
-    deinitSelections();
+    // A call a node's handle made into a pipe's instances and that has not
+    // ended (a worker's, or the late call a quarantined pipe waits for,
+    // R351) runs inside the chain's filters: it reads their pipe, pDown and
+    // endpoint, and the binder reaches the filters after the one it called
+    // by raw pointer. Ending the stacks under it reset those members under
+    // the call and freed the filters it was inside. So new
+    // calls are refused from here (closing: a call either sees it, or is
+    // seen in flight below, the order putPipe() uses), and those in flight
+    // are waited for, a bounded time, with the quarantine their last one
+    // gives back. One still running then keeps the endpoint whole: no stack
+    // and no global is ended, and none is freed, since the filters hold the
+    // endpoint. A leak, where ending them under it is a crash; returned as
+    // this end's error. The ending mark stays set, so nothing
+    // more is handed out or put back, and a later endEndpoint() waits again
+    // and finishes (the filters hold the endpoint, so its destructor does
+    // not run meanwhile). The open mode is kept for that end, which reads it
+    // to choose how the globals are ended. Nothing ends it from the
+    // late call's own count-out: that runs on the node's worker, inside a
+    // Python call with the GIL held, and the teardown runs the nodes'
+    // endInstance and endGlobal, which stop and join their workers: the
+    // worker would wait on itself. The engine is a process per task, so a
+    // leak left by a call that never ends goes with the process
+    if (!endPipeCalls())
+        return APERR(Ec::Timeout,
+                     "The endpoint was not ended: a call into its pipes from "
+                     "another thread did not finish in 5 seconds; it is left "
+                     "whole for it",
+                     config.logicalType);
 
-    // Clear the target (if any)
+    // Clear our selection info, and the target (if any): only once nothing
+    // runs inside the endpoint, so an end that leaves it whole leaves these
+    // too, and nothing reads the target while it is written (review of 262,
+    // item 7)
+    deinitSelections();
     target = {};
 
-    // Destroy all the instance pipes and their filters we created,
-    // even if we are not open
-    while (!m_instanceStacks.empty()) {
+    // Destroy all the instance pipes and their filters we created, even if
+    // we are not open. Taken from the endpoint under the stack lock (R351
+    // item 2): no getPipe() or putPipe() runs now (endPipeCalls waited for
+    // them, and refuses new ones), and a late call's releasePipe() takes the
+    // same lock. Ended outside it: the filters' ends call into Python
+    ServiceInstanceStacks instanceStacks;
+    _block() {
+        util::Guard stackGuard{[&] { m_stackLock.lock(); },
+                               [&] { m_stackLock.unlock(); }};
+
+        // A pipe still out (a put refused once the end began, a pipe built
+        // for a get the end refused, a holder that never put it back) is
+        // counted back in, so the engine's busy CPU window, which CPU
+        // metering bills (busy_cpu_ms), closes with it (review of 262
+        // item 9): left out, it stayed open for the life of the process
+        for (auto &stack : m_instanceStacks) {
+            if (stack.empty() || !stack[0]) continue;
+            auto &pipe = (ServicePipe &)stack[0];
+            releasePipe(pipe);
+        }
+        instanceStacks.swap(m_instanceStacks);
+    }
+    while (!instanceStacks.empty()) {
         // Get the last stack
-        auto instanceStack = _mv(m_instanceStacks.back());
-        m_instanceStacks.pop_back();
+        auto instanceStack = _mv(instanceStacks.back());
+        instanceStacks.pop_back();
+
+        // This thread ends the binding the stack's pipe still holds: a node's
+        // endInstance run by its filter's end may use its own handle, and is
+        // admitted, though the pipe is marked closing and counted back in
+        // (EndingScope). The pipe IS read here (its generation), so the cast
+        // must be sound, and it is: element 0 of an instance stack is the
+        // pipe by construction, which buildInstancePipe() and getPipe() in
+        // endpoint.pipes.cpp also rely on, taking a stack's pipe as its
+        // element 0. The stack holds the pipe alive while it is read and its
+        // filters end
+        const IServiceFilterInstancePipe *head =
+            !instanceStack.empty() && instanceStack.front()
+                ? static_cast<const IServiceFilterInstancePipe *>(
+                      instanceStack.front().get())
+                : nullptr;
+        EndingScope ending{head, head ? head->generation.load() : 0};
 
         // For each filter in this instance stack
         while (!instanceStack.empty()) {
@@ -145,6 +209,42 @@ Error IServiceEndpoint::endEndpoint() noexcept {
 
     // End it
     config.openMode = OPEN_MODE::NONE;
+    return ccode;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		End the endpoint as a task's owner does (review of 262, item 2).
+///		An end that a call into the pipes from another thread left whole
+///		(Ec::Timeout, the endpoint still open: endPipeCalls gave up after
+///		its 5 s) is run again, up to endRetries more times, each waiting
+///		another 5 s for the call: once it counts out, the end finishes and
+///		the node's endEndpoint, every endInstance and every endGlobal run.
+///		Before, the owner logged the error and dropped its reference, and
+///		since the filters hold the endpoint, none of them ever ran. Bounded
+///		(30 s in all), so the task still ends: a call that never ends leaves
+///		the endpoint whole, logged, and the process's exit (one process per
+///		task) is the last backstop. Any other error is returned at once
+///	@returns
+///		Error
+//-------------------------------------------------------------------------
+Error IServiceEndpoint::endEndpointRetrying() noexcept {
+    const auto leftWhole = [this](const Error &ccode) {
+        return ccode && ccode.code() == Ec::Timeout &&
+               config.openMode != OPEN_MODE::NONE;
+    };
+
+    auto ccode = endEndpoint();
+    for (int retry = 1; retry <= endRetries && leftWhole(ccode); retry++) {
+        LOG(Always, "endEndpoint: endpoint", config.logicalType,
+            "is left whole for a call still in flight; ending it again,",
+            retry, "of", endRetries);
+        ccode = endEndpoint();
+    }
+    if (leftWhole(ccode))
+        LOG(Always, "endEndpoint: endpoint", config.logicalType,
+            "is still left whole after", endRetries,
+            "retries; it is not ended, and goes with the process");
     return ccode;
 }
 
@@ -213,9 +313,9 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
             // We need a source endpoint - generate it
             defaultServiceConfig = R"(
                         {
-                            "key": "null://*",
+                            "key": "rocketride.null://*",
                             "name": "Null endpoint",
-                            "type": "null",
+                            "type": "rocketride.null",
                             "mode": "source",
                             "parameters": {}
                         }
@@ -227,9 +327,9 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
             // We need a target endpoint - generate it
             defaultServiceConfig = R"(
                         {
-                            "key": "null://*",
+                            "key": "rocketride.null://*",
                             "name": "Null endpoint",
-                            "type": "null",
+                            "type": "rocketride.null",
                             "mode": "target",
                             "parameters": {}
                         }
@@ -299,12 +399,6 @@ ErrorOr<ServiceEndpoint> IServiceEndpoint::getEndpoint(
 
     // Save the request to the get pipe stack only - not begin it
     endpoint->m_stackOnly = param.stackOnly;
-
-    // If we are in debug mode, bind the debugger
-    if (param.debug) {
-        // Bind it to this endpoint
-        Debugger::registerDebugger(endpoint);
-    }
 
     // If an open mode was specified, open it
     if (param.openMode != OPEN_MODE::NONE) {

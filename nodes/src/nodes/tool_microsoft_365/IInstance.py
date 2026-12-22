@@ -38,10 +38,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ai.common.config import Config
 from rocketlib import IInstanceBase
 
-from .graph_client import GraphService, token_scope_report
+from .graph_client import GraphService, require_granted, scope_report
 
 
 class MicrosoftToolInstanceBase(IInstanceBase):
@@ -52,12 +51,35 @@ class MicrosoftToolInstanceBase(IInstanceBase):
     # -----------------------------------------------------------------------
 
     def _auth(self):
-        """Return the shared Graph auth credential handle."""
-        return self.IGlobal.auth
+        """
+        Return the control's Graph auth, its sign-in renewed first when due, once the tier is known to be granted.
+
+        A sign-in must grant the scopes of the control's tier; the check runs once
+        per binding, on the call's first Graph request.
+        """
+        glb = self.IGlobal
+        glb.renew(self.server)
+        if not self.__dict__.get('_graph_scopes_checked'):
+            if glb.signin is not None:
+                require_granted(self.SERVICE, glb.signin.scopes, self._access().scopes)
+            self.__dict__['_graph_scopes_checked'] = True
+        return glb.auth
 
     def _access(self):
-        """Return the node's access descriptor (tier, scopes, flags)."""
-        return self.IGlobal.access
+        """
+        Return the control's access descriptor (tier, scopes, flags), which every call is held to.
+
+        The tier and the gate flags are the node's settings, resolved once in
+        ``beginGlobal``: a call's settings never widen them, and a call that
+        still sends one is refused when its settings are built.
+
+        Raises:
+            RuntimeError: The control has not started, so it holds no access level.
+        """
+        access = self.IGlobal.access
+        if access is None:
+            raise RuntimeError('The Microsoft 365 node has not started, so it holds no access level')
+        return access
 
     # -----------------------------------------------------------------------
     # Shared argument validators (string/int validators come from
@@ -82,38 +104,33 @@ class MicrosoftToolInstanceBase(IInstanceBase):
         """Diagnostics: auth present, optional live probe, scope coverage.
 
         ``probe``: a cheap real API call taking the auth handle; when it
-        raises, connection_ok flips false and the error is reported. A
-        malformed user token likewise reports connection_ok=False rather than
-        being swallowed — this tool exists precisely for the broken cases.
+        raises, connection_ok flips false and the error is reported. A sign-in
+        that does not grant the tier's scopes likewise reports
+        connection_ok=False rather than being swallowed — this tool exists
+        precisely for the broken cases.
         """
         access = self._access()
+        # The call's settings first, outside the diagnostics' catch-all below: a call that sends a setting the
+        # node does not take (the access tier, a gate) is refused here, never answered at the control's tier
+        self.settings
+        # The diagnostic reports a missing scope below rather than refusing on it
+        auth = self.IGlobal.auth
         out: dict = {
-            'connection_ok': self._auth() is not None,
+            'connection_ok': auth is not None,
             'access': getattr(access, 'tier', None),
             'requiredScopes': list(getattr(access, 'scopes', []) or []),
         }
-        auth = self._auth()
         if probe is not None and auth is not None:
             try:
                 probe(auth)
             except Exception as exc:
                 out['connection_ok'] = False
                 out['error'] = str(exc)[:200]
-        try:
-            cfg = Config.getNodeConfig(self.IGlobal.glb.logicalType, self.IGlobal.glb.connConfig)
-            auth_type = (cfg.get('authType') or 'service').strip()
-            out['authType'] = auth_type
-            if auth_type == 'user':
-                token_str = str(cfg.get('userToken') or '').strip()
-                if token_str:
-                    try:
-                        _granted, covered, missing = token_scope_report(self.SERVICE, cfg, out['requiredScopes'])
-                        out['connection_ok'] = out['connection_ok'] and covered
-                        if not covered:
-                            out['missingScopes'] = missing
-                    except Exception as exc:
-                        out['connection_ok'] = False
-                        out['error'] = f'invalid user token data: {str(exc)[:160]}'
-        except Exception:
-            pass  # config lookup diagnostics must never raise
+        # A sign-in's granted scopes against the tier's (an app's permissions are its roles: the probe checks them)
+        signin = getattr(self.IGlobal, 'signin', None)
+        if signin is not None:
+            covered, missing = scope_report(self.SERVICE, signin.scopes, out['requiredScopes'])
+            out['connection_ok'] = out['connection_ok'] and covered
+            if not covered:
+                out['missingScopes'] = missing
         return out

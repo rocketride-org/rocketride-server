@@ -16,20 +16,21 @@ pipeline.
 
 The node has no data lanes and no control-plane connections; it exists purely
 as an agent tool. It exposes two read-only operations against one configured
-bucket: listing object names and downloading a single object to a temporary
-file on the engine host. Pick it over a generic HTTP client when the agent
-should stay scoped to one bucket — and optionally one prefix within it — with
-credentials and a download size cap held by the node rather than by the agent.
+bucket: listing object names and downloading a single object into the
+caller's node storage. Pick it over a generic HTTP client when the agent
+should stay scoped to one bucket per call (one of the buckets its connection
+lists) and optionally one prefix within it, with the credential held by a
+connection, never by the node or the agent, and a download size cap.
 It reads objects only; it cannot upload, delete, or otherwise modify a bucket.
 
 ## As a tool
 
-The server-name prefix is `gcs`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gcs_1.list_files` for a node with id `tool_gcs_1`).
 
 | Function | Description |
 |---|---|
-| `gcs.list_files` | List object names in the configured bucket. |
-| `gcs.download_file` | Download one object to a temporary file on the engine host and return its local path. |
+| `list_files` | List object names in the configured bucket. |
+| `download_file` | Download one object into the caller's node storage and return its path there. |
 
 `list_files` takes no required arguments. Optional `prefix` narrows the listing
 and is appended to the node's configured **Path Prefix**; optional
@@ -39,31 +40,50 @@ is an error string rather than raising.
 
 `download_file` requires `file_name`, the object's name or path inside the
 bucket, which is likewise resolved beneath the configured **Path Prefix**. On
-success it returns `success`, `local_path` (the temporary file on the engine
-host), and `size` in bytes. Every failure — client not connected, bucket not
-configured, object over the size cap, or any GCS error — comes back as a
-dictionary with a single `error` key, so an agent should check for `error`
-before reading `local_path`.
+success it returns `success`, `path` (the file's path in the caller's node
+storage, under `tool_gcs/` with the object's folders and its file name led by
+the download's id, such as `tool_gcs/reports/3f9c2a1b7d4e6f80-q1.csv`, readable
+with the filesystem tool), and `size` in bytes. Every failure — client not
+connected, bucket not configured, object over the size cap, or any GCS error —
+comes back as a dictionary with a single `error` key, so an agent should check
+for `error` before reading `path`.
 
-Only the most recent download is retained: starting a new download deletes the
-previous temporary file, and anything left is removed when the node shuts down.
-An agent that needs a downloaded file must consume it before requesting the
-next one.
+Only the most recent download from one bucket and **Path Prefix** is kept: its
+path is recorded in the node's state, under the key
+`tool_gcs.last_download:<bucket>/<prefix>/`, and a new download from the same
+bucket and prefix (on whichever engine replica serves it, concurrent calls
+included) deletes the previous file. That deletion is best effort: if it fails,
+the node logs a warning and the older file stays in the node storage. An agent
+that needs a downloaded file must consume it before requesting the next one.
+Every download gets a path of its own, so two downloads never overwrite each
+other, even of objects with the same name. The record belongs to the caller,
+not to one node: two `tool_gcs` nodes of one caller reading the same bucket and
+prefix, in one pipeline or two, keep one most recent download between them,
+while nodes reading another bucket or prefix never delete each other's files.
+
+The files land in the caller's node storage: the `.node-storage` folder of the
+caller's own files for a call with a caller, or of the rung the run was started
+from (the person, the team or the organization) for a run with no caller. The
+folder is visible in the file browser, so a person can open a download there.
 
 ## Configuration
 
-Set the bucket the node is allowed to touch and how it authenticates; the rest
-has working defaults. **Bucket Name** is what makes the tool functions usable —
-without it both functions return a "Bucket name not configured" error. The node
-verifies its credentials and fetches the bucket at startup, so a bad key, a
-missing bucket, or insufficient permission fails the pipeline immediately
-rather than at the agent's first call.
+Choose the node's Google Cloud connection (see Authentication) and set
+the bucket per call; the rest has working defaults. **Bucket Name** is what
+makes the tool functions usable: without it both functions return a "Bucket
+name not configured" error. The bucket is a per-call parameter and is not
+checked at startup: a bucket the connection does not allow, a missing bucket or
+insufficient permission comes back as an `error` from the agent's first call
+that reaches it.
 
 ### Bucket Name
 
-The name of the single Google Cloud Storage bucket this node reads. It is not
-an argument the agent can supply, so one node instance means one bucket;
-connect a second `tool_gcs` node to expose a second bucket to the same agent.
+The Google Cloud Storage bucket a call reads, set per call by the caller (a
+pipeline parameter); the agent cannot supply it. It must be one of the buckets
+the node's connection allows (by name or by pattern): a call naming another is
+refused with "Bucket '<name>' is not one this connection may read.", and nothing
+is sent to Google. A call that names none reads the one bucket the connection
+allows, when it allows exactly one.
 
 ### Path Prefix
 
@@ -90,38 +110,49 @@ of large files.
 
 ## Authentication
 
-The node uses the shared RocketRide Google Cloud credentials fields and
-requests the read-only Cloud Storage scope
-(`https://www.googleapis.com/auth/devstorage.read_only`). Two authentication
-types are available:
+The node reads Cloud Storage through a **Google Cloud connection** (Settings > Agent Connections): a service account's JSON key file,
+kept encrypted in the server's keyring, and the buckets the connection may read. The same connection
+serves the Firestore, Vertex AI Vector Search and Google Workspace (app) nodes, so one key is entered once.
+Choose the connection for the node (for yourself, your team or the workspace).
+The node fetches its key when the pipeline starts and uses it with the read-only
+Cloud Storage scope (`https://www.googleapis.com/auth/devstorage.read_only`). A pipeline
+started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node, and one whose connection allows no bucket
+is refused at start too.
 
-- **Application Default Credentials** (the default) — no key is configured and
-  credentials are discovered from the environment. Use this when the engine
-  runs on Google Cloud with an attached service account, or where `gcloud`
-  application-default credentials are already present.
-- **Service Account JSON** — upload the service account's JSON key file. The
-  key is a secret; the field is stored as an uploaded file.
+The service account needs permission to read the buckets the connection allows
+and to list their objects; without it, each tool call returns an `error`.
 
-**Project ID** is optional in both modes. Left blank, it is taken from the
-service account key or from the ambient credentials. The identity needs
-permission to read the configured bucket and to list its objects; the startup
-bucket check will fail otherwise.
+**Application Default Credentials are not supported.** The engine host's own
+Google identity is not a connection, and a node no longer holds credentials.
+Create a Google Cloud connection with a service account key instead.
+
+**An emulator or a private endpoint** is the connection's **Cloud Storage endpoint**,
+which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
+do not reroute the node: the client is always built with an endpoint, Cloud
+Storage's or the connection's. An endpoint behind a private CA, or with a
+self-signed certificate, takes that CA's PEM certificate in the connection's
+**Cloud Storage endpoint CA certificate**: the bucket calls and the token refresh trust it beside the
+usual roots and the server's outbound CA, never instead of them. It is used only
+with a Cloud Storage endpoint. Other nodes on the connection ignore both.
+
+**Project ID** is optional and kept: it is passed to the storage client as
+before. None of the node's calls sends it, since a bucket's name is global.
 
 ## Limitations
 
 The node declares the `noremote` capability, so it runs on the local engine
-host and is not available for remote execution. That host needs network access
-to Google Cloud Storage and enough disk for the largest download **Max Download
-Bytes** allows. Downloaded objects are written to the engine host's temporary
-directory and are only reachable by whatever runs there — the tool returns a
-local path, not a URL. Access is read-only: there is no write, upload, or
-delete path in this node.
+host and is not available for remote execution. The engine needs enough
+memory for the largest download **Max Download Bytes** allows. Downloaded objects are written to the caller's node storage, not
+to the engine host. The bucket, the prefix and the download cap are per-call
+parameters a caller may set and an LLM may not. Access to the bucket is read-only:
+there is no write, upload, or delete path in this node.
 
 ## Upstream docs
 
 - [Google Cloud Storage documentation](https://cloud.google.com/storage/docs)
 - [`google-cloud-storage` Python client](https://cloud.google.com/python/docs/reference/storage/latest)
-- [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)
+- [Service account keys](https://cloud.google.com/iam/docs/keys-create-delete)
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
@@ -130,15 +161,15 @@ delete path in this node.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `gcs.bucketName` | `string` | **Bucket Name**<br/>The Google Cloud Storage bucket name. |  |
-| `gcs.maxDownloadBytes` | `integer` | **Max Download Bytes**<br/>Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects. | `52428800` |
-| `gcs.prefix` | `string` | **Path Prefix**<br/>Optional path prefix inside the bucket. |  |
-| `gcs.profile` | `string` |  | `"default"` |
+| `projectId` | `string` | **Project ID**<br/>Optional: Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |  |
+| `bucketName` | `string` | **Bucket Name**<br/>The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud connection allows. | `""` |
+| `prefix` | `string` | **Path Prefix**<br/>Optional path prefix inside the bucket. | `""` |
+| `maxDownloadBytes` | `integer` | **Max Download Bytes**<br/>Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects. | `52428800` |
 
 ## Dependencies
 
 - `google-auth` `>=2.23.3`
-- `google-cloud-storage` `>=2.13.0`
+- `google-cloud-storage` `>=2.13.0,<4`
 
 ## Source
 

@@ -65,10 +65,13 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
+from urllib.parse import quote
 
 from rocketlib import debug
 
+from ai.account.audience import AudienceError, audience_of_fields, compose_handle, parse_target
+from ai.account.base import InventoryUnavailableError
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
 from ai.account.app_rows import (
     RUNG_RANK,
@@ -76,9 +79,109 @@ from ai.account.app_rows import (
     holds_required_permissions,
     manifest_of,
     metadata_of,
+    needs_subscription,
     precedence_sorted,
     serving_block_of,
 )
+from pydantic import ValidationError
+
+from ai.account.models import (
+    APP_ENTRY_ADAPTER,
+    PUBLISH_PERMISSIONS,
+    resolve_org_permissions,
+    resolve_task_permissions,
+    team_id_of_name,
+)
+from ai.account.pipe_bundle import listing_text_problems
+from ai.account.pipe_deploy import pipe_serving_block_of
+from ai.account.roots import KIND_ORG, format_root
+
+#: The artifact kinds that walk the store review ladder (plan S8): apps,
+#: pipes since C.17, and the nodes the node rail publishes to the store.
+REVIEWED_KINDS = ('app', 'pipe', 'node')
+
+#: The artifact kinds whose publish rows the ``where`` verb and the version
+#: chips read: a pipe's rows read as an app's do (plan 10.1).
+PUBLISHED_KINDS = ('app', 'pipe')
+
+#: The appManifest fields that reach every caller's app entry (through the
+#: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
+#: ``AppManifestEntry`` declares for them. ``configuration`` is read from
+#: ``contributes.configuration`` when the manifest has that block.
+MANIFEST_ENTRY_FIELDS = (
+    'name',
+    'description',
+    'icon',
+    'readme',
+    'categories',
+    'shells',
+    'mode',
+    'requiredPermissions',
+    'authenticated',
+    'public',
+    'configuration',
+)
+
+#: The monetization models an app's manifest may declare in ``mode``; left out, the app is free.
+APP_MODES = ('free', 'paywall', 'subscription')
+
+
+def manifest_errors(manifest: Dict[str, Any]) -> List[str]:
+    """
+    Why an appManifest cannot reach the app entries callers sign in with: one line per field, naming it.
+
+    Each field the publish row carries into the entry (``MANIFEST_ENTRY_FIELDS``)
+    is held to the type ``AppManifestEntry`` declares for it, strictly: a list
+    of strings is a JSON list of strings, a flag is ``true`` or ``false``. The
+    account validates every app entry against that type, so a value it
+    cannot carry would otherwise surface at the sign-in of everyone the app
+    reaches. ``mode`` is one of ``APP_MODES``. The listing's text (``name``,
+    ``description``, ``categories``) keeps the bounds a pipe's listing keeps
+    (``pipe_bundle.listing_text_problems``). A field set to ``null`` counts
+    as left out, as the snapshot reads it.
+
+    Args:
+        manifest: The appManifest block from the app's package.json.
+
+    Returns:
+        ``appManifest.<field>: <what is wrong>`` for each field that does not
+        fit; empty when the manifest fits.
+    """
+    # Step 1: the entry's fields as the manifest gives them, a null left out,
+    # each with the manifest path it came from
+    errors: List[str] = []
+    entry: Dict[str, Any] = {}
+    paths: Dict[str, str] = {}
+    for field in MANIFEST_ENTRY_FIELDS:
+        value = manifest.get(field)
+        if value is not None:
+            entry[field], paths[field] = value, field
+
+    # Step 2: with a contributes block the settings come from it alone, as the snapshot reads them
+    contributes = manifest.get('contributes')
+    if isinstance(contributes, dict):
+        entry.pop('configuration', None)
+        if contributes.get('configuration') is not None:
+            entry['configuration'], paths['configuration'] = contributes['configuration'], 'contributes.configuration'
+
+    # Step 3: the declared types, strictly, each failing field named by its manifest path
+    try:
+        APP_ENTRY_ADAPTER.validate_python(entry, strict=True)
+    except ValidationError as exc:
+        for error in exc.errors():
+            location = [str(part) for part in error['loc']]
+            if location:
+                location[0] = paths.get(location[0], location[0])
+            errors.append(f'appManifest.{".".join(location)}: {error["msg"]}')
+
+    # Step 4: the monetization model, one of the known ones
+    mode = entry.get('mode')
+    if isinstance(mode, str) and mode not in APP_MODES:
+        errors.append(f'appManifest.mode: must be one of {", ".join(APP_MODES)} (or left out), not {mode!r}')
+
+    # Step 5: the listing's text within the bounds a pipe's listing keeps (title, description, categories)
+    errors.extend(listing_text_problems(entry, 'appManifest.'))
+    return errors
 
 
 def build_of(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -120,6 +223,97 @@ def _actor_of(conn: Any) -> Dict[str, str]:
     }
 
 
+#: An app verb refused because another principal holds the connection before it changed anything
+_APP_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
+
+#: An app verb refused after its change was made: sending it again would make the change twice
+_APP_DONE_SESSION_CHANGED = (
+    "The session changed after the change was made, so its answer was not sent: read the app's versions to see it"
+)
+
+#: An app verb's answer withheld: it was read for the session that asked, which is gone
+_APP_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
+
+
+class _Session:
+    """
+    The one session an app verb acts for, taken before its first await.
+
+    A second ``auth`` on a connection replaces ``_account_info`` while a
+    verb may be suspended at an await. The helpers here read the caller's
+    org, teams, user and permissions from whatever they are handed as
+    ``conn``; handed this snapshot instead of the connection, every one of
+    them reads the session that asked, so a verb never resolves a home org
+    for one session and a target, an entitlement or an actor for the next.
+    ``changed`` says when another principal holds the connection (another
+    person, org, or fewer rights; a plain token refresh is not one): a verb
+    looks before each change it makes, and ``handle_deploy_app`` before
+    its answer.
+
+    Attributes:
+        _account_info: The session's identity, as the verb began.
+        _server: The connection's server (broadcasts and pushes).
+    """
+
+    def __init__(self, conn: Any) -> None:
+        """Snapshot ``conn``'s session: its identity, its standing and its server."""
+        # Deferred: ai.modules.task's package init pulls the task server, which imports this account layer
+        from ai.modules.task.types import session_standing
+
+        self._conn = conn
+        self._account_info = getattr(conn, '_account_info', None)
+        self._server = getattr(conn, '_server', None)
+        self._standing = session_standing(self._account_info)
+        # Set by a verb that changes something, then once its change is made: the refusal says what stands
+        self.mutating = False
+        self.made = False
+
+    def changed(self) -> bool:
+        """
+        Whether another principal holds the connection now.
+
+        Another person, another org, or the same person with fewer rights
+        (``session_standing``). A refresh of the same person's token with
+        the same rights is not a change: a verb that spans it goes on, as
+        it did before R324.
+        """
+        from ai.modules.task.types import standing_holds
+
+        return not standing_holds(self._conn, self._standing)
+
+    def refused(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The answer to a request whose session changed: no identity, no value, and what stands.
+
+        Args:
+            request: The request being answered.
+
+        Returns:
+            The error response: nothing was changed (send it again), the
+            change was made (read it), or a read's answer was withheld.
+        """
+        from ai.modules.task.types import note_refusal
+
+        if self.made:
+            message = _APP_DONE_SESSION_CHANGED
+        elif self.mutating:
+            message = _APP_SESSION_CHANGED
+        else:
+            message = _APP_READ_SESSION_CHANGED
+        # The dispatch's own check (TaskConn._call_method) keeps this refusal, which says what stands,
+        # rather than putting its general one in its place: returned, it is not seen as a refusal otherwise
+        note_refusal(message)
+        return self._conn.build_error(request, message)
+
+    def build_error(self, request: Dict[str, Any], message: str) -> Dict[str, Any]:
+        """The connection's error response (it carries no identity)."""
+        return self._conn.build_error(request, message)
+
+    def build_response(self, request: Dict[str, Any], body: Any = None) -> Dict[str, Any]:
+        """The connection's response (it carries no identity)."""
+        return self._conn.build_response(request, body=body)
+
+
 def _org_of(conn: Any) -> str:
     """The caller's org id ('local' on OSS)."""
     info = conn._account_info
@@ -144,23 +338,32 @@ def _team_ids_of(conn: Any) -> Dict[str, str]:
     return out
 
 
+def _team_names_of(conn: Any) -> Dict[str, str]:
+    """The team names the caller can see, by team id (what ``compose_handle`` names a team by)."""
+    names: Dict[str, str] = {}
+    for ref, tid in _team_ids_of(conn).items():
+        if ref != tid:
+            names[tid] = ref
+    return names
+
+
 def _enrich_audience(conn: Any, audience: Dict[str, str]) -> Dict[str, str]:
-    """Stamps display facts onto a resolved audience dict.
+    """Stamps the display name onto a resolved audience dict.
 
     deployment_history rows are rendered without a second lookup, so the
     audience that reaches the backends — and is stored verbatim into each
-    row's data — carries the dereferenced display name and wire handle
-    beside the raw id. The id stays the storage key (audience keys ignore
-    the extra fields); the display keys are additive payload, resolved
-    HERE because only the session holds the team-name map.
+    row's data — carries the dereferenced display name beside the raw id.
+    The id stays the storage key (audience keys ignore the extra field).
+    No handle is stored: a handle depends on who reads it (``@me`` for the
+    owner, ``Personal`` for an org admin), so every reader's handle is
+    composed when the row is read (``audience.compose_handle``).
     """
     out = dict(audience)
-    out['handle'] = _audience_handle(conn, audience)
     if audience['type'] == 'user':
         out['name'] = _actor_of(conn)['display']
     elif audience['type'] == 'team':
         tid = audience.get('id', '')
-        out['name'] = next((ref for ref, t in _team_ids_of(conn).items() if t == tid and ref != tid), tid)
+        out['name'] = _team_names_of(conn).get(tid, tid)
     else:
         out['name'] = ''
     return out
@@ -168,48 +371,82 @@ def _enrich_audience(conn: Any, audience: Dict[str, str]) -> Dict[str, str]:
 
 def _resolve_target(conn: Any, target: str) -> Dict[str, str]:
     """
-    Resolves a wire target ('@me' | '@team/<name-or-id>' | '@public') to
-    an audience dict ({'type', 'id'} plus the 'name'/'handle' display facts
-    every history row must carry). '@user' is a legacy alias for '@me',
-    accepted on input, never displayed.
+    Resolve a publish target (plan 2.5) to the audience dict the backends store.
 
-    The org rung does not exist: org = the governance container; "org-wide"
-    distribution is an org-admin-maintained team. @public requires the
-    caller's org to hold a registered developer id (SaaS store track).
+    The targets: ``@me`` (the caller's personal space), ``@<team>`` (one of
+    the caller's teams, by name ignoring case), ``@org`` (the caller's
+    active org, org admins only), ``@public`` (the store), and any audience
+    a row or the ConnectResult carried, passed back unchanged
+    (``=team/<tid>``, the caller's own ``=user/<uid>``, the active org's
+    ``=org/<oid>``). The retired ``@team/<name-or-id>`` and ``@user`` are
+    refused naming their replacement (``audience.parse_target``).
+    ``@public`` requires the caller's org to hold a registered developer id
+    (SaaS store track).
+
+    Returns:
+        ``{'type', 'id', 'name'}``: the audience and its display name, the
+        form every history row stores.
 
     Raises:
-        ValueError: Unknown/malformed target, a team the caller is not in,
-                    or @public without a registered developer org.
+        ValueError: Not a target, a retired spelling, another user's space,
+            a team the caller is not in, an org other than the active one or
+            a caller who is not its admin, or ``@public`` without a
+            registered developer org.
     """
-    user_id = conn._account_info.userId
-    if target in ('@user', '@me'):
-        return _enrich_audience(conn, {'type': 'user', 'id': user_id})
-    if target == '@public':
-        org = getattr(conn._account_info, 'organization', None)
+    info = conn._account_info
+    try:
+        decoded = parse_target(str(target or ''))
+    except AudienceError as exc:
+        raise ValueError(str(exc)) from exc
+
+    # Step 1: the caller's own personal space
+    if decoded.kind in ('me', 'user'):
+        if decoded.kind == 'user' and decoded.ref != info.userId:
+            raise ValueError("Another user's personal space is not a publish target")
+        return _enrich_audience(conn, {'type': 'user', 'id': info.userId})
+
+    # Step 2: the store
+    if decoded.kind == 'public':
+        org = getattr(info, 'organization', None)
         developer_id = (
             (org.get('developerId') if isinstance(org, dict) else getattr(org, 'developerId', None)) if org else None
         )
         if not developer_id:
             raise ValueError('Public publishing requires the organization to be registered as a developer')
         return _enrich_audience(conn, {'type': 'public', 'id': ''})
-    if target == '@org':
-        raise ValueError(
-            'The org audience does not exist — publish to a team instead '
-            '(an org-admin-maintained "All members" team covers org-wide distribution)'
-        )
-    if target.startswith('@team/'):
-        ref = target[len('@team/') :]
-        teams = _team_ids_of(conn)
-        if ref not in teams:
-            raise ValueError(f'Unknown team: {ref!r} (you are not a member, or it does not exist)')
-        return _enrich_audience(conn, {'type': 'team', 'id': teams[ref]})
-    raise ValueError(f'Unknown publish target: {target!r} (use @me, @team/<name>, or @public)')
+
+    # Step 3: the org rung: the active org, published by its admins only
+    if decoded.kind == 'org':
+        org = getattr(info, 'organization', None) or {}
+        org_id = str(org.get('id') or '') if isinstance(org, dict) else str(getattr(org, 'id', '') or '')
+        if not org_id or (decoded.by_id and decoded.ref != org_id):
+            raise ValueError('An org target names your active organization only')
+        if not resolve_org_permissions(info):
+            raise ValueError('The org rung is published, disabled and removed by org admins only')
+        return _enrich_audience(conn, {'type': 'org', 'id': org_id})
+
+    # Step 4: one of the caller's teams: an id compares exactly, a name ignoring case
+    if decoded.by_id:
+        team_id = decoded.ref if decoded.ref in set(_team_ids_of(conn).values()) else ''
+    else:
+        team_id = team_id_of_name(info, decoded.ref)
+    if not team_id:
+        raise ValueError(f'Unknown team: {target!r} (you are not a member, or it does not exist)')
+    # A team's rung is published, disabled and removed by the members who hold the app publish permission
+    # on that team (an org admin holds it on every team). The caller's own space needs none
+    permission = PUBLISH_PERMISSIONS['app']
+    if permission not in resolve_task_permissions(info, team_id):
+        raise ValueError(f"Publishing an app to a team needs the '{permission}' permission on that team")
+    return _enrich_audience(conn, {'type': 'team', 'id': team_id})
 
 
 def _audiences_of(conn: Any) -> List[Dict[str, str]]:
-    """The caller's scope-walk audiences: public, member teams, self."""
+    """The caller's scope-walk audiences: public, the active org, member teams, self."""
     user_id = conn._account_info.userId
+    org = getattr(conn._account_info, 'organization', None) or {}
+    org_id = str(org.get('id') or '') if isinstance(org, dict) else str(getattr(org, 'id', '') or '')
     audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
+    audiences += [{'type': 'org', 'id': org_id}] if org_id else []
     audiences += [{'type': 'team', 'id': tid} for tid in sorted(set(_team_ids_of(conn).values()))]
     if user_id:
         audiences.append({'type': 'user', 'id': user_id})
@@ -221,10 +458,16 @@ async def _visible_rows_of(conn: Any, account: Any, org_id: str, app_id: Optiona
 
     Visibility is inherent in the audience walk — only the caller's own
     user row, rows of teams they belong to, and public rows can match.
-    Optionally narrowed to one app id.
+    Optionally narrowed to one app id. Rows of every published kind are
+    read (a pipe's rows as an app's) and each carries the ``kind`` it was
+    read as; a name is one kind only (plan 2.3), so the kinds never mix
+    under one id.
     """
+    audiences = _audiences_of(conn)
+    rows: List[Dict[str, Any]] = []
     try:
-        rows = await account.publish_list(org_id, 'app', _audiences_of(conn))
+        for kind in PUBLISHED_KINDS:
+            rows += [{**row, 'kind': kind} for row in await account.publish_list(org_id, kind, audiences)]
     except Exception as exc:
         debug(f'[app_deploy] publish_list failed: {exc}')
         return []
@@ -233,15 +476,24 @@ async def _visible_rows_of(conn: Any, account: Any, org_id: str, app_id: Optiona
     return rows
 
 
-def _app_rows(entries: Any) -> List[Dict[str, Any]]:
-    """The kind:'app' rows of a registry listing — app identity ONLY.
+def _rows_of_kind(entries: Any, kind: str) -> List[Dict[str, Any]]:
+    """The rows of a registry listing that are of ``kind``: the only evidence for that kind.
 
-    The rail is keyed by project id, and the pipe door accepts any project
-    id, so a project id's listing can carry pipe rows that merely share the
-    string with an app id (rocketride-ai/rocketride-saas#1011). Pipe rows are never evidence that an org
-    owns, builds, or may serve an app.
+    The rail is keyed by name, and a name has one kind per organization
+    (plan 2.3, B37), so a listing normally holds one kind. A row of another
+    kind under the name asked for (a row written before that rule, or by a
+    door that should not have) is never evidence that an org owns, builds or
+    may serve an artifact of ``kind`` (rocketride-ai/rocketride-saas#1011).
+    A row with no kind is a pipe, as the deployment backend reads it.
+
+    Args:
+        entries: ``deployments_versions`` of a name.
+        kind: ``'app'``, ``'pipe'`` or ``'node'``.
+
+    Returns:
+        The rows of that kind, in order.
     """
-    return [e for e in entries or [] if isinstance(e, dict) and e.get('kind') == 'app']
+    return [e for e in entries or [] if isinstance(e, dict) and (e.get('kind') or 'pipe') == kind]
 
 
 async def _home_org_of(conn: Any, account: Any, org_id: str, app_id: str) -> 'tuple[str, bool]':
@@ -256,7 +508,7 @@ async def _home_org_of(conn: Any, account: Any, org_id: str, app_id: str) -> 'tu
     their natural not-found paths.
     """
     try:
-        entries = _app_rows(await account.deployments_versions(org_id, app_id))
+        entries = await account.deployments_versions(org_id, app_id)
     except Exception:
         entries = []
     if entries:
@@ -278,6 +530,99 @@ def _developer_id_of(conn: Any) -> Optional[str]:
     return getattr(org, 'developerId', None)
 
 
+def namespace_of(artifact_id: str) -> str:
+    """The developer namespace an artifact id lives in: the id up to its FIRST dot.
+
+    ``acme.docBrain`` -> ``acme`` and ``acme.tools.viewer`` -> ``acme``; a
+    bare slug is its own namespace. A developer id is a dot-free slug (letters
+    and underscores only), so the first segment is always the whole namespace
+    whatever follows it. This is the ONLY source of a listing's publisher: it
+    is derived from the id, which the namespace guarantee
+    (``_assert_owns_namespace``) ties to the publishing org, so nothing a
+    manifest says can claim another publisher.
+    """
+    return artifact_id.split('.', 1)[0]
+
+
+async def stamp_publisher_names(account: Any, entries: List[Tuple[Dict[str, Any], str]]) -> None:
+    """
+    Put ``publisherName`` on catalog entries: the publishing organization's display name, how a person is shown who
+    published an app or an agent.
+
+    ``publisher`` (the developer id, :func:`namespace_of`) stays beside it. The names are read once for every entry
+    (``AccountBase.org_names``). An organization with no name on record leaves its entries without one, and a read
+    that fails leaves every entry without one (logged by its type): the entries are listed either way.
+
+    Args:
+        account: The account singleton.
+        entries: Each entry, changed in place, with its publishing organization's id.
+    """
+    orgs = sorted({org_id for _, org_id in entries if org_id})
+    if not orgs:
+        return
+    try:
+        names = await account.org_names(orgs)
+    except Exception as exc:  # noqa: BLE001 - the developer id still names the publisher
+        debug(f'[app_deploy] the publishers of the catalog were not named: {type(exc).__name__}')
+        return
+    if not isinstance(names, dict):
+        return
+    for entry, org_id in entries:
+        name = names.get(org_id)
+        if isinstance(name, str) and name.strip():
+            entry['publisherName'] = name
+
+
+def developer_id_required(action: str) -> str:
+    """
+    The one refusal for an organization that has no developer id yet.
+
+    Apps, pipeline runs and deployments all live under the org's developer
+    id (the address namespace), so every door that needs one says the same
+    thing: what was refused, and the ways an org admin claims the id. The
+    claim itself is ``rrext_deploy_app developer_register`` (SaaS only);
+    users reach it through Rocket Builder or the VS Code extension (both
+    open on the developer-id page while the org has none), the npm CLI's
+    ``rocketride app developer register <id>`` or
+    ``client.registerDeveloper(id)`` (Python: ``client.register_developer(id)``),
+    so the message names those, never the raw verb.
+
+    Args:
+        action: What was refused, as the sentence's subject
+            (``'Deploying or publishing an app'``).
+
+    Returns:
+        The message.
+    """
+    return (
+        f'{action} requires a registered developer id, and your organization has none. An org admin '
+        'claims it once, permanently: in Rocket Builder or the VS Code extension (both open on that '
+        'page while the organization has none), with the npm CLI '
+        '(rocketride app developer register <id>), or in code with client.registerDeveloper(id) '
+        '(Python: client.register_developer(id)).'
+    )
+
+
+def _namespace_id_of(conn: Any, artifact_id: str) -> str:
+    """The full name of a registry key for the namespace check.
+
+    Every registry key is a full name (``<developerId>.<slug>``) for apps and
+    pipes alike (plan 2.3). A client may still send the bare slug of its own
+    app or pipe: it is composed with the caller's developer id, so a key
+    without a dot is the caller's own.
+
+    Args:
+        conn: The connection (the caller's developer id).
+        artifact_id: The registry key.
+
+    Returns:
+        The full name to check against the caller's namespace.
+    """
+    if '.' in artifact_id:
+        return artifact_id
+    return f'{_developer_id_of(conn) or ""}.{artifact_id}'
+
+
 def _assert_owns_namespace(conn: Any, app_id: str) -> None:
     """GUARANTEE the app id lives in the caller org's developer namespace.
 
@@ -290,69 +635,20 @@ def _assert_owns_namespace(conn: Any, app_id: str) -> None:
     by nobody else.
 
     An org with no developer-id owns no namespace and cannot deploy or publish
-    apps until an org admin claims one with ``rrext_deploy_app
-    developer_register`` (SaaS only). Users reach that verb through the App
-    Builder's Deploy tab, the npm CLI's ``rocketride app developer register
-    <id>`` or ``client.registerDeveloper(id)`` (Python:
-    ``client.register_developer(id)``), so the error below names those, never
-    the raw verb.
+    apps until an org admin claims one (``developer_id_required`` names the
+    ways in).
 
     Raises:
         ValueError: no developer-id, or app_id outside the owned namespace.
     """
     dev = _developer_id_of(conn)
     if not dev:
-        raise ValueError(
-            'Deploying or publishing an app requires a registered developer id, and your organization '
-            'has none. An org admin claims it once, permanently: on the Deploy tab in the App Builder, '
-            'with the npm CLI (rocketride app developer register <id>), or in code with '
-            'client.registerDeveloper(id) (Python: client.register_developer(id)). '
-            'App ids must then be <id>.<name>.'
-        )
+        raise ValueError(developer_id_required('Deploying or publishing an app') + ' App ids must then be <id>.<name>.')
     if app_id != dev and not app_id.startswith(f'{dev}.'):
         raise ValueError(
             f'App id {app_id!r} is outside your developer namespace — it must be {dev!r} '
             f'or start with {dev + "."!r} (apps are namespaced by your developer id, guaranteed unique)'
         )
-
-
-async def assert_pipe_id_outside_app_namespace(conn: Any, account: Any, org_id: str, project_id: str) -> None:
-    """GUARANTEE a pipe's project id is not inside the caller's app namespace.
-
-    The inverse of ``_assert_owns_namespace``: ``<developerId>`` and
-    ``<developerId>.*`` are app ids, so the pipe door must not mint registry
-    rows there. Exception: a caller whose org ALREADY holds pipe rows for the
-    id (and only pipe rows: no app or node row) keeps publishing it, so registering a developer id
-    never strands a pipe the org already ships (pipe rows carry no app
-    identity, the resolvers read ``kind: 'app'`` only).
-
-    The engine only knows the CALLER's developer id; ids inside OTHER orgs'
-    namespaces (or equal to another org's app id) are refused by the account
-    backend's publish, which sees every org (rocketride-ai/rocketride-saas#1011).
-
-    Raises:
-        ValueError: ``project_id`` is the caller's developer id or inside it,
-            and the caller's org has no pipe-only history for it.
-    """
-    dev = _developer_id_of(conn)
-    if not dev or not (project_id == dev or project_id.startswith(f'{dev}.')):
-        return
-    try:
-        rail = await account.deployments_versions(org_id, project_id)
-    except Exception as exc:
-        # Fail closed (no history means no exception), but say why: a
-        # registry read failure is not a namespace problem.
-        debug(f'[app_deploy] pipe namespace check: rail lookup failed for {project_id}: {exc}')
-        rail = []
-    # Pipe-ONLY history: a node row (or any other non-pipe kind) on the id is
-    # not a pipe the org already ships, so it earns no exception. A kind-less
-    # row is a pipe, as the deployment backend reads it.
-    if rail and all(isinstance(e, dict) and (e.get('kind') or 'pipe') == 'pipe' for e in rail):
-        return
-    raise ValueError(
-        f'Pipeline project_id {project_id!r} is inside your developer namespace {dev!r} — '
-        "that keyspace is reserved for apps (deploy apps via rrext_deploy add kind='app')"
-    )
 
 
 # =============================================================================
@@ -367,7 +663,8 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     Receives ONE zip via the binary ``arguments.data`` frame. The zip carries
     the app's SOURCE (the server owns the build — client-produced binaries
     are never trusted): it is retained at ``<artifact sibling dir>/bundle/``
-    for provenance and unpacked immediately into ``.../v<N>/source/``. The
+    for provenance and unpacked immediately into ``.../v<N>/source/`` (a zip
+    carrying a ``.env`` file is refused whole first, R456). The
     BUILD WORKER (app_build) is enqueued on success and compiles the source
     into ``.../v<N>/dist/`` — entry minting points there, so a version
     serves only once the server has built it. The response returns
@@ -398,12 +695,20 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     apps get. Deploying also WITHDRAWS every prior version still in 'submit'
     (→ 'private', history 'withdrawn') — the review queue only ever holds
     current work.
+
+    One session: its org, developer id and actor are read before
+    the first await, and every write names them, never a session that
+    replaced it on the connection meanwhile. What the deploy began finishes
+    (the version, its content, its build), since a stored version with no
+    content is worse; its answer goes only to the session that asked.
     """
     from ai.account import account
 
     info = getattr(conn, '_account_info', None)
     if not info or not getattr(info, 'userId', None):
         return conn.build_error(request, 'deploying an app requires an authenticated connection')
+    session = _Session(conn)
+    actor = _actor_of(conn)
 
     args = request.get('arguments', {}) or {}
     org_id = _org_of(conn)
@@ -455,25 +760,64 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         manifest, app_version = _manifest_of_zip(archive, app_root)
     except ValueError as exc:
         return conn.build_error(request, str(exc))
-    app_id = str(manifest.get('id') or '')
-    if not app_id:
+    # The fields every caller's app entry carries are held to the types that
+    # entry declares: a value it cannot carry is refused here, naming the
+    # field, never met at the sign-in of everyone the app reaches
+    problems = manifest_errors(manifest)
+    if problems:
+        return conn.build_error(request, 'package.json appManifest cannot be deployed: ' + '; '.join(problems))
+    # The manifest carries the app's SLUG; the registry name is that slug
+    # inside the DEPLOYING organization's developer namespace, composed here
+    # and never read from the file (plan 2.3, B37: one rule for apps and
+    # pipes). A manifest written before this rule may still carry
+    # `<prefix>.<slug>`: everything up to and including the last dot is
+    # discarded as if it had never been specified. The stored manifest keeps
+    # the slug and loses its authored `publisher` (the store derives the
+    # publisher from the registry name, plan S7).
+    # Deferred imports: ai.modules.task's package init pulls the task server,
+    # which imports this account layer (the same seam the backends use).
+    from ai.modules.task.address import validate_segment
+    from ai.modules.task.types import SessionChanged, TaskError
+
+    raw_id = str(manifest.get('id') or '')
+    if not raw_id:
         return conn.build_error(request, 'package.json appManifest.id is required')
-    # Namespace ownership — fail fast before decompressing the archive: an org
-    # may only deploy app ids inside its own developer namespace (the guarantee
-    # is re-enforced at publish, which also covers the pipe-forge path).
+    slug = raw_id.rsplit('.', 1)[-1]
     try:
-        _assert_owns_namespace(conn, app_id)
-    except ValueError as exc:
+        validate_segment(slug, 'appManifest.id')
+    except TaskError as exc:
         return conn.build_error(request, str(exc))
+    developer_id = _developer_id_of(conn)
+    if not developer_id:
+        return conn.build_error(request, developer_id_required('Deploying or publishing an app'))
+    app_id = f'{developer_id}.{slug}'
+    manifest = {key: value for key, value in manifest.items() if key != 'publisher'}
+    manifest['id'] = slug
     guard_error = _zip_guard(archive)
     if guard_error:
         return conn.build_error(request, guard_error)
+    # The version's pipes, listed from the zip itself: a by-reference
+    # run loads one only when it is listed here and its bytes still match
+    pipes = pipes_of_zip(archive)
+    # The pipes are read with the nodes the rail serves the deploying person, so a node the engine does not hold
+    # is checked and recorded by what it declares. One without its format marker would be refused at its first
+    # run: it is refused here, naming the file
+    from ai.modules.task import node_store
+
+    with node_store.using(await pipes_nodes(conn._account_info, archive, pipes)):
+        unmarked = unmarked_pipe(archive, pipes)
+        uses = uses_of_zip(archive, pipes)
+    if unmarked:
+        return conn.build_error(request, unmarked)
 
     # ── Registry row first: version allocation names the content paths ────
     artifact = {
         'kind': 'app',
         'appId': app_id,
-        'moduleId': str(manifest.get('moduleId') or app_id.replace('.', '_').replace('-', '_')),
+        # The MF container name is DERIVED from the registry name, never taken
+        # from the manifest: two organizations' apps with one slug must load
+        # side by side in one shell.
+        'moduleId': app_id.replace('.', '_').replace('-', '_'),
         'name': str(manifest.get('name') or app_id),
         'appVersion': app_version,
         'bundleSha256': hashlib.sha256(data).hexdigest(),
@@ -481,16 +825,21 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # The build lifecycle is born 'queued' WITH the registry row — the rail
     # row IS the build job record, so a version can never exist without a
     # build status and the restart sweep can always find in-flight work.
+    # The server's own keys come AFTER the caller's metadata: a client that
+    # sends `manifest`, `build`, `pipes` or `uses` never has them stored as sent.
     metadata = {
         **caller_meta,
         'manifest': manifest,
         'build': {'status': 'queued', 'queuedAt': time.time(), 'attempt': 0},
+        'pipes': pipes,
+        # What the version's pipes use, read from them now and never again
+        'uses': uses,
     }
     entry = await account.deployments_publish(
         org_id,
         app_id,
         artifact,
-        _actor_of(conn),
+        actor,
         comment=comment,
         metadata=metadata,
         # No review ladder -> no reviewer: the deployment is born 'ready'
@@ -507,7 +856,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     # convention the platform seeder uses for its bundle copies).
     # EVERYTHING goes through the Store interface — authority is carried by
     # the IDENTITY, not by which method was called: the internal identity
-    # passes resolve_scope's internal branch (id references, system trees
+    # passes resolve_scope's internal branch (id roots, system trees
     # included), the same pattern as the run-log writer.
     from ai.account.models import RequestContext
     from ai.account.store import Store
@@ -522,7 +871,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         org_prefix = f'orgs/{org_id}/files/'
         if not content_root.startswith(org_prefix):
             raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
-        home = f'@/Org/={org_id}/{content_root[len(org_prefix) :]}'
+        home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
         path = f'{home}/bundle/{app_id}-v{version:06d}.zip'
         # Record BEFORE the write (same rule as the source loop below): a
         # bundle write that fails partway still leaves bytes on disk, and
@@ -551,7 +900,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 pass  # best-effort: the 'failed' state alone gates serving
         try:
-            await account.set_artifact_state(org_id, app_id, version, 'failed', _actor_of(conn))
+            await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
             # Teammates' rails show the dead version without a manual refresh.
             fail_server = getattr(conn, '_server', None)
             if fail_server is not None:
@@ -580,7 +929,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         if row_version == version or str(row.get('state') or '') != 'submit':
             continue
         try:
-            await account.set_artifact_state(org_id, app_id, row_version, 'private', _actor_of(conn))
+            await account.set_artifact_state(org_id, app_id, row_version, 'private', actor)
             debug(f'[app_deploy] withdrew stale review of {app_id} v{row_version} (superseded by v{version})')
             # The stale version left the queue — reviewer badges drop it live.
             auto_server = getattr(conn, '_server', None)
@@ -617,6 +966,9 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         debug(f'[app_deploy] could not enqueue build for {app_id} v{version}: {exc}')
 
     debug(f'[app_deploy] deployed {app_id} v{artifact["appVersion"]} as registry v{version} (private, build queued)')
+    # The version is stored and its build queued; another principal now holding the connection gets no answer
+    if session.changed():
+        raise SessionChanged(_APP_DONE_SESSION_CHANGED)
     # One generic response shape for every kind: rrext_deploy add -> {artifact}
     return conn.build_response(request, body={'artifact': _rail_entry(entry, artifact)})
 
@@ -672,8 +1024,59 @@ _ZIP_MAX_UNPACKED = 100 * 1024 * 1024  # 100 MB unpacked
 _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the guard runs
 
 
+def env_file_refusal(entry: str) -> str:
+    """
+    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file.
+
+    Shared by the deploy door (``_zip_guard``) and the build worker, worded
+    as the SDK packers word theirs, so the developer reads the same sentence
+    whichever door refused. The SDK packers honour ``.gitignore``, so an
+    ignored file is a fix as good as a removed one. A credentials file
+    (``.dev.vars``, ``.netrc``) is not a ``.env`` file and is named as
+    what it is.
+
+    Args:
+        entry: The zip entry (or packed path) that ``is_env_file`` refuses.
+
+    Returns:
+        The message, naming the entry.
+    """
+    from ai.account.file_store import is_credentials_file
+
+    if is_credentials_file(entry):
+        return (
+            f'{entry} is a credentials file: uploads never include it. Remove it or add it to .gitignore. '
+            'Credentials live in Agent Connections.'
+        )
+    return (
+        f'{entry} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
+        'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
+        "put them in the app's own source (a config module)."
+    )
+
+
+def npmrc_token_refusal(entry: str) -> str:
+    """
+    The one refusal for an upload that carries an ``.npmrc`` holding a registry credential.
+
+    Shared by the deploy door (``_zip_guard``) and the build worker, worded
+    as the SDK packers word theirs. An ``.npmrc`` without a credential ships;
+    this names the keys that refused this one.
+
+    Args:
+        entry: The zip entry (or packed path) whose content ``npmrc_holds_token`` refuses.
+
+    Returns:
+        The message, naming the entry.
+    """
+    return (
+        f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
 def _zip_guard(archive: Any) -> str:
-    """Reject unsafe archives (traversal, bombs); '' when acceptable.
+    """Reject unsafe archives (traversal, bombs, ':' names, .env files, token-bearing .npmrc); '' when acceptable.
 
     The unpacked-size cap is measured on the ACTUAL decompressed bytes, not
     the central directory's declared ``file_size`` — that field is
@@ -681,12 +1084,36 @@ def _zip_guard(archive: Any) -> str:
     decompress to gigabytes. Each entry is streamed once here under the
     running budget so no registry row is written for a bomb; extraction
     downstream is then bounded by having passed this gate.
+
+    An upload carrying a developer ``.env`` file (``file_store.is_env_file``)
+    is refused whole, before anything is stored: every file of a
+    version's ``source/`` tree is readable by store reviewers, and app
+    credentials live in Agent Connections. Every entry is checked by name
+    before any is decompressed, so the refusal names the file whatever else
+    the zip holds. The guard serves the pipe-bundle door too
+    (``pipe_bundle.read_pipe_bundle``): a hand-made bundle could carry one.
+
+    An ``.npmrc`` is refused by its content, not its name: one that
+    holds a registry credential (``file_store.npmrc_holds_token``) refuses the
+    upload when its bytes are streamed under the cap; a token-free one ships.
+
+    An entry name holding ``:`` is refused first, for the same reason: the
+    store's path rule (``file_store.normalize_path``) refuses it at the
+    write, which runs after the registry row is allocated, so ``.env::$DATA``
+    or ``.env:x`` would otherwise burn a version number and fail late.
     """
     import zipfile
+
+    from ai.account.file_store import is_env_file, is_npmrc_file, npmrc_holds_token
 
     names = archive.namelist()
     if len(names) > _ZIP_MAX_FILES:
         return f'zip contains too many files ({len(names)} > {_ZIP_MAX_FILES})'
+    for name in names:
+        if ':' in name:
+            return f"{name}: a file name may not contain ':'."
+        if is_env_file(name):
+            return env_file_refusal(name)
     total = 0
     for item in archive.infolist():
         name = item.filename.replace('\\', '/')
@@ -695,6 +1122,8 @@ def _zip_guard(archive: Any) -> str:
             return f'zip entry has an unsafe path: {item.filename!r}'
         if item.is_dir():
             continue
+        # An .npmrc's bytes are kept as they stream (bounded by the same cap) for the content check
+        npmrc = bytearray() if is_npmrc_file(item.filename) else None
         # Decompress under the running cap — the declared size cannot be trusted.
         try:
             with archive.open(item) as handle:
@@ -705,10 +1134,224 @@ def _zip_guard(archive: Any) -> str:
                     total += len(chunk)
                     if total > _ZIP_MAX_UNPACKED:
                         return f'zip unpacks past the {_ZIP_MAX_UNPACKED}-byte limit'
+                    if npmrc is not None:
+                        npmrc += chunk
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
             # Corrupt or encrypted (encrypted entries raise RuntimeError on read)
             return f'zip entry {item.filename!r} could not be read: {exc}'
+        if npmrc is not None and npmrc_holds_token(bytes(npmrc)):
+            return npmrc_token_refusal(item.filename)
     return ''
+
+
+#: The extension of a pipeline file inside an app's source zip.
+PIPE_SUFFIX = '.pipe'
+
+
+def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
+    """
+    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec.
+
+    The ONE rule for what a version records about a pipe, whoever lists it:
+    a deploy for each pipe of its source zip (``pipes_of_zip``) and the
+    platform seeder for each pipe of a built app's source folder
+    (``seed_apps.seed_app``). ``projectId`` is the pipe's ``project_id``
+    (inside the ``{"pipeline": {...}}`` wrapper when it has one, as clients
+    unwrap it) and ``sha256`` the hex digest of its bytes: a by-reference run
+    reads ``source/<path>`` and runs it only when the digest still matches.
+    A file that is not a JSON pipe with a ``project_id`` is left out.
+
+    Args:
+        path: The pipe's path under the version's ``source/`` tree.
+        raw: The file's bytes.
+
+    Returns:
+        ``{path, projectId, sha256}``, or None for a file that is not a runnable pipe.
+    """
+    import json as _json
+
+    # Step 1: a JSON pipe naming its project id, wrapped or flat
+    try:
+        parsed = _json.loads(raw)
+    except Exception:
+        debug(f"[app_deploy] {path!r} is not JSON: not listed as one of the version's pipes")
+        return None
+    pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+    project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
+    if not isinstance(project_id, str) or not project_id:
+        debug(f"[app_deploy] {path!r} names no project_id: not listed as one of the version's pipes")
+        return None
+
+    # Step 2: the record a run checks the unpacked file against
+    return {'path': path, 'projectId': project_id, 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
+    """
+    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them.
+
+    Every ``*.pipe`` entry at its zip-relative path, the path its bytes are
+    unpacked under in the version's ``source/`` tree, so ``appManifest.include``
+    extras outside ``appRoot`` are listed too. Each file's record is
+    ``pipe_record``'s, the rule the platform seeder lists its pipes by too.
+    Runs after ``_zip_guard``, so every entry is a safe path that
+    decompresses within the caps.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+
+    Returns:
+        ``[{path, projectId, sha256}]`` in zip order.
+    """
+    pipes: List[Dict[str, Any]] = []
+    for item in archive.infolist():
+        # Step 1: the pipeline files, by name
+        if item.is_dir() or not item.filename.lower().endswith(PIPE_SUFFIX):
+            continue
+
+        # Step 2: the record, when the file is a runnable pipe
+        record = pipe_record(item.filename, archive.read(item))
+        if record is not None:
+            pipes.append(record)
+    return pipes
+
+
+def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
+
+    A run of an app's own pipe is refused without the root ``schema: 2``, for a node or a source's type not
+    named in full, or for a node that takes a connection and names none; a deploy refuses the version instead,
+    after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry once through
+    its own ``ZipInfo``, never again by name (``_listed_pipelines``): a zip holding one name many times would
+    otherwise have its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
+    parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        ``"<path>: <the refusal>"``, or None.
+    """
+    # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.component_checks import source_type_problem
+    from ai.modules.task.connection_uses import unnamed_problem
+    from ai.modules.task.pipeline import format_marker_problem
+
+    for path, pipeline in _listed_pipelines(archive, pipes):
+        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name.
+        # A source node the engine does not hold (one served from the rail) is not known as a source here, so
+        # its type is checked only when it is the default or marked; a start from it refuses in the same words.
+        # A node that takes a connection and names none is refused by every start
+        problem = format_marker_problem(pipeline) or source_type_problem(pipeline) or unnamed_problem(pipeline)
+        if problem is not None:
+            return f'{path}: {problem}'
+    return None
+
+
+def _listed_pipelines(archive: Any, pipes: List[Dict[str, Any]]) -> Iterator[Tuple[str, Dict[str, Any]]]:
+    """
+    Each listed pipe of an app's source zip as its flat pipeline: ``(path, pipeline)``, in zip order.
+
+    Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry once through its own ``ZipInfo``,
+    never by name. An entry that does not parse to a pipeline object is passed over.
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Yields:
+        The entry's path and its pipeline, unwrapped from ``{"pipeline": {...}}`` when wrapped.
+    """
+    import json as _json
+
+    listed = {record['path'] for record in pipes}
+    for item in archive.infolist():
+        if item.is_dir() or item.filename not in listed:
+            continue
+        try:
+            parsed = _json.loads(archive.read(item))
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if isinstance(pipeline, dict):
+            yield item.filename, pipeline
+
+
+def uses_of_zip(archive: Any, pipes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    What an app version uses, read from every pipe of its source zip: the version's ``metadata.uses``.
+
+    Each entry is ``connection_uses.uses_of``'s, with ``pipe`` the file's path in the zip (the path its bytes are
+    unpacked under in the version's ``source/`` tree).
+
+    Args:
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        The entries of every listed pipe, in zip order.
+    """
+    from ai.modules.task.connection_uses import app_uses
+
+    return app_uses(_listed_pipelines(archive, pipes))
+
+
+async def pipes_nodes(account_info: Any, archive: Any, pipes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The nodes the rail serves for every listed pipe of an app's source zip, as ``node_store.resolve`` reads them.
+
+    Served to the checks and the record of what the pipes use (``node_store.using``), so a node the engine does
+    not hold is read by what it declares, as a pipe deploy reads its pipeline. A node no rung serves is left out
+    (``strict=False``): its pipe's first run refuses it.
+
+    Args:
+        account_info: Whom the rail serves: the deploying person, or None for the server's own seed.
+        archive: The app's source zip (a ``zipfile.ZipFile``).
+        pipes: ``pipes_of_zip(archive)``.
+
+    Returns:
+        provider -> the node, for every listed pipe.
+    """
+    from ai.modules.task import node_store
+
+    nodes: Dict[str, Dict[str, Any]] = {}
+    for _path, pipeline in _listed_pipelines(archive, pipes):
+        nodes.update(await node_store.resolve(account_info, pipeline, strict=False))
+    return nodes
+
+
+async def registry_entry_of(org_id: str, artifact_id: str, version: int) -> Optional[Dict[str, Any]]:
+    """
+    One registry version of an artifact in the org that deployed it, or None (the lookup failing included).
+
+    Args:
+        org_id: The publishing org (the org of the version's store tree).
+        artifact_id: The registry name.
+        version: The registry version.
+
+    Returns:
+        The registry entry (``artifactPath``, ``metadata``, ...), or None.
+    """
+    from ai.account import account
+
+    return await _registry_entry_of(account, org_id, artifact_id, version)
+
+
+def recorded_pipes(entry: Optional[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """
+    One registry version's ``metadata.pipes`` (``pipes_of_zip``), or None for a version deployed before it was recorded.
+
+    Args:
+        entry: The registry entry.
+
+    Returns:
+        The records, or None when the version carries no list.
+    """
+    pipes = metadata_of(entry or {}).get('pipes')
+    return pipes if isinstance(pipes, list) else None
 
 
 # Review-thread messages are chat lines, not documents — cap the payload so
@@ -723,12 +1366,89 @@ _REPLY_MAX_CHARS = 4000
 _BUILD_LOG_MAX_BYTES = 256 * 1024
 
 
+async def _publish_audience(
+    conn: Any, account: Any, org_id: str, home: str, developer: bool, app_id: str, args: Dict[str, Any]
+) -> Tuple[Optional[Dict[str, str]], Optional[Dict[str, Any]], str]:
+    """
+    The audience a ``publish`` binds and the version it binds there, or why this caller may not publish it there.
+
+    The checks of the caller ``publish`` makes before its gates on the version, and the ``uses`` check before a
+    publish makes the same ones, so a caller who could not publish there is refused in the same words.
+
+    Args:
+        conn: The session's snapshot.
+        account: The account module.
+        org_id: The caller's org.
+        home: The app's home org (``_home_org_of``).
+        developer: Whether the app is on the caller's own rail.
+        app_id: The app's registry name.
+        args: The verb's arguments: ``version`` (the registry version) and ``target``.
+
+    Returns:
+        ``(audience, entry, '')``: the resolved audience and the version's registry entry; or
+        ``(None, None, refusal)``.
+    """
+    version = args.get('version')
+    target = args.get('target', '')
+    if not isinstance(version, int):
+        return None, None, 'version (registry version number) is required'
+    # Target validation failures answer as clean DAP errors on BOTH
+    # flavours — the OSS path calls this handler directly, without the
+    # SaaS wrapper's ValueError-to-error conversion around it.
+    try:
+        audience = _resolve_target(conn, target)
+    except ValueError as exc:
+        return None, None, str(exc)
+    # THE cross-org guarantee: publishing your OWN rail's app to ANY
+    # audience requires the app id to be in your developer namespace.
+    # This is the real chokepoint — it holds no matter how the artifact
+    # reached your rail (the app-deploy door OR a forged kind:'app' via
+    # the pipe path), and because developer ids are globally unique it
+    # makes cross-org impersonation of an app id impossible. Pinning
+    # ANOTHER org's store app to @user/@team is the version selector
+    # (developer is False, home is that org) — a separate,
+    # entitlement-checked path that keeps the owner's id, so it is
+    # deliberately NOT gated here.
+    if developer:
+        try:
+            _assert_owns_namespace(conn, app_id)
+        except ValueError as exc:
+            return None, None, str(exc)
+    elif audience['type'] == 'public':
+        # A public row can only be created on your own rail; reaching here
+        # with developer False means the app id belongs to another org.
+        return None, None, f'Only the developer organization can publish {app_id} to the store'
+    # Version entitlement. A @user (personal) pin ALWAYS needs it — even
+    # within your own developer org a personal pin requires personal reach
+    # (you deployed the version, or it is already visible to you). A @team
+    # pin needs the SAME entitlement ONLY when you do NOT own the app's
+    # rail (developer=False — pinning ANOTHER org's store app via the
+    # version selector): checking only @user let a member pin another org's
+    # PRIVATE/in-review/rejected version to their own team and then mint its
+    # bundle bytes. A @team pin of your OWN app is namespace-gated above and
+    # needs no per-version check.
+    needs_entitlement = audience['type'] == 'user' or (not developer and audience['type'] == 'team')
+    if needs_entitlement:
+        if not await _caller_entitled_to_version(conn, account, org_id, home, app_id, version):
+            return (
+                None,
+                None,
+                f'Not entitled to version {version} of {app_id} '
+                '(not published to any of your audiences, and you did not deploy it)',
+            )
+    entry = await _registry_entry_of(account, home, app_id, version)
+    if entry is None:
+        return None, None, f'Version {version} of {app_id} not found'
+    return audience, entry, ''
+
+
 async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     """
     Handle the ``rrext_deploy_app`` command for both platform flavours.
 
-    App-specific publish control: publish / versions / where / entry /
-    submit / withdraw / reply / build_log / disable / remove. Uploading is
+    App-specific publish control: publish / uses (the check before a
+    publish) / versions / where / entry / submit / withdraw / reply /
+    build_log / disable / remove. Uploading is
     NOT here — the generic ``rrext_deploy add`` verb is the one rail door
     for every kind. Requires an authenticated connection; org scoping
     comes from the session.
@@ -741,6 +1461,42 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     publish rows, and entry minting all target the home org; deploying to
     another org's rail stays impossible (the generic add verb is always
     caller-org).
+
+    ONE SESSION: the verb acts for the session that sent it. Its
+    identity is snapshotted before the first await (``_Session``) and every
+    helper reads that snapshot, never the connection. When another
+    principal holds the connection meanwhile (``session_standing``: a
+    refresh of the same person with the same rights is not one), a change
+    not yet made is not made, and no answer (a result, or an error naming
+    the app's versions) goes to it: it gets a refusal saying what stands. Both
+    flavours answer it as an error response (the SaaS wrapper would hide a
+    raised refusal behind a ref).
+    """
+    session = _Session(conn)
+    try:
+        response = await _deploy_app_verb(session, request)
+    except Exception:
+        if session.changed():
+            debug('[app_deploy] rrext_deploy_app failed after the session changed: refused')
+            return session.refused(request)
+        raise
+    if session.changed():
+        return session.refused(request)
+    return response
+
+
+async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    One ``rrext_deploy_app`` verb, for one session (``handle_deploy_app``).
+
+    Args:
+        conn: The session's snapshot: every identity read is its own. A
+            verb that changes something sets ``mutating``, refuses before
+            its change once ``changed()``, and sets ``made`` right after it.
+        request: The DAP request.
+
+    Returns:
+        The DAP response.
     """
     from ai.account import account
 
@@ -765,8 +1521,11 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
             for entry in sorted(entries, key=lambda e: -int(e.get('version', 0))):
                 artifact = await _artifact_of(account, home, app_id, entry)
                 rail.append(_rail_entry(entry, artifact))
-            # Audience chips: which audiences currently serve which version
-            rows = await account.publish_of_app(home, 'app', app_id)
+            # Audience chips: which audiences currently serve which version,
+            # read for the name's own kind (a pipe's rows as an app's; a rail
+            # entry without a kind stamp is a pipe, as the backends read it)
+            kind = str(entries[0].get('kind') or 'pipe') if entries else 'app'
+            rows = await account.publish_of_app(home, kind, app_id)
         else:
             # Another org's app: the publisher's rail is not the caller's to
             # browse — only versions serving on caller-visible rows appear
@@ -795,79 +1554,54 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
             rail_row['rungs'] = by_version.get(int(rail_row['registryVersion']), [])
         return conn.build_response(request, body={'versions': rail})
 
+    # ── uses — the check before a publish: what it would answer of the connections, changing nothing
+    if sub == 'uses':
+        audience, entry, refusal = await _publish_audience(conn, account, org_id, home, developer, app_id, args)
+        if refusal:
+            return conn.build_error(request, refusal)
+        from ai.credentials.consent import APP
+        from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
+
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, args.get('version'), kind=APP),
+        )
+        return conn.build_response(request, body=used)
+
     # ── publish — bind a deployment to an audience (repoint = promote/rollback)
     if sub == 'publish':
-        version = args.get('version')
-        target = args.get('target', '')
-        if not isinstance(version, int):
-            return conn.build_error(request, 'version (registry version number) is required')
-        # Target validation failures answer as clean DAP errors on BOTH
-        # flavours — the OSS path calls this handler directly, without the
-        # SaaS wrapper's ValueError-to-error conversion around it.
-        try:
-            audience = _resolve_target(conn, target)
-        except ValueError as exc:
-            return conn.build_error(request, str(exc))
-        # THE cross-org guarantee: publishing your OWN rail's app to ANY
-        # audience requires the app id to be in your developer namespace.
-        # This is the real chokepoint — it holds no matter how the artifact
-        # reached your rail (the app-deploy door OR a forged kind:'app' via
-        # the pipe path), and because developer ids are globally unique it
-        # makes cross-org impersonation of an app id impossible. Pinning
-        # ANOTHER org's store app to @user/@team is the version selector
-        # (developer is False, home is that org) — a separate,
-        # entitlement-checked path that keeps the owner's id, so it is
-        # deliberately NOT gated here.
-        if developer:
-            try:
-                _assert_owns_namespace(conn, app_id)
-            except ValueError as exc:
-                return conn.build_error(request, str(exc))
-        elif audience['type'] == 'public':
-            # A public row can only be created on your own rail; reaching here
-            # with developer False means the app id belongs to another org.
-            return conn.build_error(request, f'Only the developer organization can publish {app_id} to the store')
-        # Version entitlement. A @user (personal) pin ALWAYS needs it — even
-        # within your own developer org a personal pin requires personal reach
-        # (you deployed the version, or it is already visible to you). A @team
-        # pin needs the SAME entitlement ONLY when you do NOT own the app's
-        # rail (developer=False — pinning ANOTHER org's store app via the
-        # version selector): checking only @user let a member pin another org's
-        # PRIVATE/in-review/rejected version to their own team and then mint its
-        # bundle bytes. A @team pin of your OWN app is namespace-gated above and
-        # needs no per-version check.
-        needs_entitlement = audience['type'] == 'user' or (not developer and audience['type'] == 'team')
-        if needs_entitlement:
-            if not await _caller_entitled_to_version(conn, account, org_id, home, app_id, version):
-                return conn.build_error(
-                    request,
-                    f'Not entitled to version {version} of {app_id} '
-                    '(not published to any of your audiences, and you did not deploy it)',
-                )
-        entry = await _registry_entry_of(account, home, app_id, version)
-        if entry is None:
-            return conn.build_error(request, f'Version {version} of {app_id} not found')
+        conn.mutating = True
+        audience, entry, refusal = await _publish_audience(conn, account, org_id, home, developer, app_id, args)
+        if refusal:
+            return conn.build_error(request, refusal)
+        version = args['version']
         artifact = await _artifact_of(account, home, app_id, {'version': version})
         if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             return conn.build_error(request, f'Registry version {version} of {app_id} is not an app artifact')
-        # DEPLOYMENT-state gate — the review state lives on the deployment, not
-        # the binding. On a review-ladder server (SaaS) a PUBLIC binding may
-        # only point at an approved ('ready') version (submit -> admin approve
-        # -> ready first); without the ladder (OSS — the developer IS the
-        # admin) @public accepts the same internal-eligible set as @me/@team.
-        # Internal bindings accept any internal-eligible version (anything but
-        # 'failed'; 'submit' is still in review but the developer can already
-        # run it on their own team). The binding created here is a pure pointer.
-        deploy_state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
-        if audience['type'] == 'public' and account.review_ladder:
-            if deploy_state != 'ready':
-                return conn.build_error(
-                    request,
-                    f'Version {version} of {app_id} is not approved for the store yet '
-                    f'(state {deploy_state!r}) — submit it for review and get it to "ready" first',
-                )
-        elif deploy_state == 'failed':
-            return conn.build_error(request, f'Version {version} of {app_id} failed processing — not publishable')
+        # MANIFEST gate — the binding snapshots the version's manifest into the
+        # entry every member of the audience signs in with; a version deployed
+        # before the deploy door held its fields to their types is held here
+        problems = manifest_errors(manifest_of(entry))
+        if problems:
+            return conn.build_error(
+                request, f'Version {version} of {app_id} cannot be published: ' + '; '.join(problems)
+            )
+        # DEPLOYMENT-state gate (publish_block_of) — the review state lives on
+        # the deployment, not the binding. The binding created here is a pure
+        # pointer.
+        refusal = publish_block_of(
+            app_id,
+            version,
+            str(entry.get('state') or DEFAULT_REVIEW_STATE),
+            audience['type'] == 'public',
+            account.review_ladder,
+        )
+        if refusal:
+            return conn.build_error(request, refusal)
         # BUILT gate — a binding must never point at a version whose dist/
         # does not exist yet (still building) or never will (build failed):
         # the pointer would mint URLs to an empty directory.
@@ -900,39 +1634,50 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
                     request, f'Version {version} of {app_id} cannot go public: ' + '; '.join(page_errors)
                 )
 
+        # The gates awaited: another principal holding the connection now binds nothing
+        if conn.changed():
+            return conn.refused(request)
         row = await account.publish_set(
             home, 'app', app_id, audience, version, manifest_snapshot(entry, artifact), _actor_of(conn)
         )
-
-        # Refresh the acting user's manifest (data + signal); other audience
-        # members pick the row up on their next account rebuild/login.
-        try:
-            from ai.account.manifest_push import push_refresh
-
-            await push_refresh(conn._server, conn._account_info.userId, source='app-publish')
-        except Exception as exc:
-            debug(f'[app_deploy] refresh push failed: {exc}')
+        conn.made = True
         await _binding_changed(conn, home, app_id, 'publish')
 
-        return conn.build_response(request, body={'publish': row})
+        # What the version uses, and which of those connections the audience's people have none of: a warning,
+        # never a refusal. The people are the caller's organization's, who run on their own connections
+        from ai.credentials.consent import APP
+        from ai.modules.task.connection_uses import publication_uses
+        from ai.modules.task.task_consent import publication_subject
+
+        used = await publication_uses(
+            entry,
+            audience_of_fields(audience),
+            org_id=org_id,
+            account_info=info,
+            subject=publication_subject(home, app_id, version, kind=APP),
+        )
+        return conn.build_response(request, body={'publish': row, **used})
 
     # ── submit — flip THIS deployment into public review (private -> submit) ─
     # The "Submit app for review" button. Review state lives on the deployment;
     # the admin queue is deployments in 'submit'. Approve -> ready (a public
     # binding may then point at it); reject -> rejected.
     if sub == 'submit':
+        conn.mutating = True
         version = args.get('version')
         if not isinstance(version, int):
             return conn.build_error(request, 'version (registry version number) is required')
         if not developer:
             return conn.build_error(request, f'Only the developer organization can submit {app_id} for review')
         try:
-            _assert_owns_namespace(conn, app_id)
+            # Registry keys are full names (developerId.slug); a bare slug is composed
+            _assert_owns_namespace(conn, _namespace_id_of(conn, app_id))
         except ValueError as exc:
             return conn.build_error(request, str(exc))
         artifact = await _artifact_of(account, home, app_id, {'version': version})
-        if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
-            return conn.build_error(request, f'Registry version {version} of {app_id} is not an app artifact')
+        # A pipe's JSON carries no kind (the backend defaults it to 'pipe')
+        if not isinstance(artifact, dict) or (artifact.get('kind') or 'pipe') not in REVIEWED_KINDS:
+            return conn.build_error(request, f'Registry version {version} of {app_id} is not a reviewable artifact')
         # Latest-only review: submission is legal ONLY for the newest
         # non-'failed' version — review tracks current work (deploying
         # already withdraws stale submissions). Older code that should
@@ -953,16 +1698,20 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
                 request,
                 f'v{version} is not the newest version of {app_id} (newest is v{newest}) — deploy that code again to submit it for review',
             )
-        # BUILT gate — every review-queue entry must be a real, servable
-        # candidate: nothing to review while the build runs, and approving
-        # a version that can never serve would strand a broken 'ready'.
+        # BUILT gate (apps only — a pipe never builds): every review-queue
+        # entry must be a real, servable candidate: nothing to review while
+        # the build runs, and approving a version that can never serve would
+        # strand a broken 'ready'.
         submit_entry = await _registry_entry_of(account, home, app_id, version)
-        if not _is_built(submit_entry):
+        if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if conn.changed():
+            return conn.refused(request)
         try:
             updated = await account.set_artifact_state(home, app_id, version, 'submit', _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         # Review-loop liveness: the org's rails invalidate and the typed
         # status event reaches developer surfaces + reviewer queues live.
         server = getattr(conn, '_server', None)
@@ -980,26 +1729,31 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     # returns to draft (internally publishable as before); history records
     # 'withdrawn'. Only 'submit' withdraws — terminal states never move.
     if sub == 'withdraw':
+        conn.mutating = True
         version = args.get('version')
         if not isinstance(version, int):
             return conn.build_error(request, 'version (registry version number) is required')
         if not developer:
             return conn.build_error(request, f'Only the developer organization can withdraw {app_id} from review')
         try:
-            _assert_owns_namespace(conn, app_id)
+            # Registry keys are full names (developerId.slug); a bare slug is composed
+            _assert_owns_namespace(conn, _namespace_id_of(conn, app_id))
         except ValueError as exc:
             return conn.build_error(request, str(exc))
         artifact = await _artifact_of(account, home, app_id, {'version': version})
-        if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
-            return conn.build_error(request, f'Registry version {version} of {app_id} is not an app artifact')
+        if not isinstance(artifact, dict) or (artifact.get('kind') or 'pipe') not in REVIEWED_KINDS:
+            return conn.build_error(request, f'Registry version {version} of {app_id} is not a reviewable artifact')
         entry = await _registry_entry_of(account, home, app_id, version)
         state = str((entry or {}).get('state') or 'unknown')
         if state != 'submit':
             return conn.build_error(request, f'v{version} of {app_id} is not in review (state {state!r})')
+        if conn.changed():
+            return conn.refused(request)
         try:
             updated = await account.set_artifact_state(home, app_id, version, 'private', _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         # The version left the queue — reviewer badges drop it live.
         server = getattr(conn, '_server', None)
         if server is not None:
@@ -1017,6 +1771,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     # stream the admin verbs write to. A 'reply' liveness ping follows so
     # reviewer surfaces update without polling.
     if sub == 'reply':
+        conn.mutating = True
         message = str(args.get('message') or '').strip()
         if not message:
             return conn.build_error(request, 'message is required')
@@ -1030,9 +1785,12 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
                 request, f'Only the developer organization can reply on the review thread of {app_id}'
             )
         try:
-            _assert_owns_namespace(conn, app_id)
+            # Registry keys are full names (developerId.slug); a bare slug is composed
+            _assert_owns_namespace(conn, _namespace_id_of(conn, app_id))
         except ValueError as exc:
             return conn.build_error(request, str(exc))
+        if conn.changed():
+            return conn.refused(request)
         await account.deployments_history_append(
             home,
             app_id,
@@ -1041,6 +1799,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
             version=version,
             data={'side': 'developer', 'message': message},
         )
+        conn.made = True
         # Reply liveness: the same walk the verdict pushes use, with status
         # 'reply' — cross-org reviewer surfaces (queue badges, the Feedback
         # thread list) re-pull on it; consumers toast only on explicit
@@ -1111,6 +1870,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
 
     # ── disable / remove — flip one audience row's serving state ──────────
     if sub in ('disable', 'remove'):
+        conn.mutating = True
         try:
             audience = _resolve_target(conn, args.get('target', ''))
         except ValueError as exc:
@@ -1118,10 +1878,13 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
         if audience['type'] == 'public' and not developer:
             return conn.build_error(request, f'Only the developer organization can manage the store row of {app_id}')
         state = 'disabled' if sub == 'disable' else 'removed'
+        if conn.changed():
+            return conn.refused(request)
         try:
             row = await account.publish_set_state(home, 'app', app_id, audience, state, _actor_of(conn))
         except Exception as exc:
             return conn.build_error(request, str(exc))
+        conn.made = True
         await _binding_changed(conn, home, app_id, sub)
         return conn.build_response(request, body={'publish': row})
 
@@ -1137,14 +1900,34 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
 
 
 async def _binding_changed(conn: Any, home: str, app_id: str, action: str) -> None:
-    """Announce a publish-binding change on the org's deploy rail.
+    """Announce a publish-binding change (a publish, a disable, a remove) to the same audiences every time.
 
-    The org-scoped ``apaevt_deploy`` invalidation every other deployment
-    mutation already pushes — so every open App Builder of the owning org
-    re-fetches (not only the actor's), and the same signal drops the
-    server's cached serving verdicts for the app (#2461). Best-effort: a
-    failed push never fails the binding change it announces.
+    First the acting user's manifest is rebuilt and pushed to every open
+    connection of theirs (``push_refresh``, source ``app-<action>``), so an
+    app a binding change adds to or takes off their app list moves in their
+    other sessions too; other audience members pick the row up on their next
+    account rebuild or login. Then the org-scoped ``apaevt_deploy``
+    invalidation every other deployment mutation already pushes, so every
+    open App Builder of the owning org re-fetches (not only the actor's),
+    and the same signal drops the server's cached serving verdicts for the
+    app and rebuilds the public-page aggregate (``broadcast_app_changed``).
+    Best-effort: a failed push never fails the binding change it announces.
+
+    Args:
+        conn: The acting connection (its server and account).
+        home: The org owning the app.
+        app_id: The app whose binding changed.
+        action: ``'publish'``, ``'disable'`` or ``'remove'``.
     """
+    # Step 1: the actor's manifest, data then signal, on every connection of theirs
+    try:
+        from ai.account.manifest_push import push_refresh
+
+        await push_refresh(conn._server, conn._account_info.userId, source=f'app-{action}')
+    except Exception as exc:
+        debug(f'[app_deploy] refresh push failed: {exc}')
+
+    # Step 2: the owning org's rail invalidation, the serving-cache drop and the public-page rebuild
     try:
         from ai.modules.task.deploy_events import broadcast_app_changed
 
@@ -1154,10 +1937,16 @@ async def _binding_changed(conn: Any, home: str, app_id: str, action: str) -> No
 
 
 def _rail_entry(entry: Dict[str, Any], artifact: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """One version-rail row: registry facts + review state + build + semver."""
+    """
+    One version-rail row: registry facts + review state + build + semver.
+
+    And what the version uses (``uses``), absent for a version that records nothing.
+    """
+    from ai.modules.task.connection_uses import with_uses
+
     who = entry.get('publishedBy') or {}
     build = build_of(entry)
-    return {
+    row = {
         'registryVersion': entry.get('version'),
         'appVersion': (artifact or {}).get('appVersion') or '',
         'state': entry.get('state') or '',
@@ -1171,7 +1960,13 @@ def _rail_entry(entry: Dict[str, Any], artifact: Optional[Dict[str, Any]]) -> Di
         'buildStatus': str(build.get('status') or ''),
         'buildPhase': str(build.get('phase') or ''),
         'buildEndedAt': build.get('endedAt'),
+        # Whether `deploy delete` would take this version right now (plan
+        # 2.3): computed by the registry read from the same pin/review/build
+        # checks the verb applies. The card draws its delete mark from this
+        # flag alone — no greyed control, no reason text.
+        'deletable': bool(entry.get('deletable', False)),
     }
+    return with_uses(row, entry)
 
 
 async def _artifact_of(account: Any, org_id: str, app_id: str, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1199,18 +1994,33 @@ def manifest_snapshot(entry: Dict[str, Any], artifact: Dict[str, Any]) -> Dict[s
 
     metadata.manifest is the listing truth (zip deploys carry the full
     appManifest); artifact fields fill the gaps for legacy binary deploys.
+    A field set to null is read as left out (``manifest_errors`` accepts it
+    on those terms): ``authenticated: null`` is the default ``True``.
+
+    Args:
+        entry: The registry entry whose metadata carries the manifest.
+        artifact: The version's artifact, for the fields a legacy deploy's manifest lacks.
+
+    Returns:
+        The snapshot the publish row stores.
     """
+    # Step 1: the stored appManifest; a flag set to null reads as left out, as the deploy door's check reads it
     manifest = manifest_of(entry)
+    authenticated = manifest.get('authenticated')
+
+    # Step 2: the snapshot, every field from the manifest and the artifact filling the gaps
     return {
         'name': str(manifest.get('name') or artifact.get('name') or artifact.get('appId') or ''),
-        'publisher': str(manifest.get('publisher') or ''),
+        # DERIVED, never authored: the manifest's own publisher/author fields
+        # are ignored (plan S7).
+        'publisher': namespace_of(str(artifact.get('appId') or manifest.get('id') or '')),
         'description': str(manifest.get('description') or ''),
         'iconPath': str(manifest.get('icon') or ''),
         'readmePath': str(manifest.get('readme') or ''),
         'categories': manifest.get('categories'),
         'mode': str(manifest.get('mode') or 'free'),
         'shells': manifest.get('shells'),
-        'authenticated': bool(manifest.get('authenticated', True)),
+        'authenticated': True if authenticated is None else bool(authenticated),
         'configuration': manifest.get('contributes', {}).get('configuration')
         if isinstance(manifest.get('contributes'), dict)
         else manifest.get('configuration'),
@@ -1223,42 +2033,82 @@ def manifest_snapshot(entry: Dict[str, Any], artifact: Dict[str, Any]) -> Dict[s
     }
 
 
-def _icon_url_of(app_id: str, version: int, icon_path: str) -> str:
-    """One snapshot's icon resolved to the URL the desktop can load.
+#: The URL prefix each artifact kind serves under (the shell module registers both).
+SERVING_PREFIX = {'app': '/apps', 'pipe': '/pipelines'}
 
-    Snapshots store appManifest.icon verbatim. Seeded entries carry an
-    absolute static path ('/apps/<id>/icon.svg') — served as-is. A deployed
-    app declares its icon APP-RELATIVE ('./icon.svg'); the build harvest
-    copies it into the version's dist/ tree, so it serves at the constructed
-    versioned URL (the same scheme as remoteEntry.js). Empty or unsafe
-    (traversal) paths resolve to '' — the shell falls back to its monogram.
+#: The dir under a version's content dir that the versioned URL maps to, per kind:
+#: an app serves its build output, a pipe the files its store block shipped.
+SERVING_DIR = {'app': 'dist', 'pipe': 'store'}
+
+
+def artifact_file_url(kind: str, artifact_id: str, version: int, path: Any) -> Optional[str]:
+    """One manifest file path resolved to its immutable versioned URL, for either kind.
+
+    ``/apps/<id>/v<N>/<path>`` for an app, ``/pipelines/<id>/v<N>/<path>``
+    for a pipe: the ONE builder every catalog row (icon, readme) goes
+    through. Manifests name the file relative to the artifact
+    (``./icon.svg``, ``docs/README.md``); a seeded app manifest names it by
+    its served path under the id (``/apps/<id>/icon.svg``, the seeder copies
+    that tree into the version's dist/), so that prefix is the id's and the
+    version slots in behind it. Empty or unsafe (traversal, another id's
+    absolute path) resolves to None: the shell falls back to its monogram.
+    Every segment is percent-encoded as file-name data (``#``, ``?``, a
+    space), ``/`` alone staying the separator, so the browser asks for the
+    declared file and nothing less.
     """
-    rel = str(icon_path or '').strip().replace('\\', '/')
+    parts = artifact_file_parts(kind, artifact_id, path)
+    if not parts:
+        return None
+    return f'{SERVING_PREFIX[kind]}/{artifact_id}/v{version}/' + '/'.join(quote(p, safe='') for p in parts)
+
+
+def artifact_file_parts(kind: str, artifact_id: str, path: Any) -> Optional[List[str]]:
+    """One manifest file path as the segments under a version's serving dir, or None.
+
+    The resolution ``artifact_file_url`` builds its URL from, unquoted: the
+    segments the versioned route receives (its ASGI path is decoded) when a
+    browser follows that URL. The serve gate compares against it to let a
+    subscription app's icon and readme through (``entitled_serving``).
+
+    Args:
+        kind: 'app' or 'pipe'.
+        artifact_id: The registry name.
+        path: The manifest's path for the file (relative, or the served
+            path under the id).
+
+    Returns:
+        The path's segments, or None when it is empty or unsafe.
+    """
+    prefix = SERVING_PREFIX[kind]
+    rel = str(path or '').strip().replace('\\', '/')
     if not rel:
-        return ''
+        return None
     if rel.startswith('/'):
-        return rel
+        own = f'{prefix}/{artifact_id}/'
+        if not rel.startswith(own):
+            return None
+        rel = rel[len(own) :]
     parts = [p for p in rel.split('/') if p not in ('', '.')]
     if not parts or '..' in parts:
-        return ''
-    return f'/apps/{app_id}/v{version}/' + '/'.join(parts)
+        return None
+    return parts
 
 
 def _audience_handle(conn: Any, audience: Dict[str, str]) -> str:
-    """The display handle of one audience ('@me' | '@team/<name>' | '@public').
+    """The display handle of one audience dict for this reader (plan 2.5).
 
-    Personal reads back as '@me' — the ONE personal spelling across the
-    platform ('@user' is accepted on input for compatibility, never shown).
+    Composed by ``audience.compose_handle`` from the ``{type, id}`` pair and
+    the reader's facts: ``@me`` (the reader's own space), ``Personal``
+    (another user's), ``@<team>`` (a team the reader can name),
+    ``=team/<tid>`` (one they cannot), ``@public``. A handle stored on an
+    older row is ignored.
     """
-    if audience['type'] == 'user':
-        return '@me'
-    if audience['type'] == 'public':
-        return '@public'
-    # Prefer the team's name spelling when the caller can see it
-    for ref, tid in _team_ids_of(conn).items():
-        if tid == audience.get('id') and ref != tid:
-            return f'@team/{ref}'
-    return f'@team/{audience.get("id", "")}'
+    return compose_handle(
+        audience_of_fields(audience),
+        caller_id=str(conn._account_info.userId or ''),
+        team_names=_team_names_of(conn),
+        org_id=_org_of(conn),
+    )
 
 
 async def _where_of(
@@ -1276,7 +2126,8 @@ async def _where_of(
     Serving truth (#2461) rides beside it, from the SAME gate the manifest
     walk applies: ``enabled`` (the binding's own state — a disabled binding
     stays listed, republishing revives it), ``serving`` plus ``reason`` (''
-    when serving, else why not: see serving_block_of), and ``servesYou`` —
+    when serving, else why not: see _row_block_of; a pipe's rows take the
+    pipe gate), and ``servesYou`` —
     the one pin the caller's own published resolution picks: the scope-walk
     WINNER among serving pins, dropped (no fallback to a less specific pin,
     exactly as the catalog drops it) when serving enforces requiredPermissions
@@ -1289,7 +2140,7 @@ async def _where_of(
             r for r in rows if (r.get('audience') or {}).get('type') != 'public' or r.get('artifactState') == 'ready'
         ]
 
-    blocks = [serving_block_of(row, account.review_ladder) for row in rows]
+    blocks = [_row_block_of(row, account.review_ladder) for row in rows]
     serving_rows = [row for row, block in zip(rows, blocks) if not block]
     winner = precedence_sorted(serving_rows)[-1] if serving_rows else None
     # Only SaaS enforces requiredPermissions (the catalog + the serve
@@ -1307,6 +2158,8 @@ async def _where_of(
             {
                 'rung': rung,
                 'handle': _audience_handle(conn, audience),
+                # The pin's audience: the publish/remove target, passed back unchanged
+                'audience': audience_of_fields(audience),
                 'version': row.get('version'),
                 'appVersion': (artifact or {}).get('appVersion') or '',
                 'state': row.get('artifactState') or '',
@@ -1364,43 +2217,65 @@ async def _caller_entitled_to_version(
 # =============================================================================
 
 
-# The scaffold's publisher when no developer id is known; a reserved slug no
-# org can register, so a listing treats it as no publisher at all.
-_PLACEHOLDER_PUBLISHER = 'local'
-
-
-def _publisher_of(app_id: str, manifest: Dict[str, Any], snapshot: Dict[str, Any]) -> str:
+def publish_block_of(name: str, version: int, state: str, public: bool, review_ladder: bool) -> str:
     """
-    The DEVELOPER a listing entry names, never empty (#2977).
+    Why a version may not be pointed at an audience, or '' when it may.
 
-    First declared name wins: the version's own ``appManifest.publisher``
-    (metadata.manifest, the listing truth on both editions, and present on
-    versions deployed before the snapshot kept a publisher), then the binding
-    snapshot's copy, then the app id's namespace. Every deployed app id is
-    ``<developerId>`` or ``<developerId>.<name>`` inside the publishing org's
-    registered developer namespace (``_assert_owns_namespace``), so its first
-    segment IS that org's developer id, the same slug the app scaffold writes
-    as ``appManifest.publisher``. Seeded platform apps are ``rocketride.*``,
-    and on OSS the org's developer id is ``rocketride``, so an OSS app that
-    declares no publisher lists ``rocketride``.
+    THE publish gate, read off the deployment's review state, for both doors:
+    the app door applies it to every audience, the pipe door to the store
+    (its internal rungs keep their own rule). On a review-ladder server
+    (SaaS) a PUBLIC binding may only point at an approved ('ready') version
+    (submit -> admin approve -> ready first); without the ladder (OSS — the
+    developer IS the admin) @public accepts the same internal-eligible set as
+    @me/@team. Internal bindings accept any internal-eligible version
+    (anything but 'failed'; 'submit' is still in review but the developer can
+    already run it on their own team).
 
-    Blank and non-string values count as missing, and so does ``local``: the
-    placeholder the scaffold writes (with the id ``local.<slug>``) when no
-    developer id is known. Deploying renames the id into a real namespace but
-    often leaves that publisher behind, and ``local`` is a reserved slug no
-    org can register, so it never names a real developer.
+    Args:
+        name: The registry name, for the refusal sentence.
+        version: The registry version being pointed at.
+        state: The version's review state.
+        public: The audience is the store.
+        review_ladder: The server reviews store versions.
+
+    Returns:
+        The refusal sentence, or '' when the pointer may move.
     """
-    for value in (manifest.get('publisher'), snapshot.get('publisher')):
-        if isinstance(value, str) and value.strip() and value.strip().lower() != _PLACEHOLDER_PUBLISHER:
-            return value.strip()
-    return app_id.split('.', 1)[0]
+    if public and review_ladder:
+        if state != 'ready':
+            return (
+                f'Version {version} of {name} is not approved for the store yet '
+                f'(state {state!r}) — submit it for review and get it to "ready" first'
+            )
+        return ''
+    if state == 'failed':
+        return f'Version {version} of {name} failed processing — not publishable'
+    return ''
 
 
-async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[str]) -> List[Dict[str, Any]]:
+def _row_block_of(row: Dict[str, Any], review_ladder: bool) -> str:
+    """
+    Why one publish row of either kind does not serve, or '' when it does.
+
+    An app row takes the app gate (app_rows.serving_block_of); a pipe row the pipe
+    gate (pipe_deploy.pipe_serving_block_of: no build step, and the store
+    needs 'ready' on every server). The row's ``kind`` is the one
+    _visible_rows_of read it as.
+    """
+    if row.get('kind') == 'pipe':
+        public = (row.get('audience') or {}).get('type') == 'public'
+        return pipe_serving_block_of(str(row.get('state') or ''), str(row.get('artifactState') or ''), public)
+    return serving_block_of(row, review_ladder)
+
+
+async def resolve_app_pins(
+    org_id: str, user_id: Optional[str], team_ids: List[str], strict: bool = False
+) -> List[Dict[str, Any]]:
     """
     Resolves the caller's published apps via the scope walk over the binding
-    rows: public first, then each team, then the user row — most specific
-    WINS on id collisions (user > team > public; ties across publisher orgs
+    rows: public first, then the caller's org, then each team, then the user
+    row — most specific WINS on id collisions (user > team > org > public;
+    an org publication is on every member's desktop; ties across publisher orgs
     break on the lowest org id). SERVING GATE (the review state lives on the
     DEPLOYMENT): a public binding serves only when its deployment is 'ready';
     an internal (team/user) binding serves any internal-eligible deployment
@@ -1411,11 +2286,21 @@ async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[s
     carry appStatus 'free' / onDesktop False for the account layer to overlay
     with desktop membership and subscriptions; internal pins are on-desktop by
     definition. Pure additive input to the assembly — the dev overlay still
-    overrides on top.
+    overrides on top. Each entry carries what its version uses (``uses``) when
+    that version records it (``_stamp_uses``, one registry read for all).
+
+    FAILURE: a publish registry that does not answer is ``[]`` by default (a
+    manifest that degrades to nothing rather than a failed login or probe —
+    every SaaS caller relies on that). ``strict=True`` turns it into
+    ``InventoryUnavailableError`` instead, for the caller that must tell an
+    outage from an empty inventory: the OSS desktop seeds from this list on
+    a user's first read, and an outage must never be written down as "no
+    apps". A successful EMPTY publish list is an empty inventory either way.
     """
     from ai.account import account
 
     audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
+    audiences += [{'type': 'org', 'id': org_id}] if org_id else []
     audiences += [{'type': 'team', 'id': tid} for tid in team_ids]
     if user_id:
         audiences.append({'type': 'user', 'id': user_id})
@@ -1423,11 +2308,15 @@ async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[s
         rows = await account.publish_list(org_id, 'app', audiences)
     except Exception as exc:
         debug(f'[app_deploy] publish_list failed: {exc}')
+        if strict:
+            raise InventoryUnavailableError(f'publish registry unavailable: {exc}') from exc
         return []
 
     # Precedence: sorted so each app id's winner lands LAST and the blind
     # dict-overwrite below keeps it (see precedence_sorted).
     resolved: Dict[str, Dict[str, Any]] = {}
+    # Each entry's version, ``(publisher org, registry version)``, for what it uses (``_stamp_uses``)
+    winners: Dict[str, Tuple[str, int]] = {}
     for row in precedence_sorted(rows):
         # The SERVING gate (binding live, deployment serveable for the rung,
         # build 'ok') — shared with the owner's where-list so App Builder
@@ -1448,23 +2337,20 @@ async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[s
         if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             continue
         snapshot = row.get('snapshot') or {}
-        # The version's stored appManifest (metadata.manifest): the listing
-        # truth, and the only publisher source on the DB edition (its fixed
-        # snapshot columns drop `publisher`).
-        artifact_manifest = manifest_of(artifact)
         rung = 'personal' if audience_type == 'user' else audience_type
         mode = snapshot.get('mode') or 'free'
         # Internal-pin serving status. A public (store) entry gets its real
         # status from the account layer. An internal (@me/@team) pin serves
-        # free UNLESS it is a cross-org PAID app (published by ANOTHER org): a
-        # subscription app must NOT be served free just because someone pinned
-        # it, so it safe-defaults to 'unsubscribed' and the SaaS account layer
-        # upgrades it to 'subscribed' only with an active subscription. An
+        # free UNLESS it is a cross-org subscription app or dev tool (published
+        # by ANOTHER org, app_rows.needs_subscription): such an app must NOT be
+        # served free just because someone pinned it, so it safe-defaults to
+        # 'unsubscribed' and the SaaS account layer upgrades it to
+        # 'subscribed' only with an active subscription. An
         # owner-org pin of its OWN paid app keeps 'deployed' — you do not
         # subscribe to your own app.
         if audience_type == 'public':
             app_status = 'free'
-        elif mode == 'subscription' and row_org != org_id:
+        elif needs_subscription({**row, 'orgId': row_org}, org_id, account.platform_org_id()):
             app_status = 'unsubscribed'
         else:
             app_status = 'deployed'
@@ -1472,10 +2358,8 @@ async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[s
             'id': app_id,
             'moduleId': artifact.get('moduleId') or app_id.replace('.', '_'),
             'name': snapshot.get('name') or artifact.get('name') or app_id,
-            'publisher': _publisher_of(app_id, artifact_manifest, snapshot),
+            'publisher': namespace_of(app_id),
             'description': snapshot.get('description') or '',
-            'icon': _icon_url_of(app_id, version, snapshot.get('iconPath')),
-            'readme': snapshot.get('readmePath') or '',
             'categories': snapshot.get('categories') or [],
             # NO entry URL — the wire carries the version NUMBER and clients
             # construct /apps/<appId>/v<N>/remoteEntry.js themselves. The dev
@@ -1496,20 +2380,145 @@ async def resolve_app_pins(org_id: str, user_id: Optional[str], team_ids: List[s
             'onDesktop': audience_type != 'public',
         }
         # Omitted (not None) when absent — a present None fails the client
-        # AppManifestEntry dict validation.
+        # AppManifestEntry dict validation. The icon and readme are the
+        # version's immutable URLs (the shell loads both; the readme was a
+        # raw path it rendered as text).
+        for key, path_key in (('icon', 'iconPath'), ('readme', 'readmePath')):
+            url = artifact_file_url('app', app_id, version, snapshot.get(path_key))
+            if url:
+                entry[key] = url
         if snapshot.get('configuration'):
             entry['configuration'] = snapshot.get('configuration')
+        # The answering team on a team pin, as a pipe entry carries it (the Desktop names it: "In <team>")
+        if audience_type == 'team':
+            entry['teamId'] = str((row.get('audience') or {}).get('id') or '')
         resolved[app_id] = entry
+        winners[app_id] = (row_org, version)
+    await _stamp_uses(account, resolved, winners)
+    await stamp_publisher_names(account, [(entry, winners[app_id][0]) for app_id, entry in resolved.items()])
     return list(resolved.values())
 
 
+async def _stamp_uses(account: Any, resolved: Dict[str, Dict[str, Any]], winners: Dict[str, Tuple[str, int]]) -> None:
+    """
+    Put on each app entry what its winning version uses (``uses``), read for every entry in one request.
+
+    A version that records nothing gets no ``uses``. A decoration only: a registry that cannot be read is logged
+    and the entries go out without it.
+
+    Args:
+        account: The account singleton.
+        resolved: App id -> its entry; stamped in place.
+        winners: App id -> ``(publisher org, registry version)`` of the entry's version.
+    """
+    from ai.modules.task.connection_uses import recorded_uses
+
+    wanted = [(org, app_id, version) for app_id, (org, version) in winners.items()]
+    try:
+        entries = await account.deployments_version_entries(wanted) if wanted else {}
+    except Exception as exc:
+        debug(f'[app_deploy] what the apps use could not be read: {exc}')
+        return
+    for app_id, (org, version) in winners.items():
+        uses = recorded_uses(entries.get((org, app_id, version)))
+        if uses is not None:
+            resolved[app_id]['uses'] = uses
+
+
 # =============================================================================
-# VERSIONED SERVING — the /apps/<appId>/v<N>/ route's entitlement resolvers
+# VERSIONED SERVING — the /apps/<id>/v<N>/ and /pipelines/<id>/v<N>/ routes'
+# entitlement resolvers, one per edition, both kinds
 # =============================================================================
 
 
-async def entitled_version_dirs(info: Optional[Any], app_id: str) -> Dict[int, str]:
-    """Registry version -> store ``dist/`` dir the caller may FETCH (SaaS).
+def serving_dir_of(kind: str, artifact_path: str) -> str:
+    """The servable tree of one registry entry: ``dist/`` for an app (the build's output),
+    ``store/`` for a pipe (the files its store block shipped). The ONE kind-specific lookup
+    of the serving route.
+    """
+    return f'{artifact_content_dir(artifact_path)}/{SERVING_DIR[kind]}'
+
+
+def _version_serves(kind: str, state: str, build: str) -> bool:
+    """Whether one registry version of ``kind`` has servable bytes: an app once its build is
+    ok, a pipe unless its content write failed (pipes never build).
+    """
+    if kind == 'app':
+        return build == 'ok'
+    return state != 'failed'
+
+
+class ServingGrant(NamedTuple):
+    """
+    What the serving gate answers for one caller and one artifact.
+
+    Attributes:
+        dirs: Registry version -> store serving dir of every version a
+            binding or the caller org's own rail entitles the caller to.
+        subscription: The versions among them that are served ONLY to a
+            subscriber: every binding that entitles the version is a
+            subscription app of another org (``app_rows.needs_subscription``).
+            Whether the caller's org holds the subscription is NOT decided
+            here: it is asked at serving time, so it is never part of a
+            long-lived verdict.
+        org_id: The caller's org, whose subscription is the one to ask for
+            ('' for an anonymous caller).
+        previews: For each version in ``subscription``, the files served to
+            anyone the version's bindings reach, subscribed or not: the
+            snapshot's icon and readme, as ``/``-joined segments under the
+            serving dir. The store, the pre-sign-in landing and checkout show
+            them to exactly the people deciding whether to subscribe. None
+            when no version needs a subscription.
+    """
+
+    dirs: Dict[int, str]
+    subscription: FrozenSet[int] = frozenset()
+    org_id: str = ''
+    previews: Optional[Dict[int, FrozenSet[str]]] = None
+
+
+async def org_subscribed(org_id: str, artifact_id: str) -> bool:
+    """
+    Whether ``org_id`` holds the subscription a subscription app is served under.
+
+    The store gate's own question (``account.has_subscription`` with the
+    registry name; active or trialing on SaaS, always true on an edition
+    without store billing). A lookup that fails is not a subscription: the
+    bytes are withheld, and the next request asks again.
+
+    Args:
+        org_id: The caller's org ('' for an anonymous caller).
+        artifact_id: The app's registry name.
+
+    Returns:
+        True when the org may be served the app.
+    """
+    from ai.account import account
+
+    try:
+        return bool(await account.has_subscription(org_id, artifact_id))
+    except Exception as exc:
+        debug(f'[app_deploy] subscription lookup for {artifact_id} failed: {exc}')
+        return False
+
+
+async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str = 'app') -> Dict[int, str]:
+    """Registry version -> store serving dir the caller may FETCH (SaaS), for either kind: the whole gate.
+
+    ``entitled_serving`` with the subscription asked now: a version served
+    only to a subscriber is in the answer only when the caller's org holds
+    the subscription. The bundle route asks the two halves itself
+    (``shell._version_dirs_for``) so it can keep the binding walk for its
+    verdict window and the subscription answer for seconds.
+    """
+    grant = await entitled_serving(info, artifact_id, kind)
+    if not grant.subscription or await org_subscribed(grant.org_id, artifact_id):
+        return grant.dirs
+    return {version: path for version, path in grant.dirs.items() if version not in grant.subscription}
+
+
+async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'app') -> ServingGrant:
+    """The versions a binding or the caller's own rail entitles them to FETCH (SaaS), and which need a subscription.
 
     The versioned serving route's request-time gate (cached by the shell
     with a HARD expiry). The rules mirror ``_caller_entitled_to_version``,
@@ -1517,21 +2526,32 @@ async def entitled_version_dirs(info: Optional[Any], app_id: str) -> Dict[int, s
 
     - An ENABLED caller-visible binding entitles its version — the
       caller's own user row, rows of teams they belong to, and public
-      rows (public only when the deployment is 'ready' on a review-ladder
-      server; without the ladder every public row entitles).
-    - The caller ORG's own rail entitles its built versions (the developer
-      flow — the version picker lists the rail published or not, and any
-      org member who can browse the DEPLOY rail can fetch its bytes; rail
-      rows only ever exist inside the owning developer namespace).
-    - The BUILT gate applies everywhere: an unbuilt version has no
-      servable bytes.
+      rows (public only when the deployment is 'ready': on a review-ladder
+      server for an app, unconditionally for a pipe, plan 10.1).
+    - The caller ORG's own rail entitles its servable versions (the
+      developer flow — the version picker lists the rail published or not,
+      and any org member who can browse the DEPLOY rail can fetch its
+      bytes; rail rows only ever exist inside the owning developer
+      namespace).
+    - The SERVABLE gate applies everywhere: an unbuilt app version, or a
+      pipe version whose content write failed, has no bytes.
 
     - A binding whose manifest declares ``requiredPermissions`` entitles
       only a caller who holds ALL of them, or ``sys.admin``. This is the
       catalog's own gate (``_catalog_entries``); without it here the catalog
       hid such an app while this route served its bytes to anyone.
 
-    ``info`` None = anonymous: public rows only (the pre-auth landing).
+    - A binding of a SUBSCRIPTION app or a DEV TOOL published by another org
+      (``app_rows.needs_subscription``, the inventory's own rule for
+      ``unsubscribed``) entitles its version only to a subscriber. Such a
+      version is listed in ``subscription`` unless another binding, or the
+      caller org's own rail, serves it without one. Other ``paywall`` and
+      ``free`` apps are never listed: a paywall app's paid features are the
+      app's own check, made inside it. A pipe is not served under a
+      subscription here (its calls are gated by ``store_gate``).
+
+    ``info`` None = anonymous: public rows only (the pre-auth landing), in
+    nobody's org, so a subscription app's bytes are not served to them.
     """
     from ai.account import account
 
@@ -1554,13 +2574,20 @@ async def entitled_version_dirs(info: Optional[Any], app_id: str) -> Dict[int, s
         audiences.append({'type': 'user', 'id': user_id})
 
     dirs: Dict[int, str] = {}
+    # The versions some binding serves only to a subscriber, and the ones a
+    # binding (or the caller's own rail, below) serves without a subscription
+    gated: set = set()
+    open_versions: set = set()
+    # A gated version's icon and readme, served without the subscription
+    previews: Dict[int, set] = {}
     try:
-        rows = await account.publish_list(org_id, 'app', audiences)
+        rows = await account.publish_list(org_id, kind, audiences)
     except Exception as exc:
-        debug(f'[app_deploy] entitled_version_dirs publish_list failed: {exc}')
+        debug(f'[app_deploy] entitled_serving publish_list failed: {exc}')
         rows = []
+    public_needs_ready = account.review_ladder or kind == 'pipe'
     for row in rows:
-        if row.get('appId') != app_id or row.get('state') != 'enabled':
+        if row.get('appId') != artifact_id or row.get('state') != 'enabled':
             continue
         # Same rule the catalog applies: ALL declared permissions, and
         # sys.admin as the platform superuser passes. Anonymous holds none,
@@ -1568,59 +2595,77 @@ async def entitled_version_dirs(info: Optional[Any], app_id: str) -> Dict[int, s
         if not holds_required_permissions(row, sys_perms):
             continue
         if (
-            account.review_ladder
+            public_needs_ready
             and (row.get('audience') or {}).get('type') == 'public'
             and row.get('artifactState') != 'ready'
         ):
             continue
-        if row.get('artifactBuild') != 'ok':
+        if not _version_serves(kind, str(row.get('artifactState') or ''), str(row.get('artifactBuild') or '')):
             continue
         version = row.get('version')
         artifact_path = str(row.get('artifactPath') or '')
         if isinstance(version, int) and artifact_path:
-            dirs[version] = dist_dir_of(artifact_path)
+            dirs[version] = serving_dir_of(kind, artifact_path)
+            # The publisher is the row's org (the caller's own for a row
+            # that names none, as the inventory reads it)
+            if kind == 'app' and needs_subscription(
+                {**row, 'orgId': row.get('orgId') or org_id}, org_id, account.platform_org_id()
+            ):
+                gated.add(version)
+                # The same files the catalog links (resolve_app_pins): what a
+                # caller weighing the subscription is shown
+                snapshot = row.get('snapshot') or {}
+                for path_key in ('iconPath', 'readmePath'):
+                    parts = artifact_file_parts(kind, artifact_id, snapshot.get(path_key))
+                    if parts:
+                        previews.setdefault(version, set()).add('/'.join(parts))
+            else:
+                open_versions.add(version)
 
     # Developer-org entitlement: the caller org's OWN rail (rail rows exist
-    # only inside the owning developer namespace), built versions only —
+    # only inside the owning developer namespace), servable versions only —
     # published or not. Org-scoped, not deployer-scoped: the DEPLOY view
     # already shows every org member the whole rail, so serving parity
     # follows visibility parity.
     if user_id and org_id:
         try:
-            entries = _app_rows(await account.deployments_versions(org_id, app_id))
+            entries = _rows_of_kind(await account.deployments_versions(org_id, artifact_id), kind)
         except Exception:
             entries = []
         for entry in entries:
-            if _build_status_of_entry(entry) != 'ok':
+            if not _version_serves(kind, str(entry.get('state') or ''), _build_status_of_entry(entry)):
                 continue
             version = int(entry.get('version', 0))
             artifact_path = str(entry.get('artifactPath') or '')
             if version and artifact_path:
-                dirs[version] = dist_dir_of(artifact_path)
-    return dirs
+                dirs[version] = serving_dir_of(kind, artifact_path)
+                open_versions.add(version)
+    subscription = frozenset(gated - open_versions)
+    shown = {version: frozenset(files) for version, files in previews.items() if version in subscription}
+    return ServingGrant(dirs, subscription, org_id, shown or None)
 
 
-async def open_version_dirs(app_id: str) -> Dict[int, str]:
-    """Registry version -> ``dist/`` dir, EVERY built version (OSS).
+async def open_version_dirs(artifact_id: str, kind: str = 'app') -> Dict[int, str]:
+    """Registry version -> serving dir, EVERY servable version (OSS), for either kind.
 
     OSS serving is OPEN (a localhost single-tenant server gains nothing
-    from the gate — Rod's call), so the resolver is just "what exists and
-    is built" on the single implicit 'local' org.
+    from the gate), so the resolver is just "what exists and
+    serves" on the single implicit 'local' org.
     """
     from ai.account import account
 
     dirs: Dict[int, str] = {}
     try:
-        entries = _app_rows(await account.deployments_versions('local', app_id))
+        entries = _rows_of_kind(await account.deployments_versions('local', artifact_id), kind)
     except Exception:
         entries = []
     for entry in entries:
-        if _build_status_of_entry(entry) != 'ok':
+        if not _version_serves(kind, str(entry.get('state') or ''), _build_status_of_entry(entry)):
             continue
         version = int(entry.get('version', 0))
         artifact_path = str(entry.get('artifactPath') or '')
         if version and artifact_path:
-            dirs[version] = dist_dir_of(artifact_path)
+            dirs[version] = serving_dir_of(kind, artifact_path)
     return dirs
 
 

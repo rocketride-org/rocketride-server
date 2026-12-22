@@ -24,8 +24,8 @@
 """Install this node's dependencies before the tests import them.
 
 Node tests run under the built engine's interpreter, where ``beautifulsoup4``
-is only installed when the engine imports the node (``depends()`` in
-``__init__.py``). Load it here, as ``nodes/test/media_inspect`` does, so a
+is only installed when the engine imports the node (``depends()`` at the
+top of ``IGlobal.py``). Load it here, as ``nodes/test/media_inspect`` does, so a
 missing dependency fails the run instead of skipping every test.
 """
 

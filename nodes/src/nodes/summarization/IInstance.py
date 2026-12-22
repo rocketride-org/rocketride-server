@@ -28,13 +28,20 @@ from ai.common.schema import Question, QuestionType, Answer, Doc, DocMetadata
 
 
 class IInstance(IInstanceBase):
-    """Pipeline instance that buffers a document's text and emits an LLM summary on close."""
+    """Pipeline instance that buffers a document's text and emits an LLM summary on flush."""
 
     # Reference to a global instance providing shared functionality.
     IGlobal: IGlobal
     maxTokens: int = 0
     baseSummaryTokens: int = 0
     baseCombineTokens: int = 0
+
+    # The next summary document's chunk id: it runs on across the flushes of one object.
+    chunkId: int = 0
+
+    # True while the object holds input no flush has answered. open() sets it, so
+    # an object's first flush runs even when no text arrived, as the node always did
+    _unflushed: bool = True
 
     def beginInstance(self) -> None:
         """
@@ -69,34 +76,34 @@ class IInstance(IInstanceBase):
         question: Question = Question(type=QuestionType.QUESTION, role='You are a document summarizer.')
 
         # Add the instruction to the question
-        if self.IGlobal.numberOfSummaryWords:
+        if self.settings.numberOfSummaryWords:
             question.addInstruction(
                 'Summary',
                 f"""
                 Provide a concise summary of the document. The summary should be clear
-                and focused, no longer than {self.IGlobal.numberOfSummaryWords} words, and
+                and focused, no longer than {self.settings.numberOfSummaryWords} words, and
                 highlight the most important aspects without unnecessary details in
                 paragraph form.
                 """,
             )
 
-        if self.IGlobal.numberOfKeyPointWords:
+        if self.settings.numberOfKeyPointWords:
             question.addInstruction(
                 'Key Points',
                 f"""
                 Identify and summarize the most important details and insights
-                from the document, using no more than {self.IGlobal.numberOfKeyPointWords}
+                from the document, using no more than {self.settings.numberOfKeyPointWords}
                 for each key point.
                 """,
             )
 
-        if self.IGlobal.numberOfEntities:
+        if self.settings.numberOfEntities:
             question.addInstruction(
                 'Entities',
                 f"""
                 List the main entities (e.g., people, organizations, products, events, dates, locations)
                 mentioned in the document. Include only the most significant entities, up to a maximum
-                of {self.IGlobal.numberOfEntities} entities, that directly relate to the document's content.
+                of {self.settings.numberOfEntities} entities, that directly relate to the document's content.
                 """,
             )
 
@@ -158,7 +165,12 @@ class IInstance(IInstanceBase):
         Args:
             object (Entry): The object to initialize processing for.
         """
+        # A new document: no text yet, its summary documents count from chunk 0
         self.text = ''
+        self.chunkId = 0
+
+        # The object's first flush is owed, even if no text arrives
+        self._unflushed = True
 
     def writeText(self, text: str):
         """
@@ -167,10 +179,12 @@ class IInstance(IInstanceBase):
         Args:
             text (str): The input text to process.
         """
-        # Accumulate the text so we can see the whole document
+        # Accumulate the text so we can see the whole document; it owes a flush
         self.text += text
+        if text:
+            self._unflushed = True
 
-        # Only the summary from closing() goes downstream, not the raw text; preventDefault() raises, so it stays last.
+        # Only the summary from flush() goes downstream, not the raw text; preventDefault() raises, so it stays last.
         return self.preventDefault()
 
     def writeTable(self, text: str):
@@ -180,14 +194,30 @@ class IInstance(IInstanceBase):
         Args:
             text (str): The input text to process.
         """
-        # Accumulate the text so we can see the whole document
+        # Accumulate the text so we can see the whole document; it owes a flush
         self.text += text
+        if text:
+            self._unflushed = True
         return self.preventDefault()
 
-    def closing(self):
+    def flush(self):
         """
-        Process the accumulated text and extract summaries.
+        Process the text accumulated since the last flush and extract summaries.
+
+        A flush may run more than once per object: each one summarizes only the
+        text that arrived after the previous one, one with nothing new emits
+        nothing, and the summary documents' chunk ids run on across the flushes
+        of an object.
         """
+        # Nothing arrived since the last flush: it was already summarized
+        if not self._unflushed:
+            return
+
+        # Take the text and start the next batch empty, so the same text is never
+        # summarized twice whatever the LLM calls below do
+        document, self.text = self.text, ''
+        self._unflushed = False
+
         # As of now, we cannot call .invoke within beginFilter so we
         # can do it here instead
         if not self.init:
@@ -209,10 +239,10 @@ class IInstance(IInstanceBase):
             self.init = True
 
         # Perform the fist pass
-        chunks = self.summarySplitter.split_text(self.text)
+        chunks = self.summarySplitter.split_text(document)
 
         # Respect the maximum number of chunks to process
-        chunks = chunks[: self.IGlobal.numberOfSummaries]
+        chunks = chunks[: self.settings.numberOfSummaries]
 
         # Process all the chunks we have
         results = []
@@ -230,10 +260,10 @@ class IInstance(IInstanceBase):
 
             # Gather up all the summaries, key points and entities
             for result in results:
-                if 'summary' in result and self.IGlobal.numberOfSummaryWords:
+                if 'summary' in result and self.settings.numberOfSummaryWords:
                     summaries += '    ' + result['summary'] + '\n\n'
 
-                if 'keyPoints' in result and result['keyPoints'] and self.IGlobal.numberOfKeyPointWords:
+                if 'keyPoints' in result and result['keyPoints'] and self.settings.numberOfKeyPointWords:
                     for keyPoint in result['keyPoints']:
                         if isinstance(keyPoint, dict):
                             title = keyPoint.get('title', '')
@@ -242,7 +272,7 @@ class IInstance(IInstanceBase):
                         else:
                             keyPoints += f'   - {keyPoint}\n'
 
-                if 'entities' in result and result['entities'] and self.IGlobal.numberOfEntities:
+                if 'entities' in result and result['entities'] and self.settings.numberOfEntities:
                     for entity in result['entities']:
                         entities += '   -' + entity + '\n'
 
@@ -263,10 +293,11 @@ class IInstance(IInstanceBase):
         if 'documents' in lanes:
             documents = []
 
-            # Prepare metadata for the table being processed.
+            # Prepare metadata for the table being processed, numbered after the
+            # documents earlier flushes of this object emitted
             metadata = DocMetadata(
                 self,
-                chunkId=0,
+                chunkId=self.chunkId,
                 isTable=False,
                 tableId=0,
                 isDeleted=False,
@@ -274,7 +305,7 @@ class IInstance(IInstanceBase):
 
             # Output each section as it's own document
             for result in results:
-                if 'summary' in result and self.IGlobal.numberOfSummaryWords:
+                if 'summary' in result and self.settings.numberOfSummaryWords:
                     text = str('Summary:\n')
                     text += result['summary'] + '\n'
 
@@ -282,7 +313,7 @@ class IInstance(IInstanceBase):
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
 
-                if 'keyPoints' in result and result['keyPoints'] and self.IGlobal:
+                if 'keyPoints' in result and result['keyPoints'] and self.settings.numberOfKeyPointWords:
                     text = 'Key Points:'
                     for keyPoint in result['keyPoints']:
                         text += '- ' + keyPoint + '\n'
@@ -291,7 +322,7 @@ class IInstance(IInstanceBase):
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
 
-                if 'entities' in result and result['entities'] and self.IGlobal.numberOfEntities:
+                if 'entities' in result and result['entities'] and self.settings.numberOfEntities:
                     text = 'Entities:\n'
                     for entity in result['entities']:
                         text += '- ' + entity + '\n'
@@ -299,6 +330,9 @@ class IInstance(IInstanceBase):
                     doc = Doc(page_content=text, type='Document', metadata=metadata)
                     documents.append(doc)
                     metadata.chunkId = metadata.chunkId + 1
+
+            # The next flush numbers its documents after these
+            self.chunkId = metadata.chunkId
 
             # Emit the summary
             self.instance.writeDocuments(documents)

@@ -25,14 +25,16 @@
 // =============================================================================
 
 /**
- * The DESIGN view: `Preview | Components | Events | Console | Errors` as
- * pill-switched panes of ONE workspace (the Status-screen idiom — pills
- * switch the lens, never the context: the dev session, watch state, and
- * accumulated feeds persist across pane switches). Components is the one
- * deliberate stretch of that idiom: a stateless reference pane (the stock
- * component gallery) rather than a lens on the session. The Code surface
- * is NOT a pill — it is a top-level activity view owned by
- * AppBuilderScreen (web hosts only).
+ * The DESIGN view: `Preview | Components` as pill-switched panes of ONE
+ * workspace (the Status-screen idiom — pills switch the lens, never the
+ * context: the dev session, watch state, and accumulated feeds persist
+ * across pane switches). The console — console output, errors and platform
+ * events as one log — is a pane DOCKED UNDER the preview (named-pipes mockup
+ * 1.1, 2026-11-16), opened and closed from the preview toolbar or its own ✕,
+ * never a pill that hides the app it describes. Components is the one
+ * deliberate stretch of the idiom: a stateless reference pane (the stock
+ * component gallery) rather than a lens on the session. Code editing lives
+ * outside this screen on every host.
  *
  * Host differences ride the capability flags: the native-files strip
  * renders only when `hasNativeFiles` (VSCode); Debug only when `canDebug`.
@@ -42,7 +44,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Monitor, RefreshCw, RotateCw, Settings, Smartphone, Tablet } from 'lucide-react';
-import { AnchoredPopup, ToggleGroup } from 'shell';
+import { AnchoredPopup, Button, Checkbox, ToggleGroup } from 'shell';
+import { AgentWatchSlot } from '../../../../../../components/agent-watch/AgentWatchSlot';
 import { ComponentGallery } from './panels/components';
 import { LogList, LOG_LIST_CAP } from './panels/console/LogList';
 import type { LogListRow } from './panels/console/LogList';
@@ -58,6 +61,20 @@ export interface IDesignViewProps {
 	host: IAppBuilderHost;
 	/** The live preview surface (host-owned iframe wrapper). */
 	previewPane?: React.ReactNode;
+	/**
+	 * Show only the preview: its toolbar (less the console toggle, which would
+	 * open nothing) and frame, no Preview/Components row, no console. The
+	 * selected pane and the console's open state are kept for when it is off.
+	 * Default false.
+	 */
+	previewOnly?: boolean;
+	/**
+	 * This view is the stage on screen. The builder keeps it mounted (hidden)
+	 * once shown, the preview session with it; while inactive its menus are
+	 * closed (they are portalled, so hiding the view would not hide them) and
+	 * the Components gallery's live demo is put away. Default true.
+	 */
+	active?: boolean;
 }
 
 // =============================================================================
@@ -128,6 +145,8 @@ interface PreviewPrefs {
 	inheritAuth: boolean;
 	/** Fit mode: the frame tracks the container size (10px margins). */
 	fit: boolean;
+	/** The console docked under the preview is open (the toolbar toggle / its ✕). */
+	console?: boolean;
 }
 
 /** Breathing room the fitted frame keeps from every container edge. */
@@ -182,25 +201,6 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		whiteSpace: 'nowrap',
 	},
-	toolBtn: {
-		padding: '4px 9px',
-		background: 'transparent',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 3,
-		color: 'var(--rr-text-secondary)',
-		fontSize: 11.5,
-		cursor: 'pointer',
-		whiteSpace: 'nowrap',
-	},
-	toolBtnOn: {
-		borderColor: 'var(--rr-color-secondary)',
-		color: 'var(--rr-color-secondary)',
-	},
-	inheritAuthBox: {
-		accentColor: 'var(--rr-brand)',
-		cursor: 'pointer',
-		margin: 0,
-	},
 	layoutGroup: {
 		display: 'flex',
 		gap: 2,
@@ -245,7 +245,7 @@ const styles: Record<string, React.CSSProperties> = {
 		cursor: 'pointer',
 		userSelect: 'none',
 	},
-	// Hover anchor for a layout button's resolution menu.
+	// Anchor for a toolbar button's popup (a layout button's resolution menu, the gear menu).
 	layoutBtnWrap: {
 		display: 'inline-flex',
 	},
@@ -287,18 +287,6 @@ const styles: Record<string, React.CSSProperties> = {
 		zIndex: 20,
 		cursor: 'grab',
 		touchAction: 'none',
-	},
-	// Same visual grammar as toolBtn, sized for a 14px icon; the active
-	// layout borrows toolBtnOn's accent.
-	layoutBtn: {
-		padding: '4px 7px',
-		background: 'transparent',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 3,
-		color: 'var(--rr-text-secondary)',
-		cursor: 'pointer',
-		display: 'flex',
-		alignItems: 'center',
 	},
 	// The gray canvas behind a device frame — also the pan surface: drags
 	// on it (or the device bezel) move the frame; pointer capture keeps the
@@ -366,17 +354,6 @@ const styles: Record<string, React.CSSProperties> = {
 	// (see the stable-wrapper note in the render) so the glass never moves.
 	cameraDotHidden: {
 		display: 'none',
-	},
-	// Text-glyph steppers flanking the zoom slider (+/- 5% per click).
-	zoomStepBtn: {
-		padding: '2px 6px',
-		background: 'transparent',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 3,
-		color: 'var(--rr-text-secondary)',
-		fontSize: 12,
-		lineHeight: 1,
-		cursor: 'pointer',
 	},
 	// Desktop "glass": a plain outlined box. Same clipping requirements as
 	// deviceFrame below (position anchor + stacking context + radius).
@@ -451,6 +428,44 @@ const styles: Record<string, React.CSSProperties> = {
 		flexDirection: 'column',
 		position: 'relative',
 	},
+	// The console docked under the preview: a fixed band the preview
+	// surface yields to, with its own head (title, Clear/Copy/✕) and the
+	// shared LogList below.
+	consoleDock: {
+		height: 200,
+		flexShrink: 0,
+		display: 'flex',
+		flexDirection: 'column',
+		borderTop: '1px solid var(--rr-border)',
+		background: 'var(--rr-bg-default)',
+	},
+	consoleHead: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 10,
+		padding: '4px 10px',
+		borderBottom: '1px solid var(--rr-border)',
+		flexShrink: 0,
+	},
+	consoleTitle: {
+		fontSize: 12,
+		fontWeight: 600,
+		color: 'var(--rr-text-primary)',
+	},
+	consoleSub: {
+		fontSize: 11,
+		color: 'var(--rr-text-secondary)',
+	},
+	consoleActions: {
+		marginLeft: 'auto',
+		display: 'flex',
+		gap: 6,
+	},
+	consoleGlyph: {
+		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
+		fontSize: 11,
+		fontWeight: 700,
+	},
 	previewSurface: {
 		flex: 1,
 		minHeight: 0,
@@ -495,11 +510,14 @@ const styles: Record<string, React.CSSProperties> = {
  *
  * @param props - See {@link IDesignViewProps}.
  */
-export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) => {
+export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false, active = true }) => {
 	const caps = host.capabilities;
 
 	// ── Pane state — the active lens ─────────────────────────────────────
 	const [pane, setPane] = useState<DesignPane>('preview');
+	// Preview-only shows the preview without selecting it, so the pill the
+	// user left on (Components, say) is on again when preview-only ends.
+	const shownPane: DesignPane = previewOnly ? 'preview' : pane;
 	const [previewTheme, setPreviewTheme] = useState<'light' | 'dark'>('light');
 	// Persisted preview preferences: read ONCE at mount from host storage
 	// (synchronous by then — VSCode delivers the bag with appdev:init) and
@@ -512,6 +530,10 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 	// Inherit Auth: hand the host's session to the preview (default) or make
 	// the preview run its own OAuth cycle.
 	const [inheritAuth, setInheritAuth] = useState(() => storedPrefs?.inheritAuth ?? true);
+	// The console docked under the preview (named-pipes mockup 1.1): open by
+	// default, closed by its ✕ or the toolbar toggle, remembered with the
+	// other preview prefs. It is a pane of the PREVIEW, not a pill of its own.
+	const [consoleOpen, setConsoleOpen] = useState(() => storedPrefs?.console ?? true);
 	// A persisted "off" must reach the host at mount — its own default is ON.
 	useEffect(() => {
 		if (!(storedPrefs?.inheritAuth ?? true)) host.setInheritAuth?.(false);
@@ -546,7 +568,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 	const tabletBtnRef = useRef<HTMLSpanElement>(null);
 	const phoneBtnRef = useRef<HTMLSpanElement>(null);
 	const layoutBtnRefs: Record<PreviewLayout, React.RefObject<HTMLSpanElement>> = { desktop: desktopBtnRef, tablet: tabletBtnRef, phone: phoneBtnRef };
-	const gearBtnRef = useRef<HTMLButtonElement>(null);
+	const gearBtnRef = useRef<HTMLSpanElement>(null);
 
 	// Hover grace timer: the portalled menu is no longer a DOM child of its
 	// trigger, so crossing the gap between them fires the trigger's
@@ -586,10 +608,23 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 	const [gearOpen, setGearOpen] = useState(false);
 	const closeGear = useCallback(() => setGearOpen(false), []);
 
+	// Hidden: the menus close. They render through a portal, so a stage
+	// change that no pointer made (the agent showing another view) would
+	// otherwise leave one on screen over the stage now shown.
+	useEffect(() => {
+		if (active) return;
+		cancelMenuClose();
+		setOpenMenu(null);
+		setGearOpen(false);
+	}, [active, cancelMenuClose]);
+
 	// Live pane dimensions for the device fit math. Guard against 0×0: the
 	// preview pane stays MOUNTED under display:none while other pills are
-	// active, and hidden panels report zero dimensions — adopting those
+	// active, and this whole view does the same while another stage (Package,
+	// Deploy) is shown; hidden panels report zero dimensions — adopting those
 	// would collapse the device frame to nothing; keep the last real size.
+	// Showing it again resizes the box from 0×0, so the observer fires and
+	// the fit follows any resize that happened while it was hidden.
 	const screenRef = useRef<HTMLDivElement | null>(null);
 	const [screenSize, setScreenSize] = useState<{ width: number; height: number } | null>(null);
 	useEffect(() => {
@@ -620,24 +655,37 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			return next.length > LOG_LIST_CAP ? next.slice(next.length - LOG_LIST_CAP) : next;
 		});
 	}, []);
-	useEffect(() => host.subscribeConsole?.((c: ConsoleRow) => appendRow({
-		time: c.time,
-		accent: c.level,
-		accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
-		detail: c.text,
-	})), [host.subscribeConsole, appendRow]);
-	useEffect(() => host.subscribeErrors?.((e: AppErrorRow) => appendRow({
-		time: e.time,
-		accent: e.source ?? 'error',
-		accentColor: 'var(--rr-color-error)',
-		detail: e.message,
-	})), [host.subscribeErrors, appendRow]);
-	useEffect(() => host.subscribeEvents?.((ev: AppEventRow) => appendRow({
-		time: ev.time,
-		accent: ev.name,
-		accentColor: 'var(--rr-color-info)',
-		detail: ev.payload,
-	})), [host.subscribeEvents, appendRow]);
+	// ONE subscription pass for the three feeds: a host that hands NEW
+	// subscribe functions (its backlog was swapped: another identity, a
+	// sign-out) gets the log rebuilt from scratch, the drawn rows dropped and
+	// the new backlogs replayed; a host whose functions are stable never
+	// resubscribes, so nothing is drawn twice.
+	useEffect(() => {
+		setLogRows([]);
+		const offs = [
+			host.subscribeConsole?.((c: ConsoleRow) => appendRow({
+				time: c.time,
+				accent: c.level,
+				accentColor: c.level === 'error' ? 'var(--rr-color-error)' : c.level === 'warn' ? 'var(--rr-color-warning)' : 'var(--rr-color-info)',
+				detail: c.text,
+			})),
+			host.subscribeErrors?.((e: AppErrorRow) => appendRow({
+				time: e.time,
+				accent: e.source ?? 'error',
+				accentColor: 'var(--rr-color-error)',
+				detail: e.message,
+			})),
+			host.subscribeEvents?.((ev: AppEventRow) => appendRow({
+				time: ev.time,
+				accent: ev.name,
+				accentColor: 'var(--rr-color-info)',
+				detail: ev.payload,
+			})),
+		];
+		return () => {
+			for (const off of offs) off?.();
+		};
+	}, [host.subscribeConsole, host.subscribeErrors, host.subscribeEvents, appendRow]);
 
 	/** Copies the whole log as plain text. */
 	const copyLog = (): void => {
@@ -651,12 +699,13 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 	const [watch, setWatch] = useState<WatchStatus | null>(null);
 	useEffect(() => host.subscribeWatch?.((s) => setWatch(s)), [host.subscribeWatch]);
 
-	// ── Pill menu — Errors and events fold into Console (one log), so no
-	//    pills of their own. Code lives up on the activity strip, not here.
+	// ── Pill menu — Preview and Components. Errors and events fold into the
+	//    console (one log), and the console is a pane DOCKED UNDER the preview
+	//    (toolbar toggle / its ✕), not a pill: switching to it must never hide
+	//    the app it describes. Code lives up on the activity strip, not here.
 	const pillOptions = useMemo<Array<{ id: DesignPane; label: string }>>(() => [
 		{ id: 'preview', label: 'Preview' },
 		{ id: 'components', label: 'Components' },
-		{ id: 'console', label: 'Console' },
 	], []);
 
 	/** Switch panes, mounting the Components gallery on its first visit. */
@@ -791,10 +840,10 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 	const prefsMountedRef = useRef(false);
 	useEffect(() => {
 		if (!prefsMountedRef.current) { prefsMountedRef.current = true; return; }
-		const bag: PreviewPrefs = { layout, orientation, zoom: previewZoom, presetIdx, inheritAuth, fit: fitMode };
+		const bag: PreviewPrefs = { layout, orientation, zoom: previewZoom, presetIdx, inheritAuth, fit: fitMode, console: consoleOpen };
 		host.setPref?.(PREVIEW_PREFS_KEY, bag);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- host is stable; persist on value changes only
-	}, [layout, orientation, previewZoom, presetIdx, inheritAuth, fitMode]);
+	}, [layout, orientation, previewZoom, presetIdx, inheritAuth, fitMode, consoleOpen]);
 
 	// In-flight pan drag; pointer capture on the backdrop keeps move events
 	// coming even while the pointer crosses the preview iframe.
@@ -847,10 +896,14 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 
 	return (
 		<div style={styles.wrap}>
-			{/* Pill row — the lens switcher */}
-			<div style={styles.pillRow}>
-				<ToggleGroup options={pillOptions} value={pane} onChange={selectPane} />
-			</div>
+			{/* Pill row — the lens switcher. Preview-only renders `false` in
+			    its slot, so the preview pane after it keeps its place and is
+			    not remounted. */}
+			{!previewOnly && (
+				<div style={styles.pillRow}>
+					<ToggleGroup options={pillOptions} value={pane} onChange={selectPane} />
+				</div>
+			)}
 
 
 			{/* PANE: PREVIEW — toolbar + host slot + DEV badge. KEPT MOUNTED
@@ -858,7 +911,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			    shell + dev session — unmounting it on every pill switch
 			    reboots the whole preview (and its HMR client) for nothing. */}
 			{previewPane && (
-				<div style={{ ...styles.paneHost, display: pane === 'preview' ? 'flex' : 'none' }}>
+				<div style={{ ...styles.paneHost, display: shownPane === 'preview' ? 'flex' : 'none' }}>
 					<div style={styles.toolbar}>
 						{/* Dev/watch status (single line). The preview URL that used
 						    to sit here was informational noise — the status is the
@@ -907,14 +960,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 										onMouseEnter={() => openMenuFor(l)}
 										onMouseLeave={scheduleMenuClose}
 									>
-										<button
-											style={layout === l ? { ...styles.layoutBtn, ...styles.toolBtnOn } : styles.layoutBtn}
+										<Button
+											variant={layout === l ? 'secondary' : 'ghost'}
+											small
 											title={`${label} layout: ${selected.name} ${selected.width} x ${selected.height} (hover for resolutions)`}
 											onClick={() => setLayout(l)}
-										>{icon}</button>
+										>{icon}</Button>
 										<AnchoredPopup anchorRef={layoutBtnRefs[l]} open={openMenu === l} onClose={closeMenus} style={styles.resMenu}>
 											<div onMouseEnter={cancelMenuClose} onMouseLeave={scheduleMenuClose}>
 												{DEVICE_PRESETS[l].map((p, i) => (
+													// raw: the shell's PopupRow is a div with no keyboard focus or activation
 													<button
 														key={p.name}
 														style={styles.resMenuItem}
@@ -933,23 +988,26 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 									</span>
 								);
 							})}
-							<button
-								style={styles.layoutBtn}
+							<Button
+								variant="ghost"
+								small
 								title="Rotate 90 degrees (portrait/landscape)"
 								onClick={() => setOrientation((o) => (o === 'portrait' ? 'landscape' : 'portrait'))}
-							><RotateCw size={14} /></button>
+							><RotateCw size={14} /></Button>
 						</div>
 						<span style={styles.toolbarDivider} />
-						<button
-							style={fitMode ? { ...styles.toolBtn, ...styles.toolBtnOn } : styles.toolBtn}
+						<Button
+							variant={fitMode ? 'secondary' : 'ghost'}
+							small
 							title="Fit: size the preview proportionally to the pane (10px margins) and keep it centered."
 							onClick={selectFit}
-						>Fit</button>
-						<button
-							style={!fitMode ? { ...styles.toolBtn, ...styles.toolBtnOn } : styles.toolBtn}
+						>Fit</Button>
+						<Button
+							variant={!fitMode ? 'secondary' : 'ghost'}
+							small
 							title="Zoom: scale the preview manually with the slider (100% = actual size) and pan with the hand tool."
 							onClick={selectZoom}
-						>Zoom</button>
+						>Zoom</Button>
 						<div
 							role="group"
 							aria-label="Preview zoom"
@@ -958,12 +1016,14 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 								? 'Zoom is driven by Fit. Select Zoom to scale manually.'
 								: 'Preview zoom: absolute scale, 100% = actual size. Drag the gray canvas to pan when zoomed in. Double-click the slider for 100%.'}
 						>
-							<button
-								style={styles.zoomStepBtn}
+							<Button
+								variant="ghost"
+								small
 								title="Zoom out 5%"
 								disabled={fitMode}
 								onClick={() => setPreviewZoom((z) => Math.max(0.25, Math.round((z - 0.05) * 100) / 100))}
-							>-</button>
+							>-</Button>
+							{/* raw: the shell has no slider control */}
 							<input
 								type="range"
 								aria-label="Preview zoom percent"
@@ -976,55 +1036,70 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 								onDoubleClick={() => { if (!fitMode) setPreviewZoom(1); }}
 								style={styles.zoomSlider}
 							/>
-							<button
-								style={styles.zoomStepBtn}
+							<Button
+								variant="ghost"
+								small
 								title="Zoom in 5%"
 								disabled={fitMode}
 								onClick={() => setPreviewZoom((z) => Math.min(2, Math.round((z + 0.05) * 100) / 100))}
-							>+</button>
+							>+</Button>
 							<span style={styles.zoomValue}>{Math.round(effectiveZoom * 100)}%</span>
 						</div>
 						{host.reloadPreview && (
-							<button
-								style={styles.layoutBtn}
+							<Button
+								variant="ghost"
+								small
 								title="Refresh the preview"
 								onClick={() => host.reloadPreview?.()}
-							><RefreshCw size={14} /></button>
+							><RefreshCw size={14} /></Button>
 						)}
-						<button
-							style={{
-								...(handTool ? { ...styles.layoutBtn, ...styles.toolBtnOn } : styles.layoutBtn),
-								...(fitMode ? styles.ctlDisabled : null),
-							}}
+						<Button
+							variant={handTool ? 'secondary' : 'ghost'}
+							small
 							title={fitMode
 								? 'The hand tool is driven by Fit. Toggle Fit off to pan.'
 								: 'Hand tool: drag anywhere on the preview to pan, even over the app. The app is not interactive while active.'}
 							disabled={fitMode}
 							onClick={() => setHandTool((h) => !h)}
-						><Hand size={14} /></button>
+						><Hand size={14} /></Button>
+						{/* Console toggle — opens/closes the log docked under the
+						    preview (the pane's ✕ is the other way to close it).
+						    Not drawn in preview-only, which draws no console. */}
+						{!previewOnly && (
+							<Button
+								variant={consoleOpen ? 'secondary' : 'ghost'}
+								small
+								title={consoleOpen ? 'Hide the console under the preview' : 'Show the console under the preview'}
+								ariaLabel="Console"
+								pressed={consoleOpen}
+								onClick={() => setConsoleOpen((o) => !o)}
+							><span style={styles.consoleGlyph} aria-hidden="true">&gt;_</span></Button>
+						)}
 						{/* Gear — the devtools-style overflow menu for the options
-						    that are not part of the geometry cluster. */}
-						<button
-							ref={gearBtnRef}
-							style={gearOpen ? { ...styles.layoutBtn, ...styles.toolBtnOn } : styles.layoutBtn}
-							title="Preview options"
-							onClick={() => setGearOpen((o) => !o)}
-						><Settings size={14} /></button>
+						    that are not part of the geometry cluster. The span is
+						    the popup's anchor, since Button takes no ref. */}
+						<span ref={gearBtnRef} style={styles.layoutBtnWrap}>
+							<Button
+								variant={gearOpen ? 'secondary' : 'ghost'}
+								small
+								title="Preview options"
+								onClick={() => setGearOpen((o) => !o)}
+							><Settings size={14} /></Button>
+						</span>
 						<AnchoredPopup anchorRef={gearBtnRef} open={gearOpen} onClose={closeGear} align="end" style={styles.gearMenu}>
 							{host.setInheritAuth && (
-								<label style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
-									<input
-										type="checkbox"
+								<div style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
+									<Checkbox
 										checked={inheritAuth}
-										onChange={(e) => {
-											setInheritAuth(e.target.checked);
-											host.setInheritAuth?.(e.target.checked);
+										label="Inherit Auth"
+										onChange={(checked) => {
+											setInheritAuth(checked);
+											host.setInheritAuth?.(checked);
 										}}
-										style={styles.inheritAuthBox}
 									/>
-									Inherit Auth
-								</label>
+								</div>
 							)}
+							{/* raw menu rows: the shell's PopupRow is a div with no keyboard focus or activation */}
 							{host.setPreviewTheme && (
 								<button
 									style={styles.gearMenuRow}
@@ -1079,36 +1154,52 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 									title="Hand tool: drag to pan. Double-click to recenter."
 								/>
 							)}
+							{/* The agent's copy of this app while it uses it, over the
+							    whole preview area: it is always a 1200x800 desktop.
+							    A trailing sibling for the same reason as the Hand
+							    overlay. It takes the clicks, so the user's own preview
+							    under it is never driven. */}
+							{host.agentWatch && <AgentWatchSlot place={host.agentWatch} variant="cover" />}
 						</div>
 					</div>
+					{/* The console, DOCKED under the preview (named-pipes mockup 1.1,
+					    Ryan): the ONE log — console output, errors (red), platform
+					    events (info) — in arrival order, with Clear, Copy and the ✕
+					    that closes it. The preview above stays mounted either way.
+					    Preview-only hides it without closing it, so the stored
+					    open state comes back with the rest of the chrome. */}
+					{consoleOpen && !previewOnly && (
+						<div style={styles.consoleDock}>
+							<div style={styles.consoleHead}>
+								<span style={styles.consoleTitle}>Console</span>
+								<span style={styles.consoleSub}>console · errors · events, one log</span>
+								<span style={styles.consoleActions}>
+									<Button variant="ghost" small onClick={() => setLogRows([])}>Clear</Button>
+									<Button variant="ghost" small onClick={copyLog}>Copy</Button>
+									<Button variant="ghost" small title="Close the console (reopen it from the toolbar)" ariaLabel="Close the console" onClick={() => setConsoleOpen(false)}>✕</Button>
+								</span>
+							</div>
+							<LogList
+								rows={logRows}
+								emptyTitle="No output yet"
+								emptyDescription="Everything lands here as the app runs: console.log / warn / error from the preview, runtime and build errors, and shell platform events."
+							/>
+						</div>
+					)}
 				</div>
 			)}
 
 			{/* PANE: COMPONENTS — the stock component gallery. Mounted on
 			    first visit, then KEPT MOUNTED (display:none) so the selected
 			    entry and knob values survive pill switches. Static reference
-			    content: no session state, works identically in both hosts. */}
+			    content: no session state, works identically in both hosts.
+			    Its live demo (a Modal, a popup) runs only while it shows. */}
 			{galleryMounted && (
-				<div style={{ ...styles.paneHost, display: pane === 'components' ? 'flex' : 'none' }}>
-					<ComponentGallery />
+				<div style={{ ...styles.paneHost, display: shownPane === 'components' ? 'flex' : 'none' }}>
+					<ComponentGallery active={active && shownPane === 'components'} />
 				</div>
 			)}
 
-			{/* PANE: CONSOLE — the ONE log: console output, errors (red), and
-			    platform events (info), interleaved in arrival order. */}
-			{pane === 'console' && (
-				<div style={styles.paneHost}>
-					<div style={styles.logToolbar}>
-						<button style={styles.toolBtn} onClick={() => setLogRows([])}>Clear</button>
-						<button style={styles.toolBtn} onClick={copyLog}>Copy</button>
-					</div>
-					<LogList
-						rows={logRows}
-						emptyTitle="No output yet"
-						emptyDescription="Everything lands here as the app runs: console.log / warn / error from the preview, runtime and build errors, and shell platform events."
-					/>
-				</div>
-			)}
 		</div>
 	);
 };

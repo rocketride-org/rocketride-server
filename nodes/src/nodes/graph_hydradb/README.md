@@ -22,15 +22,14 @@ LLM connection.
 
 ## As a tool
 
-The functions are registered under the `hydradb` service prefix: for example,
-`hydradb.store_memory`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_hydradb_1.store_memory` for a node with id `graph_hydradb_1`).
 
 | Function | Description |
 | --- | --- |
-| `hydradb.store_memory` | Store text as a memory and return the ingest response. |
-| `hydradb.recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
-| `hydradb.query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
-| `hydradb.get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
+| `store_memory` | Store text as a memory and return the ingest response. |
+| `recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
+| `query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
+| `get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
 
 `store_memory` requires a non-empty `text` string and accepts an optional
 object `metadata`; it returns `{status: "ok", result}` when the ingest request
@@ -47,48 +46,82 @@ HydraDB request error rather than looking like empty retrieval results.
 
 ## Configuration
 
-Set the API key and database first, then normally keep the default collection
-and result limit. The generated schema below is the field reference; the
-settings here determine the database and collection scope used by every tool
-call.
+Choose the node's HydraDB connection (see Authentication) and set the
+database first, then normally keep the default collection and result limit. The
+generated schema below is the field reference; the settings here determine the
+database and collection scope used by every tool call.
 
-### API Key and Database
+### Database
 
-The API key is required to use the service. Enter it in **API Key**, or leave
-that field blank to use `HYDRA_DB_API_KEY`; the node trims either value and
-clears its in-memory copy during teardown. **Database** is also required and is
-sent with every request, so choose the database that contains the memories the
-agent should be allowed to access. Saving a configuration with either value
-missing issues a warning rather than attempting a network probe.
+**Database** is required and is sent with every request, so choose the database
+that contains the memories the agent should be allowed to access. The node
+trims it. Saving a configuration without it issues a warning rather than
+attempting a network probe.
 
 ### Collection
 
 **Collection** partitions memory operations inside the chosen database and
-defaults to `default`; a blank value also resolves to `default`. Change it to
-isolate separate users or workspaces that share a HydraDB database. The value
-is applied consistently to ingestion, recall, and relation inspection, so a
-memory stored in one collection is not retrieved by this node configured for
-another.
+defaults to `default`. Change it to isolate separate users or workspaces that
+share a HydraDB database. It is the node's setting, not a per-call parameter:
+the node reads it once when the pipeline starts, a pipeline cannot expose it in
+its `parameters` map, and a call cannot name another collection. It is not a
+tool argument either: no tool takes a collection, so an agent cannot choose one.
+To serve several users or workspaces, give each its own node. The collection
+applies to ingestion, recall, and relation inspection alike. A collection that
+is blank after trimming fails the pipeline's start rather than falling back to
+`default`.
 
 ### Max results
 
 **Max results** is the default result count for `recall_memory`, with a default
 of 10 and an effective range of 1–100. Raise it when an agent needs a broader
 set of possible context, accepting a larger result payload; lower it when the
-agent needs only the most relevant context. A per-call `max_results` overrides
-this default but is subject to the same clamp.
+agent needs only the most relevant context. It is also a per-call parameter: a
+call may send its own value, which replaces the configured one for that call.
+Separately, `recall_memory` takes its own `max_results` tool argument; when the
+agent passes it, it overrides both and is subject to the same clamp.
 
 ## Authentication
 
-Provide a HydraDB API key in **API Key**, or make `HYDRA_DB_API_KEY` available
-to the worker running the node. The client sends it as a Bearer authorization
-header and does not include request headers or bodies in its request-error
-messages.
+The node has no API key or API URL field and holds no key. Its service declares
+a `hydradb` credential, so the key is the one held by an **Agent Connections**
+connection of the HydraDB type: add one in Settings > Agent Connections with
+your HydraDB API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts and sends it
+to HydraDB as a Bearer authorization header; its request-error messages never
+include request headers or bodies. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node.
+
+The connection reaches HydraDB's public API, `https://api.hydradb.com`, unless
+its **Custom endpoint** names another, such as a private deployment at
+`https://hydradb.example.internal` (a base path, as in
+`https://gw.example.com/hydradb`, is kept ahead of each request's path). The
+connection allows only the node's four calls: memory ingestion, query, relation
+inspection, and the database's collection list and status. It has no scopes: it
+reaches every database and collection the key can. A private deployment behind
+its own CA, which `REQUESTS_CA_BUNDLE` supplied before, takes that CA's PEM
+certificate in the connection's **CA certificate** (a self-signed certificate
+is given as its own CA). With it, the connection trusts this CA and the server's
+outbound CA only, not the public roots.
+
+The node read its endpoint from its **API URL** before, and earlier from
+`HYDRA_DB_BASE_URL` in the engine's environment. Neither is read now: give the
+connection that endpoint. The key is the connection's too: the account variable
+`ROCKETRIDE_GRAPH_HYDRADB_APIKEY` no longer supplies the node's key. While the engine's environment
+still sets `HYDRA_DB_BASE_URL` to an endpoint other than the public one, a pipe
+holding the node is refused before it starts, naming the variable (the server
+checks it; the node reads no environment variable): neither can see which
+endpoint the connection names, so memories are never risked on the public API. Set that address as the connection's Custom
+endpoint, then unset the variable (or unset it to use the public API).
+
+A redirect is followed only on the connection itself (a trailing slash, another
+path under its endpoint). A Custom endpoint that starts with `http://` is
+reached exactly as written: a deployment that answers it with a redirect to
+`https://` is not followed there, as the node's requests session followed it
+before, since that would leave the connection. Give the `https://` address.
 
 ## Limitations
 
 The `noremote` capability pins this node to the local worker because it holds a
-client and credentials. It calls HydraDB's REST API rather than exposing a
+client to its connection. It calls HydraDB's REST API rather than exposing a
 pipeline data lane, and it cannot run arbitrary graph queries: `query_graph`
 only returns the extracted relations, optionally for one source.
 
@@ -125,8 +158,7 @@ list while still returning the raw response under `result`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `hydradb.api_key` | `string` | **API Key**<br/>HydraDB API key. Falls back to the HYDRA_DB_API_KEY environment variable if left blank. |  |
-| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). | `"default"` |
+| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another. | `"default"` |
 | `hydradb.database` | `string` | **Database**<br/>HydraDB database - the space that stores your context. Create one in the HydraDB dashboard. |  |
 | `hydradb.max_results` | `integer` | **Max results**<br/>Default maximum number of results returned by recall_memory. | `10` |
 | `hydradb.profile` | `string` |  | `"default"` |

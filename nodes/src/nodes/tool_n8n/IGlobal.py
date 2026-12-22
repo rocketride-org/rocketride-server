@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,124 +24,139 @@
 """
 n8n tool node - global (shared) state.
 
-Reads the n8n instance URL, API key, webhook auth, and run options from the
-node config. Tool logic lives on IInstance via @tool_function; pipeline lane
-handlers live there too (dual node).
+The n8n instance URL, API key, webhook credential and TLS verification are the
+node's n8n connection's, held on the instance; the webhook auth kind and its
+header name are the node's settings. The run options (default workflow,
+result mode and timeouts, payload mode, read-only) are each call's settings
+(``IInstance._run_options``). Tool logic lives on IInstance via
+@tool_function; pipeline lane handlers live there too (dual node).
 """
 
 from __future__ import annotations
 
-import os
+from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from ai.common.utils import parse_bool
+from rocketlib import IGlobalBase
 
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-N8N_URL_ENV = 'ROCKETRIDE_N8N_URL'
-N8N_API_KEY_ENV = 'ROCKETRIDE_N8N_KEY'
-N8N_WORKFLOW_ENV = 'ROCKETRIDE_N8N_WORKFLOW'
+from . import n8n_client
 
-DEFAULT_BASE_URL = 'http://localhost:5678'
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'n8n'
 
 
-def _as_bool(value: Any, default: bool) -> bool:
-    """Coerce a config value to bool, tolerating string forms ('true'/'false')."""
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+def _missing(value: Any) -> bool:
+    """Whether a value is missing as the schema's ``required`` reads it: absent or empty (whitespace is a value)."""
+    return value is None or value == ''
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_n8n."""
+    """Global state for tool_n8n: one caller's HTTP session to n8n, built once and closed in endGlobal."""
 
-    base_url: str = DEFAULT_BASE_URL
+    base_url: str = ''
     api_key: str = ''
-    default_workflow: str = ''
-    mode: str = 'sync'
-    payload_mode: str = 'simple'
-    sync_timeout: int = 30
-    async_timeout: int = 120
-    verify_tls: bool = True
-    read_only: bool = True
     webhook_auth: Optional[Dict[str, str]] = None
+    #: Whether every request verifies the server's TLS certificate (the connection's field)
+    verify_tls: bool = True
+    #: The caller's one ``requests.Session``; the key and webhook auth ride each call as headers
+    http: Any = None
 
     def beginGlobal(self) -> None:
-        # Opened only to render the config UI — never touch the network or read
-        # secrets here (the contract/test harness opens nodes in CONFIG mode).
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's n8n connection, hold its URL and credentials here, and open the caller's HTTP session.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            ValueError: No connection could be had, its URL is empty, or it lacks the webhook credential the
+                selected kind sends. Never quotes a credential.
+        """
+        # The resolved config: the webhook auth kind and its header name, every value typed by the schema, no
+        # process-env fallback
+        cfg = self.config
 
-        # NOTE: deliberately NOT validated via validate_public_url — n8n is
-        # commonly self-hosted on localhost / a private IP, which that SSRF guard
-        # rejects. Like the database / vector-store nodes, we accept the user's
-        # host as-is. SSRF is contained at the tool face instead (IInstance).
-        base_url = str(cfg.get('baseUrl') or '').strip() or os.environ.get(N8N_URL_ENV, '').strip()
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip('/')
+        # The URL, API key and webhook credential of the node's n8n connection, held on this instance.
+        # NOTE: deliberately NOT validated via validate_public_url: n8n is commonly self-hosted on localhost or a
+        # private IP, which that SSRF guard rejects. Like the database / vector-store nodes, the host is accepted
+        # as given; SSRF is contained at the tool face instead (IInstance).
+        fields = self._fetch_connection()
+        self.base_url = str(fields.get('url') or '').strip().rstrip('/')
+        if not self.base_url:
+            raise ValueError("tool_n8n: the n8n connection's URL is empty")
+        self.api_key = str(fields.get('apikey') or '').strip()
+        self.webhook_auth = self._build_webhook_auth(cfg, fields)
 
-        self.api_key = str(cfg.get('apiKey') or '').strip() or os.environ.get(N8N_API_KEY_ENV, '').strip()
-        self.default_workflow = str(cfg.get('workflow') or '').strip() or os.environ.get(N8N_WORKFLOW_ENV, '').strip()
-        self.mode = 'async' if str(cfg.get('mode') or 'sync').strip().lower() == 'async' else 'sync'
-        self.payload_mode = (
-            'structured' if str(cfg.get('payloadMode') or 'simple').strip().lower() == 'structured' else 'simple'
-        )
+        # TLS verification is the connection's: the pipeline cannot turn it off for the connection's credentials,
+        # and a call cannot either. Fail safe: only a false value turns it off; an absent, None or unreadable one
+        # verifies
+        self.verify_tls = parse_bool(fields.get('verifyTls'), default=True)
+
+        # One HTTP session for every call this caller makes, to the API and the webhooks alike
+        self.http = n8n_client.open_http_session()
+
+    def _fetch_connection(self) -> Mapping:
+        """
+        The n8n connection's fields, fetched from the server for this control.
+
+        Returns:
+            The connection's fields: ``url``, and the optional ``apikey``, ``webhookUser``, ``webhookPassword``,
+            ``webhookHeaderValue``, ``webhookToken`` and ``verifyTls``. Its credentials go only to its ``url``.
+
+        Raises:
+            ValueError: No connection could be had: the server's words, and what to do. Never quotes a credential.
+        """
         try:
-            self.sync_timeout = max(1, min(3600, int(cfg.get('syncTimeout') or 30)))
-        except (ValueError, TypeError):
-            self.sync_timeout = 30
-        try:
-            self.async_timeout = max(5, min(3600, int(cfg.get('asyncTimeout') or 120)))
-        except (ValueError, TypeError):
-            self.async_timeout = 120
-        self.verify_tls = _as_bool(cfg.get('verifyTls'), True)
-        self.read_only = _as_bool(cfg.get('readOnly'), True)
-        self.webhook_auth = self._build_webhook_auth(cfg)
+            return self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'tool_n8n signs in with an n8n connection, but none could be had ({e}); choose a connection for '
+                'this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
 
-    def _build_webhook_auth(self, cfg: Dict[str, Any]) -> Optional[Dict[str, str]]:
-        """Assemble the per-webhook auth dict (separate from the REST API key)."""
-        kind = str(cfg.get('webhookAuth') or 'none').strip().lower()
+    @staticmethod
+    def _build_webhook_auth(cfg: Mapping, connection: Mapping) -> Optional[Dict[str, str]]:
+        """
+        Assemble the per-webhook auth dict (separate from the REST API key) from the selected kind.
+
+        Args:
+            cfg: The node's resolved config: the auth kind and the header name are the node's.
+            connection: The n8n connection's fields, whose webhook credential is sent.
+
+        Returns:
+            The auth dict ``n8n_client`` sends, or None for no webhook auth.
+
+        Raises:
+            ValueError: The header name or token is blank, or the connection lacks the credential the selected kind
+                sends; the message names the field, never the value.
+        """
+        kind = cfg['webhookAuth']
+        # The schema's `required` refuses a missing or empty header name but lets a
+        # whitespace-only one through; refuse it here so the failure names the
+        # field instead of surfacing as an invalid header or a bare "Bearer ".
         if kind == 'header':
-            name = str(cfg.get('webhookHeaderName') or '').strip()
-            if name:
-                return {'type': 'header', 'name': name, 'value': str(cfg.get('webhookHeaderValue') or '')}
-        elif kind == 'basic':
-            return {
-                'type': 'basic',
-                'user': str(cfg.get('webhookUser') or ''),
-                'password': str(cfg.get('webhookPassword') or ''),
-            }
-        elif kind in ('bearer', 'jwt'):
-            token = str(cfg.get('webhookToken') or '').strip()
-            if token:
-                return {'type': kind, 'value': token}
+            name = cfg['webhookHeaderName'].strip()
+            if not name:
+                raise ValueError('tool_n8n: webhookHeaderName must not be blank')
+            value = connection.get('webhookHeaderValue')
+            if _missing(value):
+                raise ValueError(
+                    "tool_n8n: the n8n connection's webhookHeaderValue is required for Webhook auth = Header auth"
+                )
+            return {'type': 'header', 'name': name, 'value': str(value)}
+        if kind == 'basic':
+            user = connection.get('webhookUser')
+            if _missing(user):
+                raise ValueError("tool_n8n: the n8n connection's webhookUser is required for Webhook auth = Basic auth")
+            return {'type': 'basic', 'user': str(user), 'password': str(connection.get('webhookPassword') or '')}
+        if kind in ('bearer', 'jwt'):
+            token = str(connection.get('webhookToken') or '').strip()
+            if not token:
+                raise ValueError("tool_n8n: the n8n connection's webhookToken must not be blank")
+            return {'type': kind, 'value': token}
         return None
 
-    def validateConfig(self) -> None:
-        # Config-only checks (no network) so this is safe to run during canvas
-        # config rendering. Catches the misconfigs that would otherwise only
-        # surface at runtime.
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            base_url = str(cfg.get('baseUrl') or '').strip() or os.environ.get(N8N_URL_ENV, '').strip()
-            if not base_url:
-                warning('n8n Base URL is empty — defaulting to http://localhost:5678')
-            mode = str(cfg.get('mode') or 'sync').strip().lower()
-            api_key = str(cfg.get('apiKey') or '').strip() or os.environ.get(N8N_API_KEY_ENV, '').strip()
-            if mode == 'async' and not api_key:
-                warning(
-                    'n8n: async result mode needs an API key (it polls executions via the public API) — set it or switch to sync.'
-                )
-            webhook_auth = str(cfg.get('webhookAuth') or 'none').strip().lower()
-            if webhook_auth in ('bearer', 'jwt') and not str(cfg.get('webhookToken') or '').strip():
-                warning(f'n8n: Webhook auth "{webhook_auth}" selected but no token provided.')
-        except Exception as e:
-            warning(str(e))
-
     def endGlobal(self) -> None:
+        """Close the caller's HTTP session and drop the credentials."""
+        http, self.http = self.http, None
+        if http is not None:
+            http.close()
         self.api_key = ''
         self.webhook_auth = None

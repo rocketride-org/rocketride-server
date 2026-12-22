@@ -4,30 +4,30 @@
 # =============================================================================
 
 """
-Cognee node — global (per-pipe) state.
+Cognee node - global (per-pipe) state.
 
-Reads the cognee server URL, optional API key, default dataset, and recall
-settings from node config. The three instance tools reuse this state.
+Holds the control's HTTP client, built from the node's Cognee connection:
+the server's URL, its API key in ``X-Api-Key`` (none for a keyless server) and
+its CA certificate, if it has one. The three instance tools reuse it. It holds
+the dataset scope and its override gate too, read from the node's config, so a
+call cannot widen them; the recall defaults and the request timeout are each
+call's settings.
 """
 
 from __future__ import annotations
 
-import os
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+from typing import Optional
 
-# Defaults / bounds (avoid magic constants scattered in the code).
-_DEFAULT_BASE_URL = 'http://localhost:8000'
-_DEFAULT_DATASET = 'main'
-_DEFAULT_SEARCH_TYPE = 'GRAPH_COMPLETION_DECOMPOSITION'
-_DEFAULT_TOP_K = 15
+import httpx
+
+from rocketlib import IGlobalBase
+
+# Bounds the instance tools apply to per-call overrides (the schema bounds the
+# configured default the same way).
 MAX_TOP_K = 100
-_DEFAULT_REQUEST_TIMEOUT = 120
-_MIN_REQUEST_TIMEOUT = 5
-_MAX_REQUEST_TIMEOUT = 600
 
-# Search types cognee's REST API accepts; the node clamps to this set so a bad
-# config value can't reach the server.
+# Search types cognee's REST API accepts; the schema enum pins the configured
+# default to this set, the instance checks per-call overrides against it.
 SEARCH_TYPES = frozenset(
     {
         'GRAPH_COMPLETION',
@@ -42,70 +42,65 @@ SEARCH_TYPES = frozenset(
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_cognee."""
+    """Global state for tool_cognee: the connection's HTTP client and the node's dataset scope."""
 
-    base_url: str = _DEFAULT_BASE_URL
-    api_key: str = ''
-    dataset: str = _DEFAULT_DATASET
+    client: Optional[httpx.Client] = None
+    #: The operator's dataset every call uses unless the override gate is on ('' when none is configured)
+    dataset: str = ''
+    #: Whether a call may name another dataset than ``dataset`` (the node's setting)
     allow_dataset_override: bool = False
-    search_type: str = _DEFAULT_SEARCH_TYPE
-    top_k: int = _DEFAULT_TOP_K
-    request_timeout: int = _DEFAULT_REQUEST_TIMEOUT
 
     def beginGlobal(self) -> None:
-        """Load and validate the cognee connection config (once per pipe)."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Read the dataset scope, fetch the node's Cognee connection and build the control's HTTP client from it.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        Raises:
+            ConfigError: The stored config does not fit the schema (a top_k or
+                request_timeout out of range, a recall strategy not listed).
+            ValueError: The dataset is blank once trimmed; nothing is fetched or built.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
-        base_url = str(cfg.get('base_url') or _DEFAULT_BASE_URL).strip().rstrip('/')
-        if not base_url:
-            error('cognee: base_url is required — set the cognee server URL in node config')
-            raise ValueError('cognee: base_url is required')
-        self.base_url = base_url
+        # The resolved config, read first: a stored value off the schema stops
+        # the node at start, as it did before the connection
+        config = self.config
 
-        # Optional: cognee self-hosted with access control off needs no key.
-        # Falls back to the COGNEE_API_KEY env var when the field is blank.
-        self.api_key = str(cfg.get('api_key') or os.environ.get('COGNEE_API_KEY', '')).strip()
+        # The dataset and its override gate are the node's settings, not params: a call cannot
+        # widen them. Fail safe: only an explicit true lets a call name another dataset; an absent
+        # or None value keeps every call in the configured one
+        self.dataset = str(config.get('dataset') or '').strip()
+        self.allow_dataset_override = config.get('allow_dataset_override') is True
 
-        self.dataset = str(cfg.get('dataset') or _DEFAULT_DATASET).strip() or _DEFAULT_DATASET
-        raw_allow_dataset_override = cfg.get('allow_dataset_override', False)
-        self.allow_dataset_override = (
-            raw_allow_dataset_override if isinstance(raw_allow_dataset_override, bool) else False
+        # A dataset that is blank once trimmed (whitespace passes the schema's minLength) is none
+        # at all: the node does not start, rather than widen every call to the server's default
+        if not self.dataset:
+            raise ValueError(
+                "tool_cognee: dataset is required: the node's Dataset is blank, which would widen "
+                "every call to the Cognee server's default; set the node's Dataset"
+            )
+
+        creds = self.server.credentials('cognee')
+        fields = creds.fields
+
+        # A keyless Cognee gets no X-Api-Key at all
+        headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
+
+        # A connection that names its private CA trusts it and the server's outbound CA only; one naming none
+        # trusts httpx's own roots (verify=True), as before
+        ca_pem = fields.get('caCertificate') or ''
+
+        # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
+        self.client = httpx.Client(
+            **connection_httpx_kwargs(ca_pem, base='system' if ca_pem else 'certifi', pinned=True, verify=True),
+            cookies=no_cookies(),
+            base_url=fields['url'],
+            headers=headers,
         )
-
-        search_type = str(cfg.get('search_type') or _DEFAULT_SEARCH_TYPE).strip().upper()
-        self.search_type = search_type if search_type in SEARCH_TYPES else _DEFAULT_SEARCH_TYPE
-
-        raw_top_k = cfg.get('top_k', _DEFAULT_TOP_K)
-        self.top_k = max(1, min(MAX_TOP_K, _coerce_int(raw_top_k, _DEFAULT_TOP_K)))
-
-        raw_timeout = cfg.get('request_timeout', _DEFAULT_REQUEST_TIMEOUT)
-        self.request_timeout = max(
-            _MIN_REQUEST_TIMEOUT, min(_MAX_REQUEST_TIMEOUT, _coerce_int(raw_timeout, _DEFAULT_REQUEST_TIMEOUT))
-        )
-
-    def validateConfig(self) -> None:
-        """Warn (without raising) when required config such as the server URL is missing."""
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            base_url = str(cfg.get('base_url') or '').strip()
-            if not base_url:
-                warning('base_url is required — set the cognee server URL')
-        except Exception as e:
-            warning(str(e))
 
     def endGlobal(self) -> None:
-        """Clear the cached API key when the pipe tears down."""
-        self.api_key = ''
-
-
-def _coerce_int(value: object, default: int) -> int:
-    """Best-effort int coercion that rejects booleans and junk, falling back to default."""
-    if isinstance(value, bool) or value is None:
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

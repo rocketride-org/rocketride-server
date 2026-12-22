@@ -1,7 +1,7 @@
 """
 Tests for secure temporary file handling in task engine.
 
-The subprocess runtime writes the task file: ``Task._task_file_bytes``
+The subprocess runtime writes the task file: ``TaskEngine._task_file_bytes``
 serializes it and ``launcher.subprocess.write_task_file`` puts it on disk.
 Validates that the file it creates has:
 - Restrictive permissions (0o600, owner-only read/write)
@@ -27,9 +27,9 @@ class TestWriteTaskFileSecurity(unittest.TestCase):
         """
         # Import the actual code so we test real code, not a mock
         from ai.modules.task.launcher.subprocess import write_task_file
-        from ai.modules.task.task_engine import Task
+        from ai.modules.task.task_engine import TaskEngine
 
-        mock = MagicMock(spec=Task)
+        mock = MagicMock(spec=TaskEngine)
         mock.id = 'test-task-1234'
         mock._build_task = MagicMock(
             return_value={
@@ -39,11 +39,11 @@ class TestWriteTaskFileSecurity(unittest.TestCase):
             }
         )
         # Bind the real serializer to our mock and write with the real writer
-        task_file_bytes = Task._task_file_bytes.__get__(mock, Task)
+        task_file_bytes = TaskEngine._task_file_bytes.__get__(mock, TaskEngine)
 
         async def _write_task_file(pipeline):
             """Serialize and write the task file as start_task and the subprocess runtime do."""
-            return await write_task_file(mock.id, task_file_bytes(pipeline, '/data'))
+            return await write_task_file(mock.id, task_file_bytes(pipeline, data_path='/data'))
 
         mock._write_task_file = _write_task_file
         return mock
@@ -103,10 +103,9 @@ class TestWriteTaskFileSecurity(unittest.TestCase):
 
     def test_symlink_attack_prevented(self):
         """
-        If an attacker places a symlink at a predictable path, mkstemp
-        must not follow it. Since mkstemp uses a random name, the attacker
-        cannot predict the path. This test verifies the file is a regular
-        file and not a symlink.
+        A symlink placed at a predictable path is never followed: mkstemp
+        creates a random name exclusively. This test verifies the file is a
+        regular file and not a symlink.
         """
         engine = self._make_task_engine()
         taskpath = asyncio.run(engine._write_task_file({'name': 'test'}))

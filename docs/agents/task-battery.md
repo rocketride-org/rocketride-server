@@ -32,8 +32,15 @@ CONCEPTS, README, the stub, and both API docs, with mixed-topology semantics
 front doors (`New App wizard`, `client.deploy.createApp`, `rocketride app
 create`, `local.<slug>` default id); **scriptable app packaging** —
 `deploy.addApp`/`add_app` (packs exactly as the App Builder: include entries,
-gitignore + baseline, 50MB/512MB caps), `deploy.verifyApp`/`verify_app`
-(local dry run), and the `rocketride app create/verify/deploy` CLI trio;
+gitignore + baseline; the packer refuses a source over 512 MB uncompressed or
+a zip over 50 MB, and the server refuses an upload that unpacks to more than
+100 MB), `deploy.verifyApp`/`verify_app` (local dry run: it measures the
+uncompressed source against the packer's 512 MB only. It does not build the
+zip, so it does not check the 50 MB zip limit, and it does not hold the
+server's 100 MB: a 60 MB source that does not compress passes the dry run and
+fails at pack, and a source between 100 MB and 512 MB that compresses under
+50 MB passes the dry run and the pack and is refused at deploy), and the
+`rocketride app create/verify/deploy` CLI trio;
 the **server-matched client version note**; and the **pnpm requirement** for
 app work. These land mostly on operational-correctness ground the battery
 touches lightly, so the headline barely moved (2295 → 2307 points) — but they
@@ -255,7 +262,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 10 | Authenticate a headless script with an API key instead of a browser login. |
 | 7 | Log in from a TypeScript app with OAuth/PKCE and log out cleanly. |
 | 10 | Reconnect automatically when the server drops, and surface connection state in my app. |
-| 10 | Use environment-variable substitution (`${ROCKETRIDE_APIKEY}`) inside a `.pipe` file. |
+| 10 | A `.pipe` holds `${ROCKETRIDE_...}` placeholders, expecting them to be filled, but nothing fills them — where does each value go instead? |
 | 10 | What is the `.rocketride/` folder in my workspace, and which parts may I edit? |
 | 9 | Check what server version and features I'm connected to. |
 | 8 | Write a check script that proves my project's connection and pipeline are healthy. |
@@ -302,7 +309,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 8 | Long-term user memory across sessions with mem0. |
 | 7 | Swap the LLM provider (OpenAI → Anthropic → Gemini → local Ollama) with a one-line change. |
 | 7 | Which model should I use for quality vs speed vs cost — current guidance. |
-| 9 | Vision Q&A over images (GPT-4o vision, Gemini, Mistral, Ollama). |
+| 9 | Vision Q&A over images (OpenAI GPT-6.1 Terra, Gemini, Mistral, Ollama). |
 | 9 | Batch image cleanup: background removal and thumbnail generation. |
 | 9 | Pose estimation or depth estimation over an image set. |
 | 5 | Build a knowledge graph from documents (Neo4j / FalkorDB) and query it. |
@@ -521,7 +528,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 9 | Create teams and use them as deploy audiences. |
 | 10 | Create an API key for CI; revoke it later. |
 | 10 | Set the org's OpenAI key once so every member's pipelines use it. |
-| 9 | Layered environment secrets — org vs team vs user precedence. |
+| 9 | Org, team and user variables — what they hold now that no pipeline reads them. |
 | 9 | Use server-side secrets in pipelines with no local `.env` at all. |
 | 10 | What can members do vs admins? |
 | 5 | A key leaked — rotate it everywhere, fast. |
@@ -721,7 +728,7 @@ plausible-but-wrong answer.
 | 1 | Route documents down different branches by a value in the document. |
 | 5 | Build a pipeline that retries only the failed documents of a batch. |
 | 8 | Add a mid-pipeline HTTP call without blocking the whole lane. |
-| 10 | Reference an environment variable in a `.pipe` so no secret is committed. |
+| 10 | Keep a node's secret out of a committed `.pipe` without a placeholder. |
 | 8 | Share one `.pipe` across a team and keep per-developer settings out of it. |
 | 10 | Reuse a running pipeline instead of starting a second one. |
 | 10 | Give a provisioned pipeline a TTL and understand what happens at expiry. |

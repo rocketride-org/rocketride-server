@@ -13,7 +13,7 @@ description: "Webhook source node: exposes an HTTP POST endpoint so external too
 
 Source node that exposes an HTTP POST endpoint. External tools, scripts, or services send files or data to the URL, triggering the pipeline to process the uploaded content.
 
-After the pipeline starts, the Project Log displays the webhook URL and public authorization key.
+The Endpoint Info panel shows the webhook URL. Callers authenticate by sending an account API key in the `Authorization` header.
 
 **Lanes:**
 
@@ -27,26 +27,26 @@ The content type picks the lane only when a node reads that lane. Otherwise the 
 
 A webhook that sends each incoming question to an LLM and returns the answer. The
 [Webhook Pipeline](/examples/webhook-pipeline) walkthrough runs this end to end,
-including the request you send to the endpoint.
+including the request you send to the endpoint. The OpenAI key is a connection,
+not part of the pipeline: `llm_1` names the connection `OpenAI`, which you add in
+Settings > Agent Connections.
 
 ```json
 {
+  "schema": 2,
   "project_id": "webhook-example",
   "source": "source_1",
   "components": [
-    { "id": "source_1", "provider": "webhook", "config": {} },
+    { "id": "source_1", "provider": "rocketride.webhook", "config": {} },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
-      "config": {
-        "profile": "openai-4o-mini",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
-      },
+      "provider": "rocketride.llm_openai",
+      "config": { "connection": "OpenAI", "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [{ "lane": "answers", "from": "llm_1" }]
     }
@@ -65,4 +65,4 @@ including the request you send to the endpoint.
 
 ## Configuration
 
-None. The endpoint URL and authorization key are generated automatically when the pipeline starts.
+None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send an account API key.

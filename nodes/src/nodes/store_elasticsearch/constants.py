@@ -34,9 +34,6 @@ DEFAULT_SCROLL = '1m'
 DEFAULT_TEXT_BATCH_SIZE = 500
 """Default batch size for scroll/scan text search."""
 
-ELASTICSEARCH_DEFAULT_PORT = 9200
-"""Default Elasticsearch port (self-managed)."""
-
 # -----------------------------------------------------------------------------
 # Backend and mode identifiers (used in config and IGlobal)
 # -----------------------------------------------------------------------------
@@ -48,6 +45,25 @@ MODE_INDEX = 'index'
 
 MODE_VSTORE = 'vstore'
 """Vector store mode: embeddings and vector search."""
+
+CONNECTION_PROFILES = ('cloud-hosted', 'cloud-serverless')
+"""The Elasticsearch deployment types that reach their cluster on the node's Elasticsearch connection.
+
+The ``credentials.when`` of services.elasticsearch.json lists the same two:
+the cluster's URL and API key are the connection's, and the node holds
+neither. A self-managed cluster is reached at the node's own host and port.
+"""
+
+OPENSEARCH_CONNECTION_TYPE = 'opensearch'
+"""The credential type an OpenSearch node on basic authentication asks the server for."""
+
+OPENSEARCH_CONNECTION_AUTH = 'basic'
+"""The OpenSearch authentication that signs in with the node's OpenSearch connection.
+
+The ``credentials.when`` of services.opensearch.json names the same one: the
+server's URL, user and password are the connection's, and the node holds none.
+No authentication (``none``) asks for no connection.
+"""
 
 # -----------------------------------------------------------------------------
 # Validation

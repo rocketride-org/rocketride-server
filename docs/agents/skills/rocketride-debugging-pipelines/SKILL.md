@@ -10,16 +10,15 @@ fix to the right phase. No re-running until the cause is identified and the fix 
 
 ## Procedure
 
-1. **Read the status.** MCP: `monitor(task_token)` → quote `state_label`, `errors[]`,
+1. **Read the status.** MCP: `monitor(address)` → quote `state_label`, `errors[]`,
    `warnings[]`, `counts` verbatim. SDK: `get_task_status(token)` → `state`, `errors[]`,
    `warnings[]`, `exitCode`, `exitMessage`, `failedCount`. Don't paraphrase error messages.
 2. **Read the trace.** MCP — the run-log (DVR) tools work for past *and* live runs, keyed by the
    `projectId` + `source` returned by `run_pipeline`/`run_dropper_pipe` (never the task token):
    `log_chapters` to find the run → `log_read` for paged events (≤200/page; follow the cursor) →
    `log_traces` to list per-object traces → `log_trace` for one object's full per-node
-   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 7 days dev / 30 days
-   deploy. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
-   traces**; re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
+   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 30 days. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
+   traces** — re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
    `get_traces()` / `get_trace()` (Python) or `getTraces()` / `getTrace()` (TypeScript)
    (`client.log`); a `'flow'` monitor subscription shows a running run's `apaevt_flow` events
    from the moment you subscribe and does not replay earlier ones. Either way, find the **first** node whose op
@@ -33,8 +32,14 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    - **Runtime** — event-loop blocked (`Connection closed`/timeout), `Pipeline is already running`,
      blocking I/O → fix the run code in `rocketride-running-pipelines`.
    - **Data** — empty/garbage input, wrong response key (`KeyError`) → check input + `result_types`.
-4. **Propose a specific fix** tied to the evidence: "Node `llm_1` failed: `Invalid API key`. The
-   `${ROCKETRIDE_OPENAI_KEY}` env var is unset / wrong. Fix: set it, re-validate, re-run." Route to
+4. **Propose a specific fix** tied to the evidence: "Node `llm_1` failed: `Invalid API key`. Its
+   OpenAI connection holds a wrong or revoked key (or its name finds none: `TASK_AUTH_REQUIRED`,
+   reason `name_not_found`). Fix: update the key, or add a connection of that name, in Settings >
+   Agent Connections, re-validate, re-run." A `TASK_AUTH_REQUIRED` refusal lists each node in
+   `missing` with a `reason` and a sentence (`no_connection_name`, `name_not_found`,
+   `connection_disabled`, `sign_in_needed`, `not_allowed`, `connection_mismatch`, `no_keyring`,
+   `unavailable`, `consent_needed`, `admin_consent_needed`); ROCKETRIDE_PIPELINES.md
+   "Connections" gives the fix for each. Route to
    the owning phase. **Do not re-run until the fix is made and `validate()` is clean again.**
 
 ## Common diagnoses (full table in ERROR_TABLE.md)
@@ -43,9 +48,10 @@ fix to the right phase. No re-running until the cause is identified and the fix 
 - `The service <provider> was not found` → misspelled `provider`; check the index.
 - `input has unknown lane` (validate) → lane mismatch; add a converter or pick compatible nodes.
 - `KeyError: '<key>'` → response key vs `laneName` mismatch; read `result_types`.
-- `Pipeline is already running (task <id>) ...` → `use_existing=True` or `terminate()` first; a
-  second instance of the same pipe needs its own unguessable `tk_` token (SDK `use()` or
-  `rocketride start --token`; not MCP).
+- `Pipeline is already running (task <id>) ...` → a deployed run already holds that address:
+  `terminate()` it first; a second instance of the same pipe needs its own pipeline id
+  (`token` in SDK `use()`, or `rocketride start --token <id>`; not MCP), which gives it its own
+  address `developerId.<id>.source`.
 - `Invalid API key` / a `project_id` rejection → config fix.
 
 ## Red flags

@@ -1,6 +1,7 @@
 {
 	"title": "Outlook Mail",
-	"protocol": "tool_outlook_mail://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_outlook_mail://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,29 +10,19 @@
 	"prefix": "outlook_mail",
 	"icon": "outlook_mail.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_mail",
-	"description": ["Exposes Microsoft Outlook Mail operations as agent tools.", "List, search, and read messages, send mail and replies/forwards, manage drafts, move/organize messages and folders, manage attachments, and mark read state, on the acting user's mailbox via the Microsoft Graph mail API.", "Sending requires the send or modify tier; drafts, moves, and other mutations require the modify tier; permanent delete is additionally gated behind an explicit config flag. Authenticates via an Entra app (client credentials) or user OAuth."],
-	"tile": ["Outlook Mail (${parameters.outlook_mail.access})"],
+	"description": ["Exposes Microsoft Outlook Mail operations as agent tools.", "List, search, and read messages, send mail and replies/forwards, manage drafts, move/organize messages and folders, manage attachments, and mark read state, on the acting user's mailbox via the Microsoft Graph mail API.", "Sending requires the send or modify tier; drafts, moves, and other mutations require the modify tier; permanent delete is additionally gated behind an explicit config flag. Signs in with a Microsoft 365 connection."],
+	"tile": ["Outlook Mail (${parameters.outlook_mail.outlookMailAccess})"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Outlook Mail",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "modify"
-			}
-		}
-	},
-	"fields": {
-		"outlook_mail.access": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
+	//
+	"propertyDefinitions": {
+		"outlook_mail.outlookMailAccess": {
 			"type": "string",
 			"title": "Access level",
-			"description": "Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default) — drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send.",
+			"description": "Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default): drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send.",
 			"default": "modify",
 			"enum": [
 				["readonly", "Read-only"],
@@ -46,11 +37,21 @@
 			"default": false
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Outlook Mail",
-			"properties": ["type", "microsoft.authType", "outlook_mail.access", "outlook_mail.allowHardDelete"]
-		}
-	]
+	"properties": ["type", "outlook_mail.outlookMailAccess", "outlook_mail.allowHardDelete"],
+	//
+	// Required:
+	//		The node's Microsoft 365 sign-in connection: the grant the person
+	//		signed in with and the accesses it allows
+	//		(core/services.common.microsoft.json). beginGlobal reads its token
+	//		with self.server.credentials('microsoft'). What the connection allows
+	//		of outlookMailAccess is held by the connection; a node whose level it does not
+	//		allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["microsoft.grant"],
+		"scopes": [{ "field": "outlookMailAccess" }]
+	}
 }

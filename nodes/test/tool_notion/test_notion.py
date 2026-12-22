@@ -6,108 +6,32 @@
 # =============================================================================
 
 """
-Unit tests for tool_notion (no network, no engine runtime).
+Unit tests for tool_notion (no network).
 
-Bootstrap mirrors test_cloud_stt.py: stub the engine-only modules (rocketlib,
-ai.common.*), load the node's submodules standalone via a synthetic package,
-then restore sys.modules so the stubs never leak into a shared pytest session.
-
-notion_client.request() does `import requests` *inside* the function (lazy,
-matching elevenlabs_tts.py's / deepgram_stt.py's pattern), so there's no
-module-level `notion_client.requests` attribute to @patch -- tests stand a
-fake module in for it via sys.modules instead.
+The node's modules are imported for real (``nodes.tool_notion``), as the other
+converted nodes' tests do. ``notion_client.request`` takes the control's httpx
+client (``client=``); these tests hand it a ``Mock`` whose ``request`` answers
+with real ``httpx.Response`` objects, so the retry policy, the error mapping and
+the body handling run as they do in production. The client the IGlobal builds
+from the connection's secret is covered by test_notion_connection.py.
 """
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-import types
-from pathlib import Path
+import importlib
 from unittest.mock import Mock
 
+import httpx
 import pytest
-import requests
 
-_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_notion'
+_nc = importlib.import_module('nodes.tool_notion.notion_client')
+_ii = importlib.import_module('nodes.tool_notion.IInstance')
 
+#: The control's client as the instance tests see it: only ever passed through, never called.
+CLIENT = object()
 
-def _load_modules():
-    """Import tool_notion's submodules standalone, stubbing engine-only deps.
-
-    Stubs are scoped to this import and removed afterward so they never leak
-    into sibling tests running under the full engine (where rocketlib/ai.common
-    are real and shared across the pytest session).
-    """
-    _core = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
-    _saved = {name: sys.modules.get(name) for name in _core}
-
-    rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
-
-    def _tool_function(*args, **kwargs):
-        def decorator(fn):
-            fn.__tool_meta__ = kwargs
-            return fn
-
-        return decorator
-
-    rocketlib.tool_function = _tool_function
-    rocketlib.warning = Mock()
-    rocketlib.error = Mock()
-    sys.modules['rocketlib'] = rocketlib
-
-    sys.modules['ai'] = types.ModuleType('ai')
-    sys.modules['ai'].__path__ = []
-    sys.modules['ai.common'] = types.ModuleType('ai.common')
-    sys.modules['ai.common'].__path__ = []
-
-    ai_cfg = types.ModuleType('ai.common.config')
-    ai_cfg.Config = type('Config', (), {'getNodeConfig': staticmethod(lambda *a, **k: {})})
-    sys.modules['ai.common.config'] = ai_cfg
-
-    ai_utils = types.ModuleType('ai.common.utils')
-
-    def normalize_tool_input(value, **kwargs):
-        return value if isinstance(value, dict) else {}
-
-    ai_utils.normalize_tool_input = normalize_tool_input
-    sys.modules['ai.common.utils'] = ai_utils
-
-    # The `from . import ...` / `from .X import Y` statements inside IGlobal.py
-    # and IInstance.py resolve their references at exec time, so the returned
-    # module objects stay fully usable for the rest of this file even after
-    # sys.modules is cleaned up below -- nothing here re-resolves through the
-    # cache later.
-    submodule_names = ('tool_notion.notion_client', 'tool_notion.IGlobal', 'tool_notion.IInstance')
-    pkg = types.ModuleType('tool_notion')
-    pkg.__path__ = [str(_DIR)]
-    sys.modules['tool_notion'] = pkg
-    try:
-        for name in ('notion_client', 'IGlobal', 'IInstance'):
-            spec = importlib.util.spec_from_file_location(f'tool_notion.{name}', _DIR / f'{name}.py')
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[f'tool_notion.{name}'] = module
-            spec.loader.exec_module(module)
-        return (
-            sys.modules['tool_notion.notion_client'],
-            sys.modules['tool_notion.IGlobal'],
-            sys.modules['tool_notion.IInstance'],
-        )
-    finally:
-        sys.modules.pop('tool_notion', None)
-        for name in submodule_names:
-            sys.modules.pop(name, None)
-        for name, mod in _saved.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
-
-
-_nc, _ig, _ii = _load_modules()
+#: Where every converted node's sentence sends a person: the connection, never a field of the node's.
+_FIX = 'check the connection chosen for this node in Agent Connections'
 
 
 # ---------------------------------------------------------------------------
@@ -116,34 +40,23 @@ _nc, _ig, _ii = _load_modules()
 
 
 def _resp(status=200, *, json_data=None, text='', headers=None):
-    resp = Mock(spec=requests.Response)
-    resp.status_code = status
-    resp.ok = 200 <= status < 300
-    resp.content = b'x' if json_data is not None else b''
-    resp.text = text
-    resp.reason = 'error'
-    resp.headers = headers or {}
-    if json_data is None:
-        resp.json.side_effect = ValueError('no json')
-    else:
-        resp.json.return_value = json_data
-    return resp
+    """A real answer: a JSON body when ``json_data`` is given, else ``text`` (empty: no body at all)."""
+    if json_data is not None:
+        return httpx.Response(status, json=json_data, headers=headers)
+    return httpx.Response(status, text=text, headers=headers)
 
 
 @pytest.fixture
-def mock_requests(monkeypatch):
-    """Stand in for the real `requests` package (see module docstring)."""
-    fake = Mock()
-    fake.exceptions = requests.exceptions
-    monkeypatch.setitem(sys.modules, 'requests', fake)
-    return fake
+def client():
+    """The control's client: its ``request`` is what each test answers."""
+    return Mock(spec=httpx.Client)
 
 
-def _instance(apikey='test-key'):
-    """Build an IInstance without running the engine lifecycle."""
+def _instance():
+    """Build an IInstance without running the engine lifecycle, on a control whose client is ``CLIENT``."""
     inst = _ii.IInstance.__new__(_ii.IInstance)
     glob = Mock()
-    glob.apikey = apikey
+    glob.client = CLIENT
     inst.IGlobal = glob
     return inst
 
@@ -153,9 +66,10 @@ def _instance(apikey='test-key'):
 # ---------------------------------------------------------------------------
 
 
-def test_headers_carry_bearer_auth_and_the_pinned_notion_version():
-    headers = _nc._headers('secret_abc123')
-    assert headers['Authorization'] == 'Bearer secret_abc123'
+def test_headers_carry_the_pinned_notion_version_and_no_key():
+    headers = _nc._headers()
+    # The client carries the connection's secret in Authorization; the call sends none of its own
+    assert {name.lower() for name in headers} == {'notion-version', 'content-type'}
     assert headers['Notion-Version'] == _nc.NOTION_VERSION
     assert headers['Content-Type'] == 'application/json'
 
@@ -166,104 +80,181 @@ def test_headers_carry_bearer_auth_and_the_pinned_notion_version():
 
 
 class TestRequest:
-    def test_success_returns_the_parsed_json_body(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={'ok': True})
-        out = _nc.request('GET', '/search', api_key='k')
+    def test_success_returns_the_parsed_json_body(self, client):
+        client.request.return_value = _resp(200, json_data={'ok': True})
+        out = _nc.request('GET', '/search', client=client)
         assert out == {'ok': True}
-        call = mock_requests.request.call_args
-        assert call.args == ('GET', 'https://api.notion.com/v1/search')
-        assert call.kwargs['headers']['Authorization'] == 'Bearer k'
+        call = client.request.call_args
+        # A path under the connection's URL (which ends at /v1), never a host
+        assert call.args == ('GET', '/search')
+        assert 'Authorization' not in call.kwargs['headers']
+        assert call.kwargs['timeout'] == _nc.DEFAULT_TIMEOUT
 
-    def test_success_with_no_body_returns_empty_dict(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data=None)
-        out = _nc.request('PATCH', '/pages/x', api_key='k')
+    def test_success_with_no_body_returns_empty_dict(self, client):
+        client.request.return_value = _resp(200, json_data=None)
+        out = _nc.request('PATCH', '/pages/x', client=client)
         assert out == {}
 
-    def test_non_json_success_raises_notion_api_error(self, mock_requests):
-        resp = _resp(200, text='<html>upstream error</html>')
-        resp.content = b'<html>upstream error</html>'
-        mock_requests.request.return_value = resp
+    def test_non_json_success_raises_notion_api_error(self, client):
+        client.request.return_value = _resp(200, text='<html>upstream error</html>')
 
         with pytest.raises(_nc.NotionAPIError) as exc_info:
-            _nc.request('GET', '/pages/p1', api_key='k')
+            _nc.request('GET', '/pages/p1', client=client)
 
         assert exc_info.value.status_code == 200
         assert exc_info.value.code == 'invalid_json_response'
         assert isinstance(exc_info.value.__cause__, ValueError)
-        mock_requests.request.assert_called_once()
+        client.request.assert_called_once()
 
-    def test_json_body_and_params_are_forwarded(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={})
-        _nc.request('POST', '/search', api_key='k', json_body={'query': 'x'}, params={'a': 1})
-        call = mock_requests.request.call_args
+    def test_json_body_and_params_are_forwarded(self, client):
+        client.request.return_value = _resp(200, json_data={})
+        _nc.request('POST', '/search', client=client, json_body={'query': 'x'}, params={'a': 1})
+        call = client.request.call_args
         assert call.kwargs['json'] == {'query': 'x'}
         assert call.kwargs['params'] == {'a': 1}
 
-    def test_error_response_raises_notion_api_error_with_code_and_message(self, mock_requests):
-        mock_requests.request.return_value = _resp(
+    def test_error_response_raises_notion_api_error_with_code_and_message(self, client):
+        client.request.return_value = _resp(
             404, json_data={'code': 'object_not_found', 'message': 'Could not find page'}
         )
         with pytest.raises(_nc.NotionAPIError) as exc_info:
-            _nc.request('GET', '/pages/bad-id', api_key='k')
+            _nc.request('GET', '/pages/bad-id', client=client)
         assert exc_info.value.status_code == 404
         assert exc_info.value.code == 'object_not_found'
         assert 'Could not find page' in str(exc_info.value)
 
-    def test_error_response_with_non_json_body_falls_back_to_text(self, mock_requests):
+    def test_a_page_notion_cannot_find_is_named_by_its_id(self, client):
+        # Notion names objects by UUID and its key is no UUID: the node keeps the id the caller needs
+        page = '0f8fad5b-d9cb-469f-a165-70867728950e'
+        said = f'Could not find page with ID: {page}. Make sure the relevant pages are shared with your integration.'
+        client.request.return_value = _resp(404, json_data={'code': 'object_not_found', 'message': said})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', f'/pages/{page}', client=client)
+        assert f'Could not find page with ID: {page}.' in str(exc_info.value)
+
+    def test_error_response_with_non_json_body_falls_back_to_text(self, client):
         resp = _resp(500, json_data=None, text='internal error')
-        mock_requests.request.return_value = resp
+        client.request.return_value = resp
         with pytest.raises(_nc.NotionAPIError, match='internal error'):
-            _nc.request('GET', '/x', api_key='k', max_retries=0)
+            _nc.request('GET', '/x', client=client, max_retries=0)
 
-    def test_retries_on_429_then_succeeds(self, mock_requests, monkeypatch):
+    def test_notions_message_is_sanitized_and_bounded(self, client):
+        said = 'Bad body from https://api.notion.com/v1/pages with token secret_ab12cd34ef56gh78ij90kl12 ' + 'x ' * 400
+        client.request.return_value = _resp(400, json_data={'code': 'validation_error', 'message': said})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/x', client=client, max_retries=0)
+        shown = str(exc_info.value)
+        assert shown.startswith('Notion API 400 (validation_error): Bad body from <url> with token <redacted>')
+        assert 'notion.com' not in shown and 'secret_ab12' not in shown
+        assert len(shown) <= len('Notion API 400 (validation_error): ') + 300
+
+    def test_a_whole_body_that_is_not_json_is_sanitized_and_bounded(self, client):
+        page = '<html>proxy at 10.0.0.7:8443 said no ' + 'y ' * 5000 + '</html>'
+        client.request.return_value = _resp(500, text=page)
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/x', client=client, max_retries=0)
+        shown = str(exc_info.value)
+        assert shown.startswith('Notion API 500 (unknown): <html>proxy at <host> said no')
+        assert '10.0.0.7' not in shown
+        assert len(shown) <= len('Notion API 500 (unknown): ') + 300
+
+    def test_retries_on_429_then_succeeds(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        mock_requests.request.side_effect = [_resp(429), _resp(200, json_data={'ok': True})]
-        out = _nc.request('GET', '/search', api_key='k')
+        client.request.side_effect = [_resp(429), _resp(200, json_data={'ok': True})]
+        out = _nc.request('GET', '/search', client=client)
         assert out == {'ok': True}
-        assert mock_requests.request.call_count == 2
+        assert client.request.call_count == 2
 
-    def test_429_honors_retry_after_header_when_longer_than_backoff(self, mock_requests, monkeypatch):
+    def test_429_honors_retry_after_header_when_longer_than_backoff(self, client, monkeypatch):
         sleeps = []
         monkeypatch.setattr(_nc.time, 'sleep', lambda s: sleeps.append(s))
-        mock_requests.request.side_effect = [
+        client.request.side_effect = [
             _resp(429, headers={'Retry-After': '30'}),
             _resp(200, json_data={'ok': True}),
         ]
-        _nc.request('GET', '/search', api_key='k', base_delay=2.0)
+        _nc.request('GET', '/search', client=client, base_delay=2.0)
         assert sleeps == [30.0]
 
-    def test_429_ignores_unparseable_retry_after_header(self, mock_requests, monkeypatch):
+    def test_429_ignores_unparseable_retry_after_header(self, client, monkeypatch):
         sleeps = []
         monkeypatch.setattr(_nc.time, 'sleep', lambda s: sleeps.append(s))
-        mock_requests.request.side_effect = [
+        client.request.side_effect = [
             _resp(429, headers={'Retry-After': 'not-a-number'}),
             _resp(200, json_data={'ok': True}),
         ]
-        _nc.request('GET', '/search', api_key='k', base_delay=2.0)
+        _nc.request('GET', '/search', client=client, base_delay=2.0)
         assert sleeps == [2.0]
 
-    def test_retries_on_5xx_then_gives_up_after_max_retries(self, mock_requests, monkeypatch):
+    def test_retries_on_5xx_then_gives_up_after_max_retries(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        mock_requests.request.return_value = _resp(503, text='unavailable')
+        client.request.return_value = _resp(503, text='unavailable')
         with pytest.raises(_nc.NotionAPIError):
-            _nc.request('GET', '/search', api_key='k', max_retries=3)
-        assert mock_requests.request.call_count == 4  # initial + 3 retries
+            _nc.request('GET', '/search', client=client, max_retries=3)
+        assert client.request.call_count == 4  # initial + 3 retries
 
-    def test_connection_error_retries_then_raises_notion_api_error(self, mock_requests, monkeypatch):
+    def test_connection_error_retries_then_raises_notion_api_error(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        mock_requests.request.side_effect = requests.exceptions.ConnectionError('dns failure')
-        with pytest.raises(_nc.NotionAPIError, match='connection_error'):
-            _nc.request('GET', '/search', api_key='k', max_retries=2)
-        assert mock_requests.request.call_count == 3
+        client.request.side_effect = httpx.ConnectError('dns failure at 127.0.0.1:7480')
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/search', client=client, max_retries=2)
+        assert client.request.call_count == 3
+        assert exc_info.value.code == 'connection_error'
+        # One fixed sentence naming the connection; the transport's text (an address) stays on the cause
+        assert str(exc_info.value) == f'Notion: could not reach Notion (unreachable): {_FIX}'
+        assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
 
-    def test_connection_error_recovers_on_retry(self, mock_requests, monkeypatch):
+    def test_a_timeout_on_every_attempt_is_named_a_timeout(self, client, monkeypatch):
         monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        mock_requests.request.side_effect = [
-            requests.exceptions.Timeout('timed out'),
+        client.request.side_effect = httpx.ReadTimeout('timed out')
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/search', client=client, max_retries=1)
+        assert str(exc_info.value) == f'Notion: could not reach Notion (timed out): {_FIX}'
+
+    def test_a_tls_failure_is_named_tls_refused(self, client, monkeypatch):
+        import ssl
+
+        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
+        failure = httpx.ConnectError('handshake failed')
+        failure.__cause__ = ssl.SSLError('certificate verify failed')
+        client.request.side_effect = failure
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/search', client=client, max_retries=0)
+        assert str(exc_info.value) == f'Notion: could not reach Notion (TLS refused): {_FIX}'
+
+    def test_an_invalid_url_raises_notion_api_error_without_a_retry(self, client, monkeypatch):
+        """httpx.InvalidURL is no RequestError: it must still come back as the one error type (CR #3753)."""
+        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: pytest.fail('a URL that cannot be built is not retried'))
+        client.request.side_effect = httpx.InvalidURL('Invalid non-printable ASCII character in URL, secret-id')
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/pages/a\nb', client=client, max_retries=3)
+        assert client.request.call_count == 1
+        assert exc_info.value.code == 'invalid_url'
+        # A fixed sentence: neither the value nor httpx's own text
+        assert str(exc_info.value) == 'Notion: the request was not sent: an argument is not valid in a URL'
+        assert 'secret-id' not in str(exc_info.value)
+
+    def test_connection_error_recovers_on_retry(self, client, monkeypatch):
+        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
+        client.request.side_effect = [
+            httpx.ReadTimeout('timed out'),
             _resp(200, json_data={'ok': True}),
         ]
-        out = _nc.request('GET', '/search', api_key='k')
+        out = _nc.request('GET', '/search', client=client)
         assert out == {'ok': True}
+
+    def test_a_refused_key_names_the_connection_and_never_notions_words(self, client):
+        client.request.return_value = _resp(401, json_data={'code': 'unauthorized', 'message': 'API token is invalid.'})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/search', client=client)
+        assert client.request.call_count == 1
+        assert exc_info.value.status_code == 401
+        assert str(exc_info.value) == f'Notion: Notion refused the key: {_FIX}'
+
+    def test_a_redirect_is_not_followed_and_fails_the_call(self, client):
+        client.request.return_value = _resp(302, headers={'location': 'https://elsewhere.example/'})
+        with pytest.raises(_nc.NotionAPIError) as exc_info:
+            _nc.request('GET', '/search', client=client)
+        assert exc_info.value.status_code == 302
 
 
 # ---------------------------------------------------------------------------
@@ -272,32 +263,32 @@ class TestRequest:
 
 
 class TestResolveDataSourceId:
-    def test_explicit_data_source_id_short_circuits_without_a_request(self, mock_requests):
-        out = _nc.resolve_data_source_id('db-1', api_key='k', data_source_id='ds-explicit')
+    def test_explicit_data_source_id_short_circuits_without_a_request(self, client):
+        out = _nc.resolve_data_source_id('db-1', client=client, data_source_id='ds-explicit')
         assert out == 'ds-explicit'
-        mock_requests.request.assert_not_called()
+        client.request.assert_not_called()
 
-    def test_single_data_source_resolves(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={'data_sources': [{'id': 'ds-1', 'name': 'Main'}]})
-        out = _nc.resolve_data_source_id('db-1', api_key='k')
+    def test_single_data_source_resolves(self, client):
+        client.request.return_value = _resp(200, json_data={'data_sources': [{'id': 'ds-1', 'name': 'Main'}]})
+        out = _nc.resolve_data_source_id('db-1', client=client)
         assert out == 'ds-1'
 
-    def test_no_data_source_raises(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={'data_sources': []})
+    def test_no_data_source_raises(self, client):
+        client.request.return_value = _resp(200, json_data={'data_sources': []})
         with pytest.raises(_nc.NotionAPIError, match='no data sources'):
-            _nc.resolve_data_source_id('db-1', api_key='k')
+            _nc.resolve_data_source_id('db-1', client=client)
 
-    def test_multiple_data_sources_without_disambiguation_raises(self, mock_requests):
-        mock_requests.request.return_value = _resp(
+    def test_multiple_data_sources_without_disambiguation_raises(self, client):
+        client.request.return_value = _resp(
             200, json_data={'data_sources': [{'id': 'ds-1', 'name': 'A'}, {'id': 'ds-2', 'name': 'B'}]}
         )
         with pytest.raises(_nc.NotionAPIError, match='ambiguous'):
-            _nc.resolve_data_source_id('db-1', api_key='k')
+            _nc.resolve_data_source_id('db-1', client=client)
 
 
 class TestGetTitlePropertyName:
-    def test_finds_the_property_whose_type_is_title(self, mock_requests):
-        mock_requests.request.return_value = _resp(
+    def test_finds_the_property_whose_type_is_title(self, client):
+        client.request.return_value = _resp(
             200,
             json_data={
                 'properties': {
@@ -306,14 +297,14 @@ class TestGetTitlePropertyName:
                 }
             },
         )
-        out = _nc.get_title_property_name('ds-1', api_key='k')
+        out = _nc.get_title_property_name('ds-1', client=client)
         assert out == 'Task'
-        assert mock_requests.request.call_args.args == ('GET', 'https://api.notion.com/v1/data_sources/ds-1')
+        assert client.request.call_args.args == ('GET', '/data_sources/ds-1')
 
-    def test_raises_when_no_title_property_exists(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={'properties': {'Status': {'type': 'select'}}})
+    def test_raises_when_no_title_property_exists(self, client):
+        client.request.return_value = _resp(200, json_data={'properties': {'Status': {'type': 'select'}}})
         with pytest.raises(_nc.NotionAPIError, match='no title property'):
-            _nc.get_title_property_name('ds-1', api_key='k')
+            _nc.get_title_property_name('ds-1', client=client)
 
 
 # ---------------------------------------------------------------------------
@@ -334,8 +325,8 @@ class TestBlockPlainText:
 
 
 class TestGetPageContent:
-    def test_flattens_a_single_page_of_blocks(self, mock_requests):
-        mock_requests.request.return_value = _resp(
+    def test_flattens_a_single_page_of_blocks(self, client):
+        client.request.return_value = _resp(
             200,
             json_data={
                 'results': [
@@ -351,11 +342,11 @@ class TestGetPageContent:
                 'next_cursor': None,
             },
         )
-        text = _nc.get_page_content('page-1', api_key='k')
+        text = _nc.get_page_content('page-1', client=client)
         assert text == 'Title\nBody text'
 
-    def test_paginates_across_multiple_result_pages(self, mock_requests):
-        mock_requests.request.side_effect = [
+    def test_paginates_across_multiple_result_pages(self, client):
+        client.request.side_effect = [
             _resp(
                 200,
                 json_data={
@@ -385,12 +376,12 @@ class TestGetPageContent:
                 },
             ),
         ]
-        text = _nc.get_page_content('page-1', api_key='k')
+        text = _nc.get_page_content('page-1', client=client)
         assert text == 'first\nsecond'
-        assert mock_requests.request.call_args_list[1].kwargs['params']['start_cursor'] == 'cursor-2'
+        assert client.request.call_args_list[1].kwargs['params']['start_cursor'] == 'cursor-2'
 
-    def test_nested_children_are_indented_and_recursed_into(self, mock_requests):
-        mock_requests.request.side_effect = [
+    def test_nested_children_are_indented_and_recursed_into(self, client):
+        client.request.side_effect = [
             _resp(
                 200,
                 json_data={
@@ -421,11 +412,11 @@ class TestGetPageContent:
                 },
             ),
         ]
-        text = _nc.get_page_content('page-1', api_key='k')
+        text = _nc.get_page_content('page-1', client=client)
         assert text == 'Toggle\n  nested'
 
-    def test_recursion_stops_at_max_depth(self, mock_requests):
-        mock_requests.request.return_value = _resp(
+    def test_recursion_stops_at_max_depth(self, client):
+        client.request.return_value = _resp(
             200,
             json_data={
                 'results': [
@@ -440,9 +431,9 @@ class TestGetPageContent:
                 'next_cursor': None,
             },
         )
-        text = _nc.get_page_content('page-1', api_key='k', max_depth=0)
+        text = _nc.get_page_content('page-1', client=client, max_depth=0)
         assert text == 'deep'
-        assert mock_requests.request.call_count == 1
+        assert client.request.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -479,25 +470,25 @@ class TestAppendBlockChildren:
     def _blocks(self, n):
         return _nc.paragraph_blocks('\n'.join(f'line {i}' for i in range(n)))
 
-    def test_single_batch_for_under_the_limit(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={})
-        appended = _nc.append_block_children('b1', self._blocks(5), api_key='k')
+    def test_single_batch_for_under_the_limit(self, client):
+        client.request.return_value = _resp(200, json_data={})
+        appended = _nc.append_block_children('b1', self._blocks(5), client=client)
         assert appended == 5
-        assert mock_requests.request.call_count == 1
+        assert client.request.call_count == 1
 
-    def test_batches_into_groups_of_at_most_100(self, mock_requests):
-        mock_requests.request.return_value = _resp(200, json_data={})
-        appended = _nc.append_block_children('b1', self._blocks(250), api_key='k')
+    def test_batches_into_groups_of_at_most_100(self, client):
+        client.request.return_value = _resp(200, json_data={})
+        appended = _nc.append_block_children('b1', self._blocks(250), client=client)
         assert appended == 250
-        assert mock_requests.request.call_count == 3
-        sizes = [len(call.kwargs['json']['children']) for call in mock_requests.request.call_args_list]
+        assert client.request.call_count == 3
+        sizes = [len(call.kwargs['json']['children']) for call in client.request.call_args_list]
         assert sizes == [100, 100, 50]
 
-    def test_each_batch_is_sent_without_retries(self, mock_requests):
-        mock_requests.request.return_value = _resp(503)
+    def test_each_batch_is_sent_without_retries(self, client):
+        client.request.return_value = _resp(503)
         with pytest.raises(_nc.NotionAPIError):
-            _nc.append_block_children('b1', self._blocks(1), api_key='k')
-        assert mock_requests.request.call_count == 1
+            _nc.append_block_children('b1', self._blocks(1), client=client)
+        assert client.request.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -649,7 +640,7 @@ class TestNotionQueryDatabase:
 
         assert out['success'] is True
         assert out['results'] == [{'id': 'row-1'}]
-        mock_resolve.assert_called_once_with('db-1', api_key='test-key', data_source_id=None)
+        mock_resolve.assert_called_once_with('db-1', client=CLIENT, data_source_id=None)
         call = mock_request.call_args
         assert call.args == ('POST', '/data_sources/ds-1/query')
         assert call.kwargs['json_body'] == {
@@ -667,7 +658,7 @@ class TestNotionQueryDatabase:
 
         inst.notion_query_database({'database_id': 'db-1', 'data_source_id': 'ds-explicit'})
 
-        mock_resolve.assert_called_once_with('db-1', api_key='test-key', data_source_id='ds-explicit')
+        mock_resolve.assert_called_once_with('db-1', client=CLIENT, data_source_id='ds-explicit')
 
     @pytest.mark.parametrize('has_more', [True, False])
     def test_preserves_incomplete_request_status(self, monkeypatch, has_more):
@@ -764,17 +755,29 @@ class TestNotionGetPage:
 
         assert out['in_trash'] is False
 
-    def test_non_json_success_is_wrapped_in_the_standard_envelope(self, mock_requests):
-        resp = _resp(200, text='<html>upstream error</html>')
-        resp.content = b'<html>upstream error</html>'
-        mock_requests.request.return_value = resp
+    def test_non_json_success_is_wrapped_in_the_standard_envelope(self, client):
+        client.request.return_value = _resp(200, text='<html>upstream error</html>')
         inst = _instance()
+        inst.IGlobal.client = client
 
         out = inst.notion_get_page({'page_id': 'p1'})
 
         assert out['success'] is False
         assert 'invalid_json_response' in out['error']
-        mock_requests.request.assert_called_once()
+        client.request.assert_called_once()
+
+    def test_a_control_character_in_the_page_id_returns_the_standard_envelope(self):
+        """A real httpx client refuses the URL (InvalidURL) before sending: the tool still answers {success: false}."""
+        sent = []
+        transport = httpx.MockTransport(lambda req: sent.append(req) or httpx.Response(200, json={}))
+        inst = _instance()
+        inst.IGlobal.client = httpx.Client(base_url='http://127.0.0.1:7480/h/notion', transport=transport)
+
+        out = inst.notion_get_page({'page_id': 'a\nb'})
+
+        assert out['success'] is False
+        assert out['error'] == 'Notion: the request was not sent: an argument is not valid in a URL'
+        assert sent == []
 
 
 # ---------------------------------------------------------------------------
@@ -801,7 +804,7 @@ class TestNotionGetPageContent:
         out = inst.notion_get_page_content({'page_id': 'p1', 'max_depth': 2})
 
         assert out == {'success': True, 'text': 'flattened text'}
-        mock_get.assert_called_once_with('p1', api_key='test-key', max_depth=2)
+        mock_get.assert_called_once_with('p1', client=CLIENT, max_depth=2)
 
     def test_invalid_max_depth_falls_back_to_default(self, monkeypatch):
         mock_get = Mock(return_value='text')
@@ -871,7 +874,7 @@ class TestNotionCreatePage:
 
         inst.notion_create_page({'parent_id': 'ds-1', 'parent_type': 'data_source', 'title': 'New Row'})
 
-        mock_lookup.assert_called_once_with('ds-1', api_key='test-key')
+        mock_lookup.assert_called_once_with('ds-1', client=CLIENT)
 
     def test_explicit_title_property_in_properties_is_not_overridden(self, monkeypatch):
         mock_request = Mock(return_value={'id': 'row-1', 'url': ''})
@@ -995,7 +998,7 @@ class TestNotionAppendContent:
         call = mock_append.call_args
         assert call.args[0] == 'b1'
         assert len(call.args[1]) == 3
-        assert call.kwargs['api_key'] == 'test-key'
+        assert call.kwargs['client'] is CLIENT
 
     def test_error_is_wrapped(self, monkeypatch):
         monkeypatch.setattr(
@@ -1019,48 +1022,3 @@ class TestNotionAppendContent:
 
         assert out['success'] is False
         mock_append.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# IGlobal.beginGlobal / validateConfig
-# ---------------------------------------------------------------------------
-
-
-class TestIGlobal:
-    def _glob(self, config, env=None, monkeypatch=None, open_mode='invoke'):
-        glob = _ig.IGlobal.__new__(_ig.IGlobal)
-        glob.glb = Mock(logicalType='tool_notion://x', connConfig={})
-        glob.IEndpoint = Mock()
-        glob.IEndpoint.endpoint.openMode = open_mode
-        if monkeypatch is not None:
-            monkeypatch.setattr(_ig.Config, 'getNodeConfig', staticmethod(lambda *a, **k: config))
-            monkeypatch.delenv('NOTION_API_KEY', raising=False)
-            for key, value in (env or {}).items():
-                monkeypatch.setenv(key, value)
-        return glob
-
-    def test_begin_global_skips_when_open_mode_is_config(self, monkeypatch):
-        glob = self._glob({}, monkeypatch=monkeypatch, open_mode=_ig.OPEN_MODE.CONFIG)
-        glob.beginGlobal()
-        assert glob.apikey == ''
-
-    def test_begin_global_reads_apikey_from_config(self, monkeypatch):
-        glob = self._glob({'apikey': 'from-config'}, monkeypatch=monkeypatch, open_mode='invoke')
-        glob.beginGlobal()
-        assert glob.apikey == 'from-config'
-
-    def test_begin_global_falls_back_to_env_var(self, monkeypatch):
-        glob = self._glob({}, env={'NOTION_API_KEY': 'from-env'}, monkeypatch=monkeypatch, open_mode='invoke')
-        glob.beginGlobal()
-        assert glob.apikey == 'from-env'
-
-    def test_begin_global_raises_when_no_apikey_anywhere(self, monkeypatch):
-        glob = self._glob({}, monkeypatch=monkeypatch, open_mode='invoke')
-        with pytest.raises(ValueError):
-            glob.beginGlobal()
-
-    def test_end_global_clears_the_apikey(self):
-        glob = _ig.IGlobal.__new__(_ig.IGlobal)
-        glob.apikey = 'secret'
-        glob.endGlobal()
-        assert glob.apikey == ''

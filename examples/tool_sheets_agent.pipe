@@ -2,25 +2,23 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       }
     },
     {
       "id": "agent_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "config": {
         "instructions": [
           "You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
           "Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
-          "Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to complete Google sign-in in the node config or raise the access tier."
+          "Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Cloud connection named for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
         ],
-        "max_waves": 10,
-        "parameters": {}
+        "max_waves": 10
       },
       "input": [
         {
@@ -31,13 +29,10 @@
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
-        "profile": "openai-4o",
-        "openai-4o": {
-          "apikey": "${ROCKETRIDE_OPENAI_KEY}"
-        },
-        "parameters": {}
+        "connection": "OpenAI",
+        "model": "gpt-6.2-sol"
       },
       "control": [
         {
@@ -48,10 +43,8 @@
     },
     {
       "id": "memory_1",
-      "provider": "memory_internal",
-      "config": {
-        "type": "memory_internal"
-      },
+      "provider": "rocketride.memory_internal",
+      "config": {},
       "control": [
         {
           "classType": "memory",
@@ -61,14 +54,10 @@
     },
     {
       "id": "sheets_1",
-      "provider": "tool_sheets",
+      "provider": "rocketride.tool_sheets_app",
       "config": {
-        "authType": "user",
-        "access": "write",
-        "serviceKey": "",
-        "adminEmail": "",
-        "userToken": "${ROCKETRIDE_GOOGLE_SHEETS_USER_TOKEN}",
-        "parameters": {}
+        "connection": "Google Cloud",
+        "sheetsAccess": "write"
       },
       "control": [
         {
@@ -79,7 +68,7 @@
     },
     {
       "id": "response_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -97,5 +86,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

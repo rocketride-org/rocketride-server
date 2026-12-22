@@ -26,6 +26,9 @@ module.exports = {
 	// Pytest runner with empty-dir skip (pytest.js)
 	...require('./pytest'),
 
+	// The most test worker processes a test run starts (test-workers.js)
+	...require('./test-workers'),
+
 	// Path constants (paths.js)
 	...require('./paths'),
 

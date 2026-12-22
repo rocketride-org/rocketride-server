@@ -53,7 +53,8 @@ import re
 import asyncio
 from datetime import datetime, timezone
 
-GUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+# A project_id is one dot-free address segment (the server's address.py SEGMENT_PATTERN); a GUID is one.
+PROJECT_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 STALE_DAYS = 14
 
 
@@ -207,10 +208,14 @@ def static_validate(path):
     comps = obj.get('components') or []
     if not comps:
         return errors + ['pipeline has no components'], warnings
-    # 3. project_id (optional per schema; if present, should be a literal GUID, not a variable)
+    # 3. project_id (a start without one is refused; a literal dot-free segment, never a variable)
     pid = obj.get('project_id')
-    if pid is not None and (not isinstance(pid, str) or '$' in pid or not GUID_RE.match(pid)):
-        warnings.append(f'project_id should be a literal GUID, not a variable (editor convention); got {pid!r}')
+    if pid is None:
+        warnings.append('pipeline has no project_id; a start without one is refused')
+    elif not isinstance(pid, str) or not PROJECT_ID_RE.fullmatch(pid):
+        warnings.append(
+            f'project_id should be a literal id, one dot-free segment of letters, digits, _ or -; got {pid!r}'
+        )
 
     ids = [c.get('id') for c in comps]
     # 5. unique ids
@@ -262,10 +267,21 @@ def static_validate(path):
                     errors.append(f'lane {lane!r}: {frm!r} does not output it (edge {frm}->{cid})')
                 if lane not in in_lanes(entry) and in_lanes(entry):
                     errors.append(f'lane {lane!r}: {cid!r} does not accept it (edge {frm}->{cid})')
-        # 9. secrets via env substitution (any ${VAR}); flag hardcoded literals only
+        # 9. no node holds a secret in its settings: a key is a field of the node's connection, which the
+        # config names ("connection": "<name>"); a ${...} is never filled, and a written key is never read
         for k, v in flatten(c.get('config') or {}):
-            if is_secret_key(k) and isinstance(v, str) and v and not v.startswith('${'):
-                errors.append(f'{cid!r} config {k}: hardcoded secret — use ${{ENV_VAR}} substitution')
+            if not (is_secret_key(k) and isinstance(v, str) and v):
+                continue
+            if '${' in v:
+                errors.append(
+                    f'{cid!r} config {k}: holds a ${{...}}, which nothing fills'
+                    ' — remove it and name the connection that holds the key ("connection": "<name>")'
+                )
+            else:
+                errors.append(
+                    f'{cid!r} config {k}: a key written in the pipeline — remove it and name the connection'
+                    ' that holds the key ("connection": "<name>")'
+                )
     # source resolution, mirroring the task server: the `source` passed at launch wins, then
     # the top-level `source` field, else exactly one component with config.mode == "Source"
     # is implied (packages/ai/src/ai/modules/task/pipeline.py resolve_implied_source). Several

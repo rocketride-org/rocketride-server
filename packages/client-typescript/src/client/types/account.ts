@@ -51,6 +51,13 @@ export interface ApiKeyRecord {
 	/** Array of permission strings granted to this key. */
 	permissions: string[];
 
+	/**
+	 * The key's task-address scope: patterns (`developerId.pipelineId.source`
+	 * or `developerId.pipelineId.*`) the key may send to; null or absent for
+	 * an unscoped key. Frozen at mint, like the team.
+	 */
+	endpoints?: string[] | null;
+
 	/** ISO timestamp of when the key was created, or null. */
 	createdAt: string | null;
 
@@ -194,6 +201,51 @@ export interface TeamMemberRecord {
 export type AccountSection = 'profile' | 'billing' | 'api-keys' | 'organization' | 'teams' | 'members';
 
 // =============================================================================
+// INBOX
+// =============================================================================
+
+/** An app named on an inbox line. */
+export interface InboxApp {
+	/** The app's project id. */
+	id: string;
+
+	/** The app's display name. */
+	name: string;
+}
+
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+	/** The team's id. */
+	id: string;
+
+	/** The team's name, or the workspace's name when `whole` is true. */
+	name: string;
+
+	/** True when the line is about the whole workspace rather than one team. */
+	whole: boolean;
+}
+
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `tokens` (admins only) is the workspace out of tokens or running low;
+ * `payment_failed` (admins only) is a subscription of the workspace past due;
+ * `team_added`, `team_version` and `team_removed` are a team (or the whole
+ * workspace) adding an app, moving an app on the reader's Desktop to a newer
+ * `version`, and taking an app off; `team_joined` is the reader added to a
+ * team; `asked` is a member's open request for an app (admins only; `who` is
+ * the asker's display name, `givenName` their first name when the server
+ * sends it); `request` is the asker's own request once answered. A newer
+ * server may send kinds not listed here; a reader skips a kind it does not know.
+ */
+export type InboxLine = { key: string; kind: 'tokens'; at: number; state: 'out' | 'low'; paid: boolean; workspace: string } | { key: string; kind: 'payment_failed'; at: number } | { key: string; kind: 'team_added'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'team_joined'; at: number; team: InboxTeam } | { key: string; kind: 'team_version'; at: number; app: InboxApp; team: InboxTeam; version: number } | { key: string; kind: 'team_removed'; at: number; app: InboxApp; team: InboxTeam } | { key: string; kind: 'asked'; at: number; who: string; givenName?: string | null; app: InboxApp; status: 'open' } | { key: string; kind: 'request'; at: number; status: 'granted' | 'declined'; app: InboxApp };
+
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+	lines: InboxLine[];
+}
+
+// =============================================================================
 // PROFILE UPDATE
 // =============================================================================
 
@@ -241,6 +293,14 @@ export interface CreateKeyParams {
 
 	/** Optional team UUID to scope this key to. Omit for all teams. */
 	teamId?: string;
+
+	/**
+	 * Optional task-address scope: exact `developerId.pipelineId.source` entries or
+	 * `developerId.pipelineId.*` for any source of that pipe. Omit for every address
+	 * the account may reach. A key created with a scoped key inherits that key's
+	 * scope and may only narrow it.
+	 */
+	endpoints?: string[];
 }
 
 /** Parameters for inviting a new member to an organization. */
@@ -264,9 +324,9 @@ export interface InviteMemberParams {
 	teamAssignments?: Array<{ teamId: string; permissions: string[] }>;
 
 	/**
-	 * Optional development team for the invitee. It must be one of the
-	 * `teamAssignments` teams with `task.control` (any org team when `role`
-	 * is "admin"). When omitted the server picks one if only one team qualifies.
+	 * Optional HOME team for the invitee (first in their team order). It must be
+	 * one of the `teamAssignments` teams with `task.control` (any org team when
+	 * `role` is "admin"). When omitted the server picks one if only one team qualifies.
 	 */
 	devTeamId?: string;
 }
@@ -288,8 +348,11 @@ export interface InvitedMember {
 	/** "pending" until the invitee sets a password, "active" if their account already existed. */
 	status: string;
 
-	/** The team recorded as the invitee's development team, or null when none was recorded. */
+	/** The invitee's HOME team (first in their team order), or null when they were assigned no team. */
 	devTeamId: string | null;
+
+	/** The invitee's team order as recorded. */
+	teamOrder: string[];
 }
 
 /** Parameters for adding or updating a team member. */
@@ -302,4 +365,46 @@ export interface TeamMemberParams {
 
 	/** Permissions to grant within the team. */
 	permissions: string[];
+}
+
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+	/** The request's id. */
+	id: string;
+
+	/** The organization the request was made in. */
+	orgId: string;
+
+	/** The asker's user ID. */
+	userId: string;
+
+	/** The asker's display name. */
+	displayName: string;
+
+	/** The asker's first name, when the account has one. */
+	givenName?: string | null;
+
+	/** The requested app's id. */
+	appId: string;
+
+	/** The app's public listing name, else its id. */
+	appName: string;
+
+	/** The asker's team at ask time, or null when they were on no team. */
+	teamId: string | null;
+
+	/** That team's name, or null when the team is gone. */
+	teamName: string | null;
+
+	/** "open" until it is granted (the app reaches the asker) or declined. */
+	status: 'open' | 'granted' | 'declined';
+
+	/** Whether the workspace has an active subscription to the app. */
+	subscribed: boolean;
+
+	/** When the request was made (ISO 8601, UTC). */
+	createdAt: string;
+
+	/** When it was granted or declined (ISO 8601, UTC), else null. */
+	answeredAt: string | null;
 }

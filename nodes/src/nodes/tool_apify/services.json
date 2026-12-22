@@ -1,6 +1,7 @@
 {
 	"title": "Apify",
-	"protocol": "tool_apify://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_apify://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -12,60 +13,71 @@
 	"description": ["Exposes Apify Actors as agent tools.", "Provides run_actor (run an Actor and return its dataset) and get_dataset_items."],
 	"tile": [],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Apify",
-				"apikey": ""
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The caps bound every agent-driven run.
+	//		They are the node's own settings, never a call's: a call cannot
+	//		raise what a run may take or spend on the builder's account.
+	//
+	"propertyDefinitions": {
 		"tool_apify.apikey": {
 			"type": "string",
-			"title": "API Token",
-			"description": "Apify API token",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
 		},
 		"tool_apify.max_items": {
 			"type": "integer",
 			"title": "Max Items",
-			"description": "Upper cap on items returned per call (agent requests are clamped to this).",
-			"default": 100
+			"description": "Upper cap on the items one tool call returns (agent requests are clamped to this).",
+			"default": 100,
+			"minimum": 1
 		},
 		"tool_apify.run_timeout_secs": {
 			"type": "integer",
 			"title": "Run Timeout (seconds)",
 			"description": "Max seconds an Actor run may take before it is stopped.",
-			"default": 120
+			"default": 120,
+			"minimum": 1
 		},
 		"tool_apify.max_cost_usd": {
 			"type": "number",
 			"title": "Max Cost (USD)",
 			"description": "Spend limit per run for pay-per-event Actors.",
-			"default": 1
+			"default": 1,
+			"minimum": 0
 		}
 	},
+	"properties": ["type", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"],
+	//
+	// Optional:
+	//		The fields of this node's Apify connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('apify').
+	//
+	"credentials": {
+		"type": "apify",
+		"label": "Apify",
+		"description": "The Apify API, with an API key.",
+		"properties": ["tool_apify.apikey"]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them.
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy token: the smoke test runs no Actor
+		"connection": { "secretFields": { "apikey": "mock-apify-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
-				"name": "Apify smoke test (placeholder key)",
+				"name": "Apify smoke test (placeholder connection)",
 				"text": "test query"
 			}
 		]
-	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Apify",
-			"properties": ["type", "tool_apify.apikey", "tool_apify.max_items", "tool_apify.run_timeout_secs", "tool_apify.max_cost_usd"]
-		}
-	]
+	}
 }

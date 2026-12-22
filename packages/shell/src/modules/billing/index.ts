@@ -19,6 +19,9 @@ export { TopUpModal } from './components/TopUpModal';
 export type { TopUpModalProps } from './components/TopUpModal';
 export { UpgradeModal } from './components/UpgradeModal';
 export type { UpgradeModalProps } from './components/UpgradeModal';
+export { PlanTokensCard } from './components/PlanTokensCard';
+export { PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './platform';
+export type { PlanAllowance, PlatformPlan } from './platform';
 
 // ── Types ───────────────────────────────────────────────────────────────────
-export type { AppPrice, BillingDetail, StripePlan, CreditBalance, CreditPack, LedgerTransaction, TransactionsResult, UsageRollup } from './types';
+export type { AppPrice, BillingDetail, StripePlan, CreditBalance, CreditPack, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from './types';

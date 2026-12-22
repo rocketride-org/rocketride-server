@@ -26,7 +26,7 @@
 """
 Oura API v2 client.
 
-Thin wrapper around requests for the Oura REST API
+Thin wrapper around an httpx client for the Oura REST API
 (https://api.ouraring.com/v2). Handles bearer auth, error mapping,
 next_token pagination, date-range resolution, and payload compaction
 (stripping the heavy 5-minute / per-second time series unless explicitly
@@ -42,12 +42,14 @@ elsewhere.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
-import requests
+import httpx
 from requests.status_codes import codes as status_codes
 
 from ai.common.utils import get_with_retry
+from ai.common.utils.outbound import httpx_kwargs
 
 BASE_URL = 'https://api.ouraring.com/v2'
 DEFAULT_TIMEOUT = 30
@@ -97,10 +99,29 @@ _DETAIL_FIELDS = frozenset(
 )
 
 
-def call(token: str, path: str, *, params: dict | None = None) -> Any:
+def open_client(token: str) -> httpx.Client:
+    """Open the HTTP client one caller's requests go through: the Oura base URL and the bearer token.
+
+    It ignores the engine's environment (proxies, CA bundle, netrc), so what the
+    token is sent with and where it goes come from this node alone, and its
+    cookie jar refuses every cookie, so nothing of one call reaches the next.
+    The caller closes it.
+    """
+    return httpx.Client(
+        base_url=BASE_URL,
+        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+        timeout=DEFAULT_TIMEOUT,
+        **httpx_kwargs(),
+    )
+
+
+def call(client: httpx.Client, path: str, *, params: dict | None = None) -> Any:
     """Make an authenticated GET request to the Oura API and return parsed JSON.
 
-    Transport goes through the shared ``get_with_retry`` helper, which retries
+    The request goes through ``client`` (see :func:`open_client`), the one the
+    node's IGlobal opened at start. Transport goes through the shared
+    ``get_with_retry`` helper, which retries
     timeouts, connection errors and 429 / 5xx with exponential backoff and
     raises other 4xx immediately. This matters most for ``daily_summary``,
     which fans out four sequential collection calls — without retry a single
@@ -110,21 +131,20 @@ def call(token: str, path: str, *, params: dict | None = None) -> Any:
     HTTP errors so agents can self-correct (bad token vs. missing
     subscription vs. rate limit).
     """
-    url = BASE_URL + path
     try:
         resp = get_with_retry(
-            url,
-            headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
+            path,
             params={k: v for k, v in (params or {}).items() if v is not None},
             timeout=DEFAULT_TIMEOUT,
+            client=client,
         )
-    except requests.HTTPError as exc:
+    except httpx.HTTPStatusError as exc:
         # Non-retryable status, or retries exhausted on 429 / 5xx. Map the
         # response so the agent still gets the status-specific message.
         raise _map_error(exc.response) from exc
-    except requests.Timeout as exc:
+    except httpx.TimeoutException as exc:
         raise ValueError('Oura request timed out') from exc
-    except requests.RequestException as exc:
+    except httpx.HTTPError as exc:
         raise ValueError(f'Oura request failed: {exc}') from exc
 
     try:
@@ -139,7 +159,7 @@ def call(token: str, path: str, *, params: dict | None = None) -> Any:
 _MAX_ERROR_DETAIL = 500
 
 
-def _map_error(resp: requests.Response) -> ValueError:
+def _map_error(resp: httpx.Response) -> ValueError:
     """Translate an Oura HTTP error into a descriptive ValueError."""
     try:
         payload = resp.json()
@@ -147,7 +167,7 @@ def _map_error(resp: requests.Response) -> ValueError:
         if isinstance(detail, list):
             detail = '; '.join(str(d.get('msg', d)) if isinstance(d, dict) else str(d) for d in detail)
     except Exception:
-        detail = resp.text or resp.reason or 'unknown error'
+        detail = resp.text or resp.reason_phrase or 'unknown error'
 
     # Classify on the full body, then truncate for the message — a scope
     # mention past the cap must still be recognized.
@@ -188,7 +208,7 @@ def _map_error(resp: requests.Response) -> ValueError:
 
 
 def fetch_collection(
-    token: str,
+    client: httpx.Client,
     collection: str,
     *,
     params: dict | None = None,
@@ -214,7 +234,7 @@ def fetch_collection(
             # Oura ignores date filters when next_token is present; sending
             # both triggers a 422, so the token replaces the other params.
             page_params = {'next_token': token_param}
-        body = call(token, f'/usercollection/{collection}', params=page_params)
+        body = call(client, f'/usercollection/{collection}', params=page_params)
         merged.extend(body.get('data') or [])
         token_param = body.get('next_token')
         pages += 1

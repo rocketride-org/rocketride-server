@@ -180,6 +180,14 @@ private:
 
     //-----------------------------------------------------------------
     ///	@details
+    ///		The first container any scan thread failed to scan, set
+    ///		under m_lock when the failure is seen. scan() returns it
+    ///		ahead of m_fatalError, which a failed flush sets
+    //-----------------------------------------------------------------
+    Error m_scanError{};
+
+    //-----------------------------------------------------------------
+    ///	@details
     ///		Lock for updating objectCount/Size
     //-----------------------------------------------------------------
     mutable async::MutexLock m_licenseLock{};

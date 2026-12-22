@@ -20,27 +20,43 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Owner-scoped task identity: digest matrix + scoped lookup semantics.
+"""Owner-scoped task identity: the index key matrix and whose control a call reaches.
 
-A task is uniquely ``{owner}.{projectId}.{source}`` — the owner of a dev
-run is its user, the owner of a deploy run is its team. These tests pin:
+A control is one per caller and pipe. Its index key is
+``<rung>.<ownerId>.<callerId>.<address>`` on ``me``, ``team`` and ``org``
+(``-`` for a run with no caller) and ``<rung>.<ownerId>.<address>`` on
+``public``. A pipeline the caller sends runs on ``me`` under the caller, the
+key their own call of their ``@me`` publication takes too; their scheduled
+``@me`` run, which has no caller, sits under ``-`` beside it. These tests
+pin the keys, the owner, and which control a name call, an attach and a
+sent pipeline of the publisher reach.
 
-- the token DIGEST matrix (dev vs deploy owner fields, actor-independence
-  of deploy digests, tk_ vs pk_ kind discriminator), which is what makes
-  the "Pipeline is already running" collision guard scope correctly; and
-- ``get_task_control_by_project``'s owner-scoped resolution (team scope,
-  caller-dev scope, and the legacy unscoped fallback's refuse-to-guess).
+Resolution itself (team scope, owner-match access) is
+``TaskServer.resolve_target``'s and is pinned by the security matrix.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
+import itertools
+
 import pytest
 
-from ai.account.base import AccountBase
-from ai.modules.task.task_server import TaskServer, TASK_CONTROL
+from ai.modules.task.address import build_address
+from ai.modules.task.trace_owner import TraceOwners
+from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl, unattended_attribution
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
+from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.commands.cmd_monitor import owner_key
+
+from . import test_task_engine_sharing as sharing
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _resolve, _start
+
+catalog = sharing.catalog
+deployments = sharing.deployments
+engines = sharing.engines
+serving = sharing.serving
 
 
 # ---------------------------------------------------------------------------
@@ -48,33 +64,23 @@ from ai.modules.task.commands.cmd_monitor import owner_key
 # ---------------------------------------------------------------------------
 
 
-def _digest(*, kind: str, owner_field: str, owner_id: str, project_id='proj-1', source='src-1') -> str:
-    """Build a token digest exactly the way start_task does.
-
-    The owner rides under its FIELD NAME (userId for dev, teamId for
-    deploy) — the field name itself disambiguates the id spaces.
-    """
-    return AccountBase.generate_token(
-        None,
-        content={
-            'kind': kind,
-            owner_field: owner_id,
-            'project_id': project_id,
-            'source': source,
-        },
-        prefix='',
-    )
-
-
-def _control(*, run_kind='dev', user_id='user-1', team_id='team-1', project_id='proj-1', source='src-1'):
-    """Build a real TASK_CONTROL carrying the owner model."""
-    control = TASK_CONTROL()
-    control.run_kind = run_kind
+def _control(*, team_owned=False, user_id='user-1', team_id='team-1', project_id='proj-1', source='src-1'):
+    """Build a real TaskControl carrying the owner model: a user's sent run, or a team's publication run."""
+    control = TaskControl()
     control.userId = user_id
     control.teamId = team_id
+    control.caller_id = user_id
     control.project_id = project_id
     control.source = source
-    control.token = f'tk_{run_kind}_{user_id}_{team_id}'
+    control.developer_id = 'acme'
+    control.address = build_address('acme', project_id, source)
+    control.id = control.address
+    if team_owned:
+        control.owner_kind, control.rung = 'team', 'team'
+        control.deployment = DeploymentRef('org-1', f'=team/{team_id}', f'acme.{project_id}')
+    else:
+        control.owner_kind, control.rung = 'user', 'me'
+    control.key = control.index_key
     return control
 
 
@@ -93,113 +99,81 @@ def _account(*, user_id='user-1', team_id='team-1', permissions=('task.monitor',
 def _server(*controls) -> TaskServer:
     """A TaskServer shell holding only the task-control registry."""
     server = TaskServer.__new__(TaskServer)
-    server._task_control = {c.token: c for c in controls}
+    server._engines_stopping = set()
+    server._task_control = ControlRegistry({c.key: c for c in controls})
+    server._engines = EngineRegistry()
+    server._engine_unavailable = {}
+    server.trace_owners = TraceOwners()
+    server._deployment_revoked = {}
+    server._engine_ids = itertools.count(1)
+    server._node_id = 1
+    server._engine_restarts = {}
+    server._restart_tasks = set()
+    server._release_tasks = set()
+    server._control_expiry = []
+    server._engine_expiry = []
+    server._expiry_gen = 0
     return server
 
 
 # ---------------------------------------------------------------------------
-# Digest matrix — what may collide and what must not
+# Registry key matrix — what may collide and what must not
 # ---------------------------------------------------------------------------
 
 
-def test_dev_digests_differ_across_users():
-    """Two users' dev runs of the same pipeline never share a digest."""
-    a = _digest(kind='task', owner_field='userId', owner_id='user-1')
-    b = _digest(kind='task', owner_field='userId', owner_id='user-2')
-    assert a != b
+def test_sent_keys_differ_across_users():
+    """Two users' sent runs of the same pipeline never share a key."""
+    assert _control(user_id='user-1').index_key != _control(user_id='user-2').index_key
 
 
-def test_deploy_digests_differ_across_teams():
-    """Two teams' deploys of the same pipeline never share a digest."""
-    a = _digest(kind='task', owner_field='teamId', owner_id='team-1')
-    b = _digest(kind='task', owner_field='teamId', owner_id='team-2')
-    assert a != b
-
-
-def test_dev_and_deploy_digests_differ_even_for_colliding_ids():
-    """The owner FIELD NAME disambiguates: identical id values in the user
-    and team spaces still produce distinct digests.
-    """
-    dev = _digest(kind='task', owner_field='userId', owner_id='same-id')
-    deploy = _digest(kind='task', owner_field='teamId', owner_id='same-id')
-    assert dev != deploy
-
-
-def test_same_owner_triple_collides_deterministically():
-    """The SAME owner triple regenerates the SAME digest — this determinism
-    is the 'already running' collision guard and the useExisting reconnect.
-    """
-    a = _digest(kind='task', owner_field='userId', owner_id='user-1')
-    b = _digest(kind='task', owner_field='userId', owner_id='user-1')
-    assert a == b
-
-
-def test_me_deploy_digest_differs_from_dev_for_the_same_user():
-    """A user-owned deploy (@me) shares the owner FIELD with the same user's
-    dev run, so it alone adds run_kind to the digest — the same pipeline can
-    run as dev AND as a personal deploy concurrently without colliding in the
-    token registry.
-    """
-    dev = _digest(kind='task', owner_field='userId', owner_id='user-1')
-    me_deploy = AccountBase.generate_token(
-        None,
-        content={
-            'kind': 'task',
-            'userId': 'user-1',
-            'run_kind': 'deploy',
-            'project_id': 'proj-1',
-            'source': 'src-1',
-        },
-        prefix='',
+def test_team_keys_differ_across_teams():
+    """Two teams' publication runs of the same pipeline never share a key."""
+    assert _control(team_owned=True, team_id='team-1').index_key != (
+        _control(team_owned=True, team_id='team-2').index_key
     )
-    assert dev != me_deploy
 
 
-def test_dev_and_team_deploy_digests_are_unchanged_by_the_me_extension():
-    """Dev and @team digests contain NO run_kind key — byte-identical to every
-    token ever minted, so persisted pk_ share links keep resolving.
-    """
-    # These reproduce the exact historical content shapes.
-    dev = _digest(kind='public', owner_field='userId', owner_id='user-1')
-    team = _digest(kind='public', owner_field='teamId', owner_id='team-1')
-    assert dev == _digest(kind='public', owner_field='userId', owner_id='user-1')
-    assert team == _digest(kind='public', owner_field='teamId', owner_id='team-1')
+def test_same_owner_and_caller_collide_deterministically():
+    """The SAME owner, caller and address regenerate the SAME key: one control per caller and pipe."""
+    assert _control().index_key == _control().index_key
 
 
-def test_task_and_public_digests_differ():
-    """tk_ and pk_ must differ in DIGEST, not just prefix — the 'kind'
-    discriminator inside the hashed content guarantees it.
-    """
-    task = _digest(kind='task', owner_field='userId', owner_id='user-1')
-    public = _digest(kind='public', owner_field='userId', owner_id='user-1')
-    assert task != public
+def test_a_sent_run_is_keyed_on_me_under_its_caller():
+    """A sent run's key names the caller after the owner, as the caller's own call of their @me publication does."""
+    assert _control().index_key == 'me.user-1.user-1.acme.proj-1.src-1'
 
 
 # ---------------------------------------------------------------------------
-# TASK_CONTROL.owner_id — the single owner derivation
+# TaskControl.owner_id — the single owner derivation
 # ---------------------------------------------------------------------------
 
 
-def test_owner_id_is_user_for_dev_and_team_for_deploy():
+def test_owner_id_is_the_user_of_a_user_owned_run_and_the_team_of_a_team_owned_one():
     """Monitor keys and lookups scope by this owner, never by attribution."""
-    assert _control(run_kind='dev').owner_id == 'user-1'
-    assert _control(run_kind='deploy').owner_id == 'team-1'
+    assert _control().owner_id == 'user-1'
+    assert _control(team_owned=True).owner_id == 'team-1'
 
 
-def test_owner_kind_overrides_the_run_kind_default():
-    """owner_kind is the authority when stamped: a user-owned deploy (@me)
-    resolves to its USER even though run_kind is 'deploy' — the billing
-    teamId never becomes the visibility owner of a personal run.
+def test_a_user_owned_publication_run_is_its_users():
+    """owner_kind is the authority: a user-owned publication run (@me) resolves to its USER even though it
+    has a deployment: the billing teamId never becomes the visibility owner of a personal run.
     """
-    me_deploy = _control(run_kind='deploy')
-    me_deploy.owner_kind = 'user'
-    assert me_deploy.owner_id == 'user-1'
+    me_run = _control(team_owned=True)
+    me_run.owner_kind = 'user'
+    assert me_run.owner_id == 'user-1'
+
+
+def test_an_unstamped_owner_kind_is_a_user():
+    """A control whose start stamped no owner kind is a user's, whatever it serves."""
+    control = TaskControl(userId='user-1', teamId='team-1')
+    control.deployment = DeploymentRef('org-1', '=team/team-1', 'acme.proj-1')
+    assert control.owner_type == 'user' and control.owner_id == 'user-1'
 
 
 def test_owner_key_grammar():
     """The monitor key is p.{runKind}.{owner}.{project}.{source} — the runKind
-    segment separates a user's dev run from that SAME user's @me deploy of the
-    same pipeline (both user-owned, so owner alone would alias them).
+    segment separates a user's sent run from that SAME user's @me publication run
+    of the same pipeline (both user-owned, so owner alone would alias them).
     """
     assert owner_key('dev', 'user-1', 'proj-1', 'src-1') == 'p.dev.user-1.proj-1.src-1'
     assert owner_key('deploy', 'team-1', 'proj-1', 'src-1') == 'p.deploy.team-1.proj-1.src-1'
@@ -209,88 +183,107 @@ def test_owner_key_grammar():
 
 
 # ---------------------------------------------------------------------------
-# get_task_control_by_project — owner-scoped resolution
+# The publisher's own control beside their scheduled @me run
 # ---------------------------------------------------------------------------
 
 
-def test_team_scope_resolves_only_the_team_deploy_run():
-    """team_id addresses the team's deploy run, never a dev run of the pair."""
-    dev = _control(run_kind='dev')
-    deploy = _control(run_kind='deploy')
-    server = _server(dev, deploy)
-    found = TaskServer.get_task_control_by_project(
-        server, 'proj-1', 'src-1', _account(), require='task.monitor', team_id='team-1'
+async def _scheduled_me_run(ts, deployments):
+    """Publish ``ADDRESS`` to user-a's @me and fire it the way the scheduler does: a run with no caller."""
+    deployments.deploy('=user/user-a', billing='team-1')
+    pipeline = await deployments.deployments_artifact('org-1', 'acme.docBrain', 1)
+    pipeline['source'] = 'webhook_1'
+    key = await start_server_task_as_team(
+        ts,
+        pipeline,
+        attribution=unattended_attribution('=user/user-a', org_id='org-1', billing_stamp='team-1'),
+        deployment=DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='acme.docBrain'),
+        trigger='schedule',
     )
-    assert found is deploy
+    return ts.control_by_key(key)
 
 
-def test_dev_scope_resolves_only_the_callers_run():
-    """Without team_id the caller's OWN dev run resolves — not a teammate's."""
-    mine = _control(run_kind='dev', user_id='user-1')
-    theirs = _control(run_kind='dev', user_id='user-2')
-    server = _server(theirs, mine)
-    found = TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', _account(user_id='user-1'))
-    assert found is mine
+@pytest.mark.asyncio
+async def test_a_sent_pipeline_runs_on_me_under_its_caller(catalog, engines):
+    """The caller's sent pipeline is their control on @me, keyed with them as owner and caller."""
+    control = await _start(sharing._server(), _pipeline(), user='user-a')
+
+    assert control.rung == 'me' and control.index_key == f'me.user-a.user-a.{ADDRESS}'
 
 
-def test_dev_scope_does_not_resolve_the_deploy_run():
-    """A dev-scoped lookup never lands on the deploy run of the same pair."""
-    deploy = _control(run_kind='deploy')
-    server = _server(deploy)
-    with pytest.raises(RuntimeError, match='not running'):
-        TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', _account())
+@pytest.mark.asyncio
+async def test_the_scheduled_me_run_sits_under_no_caller(catalog, engines, deployments):
+    """A schedule's @me run has no caller: its key names ``-``, never the publisher as a caller."""
+    scheduled = await _scheduled_me_run(sharing._server(), deployments)
+
+    assert scheduled.caller_id == '' and scheduled.index_key == f'me.user-a.-.{ADDRESS}'
 
 
-def test_team_scope_requires_an_identity():
-    """A team scope without account_info is never legitimate."""
-    server = _server(_control(run_kind='deploy'))
-    with pytest.raises(PermissionError, match='Not authenticated'):
-        TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', None, team_id='team-1')
+@pytest.mark.asyncio
+async def test_the_publishers_name_call_gets_a_control_of_their_own_beside_their_scheduled_run(
+    catalog, engines, deployments
+):
+    """The publisher calling their @me pipe by name starts their own control; the scheduled run is untouched."""
+    ts = sharing._server()
+    scheduled = await _scheduled_me_run(ts, deployments)
+
+    mine = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
+
+    assert mine is not scheduled and mine.caller_id == 'user-a' and mine.rung == 'me'
+    assert mine.index_key == f'me.user-a.user-a.{ADDRESS}'
+    assert ts._task_control.get(scheduled.key) is scheduled and scheduled.live
 
 
-def test_legacy_unscoped_scan_returns_a_unique_match():
-    """Without identity (OSS/HTTP fallback) a single match still resolves."""
-    only = _control(run_kind='dev')
-    server = _server(only)
-    assert TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', None) is only
-
-
-def test_legacy_unscoped_scan_refuses_to_guess_between_runs():
-    """With several matching runs the legacy scan errors instead of silently
-    returning an arbitrary one (the old first-match bug).
+@pytest.mark.asyncio
+async def test_the_publisher_still_watches_their_scheduled_run_by_name(catalog, engines, deployments):
     """
-    server = _server(_control(run_kind='dev'), _control(run_kind='deploy'))
-    with pytest.raises(RuntimeError, match='specify a scope'):
-        TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', None)
+    An attach by name (a monitor, a stop, a status) falls back to the scheduled run.
 
-
-# ---------------------------------------------------------------------------
-# Owner-match access (B3/B4) — a user-owned run follows its owner's identity,
-# so it survives an org switch (its team becomes foreign) yet stays reachable.
-# ---------------------------------------------------------------------------
-
-
-def test_owner_reaches_own_dev_run_when_its_team_is_foreign():
-    """After an org switch the caller's active team differs from the run's team,
-    but the owner still resolves their own dev run by identity — no permission
-    on the (now foreign) run team is required.
+    It does so while the publisher has no control of their own there, and reaches their own once they have one.
     """
-    mine = _control(run_kind='dev', user_id='user-1', team_id='old-team')
-    server = _server(mine)
-    # Caller is now in a different team and holds NO grant on 'old-team'.
-    caller = _account(user_id='user-1', team_id='new-team')
-    found = TaskServer.get_task_control_by_project(server, 'proj-1', 'src-1', caller, require='task.control')
-    assert found is mine
+    ts = sharing._server()
+    scheduled = await _scheduled_me_run(ts, deployments)
+
+    watched = (await ts.resolve_target(_caller('user-a'), ADDRESS, 'task.monitor', mode=RESOLVE_ATTACH)).control
+    assert watched is scheduled
+
+    mine = await _resolve(ts, ADDRESS, _caller('user-a'), 'task.data')
+    watched = (await ts.resolve_target(_caller('user-a'), ADDRESS, 'task.monitor', mode=RESOLVE_ATTACH)).control
+    assert watched is mine
 
 
-def test_owner_match_does_not_apply_to_a_team_deploy_run():
-    """A team deploy run (owner_id == teamId) never matches the caller's userId,
-    so a non-member is still denied — the owner short-circuit is user-only.
-    """
-    deploy = _control(run_kind='deploy', team_id='team-x')
-    server = _server(deploy)
-    caller = _account(user_id='user-1', team_id='team-y')  # not a member of team-x
-    with pytest.raises(PermissionError):
-        TaskServer.get_task_control_by_project(
-            server, 'proj-1', 'src-1', caller, require='task.monitor', team_id='team-x'
-        )
+@pytest.mark.asyncio
+async def test_a_pipeline_the_publisher_sends_finds_their_own_control_down_the_ladder(catalog, engines, deployments):
+    """The publisher's scheduled @me run is not theirs to answer with: the walk goes on to their team control."""
+    ts = sharing._server()
+    await _scheduled_me_run(ts, deployments)
+    deployments.deploy('=team/team-1', billing='team-1')
+    team_control = await _resolve(ts, f'@Team-1/{ADDRESS}', _caller('user-a'), 'task.data')
+    assert team_control.rung == 'team'
+
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _pipeline()}},
+        None,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        owner_account=_caller('user-a'),
+    )
+
+    assert result['converged'] == 'none' and ts._task_control[result['token']] is team_control
+
+
+@pytest.mark.asyncio
+async def test_an_isolated_name_call_by_the_publisher_isolates_their_own_control(catalog, engines, deployments):
+    """``--isolated`` by name reaches the publisher's own control, never their scheduled run."""
+    ts = sharing._server()
+    scheduled = await _scheduled_me_run(ts, deployments)
+
+    resolution = await ts.resolve_target(
+        _caller('user-a'), ADDRESS, 'task.data', launch={'args': ['--isolated'], 'threads': 2}
+    )
+
+    mine = resolution.control
+    assert mine is not scheduled and mine.caller_id == 'user-a' and mine.isolated
+    assert not scheduled.isolated

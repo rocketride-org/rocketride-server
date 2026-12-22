@@ -135,6 +135,19 @@ class _StubIInstanceBase:
 
     IGlobal: Any = None
 
+    @property
+    def settings(self) -> Dict[str, Any]:
+        """The call's settings: the tool-surface values the stand-in global carries."""
+        keys = ('serverName', 'expose_tools', 'allow_write')
+        return {key: getattr(self.IGlobal, key) for key in keys if hasattr(self.IGlobal, key)}
+
+    def _store(self) -> Any:
+        """The call's store (StoreInstanceBase supplies it): the stand-in global's one store."""
+        store = getattr(self.IGlobal, 'store', None)
+        if store is None:
+            raise RuntimeError('no store is open')
+        return store
+
     def _collect_tool_methods(self) -> Dict[str, Callable]:
         methods: Dict[str, Callable] = {}
         for name in dir(type(self)):
@@ -272,7 +285,7 @@ class FakeStore:
 
 
 class FakeGlb:
-    def __init__(self, logical_type: str = 'pinecone') -> None:
+    def __init__(self, logical_type: str = 'rocketride.pinecone') -> None:
         """Store the logical type used for fallback namespacing."""
         self.logicalType = logical_type
 
@@ -283,7 +296,7 @@ class FakeIGlobal:
         store: Optional[FakeStore] = None,
         server_name: Optional[str] = None,
         embed_query: Optional[Callable] = None,
-        logical_type: str = 'pinecone',
+        logical_type: str = 'rocketride.pinecone',
         embed_model_name: Optional[str] = None,
     ) -> None:
         """Assemble a fake IGlobal with optional embedder and server name."""
@@ -393,9 +406,16 @@ def test_collect_tool_methods_returns_bare_names() -> None:
         assert callable(bound)
 
 
+def test_the_server_label_of_a_node_with_no_server_name_is_its_name_after_the_namespace() -> None:
+    """The label is one segment of ``<server>.<tool>``: a full node name gives its last part, never a dot."""
+    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='rocketride.pinecone'))
+
+    assert instance._vectordb_server_name() == 'pinecone'
+
+
 def test_collect_tool_methods_bare_names_regardless_of_provider() -> None:
     """Bare names must be identical regardless of the provider / serverName."""
-    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='chroma'))
+    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='rocketride.chroma'))
     methods = instance._collect_tool_methods()
     assert set(methods.keys()) == _EXPECTED_TOOLS
 
@@ -415,8 +435,8 @@ def test_two_instances_share_bare_names() -> None:
 
     The agent framework disambiguates via node-ID prefixes at discovery time.
     """
-    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='pinecone'))
-    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='pinecone'))
+    a = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='primary', logical_type='rocketride.pinecone'))
+    b = FakeIInstance(FakeIGlobal(store=FakeStore(), server_name='secondary', logical_type='rocketride.pinecone'))
 
     names_a = set(a._collect_tool_methods().keys())
     names_b = set(b._collect_tool_methods().keys())

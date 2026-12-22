@@ -30,11 +30,9 @@ Parses PDFs, images, and spreadsheets (XLSX/CSV) into Markdown and tables.
 | `tags`  | `text`   | Extracted text as Markdown |
 | `tags`  | `table`  | Extracted tables           |
 
-| Field   | Description                                          |
-| ------- | ---------------------------------------------------- |
-| API Key | ADE API key (falls back to `ROCKETRIDE_LANDING_AI_KEY`)   |
-| Model   | Parse model (default `dpt-2-latest`)                 |
-| Region  | `US (production)` or `EU (eu-west-1)` deployment      |
+| Field   | Description                          |
+| ------- | ------------------------------------ |
+| Model   | Parse model (default `dpt-2-latest`) |
 
 ## Landing.ai Extract
 
@@ -50,9 +48,17 @@ Runs **downstream of Parse** — it consumes the `text` lane.
 
 | Field             | Description                                                  |
 | ----------------- | ----------------------------------------------------------- |
-| API Key           | ADE API key                                                 |
 | Extraction Schema | Uploaded `.json` JSON Schema (`format`, `x-alternativeNames`) |
 | Strict            | Fail rather than partially extract when the schema mismatches |
+
+## Connection
+
+Neither node holds an API key or a region. Both use a **Landing.ai**
+connection: add one in Settings → Agent Connections with your ADE API key and
+its region, `US (production)` or `EU (eu-west-1)` for EU data residency, then
+choose it for the node. The node fetches its key when the pipeline starts.
+A pipe saved with the old API Key and Region fields is refused at validate:
+remove them and choose a connection of the region they named.
 
 ## Pricing
 
@@ -70,7 +76,7 @@ per page). See https://landing.ai/pricing-agentic-apis.
 | --- | --- |
 | Class type | data |
 | Capabilities |  |
-| Protocol | `landing_ai_extract://` |
+| Protocol | `rocketride.landing_ai_extract://` |
 
 **Data lanes**
 
@@ -96,7 +102,7 @@ per page). See https://landing.ai/pricing-agentic-apis.
 | --- | --- |
 | Class type | data |
 | Capabilities |  |
-| Protocol | `landing_ai_parse://` |
+| Protocol | `rocketride.landing_ai_parse://` |
 
 **Data lanes**
 

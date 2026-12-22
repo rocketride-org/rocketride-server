@@ -10,16 +10,17 @@ workflows. Questions arriving on the `questions` lane are answered by the config
 ERNIE model and emitted on the `answers` lane.
 
 Uses **langchain-openai** (`ChatOpenAI`) over the **openai** Python SDK, pointed at
-Qianfan's OpenAI-compatible endpoint. Temperature is fixed at `0` for deterministic
-output, and generation is capped at the profile's output-token limit.
+Qianfan's OpenAI-compatible API with the key of the node's Baidu Qianfan
+connection; the connection names the region (see Authentication). Temperature is fixed
+at `0` for deterministic output, and generation is capped at the selected model's
+output-token limit.
 
-When you save the node configuration, the node validates it live: it sends a tiny test
-completion (`"Hi"`, max 8 tokens) to the configured endpoint and surfaces a specific
-warning for an invalid API key, an empty model name, a non-positive token limit, a rate
-limit, an unreachable base URL, or any other API error.
+When the node configuration is validated, the node checks it against its schema, and
+warns about a model name that is blank once trimmed or a token limit that is not above 0;
+it no longer test-calls Qianfan: a connection's key is tested in Agent Connections.
 
 At runtime, rate-limit and connection errors are treated as retryable; authentication
-and other API errors fail immediately with a user-facing message.
+and other API errors fail immediately with one fixed sentence (see Error handling).
 
 ## Lanes
 
@@ -27,50 +28,77 @@ and other API errors fail immediately with a user-facing message.
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
-
-Default: **ERNIE 4.5 Turbo 128K** (`ernie-4-5-turbo-128k`).
-
-| Profile | Model | Context tokens | Output tokens |
-| ------- | ----- | -------------- | ------------- |
-| `ernie-4-5-turbo-128k` **(default)** | `ernie-4.5-turbo-128k` | 128,000 | 4,096 |
-| `ernie-4-5-turbo-32k` | `ernie-4.5-turbo-32k` | 32,768 | 4,096 |
-| `ernie-5-0-thinking-preview` | `ernie-5.0-thinking-preview` | 128,000 | 8,192 |
-| `custom` | _(user-specified)_ | 32,768 | 4,096 |
-
-The named profiles pin the model name and token limits; only the API key, base URL, and
-model source are editable. The **Custom** profile additionally exposes `model`,
-`modelTotalTokens`, and `modelOutputTokens` so you can target any model available on
-your Qianfan account.
-
 ## Configuration
 
-Choose a named profile for a supported ERNIE model or `custom` for another model on
-your account. Named profiles provide the model and token budgets; most pipelines only
-need an API key and the correct regional endpoint.
+Choose a model from the **Model** selector: one of the listed ERNIE models, or
+**Custom model** for another model on your account, then choose a connection (see
+Authentication); the connection holds the key and names the region, for every model.
+Each listed model pins its model id, context window, and output limit. The default is
+**ERNIE 5.1** (`ernie-5.1`).
 
-### Base URL
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
-Use `https://qianfan.baidubce.com/v2` for keys issued in China (the default) or
-`https://api.baiduqianfan.ai/v1` for international keys. The endpoint and key must
-belong to the same Qianfan environment.
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| ERNIE-Light-DT-1.0 | `ernie-light-dt-1.0` | 1,000,000 | 128,000 |
+| ERNIE 5.1 **(default)** | `ernie-5.1` | 128,000 | 65,536 |
+| ERNIE-5.0-Thinking-Preview | `ernie-5.0-thinking-preview` | 128,000 | 8,192 |
+| ERNIE-4.5-Turbo-128K | `ernie-4.5-turbo-128k` | 128,000 | 4,096 |
+| ERNIE-4.5-Turbo-32K | `ernie-4.5-turbo-32k` | 32,768 | 4,096 |
+| Custom model | _(user-specified)_ | editable | editable |
+
+ERNIE-Light-DT-1.0 is a deep-thinking model: its output limit includes its chain of thought.
+
+Deprecated models: `ernie-4.5-turbo-128k`, `ernie-4.5-turbo-32k` and `ernie-5.0-thinking-preview`. The settings form
+does not offer them for a new choice. A pipeline that already uses one keeps it, and the form shows it marked
+deprecated. Move such pipelines to a current model, for example `ernie-5.1` in place of `ernie-4.5-turbo-128k`.
+
+### Custom model
+
+Select **Custom model** to enter a Qianfan model id, its context length, and its
+output limit, so you can target any model available on your Qianfan account. The
+custom defaults are 32,768 total tokens and 4,096 output tokens.
 
 ## Authentication
 
-Provide a Qianfan API key in `apikey`: it is required, and the node refuses to start
-without one. The key must have access to the selected model.
+The node has no `apikey` or base URL field and holds no key. Its service declares a
+`qianfan` credential, so the key is the one held by an **Agent Connections** connection
+of the Baidu Qianfan type: add one in Settings → Agent Connections with your Qianfan API
+key and the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The key must have access to the selected model.
 
-An invalid or unauthorized key is reported as "Baidu Qianfan API key is invalid or
-unauthorized" both at save-time validation and at runtime.
+**The connection's region picks the API.** Each region's API version is part of its
+address, so the region alone says where requests go:
+
+| Region | Requests go to |
+|--------|----------------|
+| China (mainland), the default | `https://qianfan.baidubce.com/v2` |
+| International | `https://api.baiduqianfan.ai/v1` |
+
+The key and the region in one connection must belong to the same Qianfan environment.
+
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"). The node reaches only Baidu Qianfan's API; for your own server use
+the OpenAI-compatible node (`llm_openai_api`) with an OpenAI-compatible connection.
 
 ## Notes
 
+### Error handling
+
+A refused key is shown as "Baidu Qianfan API key is invalid or unauthorized.", a rate
+limit as "Baidu Qianfan rate limit exceeded. Please try again later.", an unreachable API
+as "Failed to connect to the Baidu Qianfan API." and any other API error as "An error
+occurred with the Baidu Qianfan API."
+
+A rate limit and a connection error are retried first; the error is shown once the
+retries are spent.
+
 ### Model sync
 
-Profiles are maintained by the `sync_models` tooling (`llm_baidu_qianfan` provider,
-`ROCKETRIDE_BAIDU_QIANFAN_KEY`), which reads Qianfan's own model list. The filter keeps
-the `ernie-*` text chat models; embedding, rerank, image, vision-language (`vl`), audio
-and speech variants are excluded, because they belong in dedicated nodes.
+The `sync_models` tooling has a provider for this node (`llm_baidu_qianfan`) that reads
+Qianfan's own model list with a Qianfan key of its own. Its filter keeps the `ernie-*`
+text chat models; embedding, rerank, image, vision-language (`vl`), audio and speech
+variants are excluded, because they belong in dedicated nodes.
 
 The sync runs **only** with that key. Qianfan's IDs are its own — OpenRouter lists a
 single ERNIE model, and none of the three this node serves — so a keyless run could add
@@ -86,11 +114,10 @@ see [Why some providers need their own key](https://github.com/rocketride-org/ro
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `baidu_qianfan.profile` | `string` | **Model**<br/>Baidu Qianfan model selection | `"ernie-4-5-turbo-128k"` |
-| `baidu_qianfan.serverbase` | `string` | **Base URL**<br/>Qianfan OpenAI-compatible API endpoint. | `"https://qianfan.baidubce.com/v2"` |
-| `model` | `string` | **Model**<br/>Baidu Qianfan model name |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Maximum generated tokens |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
+| `model` | `string (selector)` | **Model**<br/>Baidu Qianfan model selection<br/>One of: `ernie-light-dt-1.0`, `ernie-5.1`, `ernie-5.0-thinking-preview`, `ernie-4.5-turbo-128k`, `ernie-4.5-turbo-32k`, `custom` | `"ernie-5.1"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens | `32768` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Maximum generated tokens | `4096` |
 
 ## Dependencies
 

@@ -41,25 +41,29 @@ APIKEY = os.environ.get('ROCKETRIDE_APIKEY', 'rr_local')
 RUN_ENGINE_TESTS = os.environ.get('RUN_ENGINE_TESTS') == '1'
 RUN_MODEL_TESTS = os.environ.get('RUN_MODEL_TESTS') == '1'
 
-# Fixed, so every run of these tests is in one run log (client.log.chapters).
 PROJECT_ID = 'pipeline-tests-chat'
 
 
-def build_pipeline(model='claude-haiku-4-5'):
+def build_pipeline(model='claude-haiku-5-5'):
     """The pipeline under test: chat in, one LLM, answer out."""
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'source': 'chat_1',
         'components': [
-            {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+            {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
             {
                 'id': 'llm_1',
-                'provider': 'llm_anthropic',
-                # Filled from ROCKETRIDE_ANTHROPIC_KEY when the run starts.
-                'config': {'profile': model, 'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'},
+                'provider': 'rocketride.llm_anthropic',
+                'config': {'connection': 'Anthropic', 'model': model},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
-            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'answers', 'from': 'llm_1'}],
+            },
         ],
     }
 
@@ -77,9 +81,9 @@ def test_every_wire_points_at_a_real_node():
 
 # 2. Review: swapping the model must be one change on one component.
 def test_changing_the_model_is_one_change():
-    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
+    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-5-5')), load_pipe(build_pipeline('claude-sonnet-5-5')))
     assert [(n.id, n.kind) for n in diff.node_changes] == [('llm_1', 'config')]
-    assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.profile', 'changed')]
+    assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.model', 'changed')]
     assert diff.edge_changes == []
 
 
@@ -110,13 +114,18 @@ def test_pipeline_answers(question, must_contain):
 
 # 4. A pipeline with no model is deterministic, so it can use an exact assertion.
 ECHO = {
+    'schema': 2,
     'project_id': str(uuid.uuid4()),
     'source': 'webhook_1',
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
         {
             'id': 'text_1',
-            'provider': 'response_text',
+            'provider': 'rocketride.response_text',
             'config': {'laneName': 'text'},
             'input': [{'lane': 'text', 'from': 'webhook_1'}],
         },
@@ -155,14 +164,32 @@ For the engine tests, start an engine (the VS Code extension runs one, or see
 [Run the engine in Docker](/operate/self-hosting/docker)), set
 `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`, and set `RUN_ENGINE_TESTS=1`.
 
-The model tests also need an Anthropic API key for `llm_1`. The pipeline reads
-it from the `${ROCKETRIDE_ANTHROPIC_KEY}` placeholder in the node's `apikey`
-field. Set `ROCKETRIDE_ANTHROPIC_KEY` in your shell or in a `.env` file in the
-directory you run the tests from; the client sends `ROCKETRIDE_*` variables
-with `use()`, and the engine fills the placeholder when the run starts. Only
-names that start with `ROCKETRIDE_` are filled. Then set `RUN_MODEL_TESTS=1`
-and run the file. Keep the key out of the pipeline itself, so it never lands
-in your repository or in a `.pipe` file you commit.
+The model tests also need an Anthropic connection. `llm_1` names one called
+`Anthropic` in its config, and you, your home team or your workspace must have an
+Anthropic connection by that name. Set it up once:
+
+1. In Settings > Agent Connections, add an Anthropic connection and keep the
+   name the screen offers, `Anthropic`. Use the VS Code extension or the
+   RocketRide web app connected to the same engine, including one running in
+   Docker (the engine serves the web app at its own address,
+   http://localhost:5565 with the Docker quickstart). Sign in as the same user
+   and organization as the CLI: the name is looked up for the person who runs
+   the pipeline.
+2. Validate the pipeline:
+
+   ```bash
+   python -c "import json, test_pipelines; json.dump(test_pipelines.build_pipeline(), open('chat.pipe', 'w'))"
+   rocketride validate chat.pipe
+   ```
+
+   It reports `valid` once the name finds a connection you may use. Otherwise it
+   prints `connection: llm_1: no Anthropic connection called "Anthropic" is available to you`
+   and exits with `1`.
+3. Set `RUN_MODEL_TESTS=1` and run the file.
+
+The connection is found by its name, so any `project_id` works: the tests run
+the same in CI as on your machine, as long as the person the CI runs as (or
+their team or workspace) has the connection.
 
 With one wire pointed at a node that does not exist, the structure test fails
 and names it:
@@ -182,15 +209,18 @@ Also compare the old and new `source` values in CI:
 
 ```bash
 rocketride diff --git main rag.pipe
-diff <(git show main:rag.pipe | jq .source) <(jq .source rag.pipe)
+old=$(git show main:./rag.pipe | jq -e .source) && new=$(jq -e .source rag.pipe) && [ "$old" = "$new" ]
 ```
+
+The second command needs `jq`. It fails when `jq` is missing, when either file
+has no `source`, or when the values differ.
 
 ```text
 Pipeline diff: 1 node changed
 
 Config
   llm_1
-    ~ config.profile: claude-haiku-4-5 -> claude-sonnet-4-5
+    ~ config.model: claude-haiku-5-5 -> claude-sonnet-5-5
 ```
 
 The same engine is importable as `rocketride.pipediff` (used in test 2 above).
@@ -230,9 +260,8 @@ Node logic is Python, so it can be unit-tested directly. Nodes also have a
 
 Start with the earliest node whose output is wrong or empty, because errors
 downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
-(terminate the earlier run first: while it is live, a second `use()` with the
-same `project_id` and source fails with `Pipeline is already running`, and
-`use_existing=True` returns the live run at its old level, with `reused` true) to read each node's output (text is cut at 2,000 characters; audio, image and video
+(terminate the earlier run first, or `use()` returns its live control at the old
+level; the result's `reused` must be false) to read each node's output (text is cut at 2,000 UTF-8 bytes; audio, image and video
 show only type and size, classifications only a count); `summary` shows sizes
 plus the final response, so it can contain the answer. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).

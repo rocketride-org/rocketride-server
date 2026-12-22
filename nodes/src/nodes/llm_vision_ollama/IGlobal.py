@@ -32,6 +32,7 @@ class IGlobal(IGlobalBase):
     _chat: ChatBase | None = None
 
     def beginGlobal(self):
+        """Build the chat once for this caller: its one LangChain llm and HTTP client serve every call."""
         from depends import depends  # type: ignore
 
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
@@ -42,7 +43,10 @@ class IGlobal(IGlobalBase):
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
         # Get a chat to interface
-        self._chat = Chat(self.glb.logicalType, self.glb.connConfig, bag)
+        self._chat = Chat(self.config.node.provider, self.config, bag, process=self.process)
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat's HTTP client and let the chat go."""
+        chat, self._chat = self._chat, None
+        if chat is not None:
+            chat.close()

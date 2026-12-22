@@ -49,11 +49,50 @@ Usage:
     await client.set_events(token, ['apaevt_status_upload', 'apaevt_status_processing'])
 """
 
+import asyncio
 import json
 import sys
 from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
+
+# The first wait, in seconds, before a refused monitor restore is asked for
+# again; it doubles on each refusal
+_MONITOR_RESTORE_RETRY_FIRST = 1.0
+
+# The longest wait, in seconds, between two asks for a refused monitor restore
+_MONITOR_RESTORE_RETRY_MAX = 30.0
+
+# How many times a refused monitor restore is asked for again before the SDK
+# gives up until the next login: after 1, 2, 4, 8, 16 and 30 s
+_MONITOR_RESTORE_RETRY_ATTEMPTS = 6
+
+# The refusal codes that asking again cannot change: the caller may not
+# watch what the key names (TASK_PERMISSION_DENIED, F67: no such control, not
+# the caller's, a team or org it may not watch, a missing task.monitor), the
+# key names no registered run (TASK_NOT_REGISTERED), or the key itself is
+# malformed (TASK_INVALID_ARGUMENT). Any other refusal is told from a passing
+# failure only by the attempt limit.
+_MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT'})
+
+# The registry string of a key whose token is a control id. Control ids
+# are random and never reused, so a permission refusal for one never changes on
+# that connection. Any other key (an address in the token slot, the wildcard, a
+# project key) resolves afresh each time, and its permission refusal can pass:
+# the run that answers may change, as when the caller's own run starts. Its
+# refusal is asked for again within the attempt limit, then reported as one
+# that ran out. TASK_PERMISSION_DENIED is final only for a control-id key.
+_MONITOR_CONTROL_KEY_PREFIX = 't:=control/'
+
+
+class _MonitorRetry:
+    """One key's pending restore retry: its stop signal and the task that asks."""
+
+    def __init__(self, generation: int) -> None:
+        """Make a retry for one restore generation; the task is attached once it starts."""
+        self.generation = generation
+        self.stop = asyncio.Event()
+        self.task: Optional['asyncio.Task[None]'] = None
 
 
 class EventMixin(DAPClient):
@@ -96,20 +135,102 @@ class EventMixin(DAPClient):
         super().__init__(**kwargs)
         self._caller_on_event: Optional[EventCallback] = kwargs.get('on_event', None)
         self._caller_on_connected: Optional[ConnectCallback] = kwargs.get('on_connected', None)
+        # Whether the caller was told of this connection (its on_connected
+        # ran, or would have with none set): on_disconnected is told only
+        # after it, never a disconnect with no connect before it (the
+        # TypeScript client's callerConnected)
+        self._caller_connected = False
         self._caller_on_disconnected: Optional[DisconnectCallback] = kwargs.get('on_disconnected', None)
         self._caller_on_connect_error: Optional[ConnectErrorCallback] = kwargs.get('on_connect_error', None)
         self._caller_on_protocol_message: Optional[Any] = kwargs.get('on_protocol_message', None)
         self._caller_on_debug_message: Optional[Any] = kwargs.get('on_debug_message', None)
-        # Maps pipe_id → SSE callback for pipe-scoped real-time event dispatch
-        self._sse_pipe_callbacks: Dict[int, Callable] = {}
+        # Maps a request tree's wire traceId → SSE callback (every SSE body
+        # carries it). A pipe slot is reused by the next binding once a pipe
+        # closes; a traceId never is, so an event that arrives after its pipe
+        # closed never reaches the next pipe opened on the same slot.
+        self._sse_pipe_callbacks: Dict[str, Callable] = {}
+        # Maps a one-frame request's own number (its DAP seq) → SSE callback.
+        # Such a request is answered only when it has run, so its traceId is
+        # not known while its events arrive: the server stamps the opener's
+        # copy of each with the number the request was sent under (requestSeq)
+        self._sse_request_callbacks: Dict[int, Callable] = {}
+        # The SDK's own listeners for server events (DVR sessions), heard
+        # before the caller's on_event (subscribe_events)
+        self._event_subscribers: List[Callable[[Dict[str, Any]], None]] = []
+        # The SDK's own listeners for an established connection (DVR
+        # sessions), called before the caller's on_connected
+        # (subscribe_connected)
+        self._connect_subscribers: List[Callable[[], None]] = []
         # Reference-counted monitor subscriptions: key_string → {event_type: ref_count}
         self._monitor_keys: Dict[str, Dict[str, int]] = {}
+        # Which add_monitor call each of a key's references belongs to, per
+        # type, oldest first (F77): a remove_monitor gives up the oldest
+        # reference whose add landed (the oldest of all only when none has),
+        # and a refused add_monitor takes back only its own, if a remove has
+        # not already. So a refusal takes back its own reference, never one a
+        # later add holds, and a remove never strands one.
+        # key_string → type → call ids
+        self._monitor_adds: Dict[str, Dict[str, List[int]]] = {}
+        # The add_monitor calls (in _monitor_adds) whose request was answered
+        # with success (F77)
+        self._monitor_adds_landed: set = set()
+        # The resync tasks _monitor_drained started, held until they finish
+        self._monitor_resyncs: set = set()
+        # The last add_monitor call id (F77)
+        self._monitor_add_id = 0
+        # The keys whose restore the server refused after a connect, each
+        # waiting to be asked for again: key_string → its retry. One
+        # entry per key, so a key never has two retries; a retry whose entry
+        # is gone or replaced stops.
+        self._monitor_retries: Dict[str, _MonitorRetry] = {}
+        # Moved on by every monitor restore and every disconnect; a retry
+        # from an older one stops
+        self._monitor_restore_generation = 0
+        # The monitor session: moved on by logout, the start of a
+        # login, a detach and a lost transport. An answer counts only in the
+        # session its request was sent in
+        self._monitor_session = 0
+        # Whether the server accepted this monitor session's login: set
+        # by on_connected once the auth is answered with success, before the
+        # replay, and cleared whenever the session ends. While it is clear no
+        # monitor request goes out (an explicit call records in the registry
+        # only, as while disconnected; the next accepted login's replay sends
+        # the set): the server ends an unauthenticated socket that sends one.
+        # on_connected also runs when the transport connects, before any auth
+        self._monitor_session_live = False
+        # How many monitor requests each key has sent and not yet had answered
+        # in this session, of any kind: an explicit call's (add_monitor,
+        # remove_monitor, clear_all_monitors), a restore, a retry or a resync.
+        # When the count comes back to zero the key's requests have drained,
+        # and _monitor_drained checks it
+        self._monitor_in_flight: Dict[str, int] = {}
+        # The keys that had two or more requests in flight together since they
+        # last drained, in this session. The server may answer such requests in
+        # another order than it commits them, so at the drain the last answered
+        # set is not trusted and the registry's set goes once (_monitor_drained)
+        self._monitor_overlapped: set = set()
+        # The type set of the last monitor request each key had answered with
+        # success in this session, of any kind: what the server holds for the
+        # key, as far as the answers tell. A key with no entry holds nothing;
+        # an answer that carried [] removes the entry.
+        #
+        # It records the last ANSWER, not the last commit: two requests for one
+        # key in flight together could be committed in one order and answered
+        # in the other. So it is read only when the key's requests have drained
+        # (_monitor_drained), and only when no two of them overlapped since the
+        # last drain: a lone request's answer is its commit. After an overlap the
+        # drain does not trust it (_monitor_overlapped)
+        self._monitor_acked: Dict[str, List[str]] = {}
 
     def debug_message(self, msg: str) -> None:
         """Forward debug messages to the user callback (if set) after internal logging."""
         super().debug_message(msg)
         if self._caller_on_debug_message is not None:
             self._caller_on_debug_message(f'[{self._msg_type}]: {msg}')
+
+    def debug_protocol_enabled(self) -> bool:
+        """A caller's ``on_protocol_message`` reads every frame's line, whatever the logging level is."""
+        return getattr(self, '_caller_on_protocol_message', None) is not None or super().debug_protocol_enabled()
 
     def debug_protocol(self, packet: str) -> None:
         """Forward protocol messages to the user callback (if set) after internal logging."""
@@ -176,15 +297,40 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_connected=my_connect_handler)
         """
+        # The transport's own connect runs this too, before any auth: only an
+        # accepted login lets monitor requests go out
+        self._monitor_session_live = bool(getattr(self, '_authenticated', True))
+
         # Resubscribe all monitor subscriptions after reconnect
         await self._resubscribe_all_monitors()
 
+        # The SDK's own sessions first (the monitors have been asked for
+        # again by now; one the server refused is reported and asked for
+        # again in the background, R403): a DVR session reads the
+        # disk for what was recorded while the connection was down. A
+        # listener's failure never reaches the connection or the other
+        # listeners, and neither does a failure to report it (the debug
+        # channel ends in the caller's own on_debug_message).
+        for listener in list(self._connect_subscribers):
+            try:
+                listener()
+            except Exception as e:
+                try:
+                    self.debug_message(f'Error {e} in a connection subscriber')
+                except Exception:
+                    pass
+            # A listener that ended the connection ends the notification:
+            # nothing more is told of a connection that is gone (the
+            # TypeScript client does the same)
+            if not self.is_connected():
+                return
+
+        self._caller_connected = True
         if self._caller_on_connected is not None:
             try:
-                await self._caller_on_connected(connection_info)
+                await self._call_user(self._caller_on_connected, connection_info)
             except Exception as e:
                 self.debug_message(f'Error {e} in user connected event handler')
-                raise
 
         await super().on_connected(connection_info)
 
@@ -209,12 +355,15 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
-        if self._caller_on_disconnected is not None:
+        # The next connect restores every monitor, so no restore retry or
+        # reconcile outlives the connection
+        self._end_monitor_session()
+        told, self._caller_connected = self._caller_connected, False
+        if told and self._caller_on_disconnected is not None:
             try:
-                await self._caller_on_disconnected(reason, has_error)
+                await self._call_user(self._caller_on_disconnected, reason, has_error)
             except Exception as e:
                 self.debug_message(f'Error {e} in user disconnected event handler')
-                raise
 
         await super().on_disconnected(reason, has_error)
 
@@ -237,10 +386,9 @@ class EventMixin(DAPClient):
         """
         if self._caller_on_connect_error is not None:
             try:
-                await self._caller_on_connect_error(str(error))
+                await self._call_user(self._caller_on_connect_error, str(error))
             except Exception as e:
                 self.debug_message(f'Error {e} in user on_connect_error handler')
-                raise
 
         await super().on_connect_error(error)
 
@@ -296,31 +444,114 @@ class EventMixin(DAPClient):
         # Forward to VS Code debugger if available
         self._send_vscode_event(event_type=event_type, body=event_body)
 
-        # Dispatch pipe-scoped SSE events to the registered DataPipe callback
+        # Dispatch pipe-scoped SSE events to the registered DataPipe callback,
+        # by the request tree (never by the slot, which the next pipe reuses)
         if event_type == 'apaevt_sse':
-            pipe_id = event_body.get('pipe_id')
-            callback = self._sse_pipe_callbacks.get(pipe_id)
+            trace_id = event_body.get('traceId')
+            callback = self._sse_pipe_callbacks.get(trace_id) if isinstance(trace_id, str) else None
+            # ... or to the callback of the one-frame request the server names by its number
+            if callback is None:
+                request_seq = event_body.get('requestSeq')
+                if isinstance(request_seq, int) and not isinstance(request_seq, bool):
+                    callback = self._sse_request_callbacks.get(request_seq)
             if callback is not None:
                 try:
-                    await callback(event_body.get('type', ''), event_body.get('data', {}))
+                    await self._call_user(callback, event_body.get('type', ''), event_body.get('data', {}))
                 except Exception as e:
-                    self.debug_message(f'Error in SSE callback for pipe {pipe_id}: {e}')
+                    self.debug_message(f'Error in SSE callback for trace {trace_id}: {e}')
+
+        # The SDK's own sessions hear the event first (a LogEventStream
+        # delivers its stream's live events itself). A listener's failure
+        # never reaches the connection or the other listeners.
+        for listener in list(self._event_subscribers):
+            try:
+                listener(message)
+            except Exception as e:
+                self.debug_message(f'Error in an event subscriber for {event_type} (seq {seq_num}): {e}')
 
         # Call user-provided event handler if available
         if self._caller_on_event is not None:
             try:
-                await self._caller_on_event(message)
+                await self._call_user(self._caller_on_event, message)
             except Exception as e:
                 # Log errors but don't let user code break the connection
                 self.debug_message(f'Error in user event handler for {event_type} (seq {seq_num}): {e}')
 
-    def _register_sse_pipe(self, pipe_id: int, callback: Callable) -> None:
-        """Register a pipe-scoped SSE callback. Called by DataPipe after open()."""
-        self._sse_pipe_callbacks[pipe_id] = callback
+    def subscribe_events(self, listener: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+        """
+        Hear every server event this client receives, beside the caller's own ``on_event``.
 
-    def _unregister_sse_pipe(self, pipe_id: int) -> None:
-        """Remove a pipe-scoped SSE callback. Called by DataPipe after close()."""
-        self._sse_pipe_callbacks.pop(pipe_id, None)
+        For the SDK's own sessions: a ``LogEventStream`` takes its stream's
+        live events from here, so a host never has to route them in.
+
+        Args:
+            listener: Called synchronously with each event message, in arrival order.
+
+        Returns:
+            A function that removes the listener.
+        """
+
+        # Each registration is its own entry, so a disposer removes its own
+        # registration and nothing else: called twice, or after the same
+        # function was registered again, it leaves that one alone
+        def entry(message: Dict[str, Any]) -> None:
+            """This registration of the listener."""
+            listener(message)
+
+        self._event_subscribers.append(entry)
+
+        def unsubscribe() -> None:
+            """Remove this registration; a second call does nothing."""
+            if entry in self._event_subscribers:
+                self._event_subscribers.remove(entry)
+
+        return unsubscribe
+
+    def subscribe_connected(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """
+        Hear every established connection of this client (the first, and each one after a drop), beside the caller's own ``on_connected``.
+
+        For the SDK's own sessions: a ``LogEventStream`` reads the disk
+        again for whatever was recorded while the connection was down. It
+        is a public method only because the session is a separate class and
+        has to call it; an application uses ``on_connected``.
+
+        Args:
+            listener: Called synchronously once the monitors are subscribed again.
+
+        Returns:
+            A function that removes the listener.
+        """
+
+        # Each registration is its own entry (see subscribe_events)
+        def entry() -> None:
+            """This registration of the listener."""
+            listener()
+
+        self._connect_subscribers.append(entry)
+
+        def unsubscribe() -> None:
+            """Remove this registration; a second call does nothing."""
+            if entry in self._connect_subscribers:
+                self._connect_subscribers.remove(entry)
+
+        return unsubscribe
+
+    def _register_sse_pipe(self, trace_id: str, callback: Callable) -> None:
+        """Register a pipe-scoped SSE callback under its request tree's traceId. Called by DataPipe after open()."""
+        self._sse_pipe_callbacks[trace_id] = callback
+
+    def _unregister_sse_pipe(self, trace_id: str) -> None:
+        """Remove a pipe-scoped SSE callback by its request tree's traceId. Called by DataPipe after close()."""
+        self._sse_pipe_callbacks.pop(trace_id, None)
+
+    def _register_sse_request(self, request_seq: int, callback: Callable) -> None:
+        """Register a request-scoped SSE callback under the request's own number, before the request is sent."""
+        self._sse_request_callbacks[request_seq] = callback
+
+    def _unregister_sse_request(self, request_seq: int) -> None:
+        """Remove a request-scoped SSE callback, once the request is answered."""
+        self._sse_request_callbacks.pop(request_seq, None)
 
     async def set_events(self, token: str, event_types: List[str], pipe_id: int = None) -> None:
         """
@@ -334,7 +565,7 @@ class EventMixin(DAPClient):
         network traffic and processing overhead.
 
         Args:
-            token: Your pipeline or session token for authentication
+            token: The control id (a ``use()``/``submit()`` result's ``token``) whose events you want
             event_types: List of event type names to subscribe to
 
         Raises:
@@ -383,14 +614,18 @@ class EventMixin(DAPClient):
 
         A ``"team_id"`` in the key addresses the team's DEPLOYED run.
         Without it the server binds the subscription to the caller's OWN
-        run — the dev run by default, or the caller's PERSONAL (@me) deploy
+        run — the run of a pipeline they sent by default (run kind
+        ``"dev"``), or the caller's PERSONAL (@me) deploy
         run when ``"run_kind": "deploy"`` is set (deploy-kind but
         user-owned, the one case team-presence cannot express).
 
         Args:
-            key: Monitor key — ``{"token": "..."}`` for a running task,
-                 or ``{"project_id": "...", "source": "..."}`` (optionally
-                 with ``"pipe_id"``, ``"team_id"``, and/or ``"run_kind"``).
+            key: Monitor key — ``{"token": "..."}`` (the control id; a
+                 restart keeps it, so the subscription stays) for one
+                 control, or ``{"project_id": "...", "source": "..."}`` (optionally
+                 with ``"pipe_id"``, ``"team_id"``, ``"run_kind"`` and/or
+                 ``"version"``, the pinned version of a pinned run, which
+                 publishes under its own key).
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
         """
         key_str = self._monitor_key_to_string(key)
@@ -399,23 +634,58 @@ class EventMixin(DAPClient):
             ref_counts = {}
             self._monitor_keys[key_str] = ref_counts
 
-        # Increment reference counts
+        # Increment reference counts, each one this call's own (F77)
+        self._monitor_add_id += 1
+        call = self._monitor_add_id
+        owners = self._monitor_adds.setdefault(key_str, {})
         for t in types:
             ref_counts[t] = ref_counts.get(t, 0) + 1
+            owners.setdefault(t, []).append(call)
 
-        # Send merged types to server — rollback on failure
+        # Send merged types to server at once; on failure, take back only this
+        # call's references. The types are this call's, taken now: a later
+        # call's change is its own request's
+        session = self._monitor_session
         try:
-            await self._sync_monitor(key, ref_counts)
+            landed = await self._send_monitor(key_str, key, list(ref_counts.keys()))
+            self._mark_monitor_add_landed(key_str, call)
+            # Landed in this session: the server holds this key's subscription
+            # now, so a pending restore retry has nothing left to do
+            if landed:
+                self._cancel_monitor_retry(key_str)
+            self._monitor_drained(key_str, key, session)
         except Exception:
-            for t in types:
-                current = ref_counts.get(t, 0)
-                if current <= 1:
-                    ref_counts.pop(t, None)
-                else:
-                    ref_counts[t] = current - 1
-            if not ref_counts:
-                self._monitor_keys.pop(key_str, None)
+            # Refused: the registry gives back only this call's references, and
+            # once the key's requests drain the server is brought to the
+            # registry's set if it holds another (a request that carried these
+            # types may land)
+            self._take_back_monitor_add(key_str, types, call)
+            self._monitor_drained(key_str, key, session)
             raise
+
+    def _mark_monitor_add_landed(self, key_str: str, call: int) -> None:
+        """
+        Record that an add_monitor call's request was answered with success (F77).
+
+        Only while the key still holds one of its references: a
+        remove_monitor then gives up such a reference before one still
+        unanswered.
+        """
+        owners = self._monitor_adds.get(key_str, {})
+        if any(call in held for held in owners.values()):
+            self._monitor_adds_landed.add(call)
+
+    def _forget_monitor_add_if_unheld(self, owners: Dict[str, List[int]], call: int) -> None:
+        """Forget that an add call landed once the key holds none of its references (F77)."""
+        if not any(call in held for held in owners.values()):
+            self._monitor_adds_landed.discard(call)
+
+    def _drop_monitor_adds(self, key_str: str) -> None:
+        """Drop a key's owner lists, and the landed marks of the calls in them (F77)."""
+        owners = self._monitor_adds.pop(key_str, None) or {}
+        for held in owners.values():
+            for call in held:
+                self._monitor_adds_landed.discard(call)
 
     async def remove_monitor(self, key: Dict[str, Any], types: List[str]) -> None:
         """
@@ -432,36 +702,117 @@ class EventMixin(DAPClient):
         if ref_counts is None:
             return
 
-        # Decrement reference counts
+        # Decrement reference counts; each gives up the oldest reference whose
+        # add landed, or the oldest when none has (F77, N2)
+        owners = self._monitor_adds.get(key_str, {})
         for t in types:
             current = ref_counts.get(t, 0)
             if current <= 1:
                 ref_counts.pop(t, None)
             else:
                 ref_counts[t] = current - 1
+            held = owners.get(t)
+            if held:
+                at = next((i for i, call in enumerate(held) if call in self._monitor_adds_landed), 0)
+                given = held.pop(at)
+                self._forget_monitor_add_if_unheld(owners, given)
+                if not held:
+                    owners.pop(t, None)
 
-        # Send merged types (or unsubscribe if empty)
-        await self._sync_monitor(key, ref_counts)
+        session = self._monitor_session
+        try:
+            # Send merged types (or unsubscribe if empty) at once, as this call leaves them
+            landed = await self._send_monitor(key_str, key, list(ref_counts.keys()))
+            # The sync landed in this session, or nothing is left to restore: a
+            # pending restore retry has nothing left to do
+            if landed or not ref_counts:
+                self._cancel_monitor_retry(key_str)
+        finally:
+            # Clean up empty keys, refused or not (N3): the dict this call
+            # changed, not one a clear and a later add put in its place. A
+            # refused remove keeps its local change; once the key's requests
+            # drain, the server is brought to it
+            if not ref_counts and self._monitor_keys.get(key_str) is ref_counts:
+                self._monitor_keys.pop(key_str, None)
+                self._drop_monitor_adds(key_str)
+            self._monitor_drained(key_str, key, session)
 
-        # Clean up empty keys
+    def _take_back_monitor_add(self, key_str: str, types: List[str], call: int) -> bool:
+        """
+        Take back a refused add_monitor call's references (F77).
+
+        For each type, only if the key still holds that call's reference: a
+        remove_monitor since may have given it up, and then a later add's
+        reference stays. A key left with no type is dropped.
+
+        Args:
+            key_str: The key's registry string.
+            types: The types the call added.
+            call: The call's id.
+
+        Returns:
+            True when it took back a reference.
+        """
+        ref_counts = self._monitor_keys.get(key_str)
+        owners = self._monitor_adds.get(key_str)
+        if ref_counts is None or owners is None:
+            return False
+        took_back = False
+        for t in types:
+            held = owners.get(t)
+            if not held or call not in held:
+                continue
+            took_back = True
+            held.remove(call)
+            if not held:
+                owners.pop(t, None)
+            current = ref_counts.get(t, 0)
+            if current <= 1:
+                ref_counts.pop(t, None)
+            else:
+                ref_counts[t] = current - 1
+        self._monitor_adds_landed.discard(call)
         if not ref_counts:
             self._monitor_keys.pop(key_str, None)
+            self._drop_monitor_adds(key_str)
+        return took_back
 
     async def clear_all_monitors(self) -> None:
         """Remove all monitor subscriptions from this client.
 
-        Sends an empty types list for each active monitor key to unsubscribe
-        on the server, then clears the local ref-count map.
+        Empties the local ref-count map, then sends an empty types list for
+        each key it held to unsubscribe on the server.
+
+        The map is emptied before the first request. A key added while
+        the clear is under way is not cleared by it, whether or not the clear
+        held it before: when the loop reaches a key that is back in the
+        registry, the add (or a remove after it) sent its own request with the
+        key's set, so the clear skips it, and that request's answer drains the
+        key. A key re-added and removed again before the loop reaches it is
+        gone, and gets ``[]``.
         """
-        empty: Dict[str, int] = {}
-        for key_str in list(self._monitor_keys.keys()):
+        self._cancel_monitor_retries()
+        keys = list(self._monitor_keys.keys())
+        self._monitor_keys.clear()
+        self._monitor_adds.clear()
+        self._monitor_adds_landed.clear()
+        # The clear stops once its session ends (logout, a new login, a detach,
+        # a lost transport): a monitor request after a deauth would have the
+        # server close the socket, and a deauth already drops every monitor on
+        # the server
+        session = self._monitor_session
+        for key_str in keys:
+            if session != self._monitor_session:
+                break
+            if key_str in self._monitor_keys:
+                continue
             key = self._monitor_string_to_key(key_str)
             if key is not None:
                 try:
-                    await self._sync_monitor(key, empty)
+                    await self._send_monitor(key_str, key, [])
                 except Exception:
-                    pass  # Best-effort — server may have already cleared
-        self._monitor_keys.clear()
+                    pass  # Best-effort — server may have already cleared; the drain below follows a refusal up
+                self._monitor_drained(key_str, key, session)
 
     async def identify(self, client_name: str) -> None:
         """Update this connection's display name on the server.
@@ -475,12 +826,208 @@ class EventMixin(DAPClient):
         """
         await self.call('rrext_identify', clientName=client_name)
 
-    async def _sync_monitor(self, key: Dict[str, Any], ref_counts: Dict[str, int]) -> None:
-        """Send the merged type list for a monitor key to the server."""
-        if not self.is_connected():
-            return
+    async def _send_monitor(self, key_str: str, key: Dict[str, Any], types: List[str], reserved: bool = False) -> bool:
+        """
+        Send one monitor request for a key, of any kind, counted in flight until it is answered.
 
-        merged_types = list(ref_counts.keys())
+        An explicit call's, a restore, a retry or a resync all send through
+        here (``_monitor_in_flight``). Answered with success in the session
+        it was sent in, its set becomes the key's last answered set
+        (``_monitor_acked``). The caller makes its own registry change for
+        the answer, then calls ``_monitor_drained``.
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+            types: The types to send, as the caller took them.
+            reserved: The request was counted in flight already, when it was scheduled (a resync).
+
+        Returns:
+            True when it was sent and answered with success in the session it
+            was sent in; its refusal is raised.
+        """
+        session = self._monitor_session
+        if not self._monitor_requests_go():
+            if reserved:
+                self._monitor_answered(key_str, session)
+            return False
+        if not reserved:
+            self._monitor_in_flight[key_str] = self._monitor_in_flight.get(key_str, 0) + 1
+            if self._monitor_in_flight[key_str] > 1:
+                self._monitor_overlapped.add(key_str)
+        try:
+            await self._sync_monitor(key, types)
+        finally:
+            self._monitor_answered(key_str, session)
+        if session != self._monitor_session:
+            return False
+        if types:
+            self._monitor_acked[key_str] = list(types)
+        else:
+            self._monitor_acked.pop(key_str, None)
+        return True
+
+    def _monitor_answered(self, key_str: str, session: int) -> None:
+        """Count one request for the key as answered (or never sent), in the session it was counted in."""
+        if session != self._monitor_session:
+            return
+        left = self._monitor_in_flight.get(key_str, 0) - 1
+        if left > 0:
+            self._monitor_in_flight[key_str] = left
+        else:
+            self._monitor_in_flight.pop(key_str, None)
+
+    def _monitor_drained(
+        self, key_str: str, key: Dict[str, Any], session: int, refused: Optional[List[str]] = None
+    ) -> None:
+        """
+        Keep the server in step with the registry: the one rule.
+
+        Once the last request in flight for a key is answered, with success or
+        refused (an explicit call's, a restore, a retry or a resync alike), and
+        the set the server last answered for the key (``_monitor_acked``) is
+        not the registry's set, the registry's set goes once more
+        (``_resync_monitor``). That send is a request for the key too, so its
+        own answer drains the key and is checked the same way.
+
+        When two or more requests for the key were in flight together since it
+        was last drained, the registry's set goes once even if the last
+        answered set matches it: the server may answer overlapping requests in
+        another order than it commits them (``_monitor_overlapped``). The resync
+        alone overlaps nothing, so its own answer gets the plain check, and the
+        rule ends.
+
+        Otherwise nothing goes out while the session has moved on or no login
+        is accepted (the next login replays the registry), while another
+        request for the key is unanswered (its answer drains the key), or when
+        the answer being handled is the server refusing this very set to a
+        restore, a retry or a resync: asking again at once cannot help, and a
+        retry, if one is due, asks later. A request the server never answers
+        holds its key's drain until the session ends; a request timeout bounds
+        that wait.
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+            session: The monitor session the answered request was sent in.
+            refused: The set a refused restore, retry or resync carried, when that refusal is the answer handled.
+        """
+        if session != self._monitor_session or not self._monitor_requests_go():
+            return
+        if self._monitor_in_flight.get(key_str, 0) > 0:
+            return
+        want = set(self._monitor_keys.get(key_str) or {})
+        # Requests that overlapped may have been answered in another order than
+        # the server committed them, so the last answer need not be what the
+        # server holds: the registry's set goes once, whatever it says
+        if key_str in self._monitor_overlapped:
+            self._monitor_overlapped.discard(key_str)
+        else:
+            if want == set(self._monitor_acked.get(key_str, [])):
+                return
+            if refused is not None and want == set(refused):
+                return
+        # The target is the one the registry entry names, not the caller's key
+        # dict, which it may have changed since
+        self._resync_monitor(key_str, self._monitor_string_to_key(key_str) or key)
+
+    def _resync_monitor(self, key_str: str, key: Dict[str, Any]) -> None:
+        """
+        Send the registry's set for a key whose requests drained while the server held another, in the background.
+
+        The request is counted in flight at once, so nothing else can drain
+        the key before it goes. The task's first step runs a loop tick later,
+        and a logout, a clear or another call may run first. So the send
+        checks then: nothing when the monitor session moved (a monitor request
+        after a deauth would have the server close the socket), and otherwise
+        the set the registry holds at that moment, or [] when the key is gone.
+        Its answer drains the key again. A refusal is reported once; the same
+        set is not asked for again (a later change of the key's set is).
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+        """
+        session = self._monitor_session
+        self._monitor_in_flight[key_str] = self._monitor_in_flight.get(key_str, 0) + 1
+
+        async def send() -> None:
+            if session != self._monitor_session:
+                return
+            current = self._monitor_keys.get(key_str)
+            types = list(current.keys()) if current else []
+            try:
+                await self._send_monitor(key_str, key, types, reserved=True)
+            except Exception as e:
+                if session != self._monitor_session:
+                    return
+                self._report_monitor_restore(f'Monitor {key_str} was not reconciled: {e}; it is not asked for again')
+                self._monitor_drained(key_str, key, session, types)
+                return
+            # Landed alone with the set the registry still holds: the server holds
+            # it, so a restore retry pending for the key has nothing left to do.
+            # Not when the registry moved on meanwhile, or another request
+            # overlapped it (the server may hold another set, and the drain below
+            # follows up; the retry stays as the fallback)
+            if (
+                session == self._monitor_session
+                and not self._monitor_in_flight.get(key_str)
+                and key_str not in self._monitor_overlapped
+                and set(types) == set(self._monitor_keys.get(key_str) or {})
+            ):
+                self._cancel_monitor_retry(key_str)
+            self._monitor_drained(key_str, key, session)
+
+        task = asyncio.get_running_loop().create_task(send())
+        self._monitor_resyncs.add(task)
+        task.add_done_callback(self._monitor_resyncs.discard)
+
+    def _monitor_refusal_moot(self, key_str: str) -> bool:
+        """
+        Say whether a refused restore or retry for a key is moot, because a newer update for the key owns it.
+
+        A clear or remove dropped the key from the registry meanwhile, or
+        another request landed the registry's set (the key's last answered
+        set is the registry's).
+        """
+        current = self._monitor_keys.get(key_str)
+        return not current or set(current) == set(self._monitor_acked.get(key_str, []))
+
+    def _report_monitor_owned(self, key_str: str, error: Exception) -> None:
+        """Report a refused restore or retry that a newer update for the key owns: it is not asked for again."""
+        self._report_monitor_restore(
+            f'Monitor {key_str} was not restored: {error}; a newer update for it went out meanwhile and owns it, so it is not asked for again'
+        )
+
+    def _end_monitor_session(self) -> None:
+        """
+        End the monitor session.
+
+        Its restore retries end, and what it counted in flight and last
+        answered starts again (a deauth drops every monitor on the server, and
+        the next login replays the registry). A request of the ended session
+        that is answered later neither counts nor drains its key. For logout,
+        the start of a login, a detach and a lost transport; not for
+        clear_all_monitors.
+        """
+        self._monitor_session += 1
+        self._monitor_session_live = False
+        # A resync of the ended session sends nothing (it checks the session first)
+        self._monitor_resyncs.clear()
+        self._monitor_in_flight.clear()
+        self._monitor_overlapped.clear()
+        self._monitor_acked.clear()
+        self._cancel_monitor_retries()
+
+    def _monitor_requests_go(self) -> bool:
+        """Whether a monitor request may go out now: connected, and the server accepted this session's login."""
+        return self.is_connected() and getattr(self, '_monitor_session_live', True)
+
+    async def _sync_monitor(self, key: Dict[str, Any], merged_types: List[str]) -> None:
+        """Send a type list for a monitor key to the server, as the caller took it."""
+        # Nothing goes out unless connected and the server accepted this session's login
+        if not self._monitor_requests_go():
+            return
 
         if 'token' in key:
             await self.call('rrext_monitor', token=key['token'], types=merged_types)
@@ -499,22 +1046,235 @@ class EventMixin(DAPClient):
                 args['teamId'] = key['team_id']
             elif key.get('run_kind') == 'deploy':
                 args['runKind'] = key['run_kind']
+            # A pinned run publishes under its own key
+            if key.get('version') is not None:
+                args['version'] = key['version']
             await self.call('rrext_monitor', **args)
 
     async def _resubscribe_all_monitors(self) -> None:
         """
         Replay all active monitor subscriptions to the server.
         Called automatically after reconnection.
+
+        A restore the server refuses is reported on the debug channel as a
+        failure and asked for again in the background, so the key
+        does not stay without live events until the next connection: at most
+        ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` times, and not at all when the
+        refusal says asking again cannot help (``_MONITOR_RESTORE_FINAL_CODES``).
+        This restore replaces every retry an earlier connection left, and
+        stops before its next key once it is superseded (clear_all_monitors,
+        logout, detach, a disconnect or a newer restore), so it never
+        subscribes a key again after the registry was cleared. Each answer
+        drains its key (``_monitor_drained``); a refusal is moot when another
+        request for the key landed the registry's set meanwhile
+        (``_monitor_refusal_moot``).
         """
-        for key_str, ref_counts in self._monitor_keys.items():
-            if not ref_counts:
-                continue
+        self._cancel_monitor_retries()
+        generation = self._monitor_restore_generation
+        for key_str in list(self._monitor_keys.keys()):
+            if generation != self._monitor_restore_generation:
+                return
             key = self._monitor_string_to_key(key_str)
-            if key is not None:
+            current = self._monitor_keys.get(key_str)
+            if key is None or not current:
+                continue
+            session = self._monitor_session
+            types = list(current.keys())
+            try:
+                await self._send_monitor(key_str, key, types)
+            except Exception as e:
+                if session != self._monitor_session:
+                    continue
+                if self._monitor_refusal_moot(key_str):
+                    self._report_monitor_owned(key_str, e)
+                elif generation != self._monitor_restore_generation:
+                    # A newer restore or a disconnect since this one began owns the key now
+                    self._monitor_drained(key_str, key, session, types)
+                    return
+                elif self._monitor_restore_refused(key_str, e, 0):
+                    self._schedule_monitor_retry(key_str, generation)
+                self._monitor_drained(key_str, key, session, types)
+                continue
+            self._monitor_drained(key_str, key, session)
+
+    def _monitor_restore_refused(self, key_str: str, error: Exception, attempt: int) -> bool:
+        """
+        Report a refused monitor restore and say whether to ask again.
+
+        Not when the refusal's code says asking again cannot help
+        (``_MONITOR_RESTORE_FINAL_CODES``), and not after the last of
+        ``_MONITOR_RESTORE_RETRY_ATTEMPTS`` retries; either is reported once,
+        as giving up until the next login.
+
+        Args:
+            key_str: The key's registry string.
+            error: The refusal.
+            attempt: Which retry was refused: 0 for the restore itself.
+
+        Returns:
+            True when the key is to be asked for again.
+        """
+        code = getattr(error, 'code', None)
+        if (
+            isinstance(code, str)
+            and code in _MONITOR_RESTORE_FINAL_CODES
+            and (code != 'TASK_PERMISSION_DENIED' or key_str.startswith(_MONITOR_CONTROL_KEY_PREFIX))
+        ):
+            self._report_monitor_restore(
+                f'Monitor {key_str} was not restored: {error}; asking again cannot help ({code}), so it waits for the next login'
+            )
+            return False
+        if attempt >= _MONITOR_RESTORE_RETRY_ATTEMPTS:
+            self._report_monitor_restore(
+                f'Monitor {key_str} was not restored after {attempt} attempts: {error}; giving up until the next login'
+            )
+            return False
+        self._report_monitor_restore(
+            f'Monitor {key_str} was not restored: {error}; asking again in {self._monitor_retry_delay(attempt + 1):g} s'
+        )
+        return True
+
+    @staticmethod
+    def _monitor_retry_delay(attempt: int) -> float:
+        """
+        The wait before a retry of a refused monitor restore: 1 s, doubling, at most ``_MONITOR_RESTORE_RETRY_MAX``.
+
+        Args:
+            attempt: Which retry (1 for the first).
+
+        Returns:
+            The wait, in seconds.
+        """
+        return min(_MONITOR_RESTORE_RETRY_FIRST * 2 ** (attempt - 1), _MONITOR_RESTORE_RETRY_MAX)
+
+    def _report_monitor_restore(self, message: str) -> None:
+        """
+        Say one line about a monitor restore on the debug channel.
+
+        A caller's debug callback that raises must not end a retry,
+        so its failure is caught here and goes no further.
+
+        Args:
+            message: The line.
+        """
+        try:
+            self.debug_message(message)
+        except Exception:
+            # The caller's own debug callback failed; the restore goes on without its report
+            pass
+
+    def _schedule_monitor_retry(self, key_str: str, generation: int) -> None:
+        """
+        Start asking for a refused monitor restore again.
+
+        Replaces any retry the key already has, so one key never has two. A
+        retry from an older restore generation neither replaces nor cancels
+        anything: a newer restore, or a disconnect, owns the key now.
+
+        Args:
+            key_str: The key's registry string.
+            generation: The restore generation the retry belongs to.
+        """
+        if generation != self._monitor_restore_generation:
+            return
+        self._cancel_monitor_retry(key_str)
+        retry = _MonitorRetry(generation)
+        self._monitor_retries[key_str] = retry
+        retry.task = asyncio.get_running_loop().create_task(self._retry_monitor_restore(key_str, retry))
+
+    async def _monitor_retry_wait(self, delay: float, stop: asyncio.Event) -> bool:
+        """
+        Wait before the next ask for a refused restore.
+
+        Args:
+            delay: The wait, in seconds.
+            stop: Set when the retry is cancelled.
+
+        Returns:
+            True when the retry was cancelled during the wait.
+        """
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+            return True
+        except asyncio.TimeoutError:
+            return stop.is_set()
+
+    async def _retry_monitor_restore(self, key_str: str, retry: _MonitorRetry) -> None:
+        """
+        Ask for a refused monitor restore again until it lands.
+
+        Each refusal doubles the wait, up to ``_MONITOR_RESTORE_RETRY_MAX``,
+        and is reported (``_monitor_restore_refused``), which also ends the
+        retry after the last attempt or on a refusal asking again cannot
+        change. It stops, too, when its entry was cancelled or replaced, when
+        a newer restore or a disconnect moved the generation on, when the key
+        was dropped, or when the connection is gone. Each answer drains the key
+        (``_monitor_drained``); a refusal is moot when another request for the
+        key landed the registry's set meanwhile (``_monitor_refusal_moot``).
+
+        Args:
+            key_str: The key's registry string.
+            retry: The retry's entry, as ``_monitor_retries`` held it when it was scheduled.
+        """
+
+        def live() -> bool:
+            return (
+                self._monitor_retries.get(key_str) is retry
+                and retry.generation == self._monitor_restore_generation
+                and not retry.stop.is_set()
+            )
+
+        attempt = 1
+        try:
+            while True:
+                if await self._monitor_retry_wait(self._monitor_retry_delay(attempt), retry.stop) or not live():
+                    return
+                key = self._monitor_string_to_key(key_str)
+                current = self._monitor_keys.get(key_str)
+                authenticated = getattr(self, '_authenticated', True)
+                if key is None or not current or not self.is_connected() or not authenticated:
+                    return
+                session = self._monitor_session
+                types = list(current.keys())
                 try:
-                    await self._sync_monitor(key, ref_counts)
+                    await self._send_monitor(key_str, key, types)
                 except Exception as e:
-                    self.debug_message(f'Failed to resubscribe monitor {key_str}: {e}')
+                    if session != self._monitor_session:
+                        return
+                    if self._monitor_refusal_moot(key_str):
+                        self._report_monitor_owned(key_str, e)
+                        self._monitor_drained(key_str, key, session, types)
+                        return
+                    again = live() and self._monitor_restore_refused(key_str, e, attempt)
+                    self._monitor_drained(key_str, key, session, types)
+                    if not again:
+                        return
+                    attempt += 1
+                    continue
+                if live():
+                    self._report_monitor_restore(f'Monitor {key_str} restored on a retry')
+                self._monitor_drained(key_str, key, session)
+                return
+        finally:
+            if self._monitor_retries.get(key_str) is retry:
+                self._monitor_retries.pop(key_str, None)
+
+    def _cancel_monitor_retry(self, key_str: str) -> None:
+        """
+        End one key's restore retry, if it has one.
+
+        Args:
+            key_str: The key's registry string.
+        """
+        retry = self._monitor_retries.pop(key_str, None)
+        if retry is not None:
+            retry.stop.set()
+
+    def _cancel_monitor_retries(self) -> None:
+        """End every restore retry and move the generation on, so a retry already asking stops when its answer comes."""
+        self._monitor_restore_generation += 1
+        for key_str in list(self._monitor_retries.keys()):
+            self._cancel_monitor_retry(key_str)
 
     @staticmethod
     def _monitor_key_to_string(key: Dict[str, Any]) -> str:
@@ -535,7 +1295,14 @@ class EventMixin(DAPClient):
         # subscription collapse to one entry (otherwise they ref-count
         # separately and the second _sync_monitor clobbers the first caller's
         # merged type set).
+        # A team has two spellings on the wire, its bare id and its audience
+        # `=team/<id>`, and the server keeps ONE subscription for both. Kept
+        # apart here they would count separately, and the first holder to
+        # let go would send an empty type list that removes the
+        # subscription the other still counts on.
         team_id = key.get('team_id') or ''
+        if team_id.startswith('=team/') and '/' not in team_id[6:]:
+            team_id = team_id[6:]
         if team_id:
             # A team scope is ALWAYS the deploy continuum server-side (teamId
             # wins); run_kind is ignored there, so a team key WITH
@@ -552,14 +1319,16 @@ class EventMixin(DAPClient):
                 run_kind = ''
             if run_kind not in ('', 'deploy'):
                 raise ValueError(f"invalid run_kind {run_kind!r} — expected 'dev' or 'deploy'")
-        # run_kind rides LAST so a registry string written before the field
-        # existed still parses (missing element -> '' -> dev).
+        # run_kind and then version ride LAST so a registry string written
+        # before either existed still parses (missing element -> '' -> dev,
+        # and no pinned version).
         payload = [
             key['project_id'],
             key['source'],
             key.get('pipe_id'),
             team_id,
             run_kind,
+            key.get('version'),
         ]
         return f'p:{json.dumps(payload)}'
 
@@ -570,11 +1339,13 @@ class EventMixin(DAPClient):
             return {'token': key_str[2:]}
         if key_str.startswith('p:'):
             try:
-                # run_kind was appended in a later revision — tolerate the
-                # 4-element legacy payload (missing -> '' -> dev).
+                # run_kind, then version, were appended in later revisions —
+                # tolerate the shorter legacy payloads (missing -> '' -> dev,
+                # and no pinned version).
                 parts = json.loads(key_str[2:])
                 project_id, source, pipe_id, team_id = parts[:4]
                 run_kind = parts[4] if len(parts) > 4 else ''
+                version = parts[5] if len(parts) > 5 else None
             except (ValueError, TypeError, IndexError):
                 # A malformed registry string has no valid key — skip it.
                 return None
@@ -585,5 +1356,7 @@ class EventMixin(DAPClient):
                 key['team_id'] = team_id
             if run_kind == 'deploy':
                 key['run_kind'] = run_kind
+            if isinstance(version, int) and not isinstance(version, bool):
+                key['version'] = version
             return key
         return None

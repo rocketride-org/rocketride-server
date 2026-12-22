@@ -199,11 +199,11 @@ Error Task::beginTask() noexcept {
     // Get the pipeline information
     pipelineConfig().setRoot(taskConfig());
 
-    // Verify the pipeline information
+    // Verify the pipeline information. Nothing is decoded after it any more:
+    // the engine no longer opens a sealed value, and validate() above is what
+    // refuses a setting that exists ONLY as one, through the shape gate every
+    // component goes through
     if (auto ccode = pipelineConfig().validate()) return ccode;
-
-    // Decode the pipeline information
-    if (auto ccode = pipelineConfig().decrypt()) return ccode;
 
     // Find the provider of this source
     auto provider = pipelineConfig().source().lookup<Text>("provider");

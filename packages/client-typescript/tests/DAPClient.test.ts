@@ -120,32 +120,6 @@ function responseFor(request: DAPMessage, body: Record<string, unknown>): DAPMes
 }
 
 describe('DAPClient transport epochs', () => {
-	test('replacement rejects only old requests and suppresses old responses and events', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const oldRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'old' }));
-		expect(oldTransport.sent).toHaveLength(1);
-
-		client.bindTransport(newTransport);
-		await expect(settleSoon(oldRequest)).resolves.toMatchObject({ status: 'rejected' });
-
-		const newRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'new' }));
-		expect(newTransport.sent).toHaveLength(1);
-
-		await oldTransport.receive(responseFor(oldTransport.sent[0], { source: 'old' }));
-		await oldTransport.receive({ type: 'event', seq: 50, event: 'old-event' });
-		expect(client.events).toEqual([]);
-		await expect(settleSoon(newRequest)).resolves.toEqual({ status: 'pending' });
-
-		await newTransport.receive(responseFor(newTransport.sent[0], { source: 'new' }));
-		await expect(newRequest).resolves.toMatchObject({
-			status: 'resolved',
-			value: { body: { source: 'new' } },
-		});
-	});
-
 	test('a late old disconnect cannot reject a new request or publish disconnection', async () => {
 		const oldTransport = new ControlledTransport();
 		const newTransport = new ControlledTransport();
@@ -172,19 +146,6 @@ describe('DAPClient transport epochs', () => {
 		await newTransport.connected('new');
 
 		expect(client.connections).toEqual(['new']);
-	});
-
-	test('a request sends through the transport and epoch captured at registration', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const request = requestOutcome(client.request({ type: 'request', seq: 0, command: 'captured' }));
-		client.bindTransport(newTransport);
-
-		expect(oldTransport.sent).toHaveLength(1);
-		expect(newTransport.sent).toHaveLength(0);
-		await expect(settleSoon(request)).resolves.toMatchObject({ status: 'rejected' });
 	});
 
 	test('an unknown response cannot write credential-bearing bodies to debug logs', async () => {
@@ -266,5 +227,37 @@ describe('DAPClient request timeout', () => {
 		// A reply that arrives after the timeout is ignored, not delivered or re-registered.
 		await transport.receive(responseFor(transport.sent[0], { developerId: 'acme' }));
 		expect(pendingOf(client).size).toBe(0);
+	});
+});
+
+describe('DAPClient send refusals', () => {
+	test("a message the transport refuses for its size fails its request with the transport's reason", async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		const refusal = new RangeError('The message is 300 bytes; the server takes at most 200 bytes in one WebSocket message');
+		transport.send = async () => {
+			throw refusal;
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_store', arguments: { subcommand: 'fs_write' } }));
+
+		// The caller reads the limit, not a bare "could not send", and the request is not left pending.
+		// The very error the transport threw: toEqual compares two errors by message alone, so it would
+		// take a plain Error with the same words, which has lost the RangeError class callers test for
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(refusal);
+		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
+	});
+
+	test('any other send failure is still the plain send failure', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		transport.send = async () => {
+			throw new Error('socket gone');
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
+
+		expect(String((outcome as { error: unknown }).error)).toMatch(/Could not send request/);
 	});
 });

@@ -72,19 +72,27 @@ The output lane of one node must match an input lane the next node accepts.
 Check both ends against the [node catalog](/nodes) and the lane table on
 [Execution Model](/concepts/execution-model).
 
-### Which API key goes where — `rr_` vs `tk_`/`pk_`?
+### Which API key goes where?
 
-`rr_` account keys authenticate the SDKs and MCP. Task-scoped `tk_`/`pk_`
-keys control a single task and are refused at the MCP endpoint; `pk_` is the
-task's public key, seen in dropper/upload URLs and webhook Bearer
-credentials. See
-[MCP authentication](/connect/mcp/http/connect#authentication).
+There is one kind of API key, the `rr_` account key. It authenticates the
+SDKs, the CLI, MCP and the webhook door (`Authorization: Bearer rr_...`), and
+whose key is on a request is who pays. For an external system that should
+reach one pipeline and nothing else, mint a key scoped to that endpoint
+(`developerId.pipelineId.source`) from the source node's Endpoint Info. Runs
+are addressed by name, so there is no per-run key to copy. See
+[MCP authentication](/connect/mcp/http/connect#authentication) and
+[Endpoint authentication](/operate/security#endpoint-authentication).
 
 ### How do I set up credentials for an integration node?
 
-Call the `list_integrations` MCP tool bare for the status of every
-integration, with a `name` for field detail and the suggested environment
-variables. Values never transit MCP; wiring uses `${VAR}` placeholders. See
+A node that reaches an outside service names a connection in its config
+(`"connection": "<name>"`), and you, your home team or your workspace add a
+connection of its type by that name in Settings > Agent Connections; see
+[Agent Connections](/concepts/how-agents-run#agent-connections). Call the
+`list_integrations` MCP tool bare for the status of every integration, and with
+a `name` for its detail: it gives the type's standard name (`connectionName`),
+whether that name finds a connection for you, and where to add one. It returns
+no secret values, and nothing fills a `${...}` placeholder in a pipeline. See
 [its reference entry](/connect/mcp/http/tools#list_integrations).
 
 ### Why are my replayed traces empty?
@@ -96,8 +104,8 @@ debugging). See [run logs](/clients/python/logs) and the
 
 ### How long are run logs kept?
 
-7 days for dev runs, 30 days for deployments, on a bounded log ring,
-evicted earlier under storage pressure. See [run logs](/clients/python/logs).
+30 days for every run, on a bounded log ring, evicted earlier under storage
+pressure. See [run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 

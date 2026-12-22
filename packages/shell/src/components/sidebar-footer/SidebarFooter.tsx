@@ -97,6 +97,8 @@ export interface SidebarFooterMenuItem {
 	dividerBefore?: boolean;
 	/** If true, render as a non-clickable section header (bold label, no hover). */
 	header?: boolean;
+	/** How many things wait for the person behind this item: shown beside its label and, summed over the top-level items, on the account row, titled with `statusText`. */
+	count?: number;
 }
 
 export interface SidebarFooterProps {
@@ -188,6 +190,21 @@ const S = {
 		justifyContent: 'center',
 		fontSize: 13,
 		fontWeight: 600,
+		flexShrink: 0,
+	} as CSSProperties,
+
+	// What waits for the person (a menu item's count): a small pill, as the rail draws its badges.
+	countBadge: {
+		minWidth: 16,
+		height: 16,
+		padding: '0 4px',
+		borderRadius: 8,
+		background: 'var(--rr-brand)',
+		color: '#fff',
+		fontSize: 10,
+		fontWeight: 700,
+		lineHeight: '16px',
+		textAlign: 'center',
 		flexShrink: 0,
 	} as CSSProperties,
 
@@ -336,7 +353,7 @@ export const SidebarFooterExtras: React.FC<{
 
 			{/* ── Documentation row ─────────────────────────────────────── */}
 			{onOpenDocs && (
-				<button style={{ ...S.docsBtn, background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
+				<button data-rr-tour="docs" style={{ ...S.docsBtn, background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
 					<BxBookOpen size={16} />
 					Documentation
 				</button>
@@ -455,6 +472,10 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 	}, [menuOpen]);
 
 	const topLevelItems = menuItems ?? [];
+	// What waits for the person, shown on the row itself so it is seen without opening the menu
+	const counted = topLevelItems.filter((item) => (item.count ?? 0) > 0);
+	const waiting = counted.reduce((total, item) => total + (item.count ?? 0), 0);
+	const waitingTitle = counted.map((item) => item.statusText ?? item.label).join('\n');
 
 	// ── Render ──────────────────────────────────────────────────────────────
 
@@ -466,13 +487,13 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 
 			{/* ── Documentation button (collapsed: icon-only, above the avatar) */}
 			{collapsed && onOpenDocs && (
-				<button title="Documentation" aria-label="Documentation" style={{ ...S.docsBtn, justifyContent: 'center', background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
+				<button data-rr-tour="docs" title="Documentation" aria-label="Documentation" style={{ ...S.docsBtn, justifyContent: 'center', background: docsHovered ? 'var(--rr-bg-surface-alt)' : 'none' }} onMouseEnter={() => setDocsHovered(true)} onMouseLeave={() => setDocsHovered(false)} onClick={onOpenDocs}>
 					<BxBookOpen size={16} />
 				</button>
 			)}
 
 			{/* ── Trigger row — avatar (signed in) or rocket branding (anonymous) */}
-			<div ref={triggerRef} role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+			<div ref={triggerRef} data-rr-tour="account" role="button" tabIndex={0} aria-haspopup="menu" aria-expanded={menuOpen} style={S.avatarRow(hovered, menuOpen, collapsed)} onClick={() => { if (menuOpen) handleClose(); else setMenuOpen(true); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (menuOpen) handleClose(); else setMenuOpen(true); } }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
 				{userName ? (
 					<>
 						<div style={S.avatarCircle}>{initials}</div>
@@ -492,6 +513,11 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 							</div>
 						)}
 					</>
+				)}
+				{waiting > 0 && (
+					<span style={S.countBadge} title={waitingTitle} aria-label={waitingTitle}>
+						{waiting}
+					</span>
 				)}
 				{!collapsed && <BxCog size={16} color="var(--rr-text-secondary)" />}
 			</div>
@@ -602,6 +628,12 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({ collapsed, userNam
 											{item.icon && <item.icon size={16} />}
 											{/* Label */}
 											<span style={{ flex: 1 }}>{item.label}</span>
+											{/* What waits behind it */}
+											{(item.count ?? 0) > 0 && (
+												<span style={S.countBadge} title={item.statusText ?? undefined}>
+													{item.count}
+												</span>
+											)}
 											{/* Submenu chevron */}
 											{item.submenu && <BxChevronRight size={16} />}
 										</PopupRow>

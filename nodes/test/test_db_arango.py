@@ -9,22 +9,29 @@ Loads the real utils / IGlobal / IInstance modules with the engine runtime and
 the python-arango driver stubbed, then exercises:
   - utils: the read-only AQL safety gate, isValid parsing, namespace stripping
   - IGlobal: collection-type/json-type helpers, the safety gate inside _run_query,
-    the EXECUTE row cap, EXPLAIN-based validation, and schema reflection
-  - IInstance: the three tool functions, the lane handlers (QUESTION/EXECUTE/
-    DIALECT), limit clamping, and markdown formatting
+    the raw-AQL row cap, EXPLAIN-based validation, and schema reflection
+  - IInstance: the natural-language tool functions, the questions lane handler,
+    limit clamping, and markdown formatting
 All driver interaction is faked at the instance level — nothing hits a network.
+``QuestionType`` is the real enum, never a stub, so no test can lean on a member
+the schema does not have. The ``dialect`` and ``execute`` tools, and every real
+question type on the lane, are tested in graph_arango/test_arango_tools.py.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import rocketlib as _real_rocketlib
+from rocketlib.testing.credentials import StandInServer
+from rocketride import QuestionType as _RealQuestionType
+
+from ai.common.utils import parse_bool, refuse_login
 
 # ---------------------------------------------------------------------------
 # Capture lists for the stubbed loggers.
@@ -94,7 +101,9 @@ class _StubQuestion:
         self.examples.append(args)
 
 
-_QTYPE = SimpleNamespace(QUESTION='QUESTION', DIALECT='DIALECT', EXECUTE='EXECUTE')
+# The real enum: a stub with DIALECT and EXECUTE members once hid that the node
+# compared against members the schema does not have, which failed every question.
+_QTYPE = _RealQuestionType
 
 
 class _StubTable:
@@ -103,10 +112,21 @@ class _StubTable:
         return f'MD|headers={headers}|rows={len(data)}'
 
 
+class _StubInstanceBase:
+    """Stand-in for IInstanceBase: ``settings`` is the call's view, which a test sets as ``_settings``."""
+
+    @property
+    def settings(self):
+        """The call's settings, as the real IInstanceBase serves them."""
+        return self._settings
+
+
 def _build_import_stubs() -> dict:
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IInstanceBase = object
-    rocketlib.IGlobalBase = object
+    rocketlib.IInstanceBase = _StubInstanceBase
+    # The real bases: IGlobal.config resolves glb.connConfig through the engine's schema.
+    rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
+    rocketlib.IValidatorBase = _real_rocketlib.IValidatorBase
     rocketlib.tool_function = lambda *_a, **_k: lambda fn: fn
     rocketlib.warning = _stub_warning
     rocketlib.error = _stub_error
@@ -121,31 +141,43 @@ def _build_import_stubs() -> dict:
     _ArangoError = type('ArangoError', (Exception,), {})
     arango_exc.ArangoError = _ArangoError
     arango_exc.ServerConnectionError = type('ServerConnectionError', (_ArangoError,), {})
+    arango_exc.JWTExpiredError = type('JWTExpiredError', (_ArangoError,), {})
+    arango_exc.JWTRefreshError = type('JWTRefreshError', (_ArangoError,), {})
     arango.exceptions = arango_exc
+    # The node's HTTP client subclasses python-arango's; the stub client never builds a session from it
+    arango_http = types.ModuleType('arango.http')
+    arango_http.DefaultHTTPClient = type('DefaultHTTPClient', (), {})
+    arango.http = arango_http
 
     ai_pkg = types.ModuleType('ai')
     ai_pkg.__path__ = []
     ai_common = types.ModuleType('ai.common')
     ai_common.__path__ = []
-    ai_config = types.ModuleType('ai.common.config')
-    ai_config.Config = SimpleNamespace(getNodeConfig=lambda *_a, **_k: {})
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Answer = _StubAnswer
     ai_schema.Question = _StubQuestion
     ai_schema.QuestionType = _QTYPE
     ai_table = types.ModuleType('ai.common.table')
     ai_table.Table = _StubTable
+    # The session the node's HTTP client builds; nothing here sends on one
+    # (nodes/test/graph_arango/test_arango_no_environment.py reads it through the real libraries)
+    ai_utils = types.ModuleType('ai.common.utils')
+    ai_utils.no_cookie_session = lambda: SimpleNamespace()
+    # The real checks of the connection's fields: they read nothing but their arguments
+    ai_utils.parse_bool = parse_bool
+    ai_utils.refuse_login = refuse_login
 
     return {
         'rocketlib': rocketlib,
         'rocketlib.types': rocketlib_types,
         'arango': arango,
         'arango.exceptions': arango_exc,
+        'arango.http': arango_http,
         'ai': ai_pkg,
         'ai.common': ai_common,
-        'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
         'ai.common.table': ai_table,
+        'ai.common.utils': ai_utils,
     }
 
 
@@ -196,6 +228,7 @@ def _load_node():
 
     try:
         utils = _load('utils')
+        _load('IValidator')
         iglobal = _load('IGlobal')
         iinstance = _load('IInstance')
     finally:
@@ -280,23 +313,38 @@ class _FakeInstance:
         return SimpleNamespace(answer=self._invoke_answer)
 
 
+# The node's per-call params at the values these tests assume
+_CALL_DEFAULTS = {'max_attempts': 1, 'db_description': '', 'max_execute_rows': 25000}
+
+
 def _make_instance(ig=None, instance=None) -> IInstance:
     inst = IInstance.__new__(IInstance)
     inst.IGlobal = ig if ig is not None else SimpleNamespace()
     inst.instance = instance if instance is not None else _FakeInstance()
+    # The call's settings ride with the fake global only as test input (see _fake_ig)
+    inst._settings = dict(getattr(inst.IGlobal, 'call', _CALL_DEFAULTS))
     return inst
 
 
 def _fake_ig(**overrides):
+    """A fake IGlobal; per-call keys among ``overrides`` become the next call's settings, not global state.
+
+    ``allow_execute`` is the control's setting, so it stays on the fake IGlobal (off unless a test turns it on).
+    """
+    call = dict(_CALL_DEFAULTS)
+    if 'max_validation_attempts' in overrides:
+        call['max_attempts'] = overrides.pop('max_validation_attempts')
+    for key in ('db_description', 'max_execute_rows'):
+        if key in overrides:
+            call[key] = overrides.pop(key)
     base = dict(
-        max_validation_attempts=1,
-        db_description='',
         database='_system',
         allow_execute=False,
         graph_schema={'collections': {}, 'graphs': [], 'views': []},
         _validate_query=lambda aql: (True, ''),
         _run_query=lambda aql, *a, **k: [{'name': 'Alice'}],
         _run_query_raw=lambda aql, *a, **k: {'rows': [], 'affected_rows': 0},
+        call=call,
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -431,7 +479,7 @@ class TestRunQuery:
             )
         )
         with pytest.raises(ValueError, match='unsafe'):
-            ig._run_query('FOR u IN users REMOVE u IN users')
+            ig._run_query('FOR u IN users REMOVE u IN users', max_rows=25000)
         assert executed == []  # safety gate ran before any execute
 
     def test_collection_named_like_keyword_executes(self):
@@ -439,46 +487,42 @@ class TestRunQuery:
         # EXPLAIN-plan gate sees no modification node, so the read executes (not refused).
         executed = []
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
         ig.db = SimpleNamespace(
             aql=SimpleNamespace(
                 explain=lambda aql: _plan('EnumerateCollectionNode', 'ReturnNode'),
                 execute=lambda *a, **k: executed.append(1) or iter([{'d': 1}]),
             )
         )
-        assert ig._run_query('FOR d IN replace RETURN d') == [{'d': 1}]
+        assert ig._run_query('FOR d IN replace RETURN d', max_rows=100) == [{'d': 1}]
         assert executed == [1]  # the precise gate let the read through
 
     def test_safe_query_executes_and_returns_rows(self):
         ig = IGlobal.__new__(IGlobal)
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([{'x': 1}, {'x': 2}])))
-        assert ig._run_query('FOR u IN users RETURN u') == [{'x': 1}, {'x': 2}]
+        assert ig._run_query('FOR u IN users RETURN u', max_rows=25000) == [{'x': 1}, {'x': 2}]
 
 
 class TestRunQueryRaw:
     def test_row_cap_exceeded_raises(self):
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 2
         ig.db = SimpleNamespace(
             aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([{'a': 1}, {'a': 2}, {'a': 3}]))
         )
         with pytest.raises(ValueError, match='max_execute_rows'):
-            ig._run_query_raw('FOR u IN users RETURN u')
+            ig._run_query_raw('FOR u IN users RETURN u', max_rows=2)
 
     def test_exactly_max_rows_returned_without_raising(self):
         # Boundary: a cursor of exactly max_execute_rows is returned, not rejected
         # (the cap check runs before the append, so no extra row is held).
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 2
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([{'a': 1}, {'a': 2}])))
-        out = ig._run_query_raw('FOR u IN users RETURN u')
+        out = ig._run_query_raw('FOR u IN users RETURN u', max_rows=2)
         assert out['rows'] == [{'a': 1}, {'a': 2}]
 
     def test_affected_rows_when_no_rows_returned(self):
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([], {'modified': 5})))
-        out = ig._run_query_raw('INSERT {a:1} INTO users')
+        out = ig._run_query_raw('INSERT {a:1} INTO users', max_rows=100)
         assert out == {'rows': [], 'affected_rows': 5}
 
     def test_memory_limit_passed_to_execute(self):
@@ -489,9 +533,8 @@ class TestRunQueryRaw:
             return _FakeCursor([])
 
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=_execute))
-        ig._run_query_raw('FOR u IN users RETURN u')
+        ig._run_query_raw('FOR u IN users RETURN u', max_rows=100)
         assert captured['memory_limit'] == IGlobal.QUERY_MEMORY_LIMIT
         assert captured['max_runtime'] == IGlobal.QUERY_MAX_RUNTIME
 
@@ -572,32 +615,120 @@ class TestReflectSchema:
         assert any('reflection failed' in w for w in _WARNING_CALLS)
 
 
-class TestBeginGlobalClamps:
-    def _begin_with(self, cfg):
-        ig = IGlobal.__new__(IGlobal)
-        ig.glb = SimpleNamespace(logicalType='db_arango', connConfig={})
-        ig._open_database = lambda *a, **k: SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([])))
+class TestBeginGlobalResolution:
+    """beginGlobal reads the resolver's view and the connection: defaults applied, bounds enforced."""
+
+    #: The ArangoDB connection a start is served when a test names none: an endpoint and a password
+    CONNECTION = {'endpoint': 'http://127.0.0.1:8529', 'password': 'arango-test-password'}
+
+    def _begin_with(self, conn_config, monkeypatch, connection=None):
+        opened = {}
+
+        def _open(client, config, *, verify=False):
+            opened['config'] = config
+            return SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([])))
+
+        monkeypatch.setattr(_IG, 'open_database', _open)
+        served = StandInServer({'arangodb': connection or self.CONNECTION})
+        node_class = type('_Node', (IGlobal,), {'server': served})
+        ig = node_class.__new__(node_class)
+        ig.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig=conn_config)
         ig._reflect_schema = lambda: {'collections': {}, 'graphs': [], 'views': []}
-        orig = _IG.Config.getNodeConfig
-        _IG.Config.getNodeConfig = lambda *a, **k: cfg
-        try:
-            ig.beginGlobal()
-        finally:
-            _IG.Config.getNodeConfig = orig
-        return ig
+        ig.beginGlobal()
+        return ig, opened['config']
 
-    def test_clamps_upper_bounds(self):
-        # Non-UI configs bypass the services.json bounds, so beginGlobal clamps at runtime.
-        ig = self._begin_with(
-            {'endpoint': 'http://x:8529', 'database': 'd', 'max_attempts': 9999, 'max_execute_rows': 10**9}
-        )
-        assert ig.max_validation_attempts == 20
-        assert ig.max_execute_rows == 1_000_000
+    def test_defaults_apply_when_nothing_is_stored(self, monkeypatch):
+        ig, config = self._begin_with({}, monkeypatch)
+        # The endpoint is the connection's; the database is the node's own, at its default
+        assert ig.endpoint == 'http://127.0.0.1:8529'
+        assert ig.database == '_system'
+        # The per-call params are not read into the global
+        for name in ('max_validation_attempts', 'max_execute_rows', 'db_description'):
+            assert name not in vars(ig)
+        # The execute gate is the control's, off by default
+        assert ig.allow_execute is False
+        assert config == {
+            'database': '_system',
+            'auth_method': 'userpass',
+            'user': 'root',
+            'password': 'arango-test-password',
+        }
 
-    def test_clamps_lower_bounds(self):
-        ig = self._begin_with({'endpoint': 'http://x:8529', 'database': 'd', 'max_attempts': 0, 'max_execute_rows': 0})
-        assert ig.max_validation_attempts == 1
-        assert ig.max_execute_rows == 1
+    @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows'])
+    def test_a_param_read_through_the_global_config_raises(self, key, monkeypatch):
+        ig, _config = self._begin_with({}, monkeypatch)
+        from rocketlib.config import ConfigError
+
+        with pytest.raises(ConfigError):
+            ig.config[key]
+
+    def test_a_call_cannot_raise_the_row_cap_past_25000(self):
+        """The row cap is capped at 25,000, as on the other graph nodes: a call's value past it is refused, not honoured."""
+        from rocketlib.config import ConfigError
+
+        from .framework.controls import resolved_config
+
+        assert resolved_config('rocketride.db_arango').overlay({'max_execute_rows': 25000})['max_execute_rows'] == 25000
+        with pytest.raises(ConfigError, match='max_execute_rows'):
+            resolved_config('rocketride.db_arango').overlay({'max_execute_rows': 25001})
+
+    def test_the_execute_gate_is_the_controls_config(self, monkeypatch):
+        """The control's config holds allow_execute (it is no longer a param it refuses), and a call cannot send it."""
+        from rocketlib.config import ConfigError
+
+        from .framework.controls import control_config, resolved_config
+
+        assert control_config('rocketride.db_arango', {'allow_execute': True}).allow_execute is True
+        ig, _config = self._begin_with({'allow_execute': True}, monkeypatch)
+        assert ig.allow_execute is True
+        with pytest.raises(ConfigError):
+            resolved_config('rocketride.db_arango').overlay({'allow_execute': True})
+
+    def test_execute_is_off_unless_the_config_turns_it_on(self, monkeypatch):
+        """Only an explicit true turns raw AQL on; a config without the key, or one that gives None, keeps it off."""
+        assert self._begin_with({}, monkeypatch)[0].allow_execute is False
+        assert self._begin_with({'allow_execute': None}, monkeypatch)[0].allow_execute is False
+        assert self._begin_with({'allow_execute': False}, monkeypatch)[0].allow_execute is False
+
+        # A config view that hands back None, as one the schema's default never filled would
+        class _NoneGate:
+            def __init__(self, view):
+                self._view = view
+
+            def __getattr__(self, name):
+                return None if name == 'allow_execute' else getattr(self._view, name)
+
+            def __getitem__(self, key):
+                return None if key == 'allow_execute' else self._view[key]
+
+            def get(self, key, default=None):
+                return None if key == 'allow_execute' else self._view.get(key, default)
+
+        real = IGlobal.config
+        monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneGate(real.fget(self))))
+        assert self._begin_with({}, monkeypatch)[0].allow_execute is False
+
+    def test_a_connections_token_is_the_login(self, monkeypatch):
+        connection = {'endpoint': 'http://127.0.0.1:8529', 'user': 'ignored', 'token': 'jwt'}
+        _ig, config = self._begin_with({'database': 'app'}, monkeypatch, connection)
+        assert config == {'database': 'app', 'auth_method': 'token', 'token': 'jwt'}
+
+    @pytest.mark.parametrize(
+        'stored',
+        [
+            {'max_attempts': 9999},
+            {'max_attempts': 0},
+            {'max_execute_rows': 10**9},
+            {'max_execute_rows': 0},
+            {'bogus': 1},
+        ],
+    )
+    def test_out_of_range_or_unknown_keys_are_refused(self, stored, monkeypatch):
+        """The schema bounds are enforced by the resolver before beginGlobal runs; nothing is clamped."""
+        from rocketlib.config import ConfigError
+
+        with pytest.raises(ConfigError):
+            self._begin_with(stored, monkeypatch)
 
 
 # =============================================================================
@@ -768,29 +899,6 @@ class TestWriteQuestions:
     def _question(self, qtype, text='show users'):
         return SimpleNamespace(type=qtype, questions=[SimpleNamespace(text=text)])
 
-    def test_dialect_emits_arango(self):
-        inst = _make_instance(ig=_fake_ig(), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.DIALECT))
-        assert len(inst.instance.answers) == 1
-        assert json.loads(inst.instance.answers[0].value) == {'dialect': 'arango'}
-
-    def test_execute_disabled_warns_and_skips(self):
-        _reset_logs()
-        inst = _make_instance(ig=_fake_ig(allow_execute=False), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.answers == []
-        assert any('EXECUTE is disabled' in w for w in _WARNING_CALLS)
-
-    def test_execute_enabled_runs_raw(self):
-        ig = _fake_ig(
-            allow_execute=True,
-            _run_query_raw=lambda aql, *a, **k: {'rows': [{'a': 1}], 'affected_rows': 0},
-        )
-        inst = _make_instance(ig=ig, instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.tables  # a markdown table was written
-        assert inst.instance.answers
-
     def test_question_happy_path_writes_all_lanes(self):
         ig = _fake_ig(_run_query=lambda aql, *a, **k: [{'name': 'Alice'}])
         inst = _make_instance(
@@ -862,6 +970,13 @@ class TestFormatMarkdown:
         out = inst._formatResultAsMarkdown([{'a': 1}, {'b': 2}])
         assert out == "MD|headers=['a', 'b']|rows=2"
 
+    @pytest.mark.parametrize('first', [{'city': 'Oslo'}, ['Oslo', 1]])
+    def test_a_null_row_keeps_the_result(self, first):
+        # RETURN u.address gives null for a document without the field
+        inst = _make_instance(ig=_fake_ig())
+        out = inst._formatResultAsMarkdown([first, None])
+        assert out == 'MD|headers=None|rows=2'
+
 
 # =============================================================================
 # (d) Phase 2 — explain-plan read-only gate, multi-model reflection, caps
@@ -913,9 +1028,8 @@ class TestRunQueryCaps:
     def test_result_capped_at_max_execute_rows(self):
         _reset_logs()
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 3
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([{'i': i} for i in range(10)])))
-        rows = ig._run_query('FOR u IN users RETURN u')
+        rows = ig._run_query('FOR u IN users RETURN u', max_rows=3)
         assert len(rows) == 3
         assert any('truncated' in w for w in _WARNING_CALLS)
 
@@ -927,9 +1041,8 @@ class TestRunQueryCaps:
             return iter([])
 
         ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
         ig.db = SimpleNamespace(aql=SimpleNamespace(execute=_execute))
-        ig._run_query('FOR u IN users RETURN u')
+        ig._run_query('FOR u IN users RETURN u', max_rows=100)
         assert captured['memory_limit'] == IGlobal.QUERY_MEMORY_LIMIT
         assert captured['max_runtime'] == IGlobal.QUERY_MAX_RUNTIME
 
