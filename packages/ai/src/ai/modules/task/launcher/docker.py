@@ -51,7 +51,7 @@ import tarfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
@@ -78,6 +78,9 @@ CONST_CLI_TIMEOUT = 60.0
 # often. The API server gives up a request after 60 s by default; the docker daemon has no such bound
 CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
 CONST_LATE_CREATE_POLL = 2.0
+
+# Bytes of what a CLI attached to a starting task passed on that are masked; 4000 characters take at most 16000 bytes
+CONST_SAID_KEPT = 16000
 
 # Seconds the look for an oom event may take; the engine asks it while it ends a task that crashed
 CONST_OOM_LOOK_TIMEOUT = 2.0
@@ -398,6 +401,32 @@ async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
         raise
 
 
+def masked_said(said: Union[bytes, bytearray], scrub: Callable[[str], str], cut: bool = False) -> str:
+    """
+    What a CLI attached to a starting task passed on, masked from its last ``CONST_SAID_KEPT`` bytes alone.
+
+    The bound keeps the mask's work small on the event loop that also undoes
+    the start, however much the task wrote. When more came, the first line of
+    the kept bytes may be only a part of one, which may hold a part of a value
+    the mask would not know, so it goes. A value of several lines that began
+    before the kept bytes is the engine's mask's (``masked_cut_text``): it
+    masks a head that ends a held value.
+
+    Args:
+        said: What the CLI passed on.
+        scrub: Masks it (``LaunchSpec.scrub``).
+        cut: More came before ``said`` than it holds: its reader kept only the last bytes.
+
+    Returns:
+        The kept text, masked; its caller cuts it to 4000 characters.
+    """
+    cut = cut or len(said) > CONST_SAID_KEPT
+    text = said[-CONST_SAID_KEPT:].decode(errors='replace')
+    if cut:
+        text = text.partition('\n')[2] or f'(one line longer than the last {CONST_SAID_KEPT} bytes kept, not shown)'
+    return scrub(text)
+
+
 async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]) -> bool:
     """
     Remove what a create its CLI's timeout cut short may still make: at once, then for ``CONST_LATE_CREATE_WINDOW``.
@@ -421,8 +450,11 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     deadline = loop.time() + CONST_LATE_CREATE_WINDOW
     failed, last = 0, ''
     while True:
+        # No more than the window: with Python 3.12 the Windows clock ticks every 15.6 ms, and when it has not moved
+        # since the deadline was set, deadline - now can round above the window
+        left = max(min(deadline - loop.time(), CONST_LATE_CREATE_WINDOW), CONST_LATE_CREATE_POLL)
         try:
-            if await remove(max(deadline - loop.time(), CONST_LATE_CREATE_POLL)):
+            if await remove(left):
                 return True
         except Exception as e:
             failed, last = failed + 1, str(e)
@@ -1613,7 +1645,9 @@ class DockerLauncher(Launcher):
 
         return mounts, overrides
 
-    async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:
+    async def _wait_started(
+        self, container_id: str, process: asyncio.subprocess.Process, scrub: Callable[[str], str]
+    ) -> None:
         """
         Poll until the daemon has started the container.
 
@@ -1624,6 +1658,7 @@ class DockerLauncher(Launcher):
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
 
         Raises:
             DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
@@ -1636,7 +1671,7 @@ class DockerLauncher(Launcher):
                 result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
             ):
                 await process.wait()
-                refusal = await _start_refusal(process)
+                refusal = await _start_refusal(process, scrub)
                 if refusal:
                     raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
                 return
@@ -1645,7 +1680,7 @@ class DockerLauncher(Launcher):
             if process.returncode is not None:
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
-                detail = said.decode(errors='replace').strip()[-4000:]
+                detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
@@ -1748,7 +1783,7 @@ class DockerLauncher(Launcher):
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
                 # Counted looks that each answer slowly would stretch a start without end
-                await asyncio.wait_for(self._wait_started(container_id, process), CONST_CLI_TIMEOUT)
+                await asyncio.wait_for(self._wait_started(container_id, process, spec.scrub), CONST_CLI_TIMEOUT)
                 address = (
                     f'127.0.0.1:{port}'
                     if port
@@ -1761,7 +1796,9 @@ class DockerLauncher(Launcher):
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the container and its port stay with no launch to give them back
-            rollback = self._roll_back(spec.task_id, process, container_id, port, unanswered=container_id == name)
+            rollback = self._roll_back(
+                spec.task_id, process, container_id, port, unanswered=container_id == name, scrub=spec.scrub
+            )
             await finish_through_cancels(rollback)
             raise
         launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
@@ -1776,6 +1813,8 @@ class DockerLauncher(Launcher):
         container_id: str,
         port: Optional[int],
         unanswered: bool = False,
+        *,
+        scrub: Callable[[str], str],
     ) -> None:
         """
         Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
@@ -1789,6 +1828,7 @@ class DockerLauncher(Launcher):
             container_id: The container, or its name until its create answered; '' when none was made.
             port: The published port, or None.
             unanswered: The create never answered (its CLI's timeout): the daemon may make the container later.
+            scrub: Masks what the task wrote (``LaunchSpec.scrub``).
         """
         # The attached CLI goes with the container: left alone, its pipes stay open
         if process is not None:
@@ -1798,9 +1838,10 @@ class DockerLauncher(Launcher):
                 except ProcessLookupError:
                     pass
             _, said = await process.communicate()
-            # What the task wrote before its start failed: its crash message, for one
+            # What the task wrote before its start was undone: its crash message, for one
             if said:
-                debug(f'[docker] task {task_id} before its start failed: {said.decode(errors="replace")[-4000:]}')
+                written = masked_said(said, scrub)[-4000:]
+                debug(f'[docker] task {task_id} wrote before its start was undone: {written}')
         # The start's own failure is the one to report: what the rollback meets is logged
         if unanswered:
             removed = await remove_made_late(
@@ -1859,7 +1900,7 @@ class DockerLauncher(Launcher):
         return False
 
 
-async def _start_refusal(process: asyncio.subprocess.Process) -> str:
+async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:
     """
     The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
 
@@ -1869,13 +1910,14 @@ async def _start_refusal(process: asyncio.subprocess.Process) -> str:
 
     Args:
         process: The attached CLI, exited.
+        scrub: Masks the refusal (``LaunchSpec.scrub``).
 
     Returns:
-        The refusal's last 4000 characters, or ''.
+        The refusal's last 4000 characters, masked, or ''.
     """
     said = await process.stderr.read()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
-        return said.decode(errors='replace').strip()[-4000:]
+        return masked_said(said, scrub).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
     process.stderr.feed_data(said)
     process.stderr.feed_eof()

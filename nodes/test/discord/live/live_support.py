@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 import types
+import uuid
 from typing import Any, Dict, List, Optional
 from unittest import mock
 from urllib.parse import urlparse
@@ -449,7 +450,7 @@ class _ParsedConfig(Exception):
     """Raised where ``IEndpoint._run()`` would reach the engine's shared web server."""
 
 
-def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
+def make_endpoint(bot, *, target: Optional[StubTarget] = None, token: str = '', **overrides):
     """Build an ``IEndpoint`` wired to ``bot`` and a ``StubTarget``.
 
     Starts from every ``services.json`` default, then applies ``overrides``
@@ -461,7 +462,8 @@ def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
     The config is parsed by the real ``IEndpoint._run()``, stopped where it
     would reach the engine's shared web server, so the harness applies exactly
     the defaults, coercions and clamps production does (no hand-kept copy to
-    drift out of step).
+    drift out of step). ``token`` is the bot token ``beginEndpoint`` would
+    take from the node's Discord connection.
     """
     config = services_defaults()
     config['showTyping'] = False
@@ -470,6 +472,7 @@ def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
     endpoint = IEndpoint.__new__(IEndpoint)
     endpoint.target = target if target is not None else StubTarget()
     endpoint.endpoint = types.SimpleNamespace(serviceConfig={'parameters': config})
+    endpoint._bot_token = token
 
     node = types.ModuleType('ai.node')
     node.require_shared_web_server = mock.Mock(side_effect=_ParsedConfig())
@@ -978,6 +981,10 @@ class EngineSession:
         self.mode: Optional[str] = None
         self.login_status: str = ''
         self.events: List[Dict[str, Any]] = []
+        #: The ids of the Discord connections this session added, deleted when it closes
+        self.connections: List[str] = []
+        #: The name of the connection this session added for each bot token
+        self._bot_connections: Dict[str, str] = {}
         self._thread: Optional[threading.Thread] = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -1004,8 +1011,44 @@ class EngineSession:
     def run(self, coro, timeout: float = 60):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
 
+    def bot_connection(self, token: str) -> str:
+        """The name of a Discord connection of the person's own holding ``token``, added once per token.
+
+        The discord node holds no bot token of its own: a pipe this session starts names the connection in the
+        node's config. The connection is added under a fresh name the first time a token is asked for, and deleted
+        when the session closes.
+
+        Args:
+            token: The bot token the connection holds.
+
+        Returns:
+            The connection's name.
+        """
+        if token in self._bot_connections:
+            return self._bot_connections[token]
+        created = self.run(
+            self.client.credentials.create(
+                type='discord',
+                scope='user',
+                name=f'discord-e2e-bot-{uuid.uuid4().hex[:12]}',
+                secret_fields={'botToken': token},
+            ),
+            timeout=60,
+        )
+        self.connections.append(created['id'])
+        self._bot_connections[token] = created['name']
+        return created['name']
+
     def close(self):
+        # The task first, then the connections it ran on, as the node test framework tears down
         self.terminate()
+        for connection_id in self.connections:
+            try:
+                self.run(self.client.credentials.delete(connection_id), timeout=60)
+            except Exception:
+                pass  # Ignore errors during teardown
+        self.connections = []
+        self._bot_connections = {}
         try:
             self.run(self.client.disconnect(), timeout=30)
         except Exception:
@@ -1104,8 +1147,8 @@ class EngineSession:
 class DriverBot:
     """The second Discord identity that drives the engine tests.
 
-    The bot *under test* is spawned by the engine from the pipe's ``botToken``,
-    so the harness never holds that token and cannot delete what the node posts:
+    The bot *under test* is spawned by the engine on the pipe's Discord
+    connection, so the driver never holds that token and cannot delete what the node posts:
     cleanup covers the driver's own messages and archives the threads the node
     created (archiving is all the driver can do without Manage Threads).
     """

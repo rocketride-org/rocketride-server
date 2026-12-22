@@ -47,6 +47,8 @@ class IGlobal(IGlobalBase):
         config = self.config
         # Get a chat to interface
         self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'])
+        # Every call's model is checked against the models the connection allows
+        self._chat.connection = creds
 
     def endGlobal(self):
         """Close the chat's client and clear the chat."""

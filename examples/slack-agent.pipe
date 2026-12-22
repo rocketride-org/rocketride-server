@@ -71,6 +71,7 @@
       "provider": "rocketride.tool_slack",
       "name": "Slack",
       "config": {
+        "connection": "Slack bot",
         "type": "rocketride.tool_slack"
       },
       "ui": {
@@ -114,7 +115,7 @@
       "id": "llm_anthropic_1",
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {"model": "claude-sonnet-4-6"},
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "ui": {
         "position": {
           "x": 100,

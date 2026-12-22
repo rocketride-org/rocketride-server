@@ -43,6 +43,7 @@ from typing import Iterator
 
 import pytest
 import rocketlib as _real_rocketlib
+from rocketlib.testing.credentials import StandInServer
 
 from ._operator_ca import common_names, private_ca
 
@@ -127,6 +128,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    utils.refuse_login = _load_from_path('ai.common.address_login', _UTILS_DIR / 'address_login.py').refuse_login
 
     neo4j = types.ModuleType('neo4j')
     neo4j.READ_ACCESS = 'READ'
@@ -722,9 +724,24 @@ def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
     assert _begin({}).allow_execute is False
 
 
-def _unstarted(stored):
-    """The Neo4J IGlobal on ``stored`` (the pipe's config), resolved by the engine's schema, not yet started."""
-    glb = _glb_mod.IGlobal()
+#: The Neo4j connection a start is served when a test names none: this machine, a user's password
+_CONNECTION = {'uri': 'bolt://127.0.0.1:7687', 'password': 'neo4j-test-password'}
+
+
+def _unstarted(stored, served=None):
+    """
+    The Neo4J IGlobal on ``stored`` (the pipe's config), resolved by the engine's schema, not yet started.
+
+    Args:
+        stored: The node's config as the pipeline stores it.
+        served: The server the node fetches its connection from; by default one that serves ``_CONNECTION``.
+
+    Returns:
+        The IGlobal, on a subclass whose ``server`` is ``served``.
+    """
+    served = served if served is not None else StandInServer({'neo4j': _CONNECTION})
+    node_class = type('_Node', (_glb_mod.IGlobal,), {'server': served})
+    glb = node_class()
     glb.glb = types.SimpleNamespace(logicalType='rocketride.graph_neo4j', connConfig=stored)
     return glb
 
@@ -877,6 +894,13 @@ class _UnreachableDriver(_FakeDriver):
         raise self.failure
 
 
+def _on_connection(uri):
+    """The Neo4J IGlobal with a fake driver, holding a connection to ``uri`` as beginGlobal fetches it."""
+    glb = _FakeGlobal(None)
+    glb.connection = {'uri': uri, 'auth_method': 'userpass', 'user': 'neo4j', 'password': _NEO_PASSWORD}
+    return glb
+
+
 def test_a_failed_connection_logs_the_error_type_only(monkeypatch):
     """The connection error line used to carry the driver's text whole: the server's URL, a token and a password."""
     errors = _logged(monkeypatch, 'error')
@@ -884,30 +908,9 @@ def test_a_failed_connection_logs_the_error_type_only(monkeypatch):
     monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
 
     with pytest.raises(_StubServiceUnavailable):
-        _FakeGlobal(None)._open_driver({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
+        _on_connection('bolt://localhost:7687')._open_driver({})
 
     assert errors == [f'Neo4J connection failed: {_StubServiceUnavailable.__name__}']
-
-
-@pytest.mark.parametrize(
-    'failure, opening',
-    [
-        (_StubServiceUnavailable(_NEO_TEXT), "Could not connect to Neo4J at the node's URI: "),
-        (_StubAuthError(_NEO_TEXT), 'Authentication failed: '),
-    ],
-    ids=['unreachable', 'refused-credentials'],
-)
-def test_the_save_time_probe_warns_with_sanitized_text(monkeypatch, failure, opening):
-    """The probe's warning is shown to the person saving the node, so it keeps the driver's words but not its secrets."""
-    warnings = _logged(monkeypatch, 'warning')
-    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
-
-    _FakeGlobal(None)._probe_connection({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
-
-    assert len(warnings) == 1
-    assert warnings[0].startswith(opening)
-    assert 'Unable to retrieve routing information' in warnings[0]
-    assert _leaks(warnings[0]) == []
 
 
 def test_a_failed_schema_reflection_logs_the_error_type_only(monkeypatch):
@@ -957,7 +960,7 @@ def test_a_verifying_uri_trusts_the_operator_ca_through_a_context_of_its_own(mon
 
     def open_on(uri):
         opened.clear()
-        _FakeGlobal(None)._open_driver({'uri': uri, 'password': _NEO_PASSWORD})
+        _on_connection(uri)._open_driver({})
         ((given_uri, settings),) = opened
         return given_uri, {name: value for name, value in settings.items() if name != 'auth'}
 

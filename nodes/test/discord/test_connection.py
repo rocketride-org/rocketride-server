@@ -4,13 +4,13 @@
 # =============================================================================
 
 """
-Discord Bot on a Discord connection: with Sign in with set to a connection, the bot token is the one the server holds.
+Discord Bot on its Discord connection: the bot token is always the one the server holds.
 
-``authMode`` "connection" asks the server for the node's ``discord`` connection in ``beginEndpoint`` (the control's
-own work, for a self-driven source), keeps its bot token on the IEndpoint instance until ``endEndpoint``, and hands
-it only to the Gateway client, which talks to Discord's fixed https and wss addresses. Every stored configuration
-(no authMode) and the "settings" mode ask for no connection and run exactly as before. Nothing reaches a network:
-the shared web server is a stand-in that ends ``_run`` before the bot starts, and the Gateway client is a mock.
+The endpoint asks the server for the node's ``discord`` connection in ``beginEndpoint`` (the control's own work, for a
+self-driven source), keeps its bot token on the IEndpoint instance until ``endEndpoint``, and hands it only to the
+Gateway client, which talks to Discord's fixed https and wss addresses. The node has no code path for a bot token of
+its own. Nothing reaches a network: the shared web server is a stand-in that ends
+``_run`` before the bot starts, and the Gateway client is a mock.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from .test_process_message import _ENDPOINT_MODULE, IEndpoint, _load_services_js
 #: The connection the server hands the endpoint in these tests
 CONNECTION = {'botToken': 'connection-bot-token-placeholder-abcdef'}
 
-#: A bot token of the node's own, as a stored pipeline holds one
+#: A bot token of the node's own, written by hand: the node declares none
 OWN_TOKEN = 'own-bot-token-placeholder-123456'
 
 
@@ -52,12 +52,10 @@ def _serve(monkeypatch, grants=None) -> StandInServer:
     return served
 
 
-def _endpoint(auth_mode=None, bot_token=''):
-    """An endpoint whose stored config has ``auth_mode`` at its root (None: absent) and ``bot_token`` in its bot."""
+def _endpoint(root=None, parameters=None):
+    """An endpoint whose stored config has ``root`` at its root and ``parameters`` in its bot group."""
     endpoint = IEndpoint.__new__(IEndpoint)
-    config = {'parameters': {'botToken': bot_token}}
-    if auth_mode is not None:
-        config['authMode'] = auth_mode
+    config = {**(root or {}), 'parameters': dict(parameters or {})}
     endpoint.endpoint = types.SimpleNamespace(serviceConfig=config)
     endpoint.target = None
     return endpoint
@@ -91,23 +89,25 @@ def _gateway_token(endpoint) -> str:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_discord_connection_for_the_connection_mode_only():
+def test_the_service_always_takes_a_discord_connection_and_declares_no_token_of_its_own():
     services = _load_services_json()
     block = services['credentials']
     assert block['type'] == 'discord' and block['label'] == 'Discord' and block['description']
-    assert block['when'] == {'authMode': ['connection']}
+    assert 'when' not in block
     assert block['properties'] == ['discord_connection.botToken']
     definitions = services['propertyDefinitions']
     assert definitions['discord_connection.botToken']['secret'] is True
     assert definitions['discord_connection.botToken']['required'] is True
-    # authMode is a root setting (a "when" names root settings only), today's behaviour by default
-    assert services['properties'][1] == 'discord.authMode'
-    assert definitions['discord.authMode']['default'] == 'settings'
-    assert [value for value, _title in definitions['discord.authMode']['enum']] == ['settings', 'connection']
-    # The bot keeps its own token, secret, in its group; optional now, and no setting names a server variable
-    own = definitions['discord.botToken']
-    assert own['secret'] is True and own.get('optional') is True and 'required' not in own
+    # No sign-in selector, no token of the node's own, and no setting names a server variable
+    assert 'discord.authMode' not in definitions and 'discord.botToken' not in definitions
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     assert not [name for name, field in definitions.items() if 'env' in field]
+    assert services['properties'][:1] == ['type']
+    [group] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'parameters']
+    assert 'discord.botToken' not in group['properties'] and group['properties'][0] == 'discord.guildIds'
 
 
 def test_the_connection_carries_no_address_so_the_token_goes_only_to_discord():
@@ -120,81 +120,72 @@ def test_the_connection_carries_no_address_so_the_token_goes_only_to_discord():
     ]
 
 
-# ==== Every stored configuration runs as before ==========================================
+# ==== The endpoint takes its token from its connection ===================================
 
 
-@pytest.mark.parametrize('auth_mode', [None, 'settings', 'something-else'])
-def test_the_settings_mode_asks_for_no_connection_and_runs_on_the_nodes_token(monkeypatch, auth_mode):
+def test_the_endpoint_asks_once_and_the_gateway_client_gets_the_connections_token(monkeypatch):
+    """Red on the code whose stored config with no sign-in choice asked for nothing and had no token to start."""
     served = _serve(monkeypatch)
-    endpoint = _endpoint(auth_mode, bot_token=OWN_TOKEN)
+    endpoint = _endpoint()
     endpoint.beginEndpoint()
-    assert served.fetches == [] and '_connection_token' not in endpoint.__dict__
-    assert _gateway_token(endpoint) == OWN_TOKEN
-
-
-# ==== The connection mode ===============================================================
-
-
-def test_the_connection_mode_asks_once_and_the_gateway_client_gets_the_connections_token(monkeypatch):
-    # The node's own Bot Token is empty: on the code before the connection existed no connection was asked for,
-    # and the start failed with "missing bot token"
-    served = _serve(monkeypatch)
-    endpoint = _endpoint('connection')
-    endpoint.beginEndpoint()
-    assert served.fetches == [('discord', ())]
-    assert endpoint.__dict__['_connection_token'] == CONNECTION['botToken']
+    assert served.fetches == ['discord']
     assert _gateway_token(endpoint) == CONNECTION['botToken']
-    assert served.fetches == [('discord', ())]
+    assert served.fetches == ['discord']
+
+
+@pytest.mark.parametrize('root', [{'authMode': 'settings'}, {}], ids=['settings-choice', 'no-choice'])
+def test_the_node_has_no_code_path_for_a_bot_token_of_its_own(monkeypatch, root):
+    """Red on the code that started the Gateway client on the node's own Bot Token and fetched nothing."""
+    served = _serve(monkeypatch)
+    endpoint = _endpoint(root, {'botToken': OWN_TOKEN})
+    endpoint.beginEndpoint()
+    assert served.fetches == ['discord']
+    assert _gateway_token(endpoint) == CONNECTION['botToken']
 
 
 def test_the_token_is_held_on_the_instance_and_goes_at_the_end(monkeypatch):
     _serve(monkeypatch)
-    endpoint = _endpoint('connection')
+    endpoint = _endpoint()
     endpoint.beginEndpoint()
     _run_config(endpoint)
+    assert endpoint.__dict__['_bot_token'] == CONNECTION['botToken']
     # The class holds nothing of it, and the endpoint's end lets it go
-    assert IEndpoint._connection_token == '' and IEndpoint._bot_token == ''
+    assert IEndpoint._bot_token == ''
     endpoint.endEndpoint()
-    assert '_connection_token' not in endpoint.__dict__ and '_bot_token' not in endpoint.__dict__
-    assert endpoint._connection_token == '' and endpoint._bot_token == ''
+    assert '_bot_token' not in endpoint.__dict__
+    assert endpoint._bot_token == ''
 
 
-def test_a_bot_token_of_the_nodes_own_beside_a_connection_is_refused(monkeypatch):
-    served = _serve(monkeypatch)
-    endpoint = _endpoint('connection', bot_token=OWN_TOKEN)
-    with pytest.raises(RuntimeError, match='its own Bot Token must be empty') as refused:
-        endpoint.beginEndpoint()
-    assert served.fetches == []
-    assert OWN_TOKEN not in str(refused.value) and CONNECTION['botToken'] not in str(refused.value)
+# ==== Refusals ========================================================================
 
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_is_built(monkeypatch):
     served = _serve(monkeypatch)
     served.refuse('discord', 'unavailable', 'this node has no connection chosen')
-    endpoint = _endpoint('connection')
+    endpoint = _endpoint()
     with pytest.raises(RuntimeError) as refused:
         endpoint.beginEndpoint()
     message = str(refused.value)
     assert 'this node has no connection chosen' in message and 'Settings > Agent Connections' in message
-    assert served.fetches == [('discord', ())]
+    assert served.fetches == ['discord']
     # Nothing was held, and no Gateway client exists
-    assert '_connection_token' not in endpoint.__dict__ and endpoint._bot is None
+    assert '_bot_token' not in endpoint.__dict__ and endpoint._bot is None
     assert CONNECTION['botToken'] not in message
 
 
 def test_a_connection_with_an_empty_token_is_refused(monkeypatch):
     _serve(monkeypatch, {'discord': {'botToken': ' '}})
-    endpoint = _endpoint('connection')
+    endpoint = _endpoint()
     with pytest.raises(RuntimeError, match="connection's bot token is empty"):
         endpoint.beginEndpoint()
-    assert '_connection_token' not in endpoint.__dict__ and endpoint._bot is None
+    assert '_bot_token' not in endpoint.__dict__ and endpoint._bot is None
 
 
 def test_a_connection_of_the_wrong_shape_names_no_secret(monkeypatch):
     # A connection whose fields hold the token under another name is an empty token here, and the refusal quotes
     # none of the values it was handed
     _serve(monkeypatch, {'discord': {'token': CONNECTION['botToken']}})
-    endpoint = _endpoint('connection')
+    endpoint = _endpoint()
     with pytest.raises(RuntimeError) as refused:
         endpoint.beginEndpoint()
     assert CONNECTION['botToken'] not in str(refused.value)
@@ -203,7 +194,7 @@ def test_a_connection_of_the_wrong_shape_names_no_secret(monkeypatch):
 def test_the_monitor_shows_no_part_of_the_bot_token(monkeypatch):
     """Red on the code that showed the token's last 6 characters: the monitor masks whole secret values only."""
     _serve(monkeypatch)
-    endpoint = _endpoint('connection')
+    endpoint = _endpoint()
     endpoint.beginEndpoint()
     _run_config(endpoint)
     handlers = {}

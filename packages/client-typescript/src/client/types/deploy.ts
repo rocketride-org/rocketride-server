@@ -45,6 +45,66 @@ export interface DeployActor {
 	email?: string;
 }
 
+/**
+ * One node of a version's pipelines that takes a connection, as the server
+ * recorded it when the version was created. The author never declares it and
+ * a client never sets it. A version created before the record existed carries
+ * no `uses` at all: read a missing `uses` as "not recorded", never as "uses
+ * nothing".
+ */
+export interface ConnectionUse {
+	/** The node's id in its pipeline. */
+	node: string;
+	/** The node's title: the component's name, else its service's title. */
+	title: string;
+	/** The node's provider, `<namespace>.<name>`. */
+	provider: string;
+	/** The connection type the node declares. */
+	type: string;
+	/** The type's label for people. */
+	label: string;
+	/** The connection name the node gives; null when it gives none. */
+	name: string | null;
+	/** Each setting the connection may narrow that the node stores, with its stored value. */
+	settings: Record<string, unknown>;
+	/** True for a node the platform ships (its provider is in the `rocketride` namespace). */
+	platformNode: boolean;
+	/** On an app version: the path of the pipeline file in the app's bundle. */
+	pipe?: string;
+}
+
+/**
+ * Why an audience lacks a connection a version uses: the code a start refuses the node with.
+ *
+ * - `no_connection_name`: the node names no connection.
+ * - `name_not_found`: no connection of the node's type has that name at the audience's levels.
+ * - `connection_disabled`: the connection the name finds there is disabled.
+ * - `sign_in_needed`: the connection the name finds there needs signing in again.
+ * - `admin_consent_needed`: the connection is there, but the node is not a platform node: a run with no person (a
+ *   schedule, a webhook) is refused until the connection's owner has allowed that node for this agent.
+ */
+export type UnavailableReason = 'no_connection_name' | 'name_not_found' | 'connection_disabled' | 'sign_in_needed' | 'admin_consent_needed';
+
+/** One use of a version that no connection at an audience's levels provides, or that a run with no person can make only once its connection's owner allowed it, and why. */
+export interface UnavailableUse extends ConnectionUse {
+	/** Why the audience's people lack it. */
+	reason: UnavailableReason;
+}
+
+/**
+ * What a publish to an audience answers of the connections (`deploy.uses()` answers it before the publish).
+ */
+export interface PublicationUses {
+	/** What the version uses; absent for a version that records nothing. */
+	uses?: ConnectionUse[];
+	/**
+	 * The entries of `uses` whose connection no level of the audience provides (a team: the team and the
+	 * workspace; the workspace or the store: the workspace; a personal space: the publisher's own levels).
+	 * Absent when the version records nothing or the server could not check.
+	 */
+	unavailable?: UnavailableUse[];
+}
+
 /** One immutable registry version of a project's pipeline. */
 export interface DeployArtifact {
 	version?: number;
@@ -64,6 +124,8 @@ export interface DeployArtifact {
 	 * when this is true.
 	 */
 	deletable?: boolean;
+	/** What the version uses; absent for a version that records nothing. */
+	uses?: ConnectionUse[];
 }
 
 /** Body of `deploy.delete`: what was removed from the server. */
@@ -132,6 +194,16 @@ export interface Deployment {
 	sha256?: string;
 	publishedAt?: number;
 	publishedBy?: DeployActor;
+	/** What the pointed-at version uses; absent for a version that records nothing. */
+	uses?: ConnectionUse[];
+	/**
+	 * On the reply to `deploy.deploy()` only: the entries of `uses` whose
+	 * connection no level of the audience provides (a team: the team and the
+	 * workspace; the workspace or the store: the workspace; a personal space:
+	 * the publisher's own levels). A warning; the publish went ahead. Absent
+	 * when the version records nothing or the server could not check.
+	 */
+	unavailable?: UnavailableUse[];
 }
 
 /** One immutable audit-trail row (who did what, where, when). */
@@ -228,6 +300,8 @@ export interface PublishResult {
 	artifact?: DeployArtifact;
 	/** Present only when `deployTo` was given (one-step add+deploy; pipes only). */
 	deployment?: Deployment;
+	/** With `deployTo`: the entries of the new version's `uses` the target's levels provide no connection for. */
+	unavailable?: UnavailableUse[];
 }
 
 /** The standard list-API request arguments (page/search/filter/sort). */
