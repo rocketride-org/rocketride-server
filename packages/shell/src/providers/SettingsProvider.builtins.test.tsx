@@ -123,7 +123,10 @@ test("under 600px of its own width the settings editor's nav is one dropdown, wi
 	Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: (_type: string, fn: () => void) => resizes.push(fn), removeEventListener: () => undefined } });
 	try {
 		const { SettingsPage } = await import('./SettingsProvider');
-		const page = shallow(SettingsPage as (props: SettingsPageProps) => React.ReactElement, {
+		// The tree the page last drew, which its effects read as its DOM
+		let drawn: React.ReactElement | undefined;
+		const draw = (props: SettingsPageProps): React.ReactElement => (drawn = (SettingsPage as (props: SettingsPageProps) => React.ReactElement)(props));
+		const page = shallow(draw, {
 			registry: { sections: [], schemas: new Map(), defaults: {} },
 			overrides: {},
 			updateSetting: () => undefined,
@@ -139,8 +142,23 @@ test("under 600px of its own width the settings editor's nav is one dropdown, wi
 			undefined
 		);
 
-		// Step 2: the page measures 368px: no side nav; the dropdown, its group an option group, on the open section
-		wide.ref.current = { offsetWidth: 368 };
+		// Step 2: the page measures 368px with focus in the side nav: no side nav; the dropdown, its group an option group, on the open section, takes the focus
+		const inSideNav = {};
+		const focused: unknown[] = [];
+		/** A drawn element as a DOM node: what it contains, and its first element of a tag. */
+		const node = (element: React.ReactElement | undefined) =>
+			element && {
+				contains: (other: unknown) => other === inSideNav && (element.props as { className?: string }).className === 'rr-set-side',
+				querySelector: (tag: string) => {
+					const inner = find(element, (child) => child.type === tag);
+					return inner && { focus: () => focused.push(inner) };
+				},
+			};
+		Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: inSideNav, getElementById: () => ({}) } }); // the stylesheet is in
+		wide.ref.current = {
+			offsetWidth: 368,
+			querySelector: (selector: string) => node(find(drawn, (element) => element.type === 'nav' && selector === `nav[aria-label="${(element.props as { 'aria-label'?: string })['aria-label']}"]`)),
+		};
 		for (const fire of resizes) fire();
 		const narrow = page.render();
 		assert.equal(
@@ -153,7 +171,9 @@ test("under 600px of its own width the settings editor's nav is one dropdown, wi
 		assert.equal((group?.props as { label: string }).label, 'Connections');
 		// An error count, drawn in the error colour in the side nav, says so in words
 		assert.equal(find(group, (element) => element.type === 'option')?.props.children, 'Agent (2, needs attention)');
+		assert.deepEqual(focused, [select]);
 	} finally {
 		delete (globalThis as { window?: unknown }).window;
+		delete (globalThis as { document?: unknown }).document;
 	}
 });

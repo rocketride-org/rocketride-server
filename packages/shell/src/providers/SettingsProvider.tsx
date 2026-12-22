@@ -119,6 +119,9 @@ const SUBSCRIPTION_ACTIVE = new Set(['subscribed', 'trialing']);
 /** Below this width (the page's own) the page shows its list, then one section. */
 const NARROW_BELOW = 600;
 
+/** The settings nav's accessible name in every look (the narrow swap finds the nav by it). */
+const NAV_LABEL = 'Settings sections';
+
 // =============================================================================
 // STYLES
 // =============================================================================
@@ -569,16 +572,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	const [narrow, setMeasuredNarrow] = useState(false);
 	// In the Desktop's narrow layout: whether the list shows (a deep link opens its section)
 	const [listOpen, setListOpen] = useState(!initialSectionId);
+	// The settings editor's dropdown and side nav swap at the change: focus in the one leaving moves to the other
+	const navHadFocus = useRef(false);
 	useLayoutEffect(() => {
 		if (typeof window === 'undefined') return undefined;
 		const measure = (): void => {
 			const width = rootRef.current?.offsetWidth ?? 0;
-			if (width > 0) setMeasuredNarrow(width < NARROW_BELOW);
+			if (width <= 0) return;
+			navHadFocus.current = !!rootRef.current?.querySelector(`nav[aria-label="${NAV_LABEL}"]`)?.contains(document.activeElement);
+			setMeasuredNarrow(width < NARROW_BELOW);
 		};
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
 	}, []);
+	useLayoutEffect(() => {
+		if (!navHadFocus.current) return;
+		navHadFocus.current = false;
+		const nav = rootRef.current?.querySelector(`nav[aria-label="${NAV_LABEL}"]`);
+		if (!nav || nav.contains(document.activeElement)) return;
+		const target = nav.querySelector<HTMLElement>('select') ?? nav.querySelector<HTMLElement>('[aria-current="true"]') ?? nav.querySelector<HTMLElement>('[tabindex="0"]');
+		target?.focus();
+	}, [narrow]);
 
 	// ── Subscription banner (fully data-driven) ─────────────────────────────
 	// A section advertises a subscription when any app it belongs to — its
@@ -877,7 +892,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				</div>
 				{/* Narrow: the nav is one dropdown above the section, which takes the full width */}
 				{narrow && (
-					<nav className="rr-set-bar" aria-label="Settings sections">
+					<nav className="rr-set-bar" aria-label={NAV_LABEL}>
 						<select className="rr-set-input" value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
 							{query && (
 								<option value="" disabled>
@@ -898,7 +913,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				)}
 				<div className="rr-set-split">
 					{!narrow && (
-						<nav className="rr-set-side" aria-label="Settings sections">
+						<nav className="rr-set-side" aria-label={NAV_LABEL}>
 							<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
 						</nav>
 					)}
@@ -912,7 +927,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	return (
 		<div ref={rootRef} className={rootClass} onKeyDown={handleKeyDown}>
 			{/* ── Nav: the title, search, then each group ─────────────── */}
-			<nav className="rr-set-nav" aria-label="Settings sections">
+			<nav className="rr-set-nav" aria-label={NAV_LABEL}>
 				<div className="rr-set-nav-top">
 					<h2>Settings</h2>
 					{closeButton('rr-set-nav-x')}

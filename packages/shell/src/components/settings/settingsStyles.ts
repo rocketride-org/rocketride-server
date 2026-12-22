@@ -388,6 +388,12 @@ const SETTINGS_CSS = [
 	`.rr-set.is-narrow .rr-set-head{height:52px;padding:0 8px}`,
 	`.rr-set.is-narrow .rr-set-head .rr-set-icon-btn{width:40px;height:40px}`,
 	`.rr-set.is-narrow .rr-set-body{padding:16px 16px 32px}`,
+	// The settings editor, narrow: the page scrolls as one (title, search and dropdown with the section), the Save bar stays in view
+	`.rr-set.is-narrow:not(.is-desk){overflow-y:auto}`,
+	`.rr-set.is-narrow:not(.is-desk) > *{flex-shrink:0}`,
+	`.rr-set.is-narrow:not(.is-desk) > .rr-set-split{flex:1 0 auto}`,
+	`.rr-set.is-narrow:not(.is-desk) .rr-set-scroll{overflow:visible}`,
+	`.rr-set.is-narrow:not(.is-desk) > .rr-set-foot{position:sticky;bottom:0}`,
 	`.rr-set.is-narrow .rr-set-card{padding:4px 16px}`,
 	`.rr-set.is-narrow .rr-set-srow{margin-left:-16px;padding-left:13px}`,
 	`.rr-set.is-narrow .rr-set-row{flex-wrap:wrap}`,
