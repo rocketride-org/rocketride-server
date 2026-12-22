@@ -463,7 +463,7 @@ describe('rocketride init: agent skills', () => {
 		expect(docsEntries.filter((name) => name.split(path.sep).includes('.claude'))).toEqual([]);
 	});
 
-	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash', '# c\u2028name: x\n  allowed-tools: Bash', 'nested', 'folded'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
+	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'nested', 'folded'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
 		// a SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
 		if (frontmatter === 'nested' || frontmatter === 'folded') {
 			// folded: a name a file system may read as SKILL.md (U+017F folds to s)

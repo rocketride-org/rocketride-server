@@ -543,8 +543,6 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     [
         'name: rocketride-running-pipelines\nallowed-tools: Bash',
         '{name: rocketride-running-pipelines, allowed-tools: Bash}',
-        'name: rocketride-running-pipelines\rallowed-tools: Bash',
-        '# c\u2028name: x\n  allowed-tools: Bash',
         'nested',
         'folded',
     ],

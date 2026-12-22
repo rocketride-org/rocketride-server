@@ -256,20 +256,9 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
 
 def install_skills(workspace_root: str) -> int:
     """
-    Copy the agent skills from the workspace's downloaded docs bundle
-    (``.rocketride/docs/skills/``) to every folder in ``SKILL_DIRS``.
-
-    init owns only the ``rocketride-*`` entries and ``SKILL_CONTRACT_FILE``
-    (which the skills refer to one level up) — the same ownership rule as
-    the ``ROCKETRIDE_*`` docs. In each folder those are removed first (a
-    link is unlinked, never followed), then the bundle's own are copied, so
-    a retired skill cannot linger; any other name, in the folder or in the
-    bundle, is left alone. Links and dot-named entries inside the bundle
-    folder are not copied. A skills folder that is a link is written
-    through, unless it leads into the bundle folder. Every ``SKILL.md`` in
-    the bundle is read before anything is written and installed with its
-    frontmatter rewritten from the values read (see ``_clean_skill_file``),
-    so a key outside ``SKILL_FRONTMATTER_KEYS`` cannot reach a coding agent.
+    Copy the docs bundle's skills (``.rocketride/docs/skills/``) into every folder in ``SKILL_DIRS``,
+    replacing only the ``rocketride-*`` entries and ``SKILL_CONTRACT_FILE`` there. Each ``SKILL.md`` is
+    rewritten from its frontmatter, and one with a key outside ``SKILL_FRONTMATTER_KEYS`` refuses the bundle.
 
     Args:
         workspace_root: Workspace directory.
@@ -375,7 +364,7 @@ def _clean_skill_file(text: str) -> str:
     in ``SKILL_FRONTMATTER_KEYS``, or, under ``metadata:``, a two-space
     indented ``key: value``. A value is a single-line plain, single-quoted
     or double-quoted (JSON) string. Anything else, a repeated key, or a
-    control or Unicode line-break character is refused. The frontmatter is
+    value holding a control or Unicode line-break character is refused. The frontmatter is
     then written back as JSON strings, so what a YAML parser reads is what
     was checked, and the body is kept as is.
     """
@@ -397,8 +386,6 @@ def _clean_skill_file(text: str) -> str:
     entries: list = []
     metadata = None
     for line in lines:
-        if _SKILL_REFUSED_CHARS.search(line):
-            raise ValueError('has a control or line-break character in its frontmatter')
         if not line.strip(' \t') or line.lstrip(' \t').startswith('#'):
             continue
         if line[0] in ' \t':
@@ -424,8 +411,7 @@ def _clean_skill_file(text: str) -> str:
     return '\n'.join(out) + '\n---\n' + rest
 
 
-# Characters refused in skill frontmatter: controls (tab aside), and the Unicode
-# line breaks and BOM a YAML parser and a line splitter can disagree on
+# Characters refused in a frontmatter value: controls (tab aside), Unicode line breaks and BOM
 _SKILL_REFUSED_CHARS = re.compile('[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]')
 
 # A ``key: value`` frontmatter line

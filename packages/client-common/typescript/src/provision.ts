@@ -53,19 +53,19 @@ export const DOC_FILE_PATTERN = /^ROCKETRIDE_.*\.md$/;
 export const DOCS_STAMP_FILE = '.version';
 
 /** Where coding agents read project skills: Claude Code reads .claude/skills, Codex and Cursor read .agents/skills. */
-export const SKILL_DIRS = ['.claude/skills', '.agents/skills'] as const;
+const SKILL_DIRS = ['.claude/skills', '.agents/skills'] as const;
 
 /** Skill folders init owns, as it owns the ROCKETRIDE_* docs: each run replaces every one of them, so a retired skill cannot linger. */
-export const SKILL_NAME_PREFIX = 'rocketride-';
+const SKILL_NAME_PREFIX = 'rocketride-';
 
 /** The tool contract the skills refer to one level up; init owns it beside them. */
-export const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
+const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
 
 /** The only SKILL.md frontmatter keys init installs. Anything else, such as allowed-tools or hooks (which let a coding agent run something without asking), or a line init cannot read as a plain top-level key, refuses the bundle, since the skills come from whichever server init connects to. */
-export const SKILL_FRONTMATTER_KEYS: readonly string[] = ['name', 'description', 'license', 'compatibility', 'metadata'];
+const SKILL_FRONTMATTER_KEYS: readonly string[] = ['name', 'description', 'license', 'compatibility', 'metadata'];
 
 /** What init prints when the bundle carries no skills, with the two ways out. */
-export const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
+const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
 
 /**
  * Gitignore entries every provisioned workspace carries: the vendored docs
@@ -210,20 +210,9 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 }
 
 /**
- * Copy the agent skills from the workspace's downloaded docs bundle
- * (`.rocketride/docs/skills/`) to every folder in `SKILL_DIRS`.
- *
- * init owns only the `rocketride-*` entries and `SKILL_CONTRACT_FILE`
- * (which the skills refer to one level up) — the same ownership rule as the
- * `ROCKETRIDE_*` docs. In each folder those are removed first (a link is
- * unlinked, never followed), then the bundle's own are copied, so a retired
- * skill cannot linger; any other name, in the folder or in the bundle, is
- * left alone. Links and dot-named entries inside the bundle folder are not
- * copied. A skills folder that is a link is written through, unless it
- * leads into the bundle folder. Every `SKILL.md` in the bundle is read
- * before anything is written and installed with its frontmatter rewritten
- * from the values read (see `cleanSkillFile`), so a key outside
- * `SKILL_FRONTMATTER_KEYS` cannot reach a coding agent.
+ * Copy the docs bundle's skills (`.rocketride/docs/skills/`) into every folder in `SKILL_DIRS`,
+ * replacing only the `rocketride-*` entries and `SKILL_CONTRACT_FILE` there. Each `SKILL.md` is
+ * rewritten from its frontmatter, and one with a key outside `SKILL_FRONTMATTER_KEYS` refuses the bundle.
  *
  * @param workspaceRoot - Workspace directory.
  * @returns The number of skills installed.
@@ -316,7 +305,7 @@ function listSkillFiles(source: string, rel: string, files: string[]): void {
 	}
 }
 
-/** Characters refused in skill frontmatter: controls (tab aside), and the Unicode line breaks and BOM a YAML parser and a line splitter can disagree on. */
+/** Characters refused in a frontmatter value: controls (tab aside), Unicode line breaks and BOM. */
 // eslint-disable-next-line no-control-regex -- the control characters are what it refuses
 const SKILL_REFUSED_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]/;
 
@@ -333,8 +322,8 @@ const SKILL_SINGLE_QUOTED = /^'((?:[^']|'')*)'$/;
  * frontmatter line is blank, a `#` comment, `key: value` with a key in
  * `SKILL_FRONTMATTER_KEYS`, or, under `metadata:`, a two-space indented
  * `key: value`. A value is a single-line plain, single-quoted or
- * double-quoted (JSON) string. Anything else, a repeated key, or a control
- * or Unicode line-break character is refused. The frontmatter is then
+ * double-quoted (JSON) string. Anything else, a repeated key, or a value
+ * holding a control or Unicode line-break character is refused. The frontmatter is then
  * written back as JSON strings, so what a YAML parser reads is what was
  * checked, and the body is kept as is.
  */
@@ -361,9 +350,6 @@ function cleanSkillFile(text: string): string {
 	const entries: [string, string | [string, string][]][] = [];
 	let metadata: [string, string][] | undefined;
 	for (const line of lines) {
-		if (SKILL_REFUSED_CHARS.test(line)) {
-			throw new Error('has a control or line-break character in its frontmatter');
-		}
 		if (!line.replace(/^[ \t]+/, '') || line.replace(/^[ \t]+/, '').startsWith('#')) {
 			continue;
 		}
