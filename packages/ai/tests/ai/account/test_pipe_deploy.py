@@ -721,9 +721,21 @@ async def test_the_catalog_refuses_an_anonymous_caller_and_raises_a_failing_publ
 
 
 @pytest.mark.asyncio
-async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeypatch):
-    """One kind lookup; app names and unknown names are skipped, an unreachable pipe has no tile, order is kept."""
-    account = AsyncMock()
+async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches():
+    """One kind lookup; app names and unknown names are skipped, an unreachable pipe has no tile, order is kept.
+
+    ``acme.gone`` has no publication left; ``acme.broken``'s registry cannot be read, so the batch falls back to one
+    version at a time and only that pipe is left off.
+    """
+    account = _catalog_account(
+        own_rows=[_pub('acme.a', ME, version=1), _pub('acme.b', ME, version=2), _pub('acme.broken', ME, version=1)],
+        public_rows=[],
+        versions={
+            ('org-1', 'acme.a'): [_listed(1, name='A')],
+            ('org-1', 'acme.b'): [_listed(2, name='B')],
+            ('org-1', 'acme.broken'): RuntimeError('db down'),
+        },
+    )
     account.deployments_kinds = AsyncMock(
         return_value={
             'acme.b': 'pipe',
@@ -734,15 +746,6 @@ async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeyp
         }
     )
 
-    async def reachable(acct, info, name):
-        if name == 'acme.gone':
-            return None
-        if name == 'acme.broken':
-            raise RuntimeError('db down')
-        return {'id': name, 'kind': 'pipe', 'onDesktop': False}
-
-    monkeypatch.setattr(pipe_deploy_mod, 'reachable_pipe_entry', reachable)
-
     tiles = await pipe_deploy_mod.desktop_pipe_tiles(
         account,
         _caller(),
@@ -752,10 +755,11 @@ async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeyp
     account.deployments_kinds.assert_awaited_once_with(
         'org-1', ['acme.b', 'rocketride.playground', 'acme.unknown', 'acme.gone', 'acme.broken', 'acme.a']
     )
-    assert tiles == [
-        {'id': 'acme.b', 'kind': 'pipe', 'onDesktop': True},
-        {'id': 'acme.a', 'kind': 'pipe', 'onDesktop': True},
+    assert [(t['id'], t['name'], t['kind'], t['onDesktop']) for t in tiles] == [
+        ('acme.b', 'B', 'pipe', True),
+        ('acme.a', 'A', 'pipe', True),
     ]
+    account.publish_list.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -954,6 +958,42 @@ async def test_the_pickers_and_an_agents_detail_name_its_publisher_by_its_organi
     account.deployments_versions = AsyncMock(return_value=[_listed(6, name='Six')])
     entry = await pipe_deploy_mod.reachable_pipe_entry(account, _caller(), 'zeta.supportBot')
     assert (entry['publisher'], entry.get('publisherName')) == ('zeta', 'Zeta Labs')
+
+
+@pytest.mark.asyncio
+async def test_desktop_tiles_and_removed_entries_name_their_publisher_by_its_organizations_name():
+    """The batched desktop path names each tile's publisher, in one read, as the Catalog and one agent's entry do."""
+    account = _catalog_account(
+        own_rows=[_pub('acme.mine', ME, version=3)],
+        public_rows=[
+            _pub('zeta.storePipe', PUBLIC, org='org-9', version=5, artifact_state='ready'),
+            _pub('omega.unnamed', PUBLIC, org='org-7', version=1, artifact_state='ready'),
+        ],
+        versions={
+            ('org-1', 'acme.mine'): [_listed(3, name='Mine')],
+            ('org-9', 'zeta.storePipe'): [_listed(5, name='Store pipe')],
+            ('org-7', 'omega.unnamed'): [_listed(1, name='Unnamed')],
+        },
+    )
+    names = ['zeta.storePipe', 'acme.mine', 'omega.unnamed']
+    account.deployments_kinds = AsyncMock(return_value={n: 'pipe' for n in names})
+    asked = _named(account)
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+    removed = await pipe_deploy_mod.removed_pipe_entries(account, _caller(), names)
+
+    expected = [
+        ('zeta.storePipe', 'zeta', 'Zeta Labs'),
+        ('acme.mine', 'acme', 'Acme Inc'),
+        ('omega.unnamed', 'omega', None),
+    ]
+    assert _publishers(tiles) == expected
+    assert _publishers(removed) == expected
+    assert all(t['onDesktop'] for t in tiles) and not any(r['onDesktop'] for r in removed)
+    # One read of the names per desktop, never one per tile
+    assert asked == [['org-1', 'org-7', 'org-9'], ['org-1', 'org-7', 'org-9']]
+    account.publish_list.assert_awaited()
+    account.deployments_versions.assert_not_awaited()
 
 
 @pytest.mark.asyncio

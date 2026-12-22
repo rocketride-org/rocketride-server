@@ -790,8 +790,8 @@ def test_cached_schema_reuses_index_and_invalidates_on_mutation():
     assert 'b' in third.leaves and 'a' not in third.leaves
 
 
-def test_node_schema_caches_builtin_and_respects_monkeypatch(monkeypatch):
-    """Regression for R07-C07-03-b2: built-in schemas are cached case-insensitively and monkeypatches bypass cache."""
+def test_node_schema_caches_builtin_schemas_case_insensitively(monkeypatch):
+    """Regression for R07-C07-03-b2: built-in schemas are cached case-insensitively, and the cache alone decides."""
     from ai.common import node_config
 
     s1 = node_config.node_schema('rocketride.webhook')
@@ -802,8 +802,11 @@ def test_node_schema_caches_builtin_and_respects_monkeypatch(monkeypatch):
     assert s1 is s2
     assert s1 is s3
 
+    # A schema cached is served without asking the engine again; cleared, the engine is asked
     custom = {'properties': [{'name': 'only_test', 'path': 'only_test', 'type': 'string'}]}
     monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: custom)
+    assert node_config.node_schema('rocketride.webhook') is s1
+    node_config._BUILTIN_SCHEMA_CACHE.clear()
     assert node_config.node_schema('rocketride.webhook') == custom
 
 

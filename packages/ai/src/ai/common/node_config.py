@@ -37,7 +37,6 @@ from typing import Any, Dict, Optional
 from rocketlib import ConfigError, ConfigView, IJson, getServiceSchema, resolveConfig
 from rocketlib.config import _CachedSchema
 
-_DEFAULT_GET_SERVICE_SCHEMA = getServiceSchema
 _BUILTIN_SCHEMA_CACHE: Dict[str, _CachedSchema] = {}
 
 
@@ -46,8 +45,7 @@ def node_schema(provider: str) -> Optional[Dict[str, Any]]:
 
     Built-in engine schemas (from ``getServiceSchema``) are immutable for the life of the process and are
     cached case-insensitively as ``_CachedSchema`` dicts so repeated resolves across large pipelines skip
-    C++ IJson conversion and schema re-indexing. Per-request ``node_store`` schemas and monkeypatched test
-    providers are not cached globally.
+    C++ IJson conversion and schema re-indexing. Per-request ``node_store`` schemas are not cached globally.
 
     The returned dict may be shared across calls and requests; callers must treat it as read-only and must
     not mutate it (top-level or nested).
@@ -60,7 +58,7 @@ def node_schema(provider: str) -> Optional[Dict[str, Any]]:
         every leaf, ``params``, ``capabilities``), or None when neither the
         engine nor the node store knows a service of that name.
     """
-    use_cache = isinstance(provider, str) and bool(provider) and getServiceSchema is _DEFAULT_GET_SERVICE_SCHEMA
+    use_cache = isinstance(provider, str) and bool(provider)
     cache_key = provider.lower() if use_cache else ''
     if use_cache:
         cached = _BUILTIN_SCHEMA_CACHE.get(cache_key)

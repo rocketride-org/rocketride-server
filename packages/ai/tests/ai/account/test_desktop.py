@@ -74,11 +74,66 @@ class _Account(AccountBase):
     async def catalog_pipes(self, account_info):
         return [dict(a) for a in self._agents]
 
+    async def publish_list(self, org_id, kind, audiences):
+        """The store's ``@public`` row of each agent, published by ``PUBLISHER_ORG`` (the desktop's one read)."""
+        return [_public_row(a['id']) for a in self._agents]
+
+    async def deployments_version_entries(self, wanted):
+        """Each agent's one listed version, as the registry holds it."""
+        by_id = {a['id']: a for a in self._agents}
+        return {(o, n, v): _listed_entry(by_id[n], v) for o, n, v in wanted if n in by_id}
+
+    async def org_names(self, org_ids):
+        """The publisher's organization is named on record."""
+        return {o: PUBLISHER_NAME for o in org_ids if o == PUBLISHER_ORG}
+
     async def get_apps_for_user(self, user_id, organizations):
         return [dict(a) for a in self._inventory]
 
     async def get_public_apps(self):
         return [dict(a) for a in self._inventory]
+
+
+#: The organization that publishes the agents of these tests, and its name on record.
+PUBLISHER_ORG = 'org-pub'
+PUBLISHER_NAME = 'Rocket Publishers'
+
+
+def _public_row(name: str, version: int = 1) -> Dict[str, Any]:
+    """One agent's serving ``@public`` publish row, as ``publish_list`` answers it."""
+    return {
+        'orgId': PUBLISHER_ORG,
+        'projectId': name,
+        'appId': name,
+        'kind': 'pipe',
+        'audience': {'type': 'public', 'id': ''},
+        'version': version,
+        'state': 'enabled',
+        'artifactState': 'ready',
+    }
+
+
+def _listed_entry(agent: Dict[str, Any], version: int) -> Dict[str, Any]:
+    """The registry entry of one agent's listed version (a store block's manifest carries ``mode``)."""
+    return {'version': version, 'metadata': {'manifest': {'name': agent['name'], 'mode': 'free'}}}
+
+
+def _serve_agents(monkeypatch, acct: Any, agents: List[Dict[str, Any]]) -> None:
+    """Have a real account's publish table, registry and organization names serve ``agents`` as ``_Account`` does."""
+    by_id = {a['id']: a for a in agents}
+
+    async def publish_list(org_id, kind, audiences):
+        return [_public_row(a['id']) for a in agents]
+
+    async def deployments_version_entries(wanted):
+        return {(o, n, v): _listed_entry(by_id[n], v) for o, n, v in wanted if n in by_id}
+
+    async def org_names(org_ids):
+        return {o: PUBLISHER_NAME for o in org_ids if o == PUBLISHER_ORG}
+
+    monkeypatch.setattr(acct, 'publish_list', publish_list, raising=False)
+    monkeypatch.setattr(acct, 'deployments_version_entries', deployments_version_entries, raising=False)
+    monkeypatch.setattr(acct, 'org_names', org_names, raising=False)
 
 
 def _conn(authenticated: bool = True):
@@ -951,8 +1006,6 @@ async def test_the_base_tiles_read_the_stored_list_and_never_fail_the_sign_in(mo
 @pytest.mark.asyncio
 async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monkeypatch):
     """authenticate() appends the agent tiles; kind, pipe and hostAppId survive the identity's serialization."""
-    from ai.account import pipe_deploy
-
     acct = _oss_account(
         monkeypatch,
         {'pins': [{'id': 'rocketride.playground', 'moduleId': 'rocketride_playground', 'name': 'Playground'}]},
@@ -960,7 +1013,8 @@ async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monk
     await acct._desktop_backend().write('local', 'local', ['rocketride.playground', BOT])
     acct._deployments_backend = MagicMock()
     acct._deployments_backend.kinds_of = AsyncMock(return_value={BOT: 'pipe'})
-    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', AsyncMock(return_value=dict(AGENT)))
+    # The desktop's batched reads serve the agent; the pipe resolver is not stood in for
+    _serve_agents(monkeypatch, acct, [AGENT])
     # An open server: authenticate() checks RR_APIKEY, and refuses a server
     # holding only the client's ROCKETRIDE_APIKEY
     monkeypatch.delenv('RR_APIKEY', raising=False)
@@ -977,6 +1031,8 @@ async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monk
         'rocketride_playground',
     )
     assert 'kind' not in pushed['rocketride.playground']
+    # The tile names its publisher, as every listing of an agent does
+    assert pushed[BOT]['publisherName'] == PUBLISHER_NAME
 
 
 # ---------------------------------------------------------------------------
@@ -1019,12 +1075,9 @@ async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any
     Returns:
         The pushed ``apps``.
     """
-    # The push reads the live account off the package; the pipe resolver
-    # answers every name with a fresh copy of the one agent
-    from ai.account import pipe_deploy
-
+    # The push reads the live account off the package; its publish table and
+    # registry serve the agent (``_Account``), read the way production reads them
     monkeypatch.setattr('ai.account.account', acct)
-    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', AsyncMock(side_effect=lambda *_a: dict(AGENT)))
 
     # One connection of the user, recording what it is sent
     sent: List[Dict[str, Any]] = []
@@ -1070,6 +1123,8 @@ async def test_the_oss_push_carries_a_removed_agent_off_the_desktop(monkeypatch)
 
     assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql', BOT]
     assert (apps[2]['kind'], apps[2]['pipe'], apps[2]['onDesktop']) == ('pipe', BOT, False)
+    # The removal entry is the tile's shape: it names its publisher too
+    assert apps[2]['publisherName'] == PUBLISHER_NAME
 
 
 @pytest.mark.asyncio

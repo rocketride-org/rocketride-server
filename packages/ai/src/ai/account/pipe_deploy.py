@@ -1012,9 +1012,6 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
     return listed
 
 
-_DEFAULT_REACHABLE_PIPE_ENTRY = reachable_pipe_entry
-
-
 async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
     """
     Every listed pipe the caller can reach, as the Catalog lists it (plan 9.1, G2).
@@ -1143,13 +1140,17 @@ async def desktop_pipe_tiles(
 
     The desktop holds names; which of them are pipes is the name rows'
     answer (``deployments_kinds`` read through :func:`desktop_kind`), never a
-    stored kind. Each pipe resolves through :func:`reachable_pipe_entry`,
-    so a pipe the caller no longer reaches (unpublished, its version
-    unlisted, outside the key's scope) has no tile, as an unreachable app
-    has none; the entry stays on the stored desktop and returns with the
-    publication. Every tile is ``onDesktop``; ``appStatus`` is the free
+    stored kind. Every pipe resolves at the rung that answers the caller,
+    as :func:`reachable_pipe_entry` resolves one, but in one publish read and
+    one registry read for the whole desktop, so a pipe the caller no longer
+    reaches (unpublished, its version unlisted, outside the key's scope) has
+    no tile, as an unreachable app has none; the entry stays on the stored
+    desktop and returns with the publication. Each tile names its publisher
+    (``publisherName``, one read for every tile) as every other listing of an
+    agent does. Every tile is ``onDesktop``; ``appStatus`` is the free
     default an edition overlays. One pipe that cannot be read is left off
-    (logged): a desktop never fails for one pipe.
+    (logged): a failed batch read falls back to one pipe at a time, so a
+    desktop never fails for one pipe.
 
     Args:
         account: The account singleton.
@@ -1171,10 +1172,6 @@ async def desktop_pipe_tiles(
     pipe_names = [name for name in names if desktop_kind(kinds, name) == 'pipe']
     if not pipe_names:
         return []
-
-    # Preserve tests that monkeypatch reachable_pipe_entry directly
-    if reachable_pipe_entry is not _DEFAULT_REACHABLE_PIPE_ENTRY:
-        return await _desktop_pipe_tiles_isolated(account, account_info, pipe_names)
 
     # Step 2: validate names and filter by key scope
     from ai.modules.task.address import validate_pipe_name
@@ -1258,12 +1255,19 @@ async def desktop_pipe_tiles(
             except Exception as item_exc:
                 debug(f'[pipe_deploy] desktop: version entry for {item[1]} v{item[2]} failed: {item_exc}')
 
+    # Step 5: each picked version as its tile, every publisher named in one read
+    # (as reachable_pipe_entry and the Catalog name theirs)
+    from ai.account.app_deploy import stamp_publisher_names
+
     tiles = []
+    named: List[Tuple[Dict[str, Any], str]] = []
     for name, publisher_org, version, rung in picks:
         tile = pipe_catalog_entry(name, entries.get((publisher_org, name, version)), rung)
         if tile is not None:
             tile['onDesktop'] = True
             tiles.append(tile)
+            named.append((tile, publisher_org))
+    await stamp_publisher_names(account, named)
     return tiles
 
 
