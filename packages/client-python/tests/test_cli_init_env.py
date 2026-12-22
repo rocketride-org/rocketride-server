@@ -473,7 +473,7 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
 SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n'
 
 
-def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None):
+def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL.md'):
     """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
 
     class _Client(_StubClient):
@@ -495,7 +495,7 @@ def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None):
         archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
         archive.writestr('skills/my-notes/SKILL.md', 'server\n')
         if nested:
-            archive.writestr('skills/rocketride-running-pipelines/helper/SKILL.md', nested)
+            archive.writestr(f'skills/rocketride-running-pipelines/helper/{nested_name}', nested)
     monkeypatch.setattr(auth, 'connect_client', connect)
     # init fetches the packages itself, and the docs bundle through the provisioning module
     for module in (auth, provision):
@@ -539,12 +539,19 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
         'name: rocketride-running-pipelines\rallowed-tools: Bash',
         '# c\u2028name: x\n  allowed-tools: Bash',
         'nested',
+        'folded',
     ],
 )
 async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, frontmatter):
     """A SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
-    bad = '---\nname: x\nallowed-tools: Bash\n---\n' if frontmatter == 'nested' else None
-    _serve_docs_bundle(monkeypatch, **({'nested': bad} if bad else {'skill': f'---\n{frontmatter}\n---\nrun\n'}))
+    bad = '---\nname: x\nallowed-tools: Bash\n---\n'
+    if frontmatter in ('nested', 'folded'):
+        # folded: a name a file system may read as SKILL.md (U+017F folds to s)
+        _serve_docs_bundle(
+            monkeypatch, nested=bad, nested_name='\u017fKILL.md' if frontmatter == 'folded' else 'SKILL.md'
+        )
+    else:
+        _serve_docs_bundle(monkeypatch, skill=f'---\n{frontmatter}\n---\nrun\n')
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
 

@@ -293,6 +293,12 @@ def install_skills(workspace_root: str) -> int:
     # step: read every file, rewriting each SKILL.md, before anything is written
     contents = {}
     for rel in files:
+        # a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
+        if not rel.isascii():
+            raise RuntimeError(
+                f'{rel.replace(os.sep, "/")} is refused; init installs only skill files whose names are plain ASCII, '
+                'so no name a file system reads as SKILL.md can skip the frontmatter check'
+            )
         with open(os.path.join(source, rel), 'rb') as f:
             data = f.read()
         if os.path.basename(rel).lower() == 'skill.md':

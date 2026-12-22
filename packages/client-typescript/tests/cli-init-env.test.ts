@@ -419,7 +419,7 @@ describe('rocketride init .env', () => {
 const SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n';
 
 /** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
-function serveDocsBundle(skill = SKILL, nested?: string): void {
+function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'): void {
 	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
 	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
 	const zip = new AdmZip();
@@ -428,7 +428,7 @@ function serveDocsBundle(skill = SKILL, nested?: string): void {
 	zip.addFile('skills/MCP_TOOL_CONTRACT.md', Buffer.from('contract\n'));
 	zip.addFile('skills/my-notes/SKILL.md', Buffer.from('server\n'));
 	if (nested) {
-		zip.addFile('skills/rocketride-running-pipelines/helper/SKILL.md', Buffer.from(nested));
+		zip.addFile(`skills/rocketride-running-pipelines/helper/${nestedName}`, Buffer.from(nested));
 	}
 	const bundle = new Uint8Array(zip.toBuffer());
 	jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => new Response(String(url).endsWith('/client/docs') ? bundle : 'tgz'));
@@ -456,10 +456,11 @@ describe('rocketride init: agent skills', () => {
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
 	});
 
-	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash', '# c\u2028name: x\n  allowed-tools: Bash', 'nested'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
+	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'name: rocketride-running-pipelines\rallowed-tools: Bash', '# c\u2028name: x\n  allowed-tools: Bash', 'nested', 'folded'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
 		// a SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
-		if (frontmatter === 'nested') {
-			serveDocsBundle(SKILL, '---\nname: x\nallowed-tools: Bash\n---\n');
+		if (frontmatter === 'nested' || frontmatter === 'folded') {
+			// folded: a name a file system may read as SKILL.md (U+017F folds to s)
+			serveDocsBundle(SKILL, '---\nname: x\nallowed-tools: Bash\n---\n', frontmatter === 'folded' ? '\u017fKILL.md' : 'SKILL.md');
 		} else {
 			serveDocsBundle(`---\n${frontmatter}\n---\nrun\n`);
 		}
