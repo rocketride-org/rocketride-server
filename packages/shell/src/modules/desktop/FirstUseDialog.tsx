@@ -44,7 +44,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft } from 'lucide-react';
-import { acquireOverlayLayer, isTopOverlayLayer, releaseOverlayLayer, trapFocus } from '../../components/modal/Modal';
+import { acquireOverlayLayer, FOCUSABLE_SELECTOR, isTopOverlayLayer, releaseOverlayLayer, trapFocus } from '../../components/modal/Modal';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { NameAvatar } from './NameAvatar';
 import { NAME_NEEDED, NAME_WHY, cleanName, nameInitials, nameReady, type NameRefusal } from './nameRule';
@@ -604,7 +604,15 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 				e.stopPropagation();
 				if (atRef.current > 0) goRef.current(atRef.current - 1);
 				else escapeRef.current();
-			} else if (e.key === 'Tab' && boxRef.current) trapFocus(e, boxRef.current);
+			} else if (e.key === 'Tab' && boxRef.current) {
+				const box = boxRef.current;
+				// The box itself holds focus as the role step comes up; Shift+Tab from it goes to its last control that takes Tab
+				if (e.shiftKey && document.activeElement === box) {
+					e.preventDefault();
+					const tabbables = Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => el.tabIndex >= 0);
+					(tabbables[tabbables.length - 1] ?? box).focus();
+				} else trapFocus(e, box);
+			}
 		};
 		document.addEventListener('keydown', onKey);
 		return () => {
@@ -770,6 +778,8 @@ export function FirstUseDialog({ steps, givenName = '', setup, onStep, onName, o
 									onChange={typed}
 									onKeyDown={(e) => {
 										if (e.key === 'Enter') {
+											// An Enter that ends an IME composition picks the characters (Safari sends it as keyCode 229 with isComposing false)
+											if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 											e.preventDefault();
 											next();
 										}

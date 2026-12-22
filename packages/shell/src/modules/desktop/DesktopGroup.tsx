@@ -125,7 +125,7 @@ function RenameField({ id, name, onRename }: IRenameFieldProps): React.ReactElem
 			defaultValue={name}
 			onKeyDown={(e) => {
 				if (e.key === 'Enter') {
-					if (e.nativeEvent.isComposing) return;
+					if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 					e.preventDefault();
 					finish(e.currentTarget.value);
 				} else if (e.key === 'Escape') {

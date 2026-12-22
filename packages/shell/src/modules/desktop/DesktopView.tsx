@@ -39,6 +39,7 @@ import { FIND_LINK, FindField } from './FindField';
 import { FindOffDesktop } from './FindOffDesktop';
 import { findTiles, offDesktopRows, type FindGroup } from './findDesktop';
 import { FirstUseDialog, type FirstUseStep, type IFirstUseSetup } from './FirstUseDialog';
+import { onOpenAppInfo } from './openAppInfo';
 import { ADD_ATTR, EDIT_STOP, HEADER_ATTR, TILE_MENU_STOP, desktopTour, tourMenuApp } from './desktopTour';
 import { confetti } from './confetti';
 import { isOrgAdminOf } from '../requests/requestRule';
@@ -714,6 +715,19 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const found = useMemo(() => findTiles(findGroups, nameOf, query), [findGroups, nameOf, query]);
 	const shownTile = (app: DesktopApp): boolean => found.visibleIds.has(app.id);
 
+	// Asked from outside the Desktop (the bell) to show an app's Info. Its tile shows it, so a search that hides the tile ends first.
+	const [infoFor, setInfoFor] = useState<string | null>(null);
+	useEffect(
+		() =>
+			onOpenAppInfo((id) => {
+				if (!apps.some((app) => app.id === id)) return false;
+				if (!found.visibleIds.has(id)) setFindText('');
+				setInfoFor(id);
+				return true;
+			}),
+		[apps, found.visibleIds],
+	);
+
 	// The header's rules (the pencil's hover and tip, the fades), the groups' and edit mode's, and focus rings for keyboard use only
 	injectHeaderStyles();
 	injectEditStyles();
@@ -1044,6 +1058,8 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 				look={tileStyle}
 				day1={day1Size}
 				first={found.active && found.firstId === app.id}
+				infoAsked={infoFor === app.id}
+				onInfoShown={() => setInfoFor(null)}
 				phone={phoneGrid}
 				editing={editing}
 				onEdit={doc ? () => setEditing((on) => !on) : undefined}
@@ -1460,7 +1476,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	// plan's fix, or opens its menu while editing); Esc clears the text, or leaves the field when it is empty
 	const onFindKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
 		if (e.key === 'Enter') {
-			if (e.nativeEvent.isComposing) return;
+			if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 			e.preventDefault();
 			if (found.firstId === null) return;
 			rootRef.current?.querySelector<HTMLElement>(`[data-rr-desktop-tile="${found.firstId.replace(/["\\]/g, '\\$&')}"] .${TILE.hit}`)?.click();

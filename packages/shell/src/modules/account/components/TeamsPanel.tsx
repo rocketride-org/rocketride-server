@@ -72,8 +72,9 @@ function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecor
 }
 
 /**
- * Whether a team is someone's only team: they join the default team when
- * they leave it (or it is deleted).
+ * Whether a team is someone's only team. An active member whose only team
+ * this is joins the default team when they leave it (or it is deleted); a
+ * pending invitee is not moved.
  *
  * @param member - The person.
  * @param teamId - The team.
@@ -126,7 +127,7 @@ export interface TeamsPanelProps {
 	profile: ConnectResult | null;
 	/** True when the current user has org.admin permissions. */
 	isOrgAdmin: boolean;
-	/** Loads a team's detail and the workspace's people (whose teams say who is on it): when its page opens, and after someone is added or removed. */
+	/** Loads a team's detail when its page opens. */
 	onLoadTeamDetail: (teamId: string) => void;
 	/** Creates a team. */
 	onCreateTeam: (name: string) => Promise<void>;
@@ -332,7 +333,7 @@ interface ITeamPageProps extends TeamsPanelProps {
  * @param props - See {@link ITeamPageProps}.
  * @returns The page.
  */
-const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, profile, isOrgAdmin, defaultId, onLoadTeamDetail, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onGone }) => {
+const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, profile, isOrgAdmin, defaultId, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onGone }) => {
 	const me = profile?.userId ?? '';
 	const myTeam = profile?.organization?.teams?.find((t) => t.id === team.id);
 	const canAdd = isOrgAdmin || (myTeam?.permissions?.includes('team.admin') ?? false);
@@ -357,11 +358,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 			const p = members.find((m) => m.userId === id);
 			if (await attempt(() => onAddTeamMember({ teamId: team.id, userId: id, permissions: DEFAULT_TEAM_PERMS }), '')) names.push((p?.displayName || p?.email || '').split(/\s+/)[0] ?? '');
 		}
-		if (names.length) {
-			showToast(`${nameList(names)} ${names.length === 1 ? 'is' : 'are'} on ${team.name} now.`);
-			// Who is on the team is read from the people's teams: read them again
-			onLoadTeamDetail(team.id);
-		}
+		if (names.length) showToast(`${nameList(names)} ${names.length === 1 ? 'is' : 'are'} on ${team.name} now.`);
 		setAdding(null);
 		setBusy(false);
 	};
@@ -369,8 +366,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	/** Takes someone off the team. */
 	const remove = async (p: MemberRecord): Promise<void> => {
 		setBusy(true);
-		// Who is on the team is read from the people's teams: read them again
-		if (await attempt(() => onRemoveTeamMember({ teamId: team.id, userId: p.userId }), `${p.displayName || p.email} is off ${team.name}.`)) onLoadTeamDetail(team.id);
+		await attempt(() => onRemoveTeamMember({ teamId: team.id, userId: p.userId }), `${p.displayName || p.email} is off ${team.name}.`);
 		setRemoving(null);
 		setBusy(false);
 	};

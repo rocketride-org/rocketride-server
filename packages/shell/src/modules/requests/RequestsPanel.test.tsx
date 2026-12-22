@@ -158,6 +158,24 @@ afterEach(() => {
 // TESTS
 // =============================================================================
 
+// First in the file: the shallow render never unmounts a pane, so a pane a later test mounts keeps its effects for the
+// file's life. Run before any, no pane exists, and only the module's own listener can turn the Approve off.
+test('a checkout closed with no Requests screen open turns its Approve off', async () => {
+	signIn({ requests: [request] });
+	// Stands for the checkout, so the subscribe is not held for a later listener
+	const off = ConnectionManager.getInstance().on('shell:subscribe', () => undefined);
+	try {
+		assert.deepEqual(await approve(request), { state: 'checkout' });
+
+		// Closed unpaid while no panel listens; a later read showing the app subscribed (bought elsewhere) shares nothing
+		ConnectionManager.getInstance().emit('shell:checkoutDismissed', { appId: request.appId });
+		await settle();
+		assert.equal(takeApproved([{ ...request, subscribed: true }]), null);
+	} finally {
+		off();
+	}
+});
+
 test('Approve on an unsubscribed request opens the checkout and shares nothing yet', async () => {
 	const server = { requests: [request] };
 	const client = signIn(server);
@@ -177,22 +195,6 @@ test('Approve on an unsubscribed request opens the checkout and shares nothing y
 		assert.deepEqual(client.publishApp.mock.calls[0].arguments, ['pub.paid', 2, '=team/t1']);
 		assert.match(textOf(pane.render()), /No requests right now\./);
 		assert.equal(toastStore.get()?.text, 'Shared Paid App with Team A.');
-	} finally {
-		off();
-	}
-});
-
-test('a checkout closed with no Requests screen open turns its Approve off', async () => {
-	signIn({ requests: [request] });
-	// Stands for the checkout, so the subscribe is not held for a later listener
-	const off = ConnectionManager.getInstance().on('shell:subscribe', () => undefined);
-	try {
-		assert.deepEqual(await approve(request), { state: 'checkout' });
-
-		// Closed unpaid while no panel listens; a later read showing the app subscribed (bought elsewhere) shares nothing
-		ConnectionManager.getInstance().emit('shell:checkoutDismissed', { appId: request.appId });
-		await settle();
-		assert.equal(takeApproved([{ ...request, subscribed: true }]), null);
 	} finally {
 		off();
 	}

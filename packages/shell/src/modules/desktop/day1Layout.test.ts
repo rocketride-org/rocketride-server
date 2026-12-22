@@ -146,6 +146,16 @@ test('Day 1 waits on another group the person made when the app moves there, and
 	assert.deepEqual(at(moved, 3, 0, 0), ON);
 });
 
+test('a seventh app in a group the person made ends Day 1 for the session: emptying that group does not bring it back', () => {
+	const at = (s: ComposedState, ...counts: number[]) => composedNext(s, { groups: gs(...counts), frozen: false, phone: false });
+	// Before the fix the latch waited on g1, and Day 1 came back at six apps once g1 was empty
+	const ended = at(ON, 6, 1);
+	assert.deepEqual(ended, OFF);
+	assert.deepEqual(at(ended, 6, 0), OFF);
+	// A latch already waiting on a group ends for the session when the apps reach seven
+	assert.deepEqual(at({ on: false, endedBy: ['g1'] }, 5, 2), OFF);
+});
+
 test('a first day starts Day 1 with up to six apps at once; a reload only with four', () => {
 	const first = (n: number, firstDay: boolean) => composedNext(null, { groups: gs(n), frozen: false, phone: false, firstDay });
 	assert.deepEqual(first(6, true), ON);

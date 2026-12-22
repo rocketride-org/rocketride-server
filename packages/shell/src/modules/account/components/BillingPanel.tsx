@@ -687,7 +687,8 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 						<EmptyState
 							title="No active subscriptions"
 							action={
-								onSubscribe ? (
+								// The checkout is an admin's, as on the plan card
+								isOrgAdmin && onSubscribe ? (
 									<Button variant="primary" onClick={onSubscribe}>
 										Choose a plan
 									</Button>

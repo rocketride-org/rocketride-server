@@ -12,7 +12,7 @@
 // one time per workspace in the shell prefs, kept by readSeen / writeSeen
 // below and nowhere else.
 
-import type { InboxApp, InboxLine as ServerLine, InboxTeam } from 'rocketride';
+import type { InboxLine } from 'rocketride';
 import type { ShellPrefsMap, TypedPrefsStore } from '../../components/workspace/prefsStore';
 import { dayOf, firstNameOf } from '../requests/requestRule';
 
@@ -20,18 +20,8 @@ import { dayOf, firstNameOf } from '../requests/requestRule';
 // THE LINES
 // =============================================================================
 
-/**
- * One line of the bell: the kinds the client names, plus the ones a newer
- * server sends. `payment_failed` stands while the workspace's last payment
- * is unpaid (admins); `team_version` is a team (or the workspace) moved to a
- * newer version of an app on the person's Desktop; `team_removed` is a team
- * (or the workspace) taking an app off it.
- */
-export type InboxLine =
-	| ServerLine
-	| { key: string; kind: 'payment_failed'; at: number }
-	| { key: string; kind: 'team_version'; at: number; app: InboxApp; team: InboxTeam; version: number }
-	| { key: string; kind: 'team_removed'; at: number; app: InboxApp; team: InboxTeam };
+/** One line of the bell: the client's inbox line. */
+export type { InboxLine };
 
 /** Every kind the bell draws; a line of any other kind is skipped. */
 const KINDS = new Set<string>(['tokens', 'team_added', 'team_joined', 'asked', 'request', 'payment_failed', 'team_version', 'team_removed']);

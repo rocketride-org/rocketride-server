@@ -9,7 +9,8 @@
  * owed-token banner), as the checkout it may open is an admin's; a price read that failed is said so with a retry, instead of
  * hiding the entry points as if no packs were sold; and a read that answered
  * with no pack on sale still hides them. A plan the server could not read is
- * not drawn as the Free plan. Run via `./builder shell:test`.
+ * not drawn as the Free plan, and the empty subscriptions card offers its
+ * plan choice to an admin only. Run via `./builder shell:test`.
  *
  * The runner has no DOM: the panel is drawn by the shallow render (its
  * children are not drawn; their props are what the panel gave them) and
@@ -24,6 +25,7 @@ import test, { before } from 'node:test';
 import React from 'react';
 import { Banner } from '../../../components/banner/Banner';
 import { Button } from '../../../components/button/Button';
+import { EmptyState } from '../../../components/empty-state/EmptyState';
 import { findAll, shallow } from '../../../util/testShallow';
 import type { CheckoutPlan } from '../../checkout/types';
 import type { CreditBalance } from '../../billing/types';
@@ -182,6 +184,15 @@ test('a plan the server could not read draws no plan card: the balance card show
 	// Before the fix the unread plan reached the plan card, which called it the Free plan and offered the checkout
 	assert.equal(findAll(tree, (element) => element.type === PlanCard).length, 0, 'an unread plan drew the plan card');
 	assert.equal(findAll(tree, (element) => element.type === CreditsPanel).length, 1, 'no balance card for an unread plan');
+});
+
+test('the empty subscriptions card offers Choose a plan to an admin only', () => {
+	const unread = { appId: PLATFORM_APP_ID, status: PLAN_UNREAD, plan: null };
+	const action = (isOrgAdmin: boolean): unknown => (findAll(draw({ isOrgAdmin, platformPlan: unread, onSubscribe: () => {} }), (element) => element.type === EmptyState)[0]?.props as AnyProps | undefined)?.action;
+
+	// Before the fix a member with an unread plan was offered the checkout the plan card withholds from them
+	assert.equal(action(false), undefined, 'a member was offered Choose a plan');
+	assert.ok(action(true), 'an admin lost Choose a plan');
 });
 
 test('a plan that was read draws the plan card', () => {

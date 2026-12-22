@@ -272,6 +272,8 @@ export function composedNext(s: ComposedState, i: { groups: readonly ComposedGro
 		return { on: composedFits(i.groups, FIT_MAX, i.firstDay ? FIT_MAX : FRESH_LIMIT), endedBy: null };
 	}
 	if (i.frozen) return s;
+	// A seventh app, in whichever group, ends it for the session: nothing is waited on
+	if (i.groups.reduce((sum, g) => sum + g.n, 0) > FIT_MAX) return s.on || s.endedBy ? { on: false, endedBy: null } : s;
 	if (s.on) return composedFits(i.groups, FIT_MAX) ? s : endedState(i.groups);
 	if (s.endedBy && !i.groups.some((g) => g.n > 0 && s.endedBy?.includes(g.id))) return composedFits(i.groups, FIT_MAX) ? { on: true, endedBy: null } : endedState(i.groups);
 	return s;

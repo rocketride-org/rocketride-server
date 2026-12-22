@@ -499,7 +499,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 													value={promoInput}
 													placeholder="Enter code"
 													onChange={(e) => { setPromoInput(e.target.value); setPromoError(null); }}
-													onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleApplyPromo(); } }}
+													onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); void handleApplyPromo(); } }}
 													disabled={promoBusy}
 													aria-label="Promo code"
 												/>

@@ -7,7 +7,8 @@
 
 /**
  * node:test suite for Find wired into DesktopView, drawn by the shallow
- * render. Run via `./builder shell:test`.
+ * render, and the Info ask from the bell over a search that hides the tile.
+ * Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -21,6 +22,7 @@ import { FindField } from './FindField';
 import { FindOffDesktop } from './FindOffDesktop';
 import type { OffDesktopRow } from './findDesktop';
 import { DesktopView } from './DesktopView';
+import { openAppInfo } from './openAppInfo';
 import type { DesktopApp, DesktopViewProps } from './types';
 
 type AnyProps = Record<string, any>;
@@ -108,6 +110,18 @@ test('typing keeps the matching tiles and hides the add tile; Enter presses the 
 	assert.ok(addTile(tree));
 });
 
+test('an Enter that ends an IME composition (keyCode 229, isComposing false as Safari sends it) presses no tile', () => {
+	const d = draw({ find: true });
+	const tree = type(d, 'NO');
+	const pressed: string[] = [];
+	(tree as unknown as { ref: { current: unknown } }).ref.current = {
+		querySelector: (selector: string) => ({ click: () => pressed.push(selector) }),
+	};
+	(field(tree)!.props as AnyProps).onKeyDown({ key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault() {}, currentTarget: { blur() {} } });
+	// Before the fix only isComposing was read, and the first match opened while the person was still picking characters
+	assert.deepEqual(pressed, []);
+});
+
 test('with groups, a collapsed group with a match is drawn open without changing it, and groups with none are not drawn', () => {
 	identity._currentValue = {
 		userId: 'u1',
@@ -145,4 +159,27 @@ test('with no tile matching, Search the Catalog carries the trimmed text, else o
 	assert.equal(onAddApps.mock.callCount(), 1);
 
 	assert.equal(searchButton(type(draw({ find: true, onAddApps: undefined }), 'zzz')), undefined);
+});
+
+test('asked for the Info of an app a search hides, the Desktop ends the search and its tile opens the Info', () => {
+	// An app only this test draws: a view an earlier test left listening does not hold it
+	const d = draw({ find: true, apps: [...APPS, { id: 'acme.ledger', moduleId: 'acme_ledger', name: 'Ledger' }] });
+	assert.deepEqual(tileIds(type(d, 'plan')), ['acme.planner']);
+
+	// Before the fix the Ledger tile was not drawn, so nothing heard the ask and nothing opened
+	assert.equal(openAppInfo('acme.ledger'), true);
+	const tree = redraw(d);
+	assert.equal((field(tree)!.props as AnyProps).value, '');
+	const card = find(tree, (element) => element.type === DesktopAppCard && (element.props as AnyProps).app.id === 'acme.ledger');
+	assert.equal((card?.props as AnyProps | undefined)?.infoAsked, true, 'the Ledger tile was not asked to open its Info');
+
+	// Once the tile has opened it, the ask is spent
+	(card!.props as AnyProps).onInfoShown();
+	const after = redraw(d);
+	assert.equal((find(after, (element) => element.type === DesktopAppCard && (element.props as AnyProps).app.id === 'acme.ledger')!.props as AnyProps).infoAsked, false);
+});
+
+test('an app the Desktop does not hold is not claimed', () => {
+	draw({ find: true });
+	assert.equal(openAppInfo('acme.nowhere'), false);
 });
