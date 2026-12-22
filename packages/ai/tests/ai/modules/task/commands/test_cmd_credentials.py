@@ -5424,21 +5424,26 @@ async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, mon
 
 
 @pytest.mark.asyncio
-async def test_a_keyring_file_fault_during_credentials_command_logs_a_server_warning(keyring, monkeypatch):
-    """A damaged keyring refusing a credentials command logs a warning for the server operator."""
+@pytest.mark.parametrize('subcommand', ['list', 'create'])
+async def test_a_keyring_file_fault_during_credentials_command_logs_a_server_warning(keyring, monkeypatch, subcommand):
+    """A damaged keyring refusing a credentials command logs its fault for the operator and tells the caller no path."""
     from ai.credentials.credentials_file import CredentialsFileError
 
     logged = []
     monkeypatch.setattr(cmd_credentials, 'warning', logged.append)
-    monkeypatch.setattr(
-        keyring,
-        'create',
-        lambda **kw: (_ for _ in ()).throw(
-            CredentialsFileError('The keyring key file /tmp/credentials.key is missing')
-        ),
-    )
 
-    with pytest.raises(CredentialsFileError):
-        await _call(_conn(), 'create', **_create_args())
+    def unreadable(*args, **kw):
+        raise CredentialsFileError('The keyring key file /tmp/credentials.key is missing')
 
-    assert any('credentials.create' in msg and 'credentials.key' in msg for msg in logged)
+    monkeypatch.setattr(keyring, subcommand, unreadable)
+    arguments = _create_args() if subcommand == 'create' else {}
+
+    with pytest.raises(RuntimeError) as refused:
+        await _call(_conn(), subcommand, **arguments)
+
+    # The caller is told the keyring cannot be read, never where its files are; the server log keeps the path
+    assert not isinstance(refused.value, CredentialsFileError)
+    assert str(refused.value) == cmd_credentials.KEYRING_FAULT_TEXT
+    assert 'credentials.key' not in str(refused.value) and '/tmp' not in str(refused.value)
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+    assert any(f'credentials.{subcommand}' in msg and 'credentials.key' in msg for msg in logged)

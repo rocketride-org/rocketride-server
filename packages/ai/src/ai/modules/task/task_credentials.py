@@ -1556,10 +1556,13 @@ async def look_up(
     if account.status != 'active':
         raise CredentialMissing(node_id, decl, CONNECTION_DISABLED, **found)
     # A connection whose sealed secret no longer opens (a seal copied from another row, or damaged) cannot run
-    # the node: refused here, at start, rather than when the node first asks for its secret
-    seal_opens = getattr(backend, 'seal_opens', None)
-    if callable(seal_opens) and not await asyncio.to_thread(seal_opens, account.row_id):
-        raise CredentialMissing(node_id, decl, CONNECTION_DISABLED, **found)
+    # the node: refused here, at start, rather than when the node first asks for its secret. Its owner fixes it
+    # by entering the secret again, so it is said as SIGN_IN_NEEDED: the connection is not disabled. The check is
+    # looked up on the backend's class, so an object that answers every name (a recording fake) is not taken for
+    # a backend that can open a seal
+    seal_opens = getattr(type(backend), 'seal_opens', None)
+    if callable(seal_opens) and not await asyncio.to_thread(seal_opens, backend, account.row_id):
+        raise CredentialMissing(node_id, decl, SIGN_IN_NEEDED, **found)
     mismatch = match_problem(decl, account, stored)
     if mismatch is not None:
         raise CredentialMissing(node_id, decl, CONNECTION_MISMATCH, mismatch=mismatch, **found)

@@ -756,9 +756,39 @@ async def test_a_connection_whose_seal_fails_or_owner_changed_is_refused(tmp_pat
             await look_up(
                 'store_1', CredentialDecl('qdrant'), {'connection': 'row-y'}, None, org_id=ORG, levels=(('user', USER),)
             )
-        assert missing.value.code == (CONNECTION_DISABLED if tamper == 'copy-seal' else NAME_NOT_FOUND)
+        # A seal that no longer opens is fixed by entering the secret again: it needs signing in, it is not disabled
+        assert missing.value.code == (SIGN_IN_NEEDED if tamper == 'copy-seal' else NAME_NOT_FOUND)
+        if tamper == 'copy-seal':
+            assert missing.value.entry['text'] == 'row-y (yours) needs signing in again'
     finally:
         set_keyring_backend(None)
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_answers_every_name_is_not_taken_to_check_seals():
+    """An object whose ``__getattr__`` answers any name has no seal check: its active connection is found."""
+
+    class _Answering(_Keyring):
+        def __getattr__(self, method):
+            if method.startswith('__'):
+                raise AttributeError(method)
+
+            def call(**arguments):
+                self.calls.append((method, arguments))
+
+            return call
+
+    ring = _Answering(ROW)
+    set_keyring_backend(ring)
+    try:
+        account = await look_up(
+            'store_1', CredentialDecl('qdrant'), {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),)
+        )
+    finally:
+        set_keyring_backend(None)
+
+    assert account.row_id == ROW.row_id
+    assert ring.called() == ['named']
 
 
 @pytest.mark.asyncio
