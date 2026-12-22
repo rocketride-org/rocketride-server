@@ -744,6 +744,24 @@ def test_filesystem_drive_relative_root_takes_its_drive_directory_at_constructio
     )
 
 
+def test_filesystem_constructor_takes_its_root_from_anchor_root(tmp_path, monkeypatch):
+    """The constructor anchors the URL's path through ``_anchor_root`` once, at construction, and keeps what it returns."""
+    anchored = tmp_path / 'anchored'
+    anchored.mkdir()
+    calls = []
+
+    def spy(raw):
+        calls.append(raw)
+        return str(anchored)
+
+    monkeypatch.setattr(filesystem_module, '_anchor_root', spy)
+    store = FilesystemStore('filesystem://C:store')
+    store._sweeper.join(timeout=2)
+
+    assert calls == ['C:store']
+    assert store._raw_root == anchored
+
+
 def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
     """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
     if sys.platform == 'win32':
