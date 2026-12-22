@@ -9,8 +9,8 @@
  * node:test suite for the shell's desktop adapter writes: a failed
  * `desktop_add` reaches the caller instead of being swallowed, so the
  * first-use answer can name the app; `removeApp` returns its promise, and a
- * failed removal is logged and settles (the tile's Remove ignores the
- * result). Run via `./builder shell:test`.
+ * failed removal rejects (the tile says so and comes back). Run via
+ * `./builder shell:test`.
  *
  * The connected client is the ConnectionManager's, stood in for here.
  */
@@ -81,16 +81,13 @@ test('addApp resolves once desktop_add is done', async () => {
 	assert.equal(settled, true);
 });
 
-test('removeApp returns its promise; a failed removal is logged and settles', async () => {
+test('removeApp returns its promise; a failed removal rejects', async () => {
 	// Before R356 removeApp returned nothing, so there was no promise to wait on
-	const log = mock.method(console, 'log', () => {});
 	standInClient(() => Promise.reject(new Error('busy')));
 	const adapter = createShellDesktopAdapter();
 	const remove = adapter.removeApp!('rocketride.pipeBuilder');
 	assert.ok(remove instanceof Promise, 'removeApp does not return its promise');
-	await remove;
-	assert.equal(log.mock.callCount(), 1);
-	assert.match(String(log.mock.calls[0].arguments[0]), /desktop_remove rocketride\.pipeBuilder failed/);
+	await assert.rejects(remove, /busy/);
 });
 
 test('with no client, an add rejects: it was never sent, so the starter app did not land', async () => {

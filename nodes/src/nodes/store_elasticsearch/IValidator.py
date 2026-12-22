@@ -26,9 +26,9 @@ Elasticsearch / OpenSearch save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the index or
-collection name, the port, the host and the basic-auth user name. An Elastic Cloud
-deployment's URL and key are its Elasticsearch connection's, which no save
-reads. A save runs on the server's event
+collection name, the port and the host. An Elastic Cloud deployment's URL and
+key are its Elasticsearch connection's, and an OpenSearch login is its OpenSearch
+connection's, which no save reads. A save runs on the server's event
 loop, so nothing here calls the server: a wrong key or password, or an
 unreachable host, is reported when the node starts (``IGlobal.beginGlobal``).
 """
@@ -124,35 +124,27 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
 
 def check_opensearch(config: Mapping) -> None:
     """
-    Check the OpenSearch config's host, collection name and basic-auth user name.
+    Check the OpenSearch config's host and collection name.
 
     Reports the first problem with ``warning()`` and never raises: the user
-    is still editing the node. A host, collection or user name that is not
-    text is a problem too.
+    is still editing the node. A host or collection name that is not text is
+    a problem too.
 
     Args:
-        config: The resolved node config (host, collection, auth; username on the basic branch).
+        config: The resolved node config (host, collection).
     """
-    use_auth = config['auth'] == 'basic'
-    fields = [('Host', config['host']), ('Collection name', config['collection'])]
-    if use_auth:
-        fields.append(('Username', config['username']))
-    for label, value in fields:
+    for label, value in (('Host', config['host']), ('Collection name', config['collection'])):
         if not isinstance(value or '', str):
             warning(f'{label} must be text')
             return
     host = (config['host'] or '').strip()
     collection = (config['collection'] or '').strip()
-    username = (config['username'] or '').strip() if use_auth else None
 
     if not host:
         warning('Host is required for OpenSearch')
         return
     if collection and not INDEX_NAME_RE.fullmatch(collection):
         warning("Collection name is invalid. Use 1-255 chars: letters, digits, '_', '-', '.'; no '/' or spaces")
-        return
-    if use_auth and not username:
-        warning('Username is required when basic auth is enabled')
 
 
 class IValidator(IValidatorBase):

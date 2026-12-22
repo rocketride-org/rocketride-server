@@ -8,8 +8,8 @@ Saving an Elasticsearch or OpenSearch node checks its shape and its local fields
 
 ``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
 schema check (a config that does not fit is a hard ``ConfigError``) and the
-local checks with their words (index or collection name, port, host, the
-basic-auth user name), and no longer asks Elasticsearch for its cluster health
+local checks with their words (index or collection name, port, host), and
+no longer asks Elasticsearch for its cluster health
 or pings OpenSearch. A refused key or password, or an unreachable host, is
 named when the node starts (``IGlobal.beginGlobal``), in one fixed sentence
 that carries neither the host, the credential nor the client's text.
@@ -81,7 +81,8 @@ def _validator(logical_type, **config):
         ('rocketride.elasticsearch', {}),
         # An Elastic Cloud type holds no host or key: they are its connection's
         ('rocketride.elasticsearch', {'profile': 'cloud-hosted'}),
-        ('rocketride.opensearch', {'basic': {'password': 'pw'}}),
+        # Basic authentication holds no login: it is its OpenSearch connection's
+        ('rocketride.opensearch', {'connection': 'OpenSearch', 'auth': 'basic'}),
         ('rocketride.opensearch', {'auth': 'none'}),
     ],
     ids=['es-self-managed', 'es-cloud', 'os-basic', 'os-no-auth'],
@@ -120,13 +121,8 @@ def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, logic
             {'collection': 'bad/name', 'auth': 'none'},
             "Collection name is invalid. Use 1-255 chars: letters, digits, '_', '-', '.'; no '/' or spaces",
         ),
-        (
-            'rocketride.opensearch',
-            {'basic': {'username': '', 'password': 'pw'}},
-            'Username is required when basic auth is enabled',
-        ),
     ],
-    ids=['es-index', 'es-port', 'os-host', 'os-collection', 'os-username'],
+    ids=['es-index', 'es-port', 'os-host', 'os-collection'],
 )
 def test_a_local_check_still_warns_with_its_words(no_network, warnings, logical_type, config, words):
     _validator(logical_type, **config).validateConfig()
@@ -186,13 +182,8 @@ def test_every_check_runs_whatever_another_found(warnings, port, port_words):
         ('rocketride.elasticsearch', {'index': ['${ROCKETRIDE_ES_INDEX}']}, 'index'),
         ('rocketride.opensearch', {'host': ['${ROCKETRIDE_OS_HOST}'], 'auth': 'none'}, 'host'),
         ('rocketride.opensearch', {'collection': ['${ROCKETRIDE_OS_COLLECTION}'], 'auth': 'none'}, 'collection'),
-        (
-            'rocketride.opensearch',
-            {'basic': {'username': ['${ROCKETRIDE_OS_USER}'], 'password': 'pw'}},
-            'basic.username',
-        ),
     ],
-    ids=['es-index', 'os-host', 'os-collection', 'os-username'],
+    ids=['es-index', 'os-host', 'os-collection'],
 )
 def test_a_list_holding_a_placeholder_is_refused_by_the_schema(no_network, warnings, logical_type, config, field):
     """A value holding ${...} is type-checked as written: the schema refuses a list, naming the field."""
@@ -216,11 +207,10 @@ def test_an_index_that_is_not_text_does_not_hide_a_bad_port(warnings, index):
     [
         ('host', 'Host must be text'),
         ('collection', 'Collection name must be text'),
-        ('username', 'Username must be text'),
     ],
 )
 def test_an_opensearch_dict_holding_a_placeholder_is_a_warning(warnings, field, words):
-    config = {'host': 'localhost:9200', 'collection': 'docs', 'auth': 'basic', 'username': 'admin'}
+    config = {'host': 'localhost:9200', 'collection': 'docs', 'auth': 'none'}
     config[field] = {'name': '${ROCKETRIDE_OS_VALUE}'}
 
     search_validator.check_opensearch(config)
@@ -347,11 +337,20 @@ def test_a_tls_failure_is_named_as_such(monkeypatch):
     assert str(error) == "Elasticsearch: could not reach Elasticsearch (TLS refused): check the node's Host and Port"
 
 
-def test_a_refused_opensearch_sign_in_names_the_username_and_password(monkeypatch):
-    error = _begin_opensearch(monkeypatch, {'basic': {'password': 'pw-REAL'}}, _AuthenticationException('401'))
+def test_a_refused_opensearch_sign_in_names_the_connection_never_its_password(monkeypatch):
+    fields = {'url': f'https://{_HOST}:9200', 'username': 'svc', 'password': 'pw-REAL'}
+    served = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=fields))
+    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
+    error = _begin_opensearch(monkeypatch, {'auth': 'basic'}, _AuthenticationException('401'))
 
-    assert str(error) == "OpenSearch: OpenSearch refused the sign-in: check the node's Username and Password"
-    assert 'pw-REAL' not in str(error)
+    assert str(error) == "OpenSearch: OpenSearch refused the sign-in: check the node's OpenSearch connection"
+    assert 'pw-REAL' not in str(error) and _HOST not in str(error)
+
+
+def test_an_opensearch_server_that_wants_a_login_names_the_authentication(monkeypatch):
+    error = _begin_opensearch(monkeypatch, {'auth': 'none'}, _AuthenticationException('401'))
+
+    assert str(error) == "OpenSearch: OpenSearch refused the sign-in: check the node's Authentication"
 
 
 def test_an_opensearch_timeout_names_the_host(monkeypatch):

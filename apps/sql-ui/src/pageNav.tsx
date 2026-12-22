@@ -21,13 +21,13 @@
 // SOFTWARE.
 
 // =============================================================================
-// PAGE NAV — in-connection page navigation (pages instead of inner documents)
+// PAGE NAV — workbench page navigation (pages instead of inner documents)
 // =============================================================================
 //
-// The connection workbench hosts query / data / design surfaces as PAGES of
+// The database workbench hosts query / data / design surfaces as PAGES of
 // one document (no inner tab strip). Everything that opens one of them (the
 // record drawer's buttons, the history panel's "open in new query") goes
-// through this context — every surface renders inside a connection
+// through this context — every surface renders inside a database
 // workbench, which always provides it.
 // =============================================================================
 
@@ -43,7 +43,7 @@ export interface SqlQuerySeed {
 	origin?: 'generated';
 }
 
-/** In-connection page navigation (see the file header). */
+/** Workbench page navigation (see the file header). */
 export interface SqlPageNav {
 	/** Shows the QUERY page, seeded (replaces the page's current query). */
 	openQuery(seed: SqlQuerySeed): void;
@@ -55,16 +55,16 @@ export interface SqlPageNav {
 
 const SqlPageNavContext = createContext<SqlPageNav | null>(null);
 
-/** The connection workbench's provider. */
+/** The database workbench's provider. */
 export const SqlPageNavProvider = SqlPageNavContext.Provider;
 
 /**
- * The enclosing connection workbench's page navigation.
+ * The enclosing database workbench's page navigation.
  *
  * @throws When no workbench provider is mounted above the caller.
  */
 export function useSqlPageNav(): SqlPageNav {
 	const nav = useContext(SqlPageNavContext);
-	if (!nav) throw new Error('useSqlPageNav requires a connection workbench (SqlPageNavProvider).');
+	if (!nav) throw new Error('useSqlPageNav requires a database workbench (SqlPageNavProvider).');
 	return nav;
 }

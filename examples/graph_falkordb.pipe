@@ -23,6 +23,7 @@
       "provider": "rocketride.graph_falkordb",
       "name": "FalkorDB",
       "config": {
+        "connection": "FalkorDB",
         "graph": "smoke",
         "db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
         "allow_execute": false,
@@ -30,7 +31,6 @@
         "max_attempts": 5,
         "max_execute_rows": 25000,
         "max_rows": 250,
-        "profile": "connection",
         "query_timeout_ms": 30000
       },
       "input": [
@@ -52,7 +52,7 @@
       "id": "llm_anthropic_1",
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {"model": "claude-sonnet-4-6"},
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",

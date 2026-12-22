@@ -137,12 +137,14 @@ def _http_error(status: int, body: dict | None = None):
 
 def _instance(*, tier: str, allow_hard_delete: bool = False) -> IInstance:
     inst = IInstance()
-    cfg = {'access': tier, 'allowHardDelete': allow_hard_delete}
+    cfg = {'outlookMailAccess': tier, 'allowHardDelete': allow_hard_delete}
     access = resolve_microsoft_access(cfg, OUTLOOK_MAIL)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
-    inst.IGlobal = types.SimpleNamespace(auth=auth, cfg={'authType': 'user'}, access=access)
+    inst.IGlobal = types.SimpleNamespace(
+        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+    )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
     return inst
@@ -150,28 +152,28 @@ def _instance(*, tier: str, allow_hard_delete: bool = False) -> IInstance:
 
 class TestModuleLevelGuards:
     def test_require_send_passes_for_send_tier(self):
-        access = resolve_microsoft_access({'access': 'send'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'send'}, OUTLOOK_MAIL)
         _require_send(access)  # must not raise
 
     def test_require_send_passes_for_modify_tier(self):
-        access = resolve_microsoft_access({'access': 'modify'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'modify'}, OUTLOOK_MAIL)
         _require_send(access)  # must not raise
 
     def test_require_send_blocks_readonly_tier(self):
-        access = resolve_microsoft_access({'access': 'readonly'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'readonly'}, OUTLOOK_MAIL)
         with pytest.raises(MicrosoftAccessError, match='send scope'):
             _require_send(access)
 
     def test_require_modify_blocks_send_tier(self):
         # (b) send tier lacks Mail.ReadWrite: _require_modify blocks it even
         # though it passes _require_send.
-        access = resolve_microsoft_access({'access': 'send'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'send'}, OUTLOOK_MAIL)
         with pytest.raises(MicrosoftAccessError, match='modify scope'):
             _require_modify(access)
         _require_send(access)  # ... but the send-class guard passes
 
     def test_require_modify_passes_for_modify_tier(self):
-        access = resolve_microsoft_access({'access': 'modify'}, OUTLOOK_MAIL)
+        access = resolve_microsoft_access({'outlookMailAccess': 'modify'}, OUTLOOK_MAIL)
         _require_modify(access)  # must not raise
 
 
