@@ -336,15 +336,15 @@ async def reap(process: asyncio.subprocess.Process, pipes: Sequence[int] = (1, 2
     # asyncio has no public way to close a child's pipes; a test's stand-in has no transport
     transport = getattr(process, '_transport', None)
     if transport is not None:
-        while process.returncode is None:
-            await asyncio.sleep(0.01)
-        stdin = transport.get_pipe_transport(0)
-        # Nobody will take what is left to write, and close() would wait for it to be taken
-        if stdin is not None and (not stdin.is_closing() or stdin.get_write_buffer_size()):
-            stdin.abort()
         output = [pipe for pipe in map(transport.get_pipe_transport, pipes) if pipe is not None]
-        deadline = time.monotonic() + CONST_PIPE_GRACE
         try:
+            while process.returncode is None:
+                await asyncio.sleep(0.01)
+            stdin = transport.get_pipe_transport(0)
+            # Nobody will take what is left to write, and close() would wait for it to be taken
+            if stdin is not None and (not stdin.is_closing() or stdin.get_write_buffer_size()):
+                stdin.abort()
+            deadline = time.monotonic() + CONST_PIPE_GRACE
             while any(not pipe.is_closing() for pipe in output) and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
         finally:
