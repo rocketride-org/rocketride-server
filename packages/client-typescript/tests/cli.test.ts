@@ -367,13 +367,19 @@ describe('CLI stop Integration Tests', () => {
 describe('CLI profile Integration Tests', () => {
 	const TOKEN_BASE = 'ts-cli-profile';
 
-	// Each test runs on an engine of its own. A profiling session lives in
-	// the engine process, and controls of the same shape share one engine: a run
-	// that attached to an engine an earlier test still held could read that test's
-	// session. A spec call whose thread count departs from the default (64) keys
-	// an engine of its own (task_server: properties_digest), so each test takes a
-	// count no other test or suite uses. Component ids would not do: the engine key
-	// is built on the shape hash, which ignores them.
+	// Each test runs on an engine of its own. A profiling session lives in the
+	// engine process, and anyone but an admin may profile only a private engine
+	// whose key names them (cmd_cprofile: _check_profile_access), so every run
+	// here asks for one with the engine argument --isolated. A run without it is
+	// on a shared engine, and the server ignores its threads and args. An
+	// isolated engine is keyed by the pipeline's shape, a digest of the call's
+	// threads, args and paying org, and the caller (task_server: _engine_shape,
+	// engine_key: properties_digest): two isolated runs of this caller with the
+	// same pipeline, threads and args hold one engine, and either could read the
+	// other's session. So each test takes a thread count no other test or suite
+	// uses. Component ids would not do: the shape hash ignores them. Other args
+	// would not do either: a hosted engine takes only --trace and --isolated.
+	const ISOLATED = ['--isolated'];
 	let threads = 1;
 
 	let client: RocketRideClient;
@@ -385,7 +391,7 @@ describe('CLI profile Integration Tests', () => {
 		await client.connect();
 		pipelineToken = '';
 		threads += 1;
-		pipelineToken = (await client.use({ pipeline: getEchoPipeline(), token: privateToken(TOKEN_BASE), threads })).token;
+		pipelineToken = (await client.use({ pipeline: getEchoPipeline(), token: privateToken(TOKEN_BASE), threads, args: ISOLATED })).token;
 		tokenArgs = ['--token', pipelineToken];
 	});
 
@@ -463,8 +469,10 @@ describe('CLI profile Integration Tests', () => {
 	it('should list which tasks are being profiled', async () => {
 		let other: string | undefined;
 		try {
-			// A different pipeline: identical content would share the profiled task's engine.
-			other = (await client.use({ pipeline: getToolPipeline(), token: privateToken(`${TOKEN_BASE}-other`) })).token;
+			// A different pipeline, so a different shape and an engine apart from the profiled
+			// task's. Isolated too: profile list reads its status, which only an admin may read
+			// on a shared engine.
+			other = (await client.use({ pipeline: getToolPipeline(), token: privateToken(`${TOKEN_BASE}-other`), args: ISOLATED })).token;
 			expect((await client.cprofileStart(pipelineToken)).status).toBe('started');
 
 			let result = await runCli(['profile', 'list', '--json', ...serverArgs()]);

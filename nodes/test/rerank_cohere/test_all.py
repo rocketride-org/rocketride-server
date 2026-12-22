@@ -47,6 +47,12 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 #: The key of the node's Cohere connection, as ``self.server.credentials('cohere')`` serves it.
 _KEY = 'cohere-test-key'
 
+
+def _connection(allowed='*'):
+    """The node's Cohere connection, allowing ``allowed`` for ``profile`` (every model by default)."""
+    return StandInServer({'cohere': {'apikey': _KEY}}, scopes={'cohere': {'profile': allowed}}).credentials('cohere')
+
+
 # ---------------------------------------------------------------------------
 # Module loading helpers
 # ---------------------------------------------------------------------------
@@ -167,7 +173,8 @@ _CALL = {'top_n': 3, 'model': 'rerank-english-v3.0'}
 
 
 class TestRerankClient:
-    def _make_client(self, mock_response=None):
+    def _make_client(self, mock_response=None, connection=None):
+        connection = connection or _connection()
         response = mock_response or _make_mock_rerank_response(
             [
                 {'index': 2, 'relevance_score': 0.95},
@@ -177,7 +184,7 @@ class TestRerankClient:
         )
         mock_cohere_client = _make_cohere_client_mock(response)
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', {}, _KEY)
+            client = RerankClient('rerank_cohere', {}, connection)
         client._client = mock_cohere_client
         return client
 
@@ -236,6 +243,25 @@ class TestRerankClient:
             documents=['d'],
             top_n=3,
         )
+
+    def test_a_model_the_connection_does_not_allow_never_reaches_cohere(self):
+        client = self._make_client(connection=_connection(['rerank-v3.5']))
+
+        with pytest.raises(CredentialRefused) as refused:
+            client.rerank(query='q', documents=['d'], top_n=3, model='rerank-english-v3.0')
+
+        assert refused.value.code == 'not_allowed' and 'rerank-english-v3.0' in str(refused.value)
+        client._client.rerank.assert_not_called()
+
+    def test_a_custom_model_is_reranked_only_when_the_connection_allows_every_model(self):
+        listed = self._make_client(connection=_connection(['rerank-v3.5', 'custom']))
+        with pytest.raises(CredentialRefused):
+            listed.rerank(query='q', documents=['d'], top_n=3, model='my-reranker')
+        listed._client.rerank.assert_not_called()
+
+        every = self._make_client(connection=_connection('*'))
+        every.rerank(query='q', documents=['a', 'b', 'c'], top_n=3, model='my-reranker')
+        assert every._client.rerank.call_args.kwargs['model'] == 'my-reranker'
 
     def test_rerank_empty_query_raises(self):
         client = self._make_client()
@@ -307,8 +333,9 @@ class TestRerankClient:
 
     def test_the_sdk_is_built_from_the_connections_key(self):
         """The SDK gets the connection's key and an httpx client with Cohere's own timeout."""
+        connection = _connection()
         with patch.object(_rerank_client_mod, 'CohereClient') as mock_client_cls:
-            client = RerankClient('rerank_cohere', {}, _KEY)
+            client = RerankClient('rerank_cohere', {}, connection)
         mock_client_cls.assert_called_once_with(
             api_key=_KEY, base_url='https://api.cohere.com', httpx_client=client._http_client
         )
@@ -401,7 +428,7 @@ def rerank_pkg():
 def connected(rerank_pkg, monkeypatch):
     """The node's ``self.server`` serves its IGlobal the Cohere connection's key."""
     iglobal_mod, _ = rerank_pkg
-    server = StandInServer({'cohere': {'apikey': _KEY}})
+    server = StandInServer({'cohere': {'apikey': _KEY}}, scopes={'cohere': {'profile': '*'}})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(iglobal_mod.IGlobal, 'server', server)
     return server
@@ -453,7 +480,7 @@ class TestIGlobal:
         reranker = iglobal._reranker
         iglobal.endGlobal()
 
-        assert connected.fetches == [('cohere', ())], 'one fetch, in beginGlobal'
+        assert connected.fetches == ['cohere'], 'one fetch, in beginGlobal'
         assert reranker._client.api_key == _KEY, "the connection's key reached the SDK"
         assert reranker._http_client.is_closed, 'endGlobal closed the client'
 
@@ -473,7 +500,7 @@ class TestIGlobal:
     @pytest.mark.parametrize(
         'stored, expected',
         [
-            ({}, ('rerank-english-v3.0', 5, 0.0)),
+            ({}, ('rerank-v5.0-pro', 5, 0.0)),
             ({'profile': 'rerank-v3.5', 'top_n': 2}, ('rerank-v3.5', 2, 0.0)),
             (
                 {'profile': 'custom', 'custom': {'model': 'my-reranker'}, 'min_score': 0.4},
@@ -796,8 +823,9 @@ class TestRerankExceptions:
 
     def test_exception_preserves_original_cause(self):
         mock_cohere_client = _make_cohere_client_mock(_make_mock_rerank_response([]))
+        connection = _connection()
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', {}, _KEY)
+            client = RerankClient('rerank_cohere', {}, connection)
 
         original = _rerank_client_mod.UnauthorizedError('original error')
         client._client.rerank.side_effect = original

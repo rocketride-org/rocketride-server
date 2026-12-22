@@ -63,6 +63,7 @@
 			"maximum": 50
 		},
 		"require_tool_call": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "boolean",
@@ -71,6 +72,7 @@
 			"description": "Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default."
 		},
 		"tool_timeout": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "integer",
@@ -81,6 +83,7 @@
 			"description": "Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit."
 		},
 		"verify_tool": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -89,6 +92,7 @@
 			"description": "Name of a connected tool that checks the work, such as a compiler or test runner (e.g. workspace.compile). When set, the agent must call it after its last change and fix what it reports before it may finish. Leave empty when no such tool is connected."
 		},
 		"verify_args": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
