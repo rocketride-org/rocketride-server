@@ -22,7 +22,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, holdsPlatformPlan, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
+import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
 import type { ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { AgentHeader } from './AgentHeader';
@@ -187,8 +187,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	const authUser = useAuthUser();
 	const who = useMemo<FailureViewer>(() => {
 		const plan = authUser?.platformPlan;
-		// planHeld calls the shell's plan test only with this plan, once there is one
-		return { admin: authUser?.organization?.permissions?.includes('org.admin') ?? false, held: planHeld(plan, () => holdsPlatformPlan(plan)) };
+		return { admin: authUser?.organization?.permissions?.includes('org.admin') ?? false, held: planHeld(plan) };
 	}, [authUser]);
 	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who), [simple, agent, editable, who]);
 
