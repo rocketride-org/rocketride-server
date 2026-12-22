@@ -75,9 +75,9 @@ stream that arrived with no description, or with an empty one, gets no `source` 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `pose_estimation.max_persons` | `number` | **Max persons per frame**<br/>Cap on persons retained per frame (sorted by detection score). Limits memory + compute on crowd scenes. | `20` |
-| `pose_estimation.profile` | `string` | **Model** | `"rtmpose-medium"` |
-| `pose_estimation.threshold` | `number` | **Keypoint score threshold**<br/>Minimum per-keypoint confidence (0.0–1.0). Keypoints below this score are skipped when drawing the skeleton. | `0.3` |
+| `model` | `string (selector)` | **Model**<br/>One of: `rtmpose-tiny`, `rtmpose-medium`, `rtmpose-large` | `"rtmpose-medium"` |
+| `threshold` | `number` | **Keypoint score threshold**<br/>Minimum per-keypoint confidence (0.0-1.0). Keypoints below this score are skipped when drawing the skeleton. | `0.3` |
+| `max_persons` | `integer` | **Max persons per frame**<br/>Cap on persons retained per frame (sorted by detection score). Limits memory + compute on crowd scenes. | `20` |
 
 ## Source
 

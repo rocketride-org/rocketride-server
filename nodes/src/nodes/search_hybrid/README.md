@@ -82,10 +82,12 @@ The incoming question and the documents mapped back into the result are deep-cop
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `search_hybrid.alpha` | `number` | **Alpha (vector weight)**<br/>Weight for vector scores (0.0 = BM25 only, 1.0 = vector only, 0.5 = balanced) | `0.5` |
-| `search_hybrid.profile` | `string` | **Search mode**<br/>Select the balance between vector and keyword search | `"balanced"` |
-| `search_hybrid.rrf_k` | `number` | **RRF constant (k)**<br/>Reciprocal Rank Fusion constant. Higher values reduce impact of top rankings | `60` |
-| `search_hybrid.top_k` | `number` | **Top K results**<br/>Maximum number of results to return after hybrid ranking | `10` |
+| `profile` | `string (selector)` | **Search mode**<br/>Select the balance between vector and keyword search<br/>One of: `balanced`, `semantic`, `keyword` | `"balanced"` |
+| `top_k` | `integer` | **Top K results**<br/>Maximum number of results to return after hybrid ranking | `10` |
+| `rrf_k` | `integer` | **RRF constant (k)**<br/>Reciprocal Rank Fusion constant. Higher values reduce impact of top rankings | `60` |
+| `balanced.alpha` | `number` | **Alpha (vector weight)**<br/>Weight for vector scores (0.0 = BM25 only, 1.0 = vector only, 0.5 = balanced) | `0.5` |
+| `semantic.alpha` | `number` | **Alpha (vector weight)**<br/>Weight for vector scores (0.0 = BM25 only, 1.0 = vector only, 0.5 = balanced) | `0.8` |
+| `keyword.alpha` | `number` | **Alpha (vector weight)**<br/>Weight for vector scores (0.0 = BM25 only, 1.0 = vector only, 0.5 = balanced) | `0.2` |
 
 ## Dependencies
 

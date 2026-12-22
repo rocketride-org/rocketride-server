@@ -139,6 +139,12 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"documents"` |
 
+### Return Fingerprint (`services.hash.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `laneName` | `string` | **Identifier key within result** | `"hash"` |
+
 ### Return Image (`services.image.json`)
 
 | Field | Type | Description | Default |
@@ -149,9 +155,9 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `laneId` | `string` | **Lane name** |  |
-| `laneName` | `string` | **Result key** |  |
 | `lanes` | `array` | **Lanes**<br/>Each lane maps pipeline data to a custom JSON key in the response. Select the data type (text, documents, answers, etc.) for Lane Name, and enter a custom JSON key name (1-32 characters) for Result Key. |  |
+| `lanes[].laneId` | `string` | **Lane name** |  |
+| `lanes[].laneName` | `string` | **Result key** |  |
 
 ### Return JSON (`services.json.json`)
 

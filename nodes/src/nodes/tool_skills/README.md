@@ -90,11 +90,11 @@ Skills are read again on every call, so a skill you change in the folder is used
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_skills.folder` | `string` | **Skills folder**<br/>Folder inside the node storage folder (.node-storage) of your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills, for .node-storage/skills; @team/skills reads your default team's. Leave empty to use only the skills entered below. | `""` |
-| `tool_skills.skillDescription` | `string` | **Description**<br/>What the skill does and when to use it. The agent reads this to decide whether to load the skill. Leave empty to use the description in the SKILL.md frontmatter. | `""` |
-| `tool_skills.skillInstructions` | `string` | **Instructions**<br/>The skill's instructions in markdown, or a whole SKILL.md including its frontmatter. | `""` |
-| `tool_skills.skillName` | `string` | **Name**<br/>Lowercase letters, numbers and hyphens, for example release-notes. Leave empty to use the name in the SKILL.md frontmatter. | `""` |
-| `tool_skills.skills` | `array` | **Skills**<br/>Skills to give the agent. Paste a whole SKILL.md into Instructions, or fill in the name and description and write the instructions. |  |
+| `skills` | `array` | **Skills**<br/>Skills to give the agent. Paste a whole SKILL.md into Instructions, or fill in the name and description and write the instructions. |  |
+| `skills[].skillName` | `string` | **Name**<br/>Lowercase letters, numbers and hyphens, for example release-notes. Leave empty to use the name in the SKILL.md frontmatter. | `""` |
+| `skills[].skillDescription` | `string` | **Description**<br/>What the skill does and when to use it. The agent reads this to decide whether to load the skill. Leave empty to use the description in the SKILL.md frontmatter. | `""` |
+| `skills[].skillInstructions` | `string` | **Instructions**<br/>The skill's instructions in markdown, or a whole SKILL.md including its frontmatter. | `""` |
+| `folder` | `string` | **Skills folder**<br/>Folder inside the node storage folder (.node-storage) of your RocketRide files that holds skills: one subfolder per skill, each with a SKILL.md. Example: skills, for .node-storage/skills; @team/skills reads your default team's. Leave empty to use only the skills entered below. | `""` |
 
 ## Dependencies
 

@@ -90,14 +90,13 @@ text that merely looks like JSON. The node is experimental.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `currency_convert_explicit.amount_field` | `string` | **Amount field**<br/>The fact field holding the numeric amount to convert. | `"amount"` |
-| `currency_convert_explicit.currency_field` | `string` | **Currency field**<br/>The fact field holding the currency code. | `"currency"` |
-| `currency_convert_explicit.decimals` | `integer` | **Rounding decimals**<br/>Number of fractional digits for the converted amount (rounded half-up). | `2` |
-| `currency_convert_explicit.profile` | `string` | **Conversion**<br/>Explicit currency conversion configuration | `"default"` |
-| `currency_convert_explicit.rate` | `number` | **Conversion rate**<br/>The stated multiplier applied to the source amount (target = source × rate). Supply the rate deliberately; nothing is fetched. | `1` |
-| `currency_convert_explicit.rate_date` | `string` | **Rate date**<br/>The date the rate applies to (ISO 8601, e.g. 2026-06-30). Recorded in the conversion provenance. | `""` |
-| `currency_convert_explicit.source_currency` | `string` | **Source currency**<br/>Currency code to convert FROM (e.g. EUR). Only facts tagged with this currency are converted; case-insensitive. | `"EUR"` |
-| `currency_convert_explicit.target_currency` | `string` | **Target currency**<br/>Currency code to convert TO (e.g. USD). | `"USD"` |
+| `source_currency` | `string` | **Source currency**<br/>Currency code to convert FROM (e.g. EUR). Only facts tagged with this currency are converted; case-insensitive. | `"EUR"` |
+| `target_currency` | `string` | **Target currency**<br/>Currency code to convert TO (e.g. USD). | `"USD"` |
+| `rate` | `number` | **Conversion rate**<br/>The stated multiplier applied to the source amount (target = source × rate). Supply the rate deliberately; nothing is fetched. | `1` |
+| `rate_date` | `string` | **Rate date**<br/>The date the rate applies to (ISO 8601, e.g. 2026-06-30). Recorded in the conversion provenance. | `""` |
+| `amount_field` | `string` | **Amount field**<br/>The fact field holding the numeric amount to convert. | `"amount"` |
+| `currency_field` | `string` | **Currency field**<br/>The fact field holding the currency code. | `"currency"` |
+| `decimals` | `integer` | **Rounding decimals**<br/>Number of fractional digits for the converted amount (rounded half-up). | `2` |
 
 ## Source
 
