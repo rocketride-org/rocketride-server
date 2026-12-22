@@ -135,7 +135,7 @@ export function endpointKeyFromUri(uri: string): string | null {
 /**
  * Extract the endpoint key from ANY SQL Explorer document URI, so the sidebar
  * schema tree stays bound while a query/table/design/diagram tab is active.
- * connection:/diagram: carry the key verbatim; query:/table:/design: append
+ * database:/diagram: carry the key verbatim; query:/table:/design: append
  * one `:segment` (seq, table, or draft name), and exactly that one is cut.
  *
  * That rule is only sound because every suffix is colon-free: query and

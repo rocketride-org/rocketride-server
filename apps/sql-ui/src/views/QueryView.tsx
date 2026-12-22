@@ -681,7 +681,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				// `idempotent` gates the session's one retry with a fresh token:
 				// a read may be sent twice harmlessly, a write may NOT. Typed SQL
 				// can write while it reads as a SELECT (a function call), so it
-				// always drops the connection's cached row counts.
+				// always drops the database's cached row counts.
 				const response = await session
 					.execute(prepared.sql, { idempotent: results[i].kind === 'read' })
 					.finally(() => invalidateCounts(endpoint.key));
