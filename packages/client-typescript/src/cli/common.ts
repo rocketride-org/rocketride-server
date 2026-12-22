@@ -327,11 +327,16 @@ export const QUOTED_CREDENTIAL = 'the error quoted the user name or password in 
  * @returns `text`, or the fixed sentence.
  */
 export function safeErrorText(text: string, uri?: string): string {
-	const userinfo = uriUserinfo(uri);
-	const colon = userinfo.indexOf(':');
-	const password = colon >= 0 ? userinfo.slice(colon + 1) : '';
-	const quoted = userinfo !== '' && (text.includes(`${userinfo}@`) || (password !== '' && (text.includes(`'${password}'`) || text.includes(`"${password}"`))));
-	return quoted ? QUOTED_CREDENTIAL : text;
+	const raw = uriUserinfo(uri);
+	// The URL parsers drop a tab, CR or LF anywhere in an address before they quote it, so look for that form too
+	for (const userinfo of new Set([raw, raw.replace(/[\t\r\n]/g, '')])) {
+		const colon = userinfo.indexOf(':');
+		const password = colon >= 0 ? userinfo.slice(colon + 1) : '';
+		if (userinfo !== '' && (text.includes(`${userinfo}@`) || (password !== '' && (text.includes(`'${password}'`) || text.includes(`"${password}"`))))) {
+			return QUOTED_CREDENTIAL;
+		}
+	}
+	return text;
 }
 
 /**

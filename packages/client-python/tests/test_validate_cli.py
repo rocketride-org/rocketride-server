@@ -342,13 +342,21 @@ class TestValidateCli:
         err = capsys.readouterr().err
         assert 'connection refused' in err
 
-    async def test_connection_failure_leaves_out_a_quoted_password(self, monkeypatch, capsys, pipe_file):
-        fake = FakeClient(connect_error=ValueError("Invalid URI 'http://ci:ab@': missing hostname"))
+    @pytest.mark.parametrize(
+        'uri, error',
+        [
+            ('http://ci:s3cr@', "Invalid URI 'http://ci:s3cr@': missing hostname"),
+            # urlsplit drops the tab before it quotes the netloc
+            ('http://ci:s3\tcr\uff03@h', "netloc 'ci:s3cr\uff03@h' contains invalid characters"),
+        ],
+    )
+    async def test_connection_failure_leaves_out_a_quoted_password(self, monkeypatch, capsys, pipe_file, uri, error):
+        fake = FakeClient(connect_error=ValueError(error))
 
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', 'http://ci:ab@'])
+        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', uri])
 
         assert exit_code == 2
-        assert 'ci:ab' not in capsys.readouterr().err
+        assert 's3cr' not in capsys.readouterr().err
 
     async def test_server_error_marks_file_invalid(self, monkeypatch, capsys, tmp_path):
         good = tmp_path / 'good.pipe'

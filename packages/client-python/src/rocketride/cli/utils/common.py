@@ -201,12 +201,15 @@ def safe_error_text(text: str, uri: Optional[str]) -> str:
     Returns:
         ``text``, or the fixed sentence.
     """
-    userinfo = uri_userinfo(uri)
-    password = userinfo.partition(':')[2]
-    quoted = bool(userinfo) and (
-        f'{userinfo}@' in text or (bool(password) and (f"'{password}'" in text or f'"{password}"' in text))
-    )
-    return QUOTED_CREDENTIAL if quoted else text
+    raw = uri_userinfo(uri)
+    # The URL parsers drop a tab, CR or LF anywhere in an address before they quote it, so look for that form too
+    for userinfo in {raw, re.sub('[\t\r\n]', '', raw)}:
+        password = userinfo.partition(':')[2]
+        if userinfo and (
+            f'{userinfo}@' in text or (bool(password) and (f"'{password}'" in text or f'"{password}"' in text))
+        ):
+            return QUOTED_CREDENTIAL
+    return text
 
 
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
