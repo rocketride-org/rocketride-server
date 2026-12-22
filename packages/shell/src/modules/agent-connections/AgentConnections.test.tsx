@@ -318,3 +318,10 @@ test('a type takes the shell mark, else the icon most of its services carry, and
 	const logos = logosByType(services, { i1: 'one', i2: 'two', i3: 'multi' }, (svg) => (svg === 'multi' ? null : `<${svg}>`), { slack: 'mark' });
 	assert.deepEqual(logos, { slack: '<mark>', anthropic: '<two>' });
 });
+
+test('a type that serves several products shows letters, not one product’s icon', () => {
+	// every icon is one colour, so only the type rule keeps them off; anthropic shows the rule leaves other types alone
+	const services = { tool_calendar: { icon: 'i1', credentials: { type: 'google' } }, tool_gmail: { icon: 'i2', credentials: { type: 'google' } }, db_firestore: { icon: 'i1', credentials: { type: 'google_cloud' } }, tool_gcs: { icon: 'i2', credentials: { type: 'google_cloud' } }, llm_a: { icon: 'i1', credentials: { type: 'anthropic' } } };
+	const logos = logosByType(services, { i1: 'one', i2: 'two' }, (svg) => `<${svg}>`, {});
+	assert.deepEqual(logos, { anthropic: '<one>' });
+});

@@ -52,6 +52,8 @@ const NO_LOGO = new Set([
 	'bland', // its icon file is broken: the viewBox is far narrower than the drawing
 	's3', // a generic object store drawing, for any S3-compatible store
 	'microsoft_users', // one Microsoft app's icon (OneDrive, Outlook), not the account's
+	'google', // one Google app's icon (Calendar, Gmail, Drive), not the account's
+	'google_cloud', // one Google Cloud product's icon (Calendar, Firestore, Storage), not the project's
 ]);
 
 /**
