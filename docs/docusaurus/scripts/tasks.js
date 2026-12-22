@@ -3,7 +3,7 @@
  *
  * Co-located documentation site. Discovered by the build orchestrator at
  * docs/docusaurus/scripts/tasks.js; exposes `docs:build` (gather -> index ->
- * compile), `docs:dev`, `docs:serve`, `docs:test`, and `docs:clean`. Bare
+ * compile -> links), `docs:dev`, `docs:serve`, `docs:test`, and `docs:clean`. Bare
  * `builder build` includes docs:build via global-command expansion because it
  * carries a description.
  */
@@ -263,6 +263,26 @@ function makeValidateAction() {
 	};
 }
 
+/**
+ * docs:links: check the links in the built site (dist/docs), after docs:compile.
+ * Docusaurus already refuses a broken link or anchor between pages; this also
+ * checks raw HTML links, file links and every redirect's old URL. A broken
+ * link or a redirect with no page fails the build.
+ */
+function makeLinksAction() {
+	return {
+		run: async (ctx, task) => {
+			const { checkSite, loadRedirects } = require('./lib/links');
+			const redirects = loadRedirects(path.join(DOCS_DIR, 'redirects.ts'));
+			const { errors, pages, links } = checkSite({ siteDir: SITE_OUT, redirects });
+			if (errors.length) {
+				throw new Error(`docs:links: ${errors.length} broken:\n${errors.map((e) => `  ${e}`).join('\n')}`);
+			}
+			task.output = `Checked ${links} links on ${pages} pages and ${redirects.length} redirects`;
+		},
+	};
+}
+
 function makeExportAction() {
 	return {
 		description: 'Export docs-owned files to their package destinations',
@@ -324,6 +344,7 @@ module.exports = {
 		{ name: 'docs:release-notes', action: makeReleaseNotesAction },
 		{ name: 'docs:index', action: makeIndexAction },
 		{ name: 'docs:compile', action: makeCompileAction },
+		{ name: 'docs:links', action: makeLinksAction },
 		{ name: 'docs:dev-start', action: makeDevStartAction },
 
 		// docs:build is intentionally description-less. The aggregate `builder build`
@@ -344,6 +365,7 @@ module.exports = {
 					'docs:release-notes',
 					'docs:index',
 					'docs:compile',
+					'docs:links',
 				],
 			}),
 		},
