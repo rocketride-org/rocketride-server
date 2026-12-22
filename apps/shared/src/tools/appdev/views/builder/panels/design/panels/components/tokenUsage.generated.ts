@@ -72,8 +72,8 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'confirm-dialog': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonDanger: ['--rr-bg-button', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonPrimary: ['--rr-bg-button', '--rr-fg-button', '--rr-font-size-widget'],
 			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
@@ -153,8 +153,8 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'modal': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonDanger: ['--rr-bg-button', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonPrimary: ['--rr-bg-button', '--rr-fg-button', '--rr-font-size-widget'],
 			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
