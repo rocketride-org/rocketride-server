@@ -395,9 +395,9 @@ async def test_list_running_pipelines_strips_pipeline_spec(fake_engine):
         'engineState': 'running',
         'pipeline': {
             'schema': 2,
-            'components': [
-                {'id': 'llm_1', 'provider': 'rocketride.llm_bedrock', 'config': {'secretKey': 'SUPER-SECRET'}}
-            ],
+            # a key the node declares, so the literal stays in the current config format; its value
+            # stands in for anything sensitive a spec can carry
+            'components': [{'id': 'llm_1', 'provider': 'rocketride.llm_bedrock', 'config': {'region': 'SUPER-SECRET'}}],
         },
     }
     fake_engine._tasks = [original]
