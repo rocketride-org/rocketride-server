@@ -79,7 +79,10 @@ the runs it holds of them (``TaskServer.subscribe_server_bus``);
 so every process ends the door handles open on it
 (``deploy_events.retire_door_targets``). The ``credentials.changed`` topic
 carries a keyring write, so every process reaches the controls it runs on
-the row (``TaskServer.publish_connection_changed``). The ``consent.revoked``
+the row (``TaskServer.publish_connection_changed``). The
+``credentials.unreachable`` topic carries a person who can no longer reach a
+row, so every process ends that person's runs on it
+(``TaskServer.reach_lost``). The ``consent.revoked``
 topic carries a revoked consent grant, so every process ends the runs that
 rested on it (``TaskServer.publish_consent_revoked``). The Stripe webhook
 broadcast and the permission-change publication are the expected next
@@ -108,6 +111,12 @@ from ai.constants import (
 #: process reaches the controls it runs on the row, as the writing process did. Payload: ``{'row_id': <the
 #: row's id>, 'revoked': '1' for a disable or a delete, else '0'}``. Never a value of the row.
 TOPIC_CREDENTIALS_CHANGED = 'credentials.changed'
+
+#: A person can no longer reach a keyring row that stays as it is (removed from the team or the org that owns it):
+#: every process ends that person's live runs whose own start found the row and began before the message was heard
+#: (``TaskServer.reach_lost``). One message per row. Payload: ``{'user_id': <the person's id>, 'row_id': <the row's
+#: id>}``.
+TOPIC_CREDENTIALS_UNREACHABLE = 'credentials.unreachable'
 
 #: A connection owner's consent grant was revoked: every process ends the live runs it runs that rested on it
 #: (``TaskServer.consent_revoked``). Payload: ``{'org_id': <the owner's org>, 'owner_kind': 'user' | 'team' | 'org',
@@ -156,6 +165,9 @@ TARGET_KEY_LENGTH = 2 * CONST_SERVER_BUS_MAX_FIELD_LENGTH + len('user::')
 TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
     {
         TOPIC_CREDENTIALS_CHANGED: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'revoked': 1}),
+        TOPIC_CREDENTIALS_UNREACHABLE: MappingProxyType(
+            {'user_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
+        ),
         TOPIC_CONSENT_REVOKED: MappingProxyType(
             {
                 'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,

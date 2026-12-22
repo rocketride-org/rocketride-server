@@ -3355,7 +3355,7 @@ def rail_connected(monkeypatch):
 
     async def resolve(account_info, pipeline, *, strict=True):
         named = {component.get('provider') for component in pipeline.get('components') or []}
-        return {_LLM: {'definition': {}, 'entry': {}}} if _LLM in named else {}
+        return {_LLM: {'definition': {}, 'entry': {}, 'schema': {}}} if _LLM in named else {}
 
     monkeypatch.setattr(node_store, 'resolve', resolve)
     monkeypatch.setattr(

@@ -141,7 +141,6 @@
 			"maximum": 8000
 		},
 		"scan_cropper.detail.detectSize": {
-			"advanced": true,
 			"base": "scan_cropper.detectSize",
 			"default": 4500
 		},
@@ -156,7 +155,6 @@
 			"maximum": 50
 		},
 		"scan_cropper.textured.texture": {
-			"advanced": true,
 			"base": "scan_cropper.texture",
 			"default": 9.0
 		},
@@ -201,7 +199,6 @@
 			"maximum": 1.0
 		},
 		"scan_cropper.loose.minRelative": {
-			"advanced": true,
 			"base": "scan_cropper.minRelative",
 			"default": 0.2
 		},
@@ -216,12 +213,10 @@
 			"maximum": 8
 		},
 		"scan_cropper.loose.maxDepth": {
-			"advanced": true,
 			"base": "scan_cropper.maxDepth",
 			"default": 0
 		},
 		"scan_cropper.detail.maxDepth": {
-			"advanced": true,
 			"base": "scan_cropper.maxDepth",
 			"default": 6
 		},
