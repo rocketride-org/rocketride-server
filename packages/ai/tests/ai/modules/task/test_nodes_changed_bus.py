@@ -42,6 +42,7 @@ import pytest
 from ai.account import seed_nodes
 from ai.account.server_bus import TOPIC_NODES_CHANGED, MemoryServerBus, install_server_bus
 from ai.modules.task import node_store
+from ai.modules.task import task_server as task_server_module
 from ai.modules.task.task_server import SERVICES_CHANGED_EVENT, TaskServer
 
 from .test_task_engine_sharing import _server
@@ -156,6 +157,25 @@ async def test_a_screen_that_cannot_be_reached_does_not_keep_the_others_from_hea
     await seed_nodes.announce_nodes_changed('platform')
     await _settle(ts)
     assert open_.events == [SERVICES_CHANGED_EVENT]
+
+
+async def test_a_screen_that_never_takes_the_event_does_not_hold_back_the_next_one(reads, monkeypatch):
+    """CodeRabbit on #4778: each send is bounded, so a stalled first screen loses the event and the second hears it."""
+
+    class _Stalled(_Screen):
+        async def send_event(self, event: str, body: Dict[str, Any]) -> None:
+            # A client that stopped reading its socket: the send never completes
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    stalled, healthy = _Stalled(1), _Screen(2)
+    ts = await _process(stalled, healthy)
+
+    await asyncio.wait_for(ts.push_services_changed(), 2)
+
+    assert stalled.events == [] and healthy.events == [SERVICES_CHANGED_EVENT]
+    dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
+    assert len(dropped) == 1 and 'connection 1' in dropped[0]
 
 
 async def test_a_bus_that_reconnects_after_a_gap_tells_the_screens_too(reads):

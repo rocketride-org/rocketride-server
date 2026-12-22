@@ -511,6 +511,26 @@ test('Enter or Space on the list chooses the marked row and closes the list', ()
 	}
 });
 
+test('a live update that drops the marked row leaves none marked: Enter then chooses nothing and does not throw, and Down marks the first row', () => {
+	/** A key pressed on the list of the tree drawn after the update, whose handlers read the new options. */
+	const pressOn = (tree: React.ReactElement, key: string): void => {
+		const listbox = find(tree, isListbox);
+		const list = ((listbox as unknown as { ref?: { current: unknown } }).ref ?? (listbox?.props as AnyProps).ref)?.current;
+		(find(tree, isKeyBox)?.props as AnyProps).onKeyDown(keyEvent(key, list).event);
+	};
+	const keys = openWithKeys({ options: FRUIT, footer: [] });
+	assert.equal(keys.marked(keys.press('End')), 'Blueberry');
+	// step: the options shrink while the list is open (the Connection field's store reloads on window focus)
+	const fewer = keys.view.render({ options: FRUIT.slice(0, 2) });
+	assert.equal(keys.marked(fewer), undefined, 'no row is marked');
+	assert.equal((find(fewer, isListbox)?.props as AnyProps)['aria-activedescendant'], undefined);
+	assert.doesNotThrow(() => pressOn(fewer, 'Enter'));
+	assert.deepEqual(keys.calls.selected, [], 'Enter chose nothing');
+	assert.equal(isOpen(keys.view.render()), true, 'the list stays open');
+	pressOn(keys.view.render(), 'ArrowDown');
+	assert.equal(keys.marked(keys.view.render()), 'Apple');
+});
+
 test('typing marks the next row whose label starts with the letters typed', () => {
 	const keys = openWithKeys({ options: FRUIT, footer: [] });
 	assert.equal(keys.marked(keys.press('b')), 'Banana');

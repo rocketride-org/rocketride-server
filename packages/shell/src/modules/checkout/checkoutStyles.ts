@@ -46,7 +46,8 @@ const L = {
 	bandLine: 'var(--rr-border)',
 	card: 'var(--rr-bg-paper)',
 	cardHead: 'var(--rr-bg-titleBar-inactive)',
-	cardHeadOn: 'var(--rr-bg-list-active)',
+	// A soft surface the head's secondary text reads on in every theme (list-active is a solid brand fill); the brand ring marks the pick
+	cardHeadOn: 'var(--rr-bg-list-hover)',
 	cardR: v('card-r', '10px'),
 	cardBw: v('card-bw', '2px'),
 	mark: 'var(--rr-brand)',

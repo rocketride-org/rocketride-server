@@ -22,6 +22,7 @@ import { formatCount, type HistoryItem, type IBillingReads } from './billingRead
 import { parseWireDate } from './shared';
 import { Button } from '../../../components/button/Button';
 import { Card } from '../../../components/card/Card';
+import { CardTitle } from '../../../components/settings/SettingsParts';
 
 /** How many invoices the card lists. */
 const INVOICES_SHOWN = 6;
@@ -117,7 +118,7 @@ export interface IPlanCardProps {
 export const PlanCard: React.FC<IPlanCardProps> = ({ plan, admin, workspace, onPlan }) => {
 	const held = holdsPlatformPlan(plan);
 	return (
-		<Card header="Plan">
+		<Card header={<CardTitle>Plan</CardTitle>}>
 			<div className="rr-set-row">
 				<div className="rr-set-row-main">
 					<b>{planName(plan)}</b>
@@ -150,7 +151,7 @@ export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) 
 	const pct = allowance ? Math.min(100, Math.round((used / allowance) * 100)) : 0;
 	const line = tokensLine(plan, tokens);
 	return (
-		<Card header={holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}>
+		<Card header={<CardTitle>{holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}</CardTitle>}>
 			{allowance > 0 && (
 				<div className="rr-set-meter" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={used} aria-label="Tokens used">
 					<i style={{ width: `${pct}%` }} />
@@ -222,7 +223,7 @@ export const InvoicesCard: React.FC<IInvoicesCardProps> = ({ reads, onOpenPortal
 	}, [reads]);
 	if (!items.length) return null;
 	return (
-		<Card header="Invoices">
+		<Card header={<CardTitle>Invoices</CardTitle>}>
 			{items.map((item, i) => {
 				const w = invoiceWords(item);
 				return (

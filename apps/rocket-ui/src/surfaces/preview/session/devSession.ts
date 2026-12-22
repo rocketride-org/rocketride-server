@@ -67,6 +67,7 @@ import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
 import { AGENT_ORIGIN, markBuildWrite, onBootCard } from 'shared/modules/agent/toolkits/filesystem';
 import { findAgentHost } from 'shared/modules/agent/host';
+import { agentBootLetThrough } from 'shared/modules/agent/toolkits/approval';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -255,7 +256,7 @@ export function findAgentOpenedSession(view: Workspace['view'], folder: string):
 //  - Nothing new: the folder is exactly as its approved build read it (ApprovedBuild.versions), so the build
 //    links that approved build instead (buildOnce). A new session of the folder (a re-scan's) shows it so.
 //  - The chat's standing approval (AgentOpenedFolder.auto): a live turn's boot approval of the folder that the
-//    settings let through with no card (Auto, or the grant that covers running an app). It lasts while the
+//    settings let through with no card (Auto; never the appUse grant alone, bootLetThrough). It lasts while the
 //    document stays open and the settings still let it through when the build asks; it covers exactly the
 //    versions that approval saw, and later agent writes only as a live turn's approval answers again for them
 //    (extendAutoApproval). Writes carry no chat id (AGENT_ORIGIN is every chat's), so a turn that has ended,
@@ -309,13 +310,14 @@ interface AgentOpenedFolder {
 }
 
 /**
- * Whether the approval settings let a boot approval through with no card now: Auto, or the grant that covers
- * running an app's code (approval.ts rates the boot act with the appUse grant). The settings are the page's, one
- * for every chat. With no agent host, or one with no approval settings, nothing is let through.
+ * Whether the approval settings let a boot approval of the agent's code through with no card now, by the
+ * approvals' own rule for it (agentBootLetThrough): Auto does; the appUse grant never covers code the agent
+ * wrote, so Ask with that grant on still asks. The settings are the page's, one for every chat. With no agent
+ * host, or one with no approval settings, nothing is let through.
  */
 function bootLetThrough(): boolean {
 	const prefs = findAgentHost()?.approvals?.run.read();
-	return prefs !== undefined && (prefs.mode === 'auto' || prefs.grants.appUse);
+	return prefs !== undefined && agentBootLetThrough(prefs);
 }
 
 /** The agent-opened folders, per workspace view, so another team's same-named folder is never one. */
@@ -1312,7 +1314,11 @@ export class WebDevSession {
 			const seen = this.folderVersions();
 			const record = agentOpenedFolder(this.workspace.view, this.folder);
 			// step: the settings are read again now: a switch to Ask, or the grant withdrawn, ends the standing approval
-			if (this.held && this.nextConfirm === null && record?.auto && bootLetThrough() && this.unchangedSince(record.auto)) return seen;
+			if (this.held && this.nextConfirm === null && record?.auto && bootLetThrough() && this.unchangedSince(record.auto)) {
+				// step: `seen` becomes the standing approval's map, as after a confirmation below, so the build's lock write (settleDeps) moves both
+				record.auto = seen;
+				return seen;
+			}
 			const confirm = this.nextConfirm ?? record?.confirm;
 			if (!confirm) {
 				this.unbuilt = true;

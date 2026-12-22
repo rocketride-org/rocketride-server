@@ -122,9 +122,12 @@ export const RowMenu: React.FC<IRowMenuProps> = ({ label, items, icon = <Ellipsi
 	const list = useRef<HTMLDivElement>(null);
 	const btn = useRef<HTMLButtonElement>(null);
 
-	// Focus the first item on open
+	// Focus the first item on open. AnchoredPopup draws the menu hidden until it
+	// is measured, and a hidden element takes no focus: wait a frame (as SelectMenu does).
 	useEffect(() => {
-		if (open) list.current?.querySelector<HTMLButtonElement>(ITEMS)?.focus();
+		if (!open || typeof requestAnimationFrame !== 'function') return undefined;
+		const frame = requestAnimationFrame(() => list.current?.querySelector<HTMLButtonElement>(ITEMS)?.focus());
+		return () => cancelAnimationFrame(frame);
 	}, [open]);
 
 	if (!items.length) return null;
@@ -207,6 +210,20 @@ export const Ask: React.FC<{ children: React.ReactNode; yes?: string | undefined
 // =============================================================================
 // SMALL WORDS
 // =============================================================================
+
+/** A card title's own box: no margin, the header row's font and colour, and its words laid out as the row lays them. */
+const CARD_TITLE: React.CSSProperties = { display: 'flex', alignItems: 'center', margin: 0, font: 'inherit', color: 'inherit' };
+
+/**
+ * A section card's title, as a heading for screen readers' heading list: Card
+ * draws its header slot in a plain row, so the words go in an h4 (the level
+ * the section's h3 title sits over), drawn exactly as the row draws them. The
+ * header's actions stay in Card's headerActions, outside the heading.
+ *
+ * @param props - The title's words (a quiet count may follow them).
+ * @returns The heading.
+ */
+export const CardTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => <h4 style={CARD_TITLE}>{children}</h4>;
 
 /** A quiet count after a card's title: " · N". */
 export const QuietCount: React.FC<{ n: number }> = ({ n }) => <span className="rr-set-n">{`· ${n}`}</span>;

@@ -1476,6 +1476,35 @@ async def test_a_default_of_a_field_in_a_oneof_group_is_left_to_the_group_chosen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind, port', [('mysql', 3306), ('mariadb', 3306), ('postgres', 5432)])
+async def test_a_replacement_update_leaving_out_a_field_the_form_shows_at_its_default_stores_it(
+    keyring, monkeypatch, kind, port
+):
+    """
+    CodeRabbit on #4778: new fields replace the held ones, so a port left out is stored at its default, as create stores it.
+
+    Otherwise an accepted update leaves a store with no port to start on. A port given is kept as given, and a
+    switch left out is not filled: leaving out "May write" never turns writing on.
+    """
+    _all_fixture_types(monkeypatch)
+    login = {'host': 'db.example.com', 'user': 'app'}
+    _held(keyring, f'own-{kind}', kind, {**login, 'port': port, 'mayWrite': False})
+
+    await _call(_conn(), 'update', credentialId=f'own-{kind}', fields=login)
+
+    stored = keyring.updated[-1]['fields']
+    assert {name: stored.get(name) for name in ('host', 'user', 'port')} == {**login, 'port': port}
+    assert 'mayWrite' not in stored and keyring.rows[f'own-{kind}'].fields['port'] == port
+
+    # A port of its own, given with the fields, is kept; "May write" given is kept too and needs no key
+    custom = {**login, 'port': 6543, 'mayWrite': True}
+    _held(keyring, f'own-{kind}-custom', kind, {**custom, 'mayWrite': False})
+    await _call(_conn(), 'update', credentialId=f'own-{kind}-custom', fields=custom)
+
+    assert {name: keyring.updated[-1]['fields'].get(name) for name in custom} == custom
+
+
+@pytest.mark.asyncio
 async def test_a_field_both_secret_and_not_is_named_never_its_value(keyring):
     args = _create_args(fields={'apikey': APIKEY}, secretFields={'apikey': APIKEY})
 

@@ -16,7 +16,7 @@
 
 import React, { useState } from 'react';
 import { Copy, Plus } from 'lucide-react';
-import { Ask } from '../../../components/settings/SettingsParts';
+import { Ask, CardTitle } from '../../../components/settings/SettingsParts';
 import { InputField } from '../../../components/input-field/InputField';
 import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import type { ApiKeyRecord, TeamRecord } from '../types';
@@ -247,7 +247,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 				</Card>
 			)}
 
-			<Card header="Your keys">
+			<Card header={<CardTitle>Your keys</CardTitle>}>
 				{shown.length === 0 && <p className="rr-set-empty">No keys yet.</p>}
 				{shown.map((k) => {
 					const parts = [teamScope(k), endpointScope(k), k.createdAt ? `created ${day(k.createdAt)}` : '', `last used ${k.lastUsedAt ? day(k.lastUsedAt) : 'never'}`, k.expiresAt ? `expires ${day(k.expiresAt)}` : ''].filter(Boolean);
@@ -301,6 +301,8 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 								options={[{ id: '', label: 'Every team' }, ...teams.map((t) => ({ id: t.id, label: t.name }))]}
 								value={teamId}
 								onChange={(id) => {
+									// ToggleGroup reports a press of the option already on: the scope did not change, so the permissions stay
+									if (id === teamId) return;
 									// Permissions are team-relative; reset on scope change
 									setPickedTeam(id);
 									setPickedPerms([]);

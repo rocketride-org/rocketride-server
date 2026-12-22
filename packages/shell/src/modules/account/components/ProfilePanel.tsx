@@ -21,6 +21,7 @@ import { initials } from './shared';
 import { InputField } from '../../../components/input-field/InputField';
 import { Button } from '../../../components/button/Button';
 import { Card } from '../../../components/card/Card';
+import { CardTitle } from '../../../components/settings/SettingsParts';
 
 // =============================================================================
 // PROFILE PANEL
@@ -130,7 +131,7 @@ export const ProfilePanel: React.FC<ProfilePanelProps> = ({ profile, authUser, o
 
 			{/* The workspace showing */}
 			{current && (
-				<Card header="Workspaces">
+				<Card header={<CardTitle>Workspaces</CardTitle>}>
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>{current.name}</b>

@@ -20,7 +20,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Plus, UserPlus } from 'lucide-react';
-import { Ask, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
+import { Ask, CardTitle, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
 import { showToast } from '../../../components/toast/Toast';
 import { ConnectionManager } from '../../../connection/connection';
@@ -208,7 +208,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 	return (
 		<div className="rr-set-stack">
 			<Card
-				header={org?.name ?? 'Teams'}
+				header={<CardTitle>{org?.name ?? 'Teams'}</CardTitle>}
 				headerActions={
 					isOrgAdmin && (
 						<Button variant="primary" aria-expanded={naming !== null} disabled={naming !== null} onClick={() => setNaming('')}>
@@ -634,9 +634,9 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 	return (
 		<Card
 			header={
-				<>
+				<CardTitle>
 					Apps <QuietCount n={items.length} />
-				</>
+				</CardTitle>
 			}
 			headerActions={
 				target ? (

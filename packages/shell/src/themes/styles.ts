@@ -186,9 +186,11 @@ const sectionHeaderLabel: CSSProperties = {
 // =============================================================================
 
 /**
- * Primary action button — brand-coloured fill for the main CTA on a surface.
+ * Primary action button — the theme's button fill for the main CTA on a surface.
  * Examples: "Save", "Connect", "Create".
  * Spread `buttonDisabled` on top when the button is in a disabled state.
+ * Fill and label are the theme's button pair (--rr-bg-button / --rr-fg-button),
+ * the pair each theme sets for contrast; --rr-brand has no foreground of its own.
  */
 const buttonPrimary: CSSProperties = {
 	padding: '6px 16px',
@@ -197,7 +199,7 @@ const buttonPrimary: CSSProperties = {
 	borderRadius: 6,
 	border: 'none',
 	cursor: 'pointer',
-	backgroundColor: 'var(--rr-brand)',
+	backgroundColor: 'var(--rr-bg-button)',
 	color: 'var(--rr-fg-button)',
 	transition: 'opacity 0.15s',
 };

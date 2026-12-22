@@ -6581,18 +6581,20 @@ class TaskServer(DAPBase):
         The types first, so a screen that fetches at once is served the new nodes with their types. Each
         signed-in connection of this process gets one ``rrext_servicesChanged`` event, which the shell answers by
         fetching the list again after a short random wait (``SERVICES_CHANGED_EVENT``). A connection the event
-        cannot reach is skipped. Never raises.
+        cannot reach is skipped, and one that does not take the event within ``CONST_EVENT_SEND_TIMEOUT`` loses it
+        (``_send_within``), so a stalled one never holds back the rest. Never raises.
         """
         from . import node_store
 
         await node_store.refresh_declarations()
-        for conn in list(self._connections.values()):
+        what = f'server event {SERVICES_CHANGED_EVENT!r}'
+        for conn_id, conn in list(self._connections.items()):
             if not getattr(conn, '_account_info', None):
                 continue
             try:
-                await conn.send_event(SERVICES_CHANGED_EVENT, body={})
+                await self._send_within(conn_id, conn.send_event(SERVICES_CHANGED_EVENT, body={}), what)
             except Exception as e:  # noqa: BLE001 - one connection's failure tells the others still
-                self.debug_message(f'push_services_changed failed for conn {conn.get_connection_id()}: {e}')
+                self.debug_message(f'push_services_changed failed for conn {conn_id}: {e}')
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""

@@ -195,13 +195,14 @@ const S = {
 	} as CSSProperties,
 
 	// What waits for the person (a menu item's count): a small pill, as the rail draws its badges.
+	// The theme's button pair, so the count keeps its contrast in every theme.
 	countBadge: {
 		minWidth: 16,
 		height: 16,
 		padding: '0 4px',
 		borderRadius: 8,
-		background: 'var(--rr-brand)',
-		color: '#fff',
+		background: 'var(--rr-bg-button)',
+		color: 'var(--rr-fg-button)',
 		fontSize: 10,
 		fontWeight: 700,
 		lineHeight: '16px',

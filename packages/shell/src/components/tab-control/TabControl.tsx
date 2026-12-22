@@ -283,6 +283,9 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		const next = ((index % count) + count) % count;
 		onSelect(menu.entries[next].id);
 		tabRefs.current[next]?.focus();
+		// A key moved it, so the ring shows: Home and End leave no keyboard mark, and
+		// a tab that already had focus (a click, then Home) hears no focus event
+		setKbdFocusId(menu.entries[next].id);
 	};
 
 	/**
@@ -299,6 +302,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 			case ' ':
 				e.preventDefault();
 				onSelect(id);
+				setKbdFocusId(id);
 				break;
 			case 'ArrowRight':
 				e.preventDefault();
@@ -347,6 +351,8 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 						tabIndex={isActive || (activeIndex === -1 && index === 0) ? 0 : -1}
 						onFocus={() => setKbdFocusId(document.documentElement.hasAttribute(KBD_ATTR) ? entry.id : null)}
 						onBlur={() => setKbdFocusId((prev) => (prev === entry.id ? null : prev))}
+						// A press of the pointer on the focused tab takes the ring off, as the keyboard mode does
+						onMouseDown={() => setKbdFocusId(null)}
 						style={{
 							...styles.tab(isActive, asIcon),
 							...(kbdFocusId === entry.id ? styles.focusRing : {}),

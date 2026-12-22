@@ -15,7 +15,7 @@
 
 import React, { useState } from 'react';
 import { UserPlus } from 'lucide-react';
-import { Ask, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
+import { Ask, CardTitle, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
 import { showToast } from '../../../components/toast/Toast';
 import { Chip } from '../../../components/chip/Chip';
 import { InputField } from '../../../components/input-field/InputField';
@@ -138,9 +138,9 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 		<div className="rr-set-stack">
 			<Card
 				header={
-					<>
+					<CardTitle>
 						In the workspace <QuietCount n={joined.length} />
-					</>
+					</CardTitle>
 				}
 				headerActions={
 					isOrgAdmin ? (
@@ -183,9 +183,9 @@ export const MembersPanel: React.FC<MembersPanelProps> = ({ members, teams, prof
 			{invited.length > 0 && (
 				<Card
 					header={
-						<>
+						<CardTitle>
 							Invited <QuietCount n={invited.length} />
-						</>
+						</CardTitle>
 					}
 					headerActions={null}
 				>

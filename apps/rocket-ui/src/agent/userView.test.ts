@@ -1141,6 +1141,19 @@ test('B: once the chat left Auto, the late write is held as before: the build as
 	b.release();
 });
 
+test("B: Ask with the appUse grant on ends the standing approval too: the grant never covers the agent's code, so the build asks, the ended turn refuses, nothing is read", async (t) => {
+	const { b, s } = await autoLateWrite(t, 'auto-then-ask-appuse');
+	b.turn.live = false;
+	const asked = b.asked.length;
+	feedApprovalSettings({ [APPROVAL_SETTING_KEYS.appUse]: true }, () => undefined);
+	await s.session.rebuild();
+	assert.equal(b.asked.length, asked + 1, 'the build asked the boot approval again');
+	assert.equal(b.reads(), 1, 'nothing was read');
+	assert.deepEqual(s.last(), { state: 'error', reason: TURN_ENDED });
+	s.session.dispose();
+	b.release();
+});
+
 test("B: a change another writer made (the user's save) is not covered, even with the agent's write after it in the same turn: held as before", async (t) => {
 	const b = await agentsBuilder(t, 'auto-other-origin', 'auto');
 	const s = b.mount();

@@ -268,7 +268,7 @@ const SettingRow: React.FC<{
 			: [{ id: '', label: 'No services available', disabled: true }];
 		control = (
 			<div style={styles.control}>
-				<SelectMenu value={options.find((o) => o.selected)?.label} options={options} onSelect={(id) => onChange(key, id)} />
+				<SelectMenu value={options.find((o) => o.selected)?.label} placeholder={filtered.length ? undefined : 'No services available'} options={options} onSelect={(id) => onChange(key, id)} />
 			</div>
 		);
 	} else if (schema.type === 'number' || schema.type === 'integer') {

@@ -264,7 +264,9 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 	const typed = useRef({ text: '', at: 0 });
 	const [open, setOpen] = useState(false);
 	// The row the keyboard marks, by its index in options (-1: none)
-	const [active, setActive] = useState(-1);
+	const [marked, setActive] = useState(-1);
+	// The mark as it reads against the options now: a live update that drops its row leaves none marked
+	const active = marked < options.length ? marked : -1;
 	// The id the list is named by; its rows' ids follow it (aria-activedescendant)
 	const [listId] = useState(() => `rr-select-menu-${++nextMenu}`);
 	// The list opens only when it is enabled and has something to show

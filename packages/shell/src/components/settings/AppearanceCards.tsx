@@ -16,6 +16,7 @@ import React from 'react';
 import { Moon, Palette, Sun } from 'lucide-react';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { Card } from '../card/Card';
+import { CardTitle } from './SettingsParts';
 
 /** A theme's picture: its title bar over its page colour. Literal on purpose: a thumbnail of each theme, drawn while another theme is applied, so the --rr-* tokens (the CURRENT theme) cannot show it. */
 const THEME_ART: Record<string, [string, string]> = {
@@ -94,7 +95,7 @@ export const ThemeCard: React.FC = () => {
 	const { themeOptions, prefs, setTheme } = useWorkspace();
 	return (
 		<div className="rr-set-stack">
-			<Card header="Theme">
+			<Card header={<CardTitle>Theme</CardTitle>}>
 				<div className="rr-set-themes" role="group" aria-label="Theme">
 					{themeOptions.map((t) => (
 						<ChoiceTile key={t.id} on={prefs.theme === t.id} art={themeArt(t.id)} icon={themeIcon(t.id)} label={t.name} onPick={() => setTheme(t.id)} />
