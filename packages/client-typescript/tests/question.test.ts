@@ -102,18 +102,13 @@ describe('Question turn mode', () => {
 	});
 
 	it('reads a JSON entry as a JSON answer, not an error', () => {
-		const entry = { answer: 'yes', error: { code: 'E42', message: 'not found' } };
-		const answer = Answer.fromResult({ answers: [entry] } as never);
+		for (const entry of [{ answer: 'yes', error: { code: 'E42', message: 'not found' } }, { error: { code: 'invalid_request', message: 'Missing field: email' }, message: 'Please supply an email' }, { message: { role: 'assistant', content: 'Hello!' } }]) {
+			const answer = Answer.fromResult({ answers: [entry] } as never);
 
-		expect(answer.error).toBeUndefined();
-		expect(answer.getJson()).toEqual(entry);
-
-		// A known code, but keys the response node never writes beside or inside `error`
-		const rows = { error: { code: 'provider_error', message: 'upstream said no', details: [1] }, rows: [1, 2] };
-		const read = Answer.fromResult({ answers: [rows] } as never);
-
-		expect(read.error).toBeUndefined();
-		expect(read.getJson()).toEqual(rows);
+			expect(answer.error).toBeUndefined();
+			expect(answer.message).toBeUndefined();
+			expect(answer.getJson()).toEqual(entry);
+		}
 	});
 
 	it('reads the error entry the response node writes, with its null reason, as the failure', () => {

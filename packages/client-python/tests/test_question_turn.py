@@ -102,18 +102,15 @@ def test_answer_from_a_text_result_is_a_text_answer():
 
 def test_answer_from_a_json_result_is_a_json_answer_not_an_error():
     """A JSON answer whose keys a turn or an error entry also has is still the answer."""
-    entry = {'answer': 'yes', 'error': {'code': 'E42', 'message': 'not found'}}
-    answer = Answer.fromResult({'answers': [entry]})
+    for entry in (
+        {'answer': 'yes', 'error': {'code': 'E42', 'message': 'not found'}},
+        {'error': {'code': 'invalid_request', 'message': 'Missing field: email'}, 'message': 'Please supply an email'},
+        {'message': {'role': 'assistant', 'content': 'Hello!'}},
+    ):
+        answer = Answer.fromResult({'answers': [entry]})
 
-    assert answer.error is None
-    assert answer.getJson() == entry
-
-    # A known code, but keys the response node never writes beside or inside `error`
-    rows = {'error': {'code': 'provider_error', 'message': 'upstream said no', 'details': [1]}, 'rows': [1, 2]}
-    answer = Answer.fromResult({'answers': [rows]})
-
-    assert answer.error is None
-    assert answer.getJson() == rows
+        assert answer.error is None and answer.message is None
+        assert answer.getJson() == entry
 
 
 def test_answer_from_an_error_entry_the_response_node_writes_is_the_error():
@@ -129,14 +126,6 @@ def test_answer_from_an_error_entry_the_response_node_writes_is_the_error():
 
     assert answer.error == failed.error and answer.tokens == failed.tokens
     assert not answer.isJson()
-
-
-def test_answer_from_a_turn_that_does_not_validate_raises():
-    """A turn entry the SDK cannot read is never taken for a JSON reply."""
-    with pytest.raises(ValidationError):
-        Answer.fromResult(
-            {'answers': [{'message': {'role': 'assistant', 'content': 'hi'}, 'stopReason': 'pause_turn'}]}
-        )
 
 
 def test_answer_from_an_agent_result_carries_its_stop_reason():

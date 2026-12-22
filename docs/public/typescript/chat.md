@@ -58,10 +58,11 @@ if (failed) throw new Error(`${failed.code}: ${failed.message}`);
 
 `Answer.fromResult` reads the last entry under the key. When several nodes answer
 into one response node, read each entry with `Answer.fromResult({ answers: [entry] })`.
-An entry is a failure only when it has exactly the error entry's shape: `error` with
-a known code and a string message, and nothing beside it but `tokens`. Any other JSON
-answer, including one with an `error` field of its own, is the answer. A JSON answer
-shaped exactly like an error entry cannot be told apart from one.
+An entry is a failure only when it is `error` (a known code and a string message)
+with nothing beside it but `tokens`, and a turn only when it is `message` (role
+`assistant`) and `stopReason`, with nothing beside them but `tokens`. Any other JSON
+answer, including one with an `error` or `message` field of its own, is the answer.
+A JSON answer shaped exactly like an error or turn entry cannot be told apart from one.
 
 `response.stop_reason` says why an agent's run stopped, when one reported it. The
 RocketRide agent (`agent_rocketride`) reports `done`, or `max_waves` or `empty_plan`

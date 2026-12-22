@@ -35,11 +35,7 @@ export interface AnswerFields {
 	error?: { code?: string; message?: string };
 }
 
-/**
- * Whether an `answers` entry is a failed model call or agent run, as Answer.fromResult reads it:
- * exactly `{ error: { code, message } }` with a known code, and nothing beside it but `tokens`.
- * Any other JSON answer, even one with its own `error` field, is not one.
- */
+/** Whether an `answers` entry is a failed model call or agent run, as Answer.fromResult reads it. */
 export function isAnswerErrorEntry(v: unknown): v is { error: { code: string; message: string } } {
 	if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
 	return Answer.fromResult({ answers: [v] } as unknown as PIPELINE_RESULT).error !== undefined;

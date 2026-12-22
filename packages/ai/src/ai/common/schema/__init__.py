@@ -21,6 +21,16 @@ from rocketride import (
     DocGroup,
 )
 
+
+def answer_error(entry) -> 'AnswerError | None':
+    """The failure an ``answers`` entry carries, as ``Answer.fromResult`` reads it, or None."""
+    try:
+        return Answer.fromResult({'answers': [entry]}).error
+    except ValueError:
+        # A turn-shaped entry that does not validate is not a failure
+        return None
+
+
 __all__ = [
     'Answer',
     'Question',
@@ -42,4 +52,5 @@ __all__ = [
     'DocMetadata',
     'Doc',
     'DocGroup',
+    'answer_error',
 ]
