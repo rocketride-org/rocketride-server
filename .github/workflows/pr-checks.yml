@@ -2,8 +2,7 @@ name: PR checks
 
 # pull_request, not pull_request_target: GitHub's default Actions policy blocks
 # pull_request_target in public repositories, so this workflow ended in
-# startup_failure on every PR push from 2026-10-30. Discord notifications come
-# from discord-pr.yml, which has its own pull_request trigger.
+# startup_failure on every PR push from 2026-10-30.
 on:
   pull_request:
     types: [opened, reopened, edited, synchronize]

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Discord webhook call helper with retry/backoff.
 #
-# Sourced by .github/workflows/discord-{pr,issues,discussions}.yml. Each
+# Sourced by .github/workflows/discord-{issues,discussions}.yml. Each
 # workflow performs actions/checkout (default branch / PR head), then:
 #
 #   source "${GITHUB_WORKSPACE}/.github/workflows/scripts/discord-helper.sh"
@@ -82,8 +82,8 @@ discord_curl() {
 # follow-up events PATCH the existing embed instead of posting a duplicate.
 # For forum-channel webhooks the marker also stores the forum thread ID: the
 # webhook POST creates a forum post/thread and every later PATCH/DELETE of that
-# message must be scoped with ?thread_id=<thread>. All three notifier workflows
-# (pr/issues/discussions) go through the helpers below — change the format here
+# message must be scoped with ?thread_id=<thread>. Both notifier workflows
+# (issues/discussions) go through the helpers below — change the format here
 # only.
 
 # jq/PCRE pattern matching the marker anywhere in a comment body. Pass to jq
