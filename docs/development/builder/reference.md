@@ -288,7 +288,7 @@ directory must exist and its path must be absolute:
 mkdir -p "$PWD/sanitizer-reports"
 export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:log_path=$PWD/sanitizer-reports/report"
 export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1:report_error_type=1:log_path=$PWD/sanitizer-reports/report"
-export ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer
+export ASAN_SYMBOLIZER_PATH="$HOME/toolchains/llvm-18/bin/llvm-symbolizer"
 export RR_SUBPROCESS_ENV="ASAN_* UBSAN_*"
 
 ./builder server:build --cmake-config=Sanitize --nodownload
@@ -304,8 +304,10 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
   prefix, and each process that reports writes all its reports to
   `<log_path>.<pid>`.
 - `ASAN_SYMBOLIZER_PATH`: the path to `llvm-symbolizer`, which adds file and
-  line to the reports. The apt `llvm-18` package puts no unversioned
-  `llvm-symbolizer` on `PATH`.
+  line to the reports. The LLVM release that `scripts/compiler-unix.sh`
+  downloads ships it. For a `--system-compiler` build use
+  `/usr/lib/llvm-18/bin/llvm-symbolizer` instead: the apt `llvm-18` package puts
+  no unversioned `llvm-symbolizer` on `PATH`.
 - `RR_SUBPROCESS_ENV`: the engine runs each task in its own engine process and
   passes it only an allowlist of variables. A trailing `*` passes every variable
   with that prefix, so these processes keep the sanitizer options.
