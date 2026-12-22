@@ -18,6 +18,7 @@
 
 import React, { useEffect, useLayoutEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { EASE, LIFT_LG } from '../../themes/styles';
 import { installKeyboardMode } from '../../util/keyboardMode';
 
 // =============================================================================
@@ -213,12 +214,12 @@ function isDrawingHost(seq: number): boolean {
 
 const SHEET_ID = 'rr-dk-toast-css';
 
-/** The toast's look; the --k-* colours come from the Desktop's colour set. */
+/** The toast's look; the colours come from the theme's --rr-* tokens. */
 const CSS = [
 	'.rr-dk-toast{position:fixed;left:24px;bottom:24px;z-index:2000;display:flex;align-items:center;box-sizing:border-box;padding:10px 16px;border-radius:10px;',
-	'background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-family:var(--rr-font-family);font-size:13px;font-weight:400;line-height:1.5;',
-	'box-shadow:var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));overflow-wrap:anywhere;word-break:break-word;',
-	'-webkit-animation:rr-dk-toast-in .24s cubic-bezier(.2,.8,.2,1) both;animation:rr-dk-toast-in .24s cubic-bezier(.2,.8,.2,1) both;transition:opacity .2s}',
+	'background:var(--rr-text-primary);color:var(--rr-bg-default);font-family:var(--rr-font-family);font-size:13px;font-weight:400;line-height:1.5;',
+	`box-shadow:${LIFT_LG};overflow-wrap:anywhere;word-break:break-word;`,
+	`-webkit-animation:rr-dk-toast-in .24s ${EASE} both;animation:rr-dk-toast-in .24s ${EASE} both;transition:opacity .2s}`,
 	'.rr-dk-toast>span{min-width:0}',
 	'.rr-dk-toast.is-out{opacity:0}',
 	'.rr-dk-toast.is-hidden{opacity:0;pointer-events:none;transition:opacity .15s}',

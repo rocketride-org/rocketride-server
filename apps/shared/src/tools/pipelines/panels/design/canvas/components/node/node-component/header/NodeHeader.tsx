@@ -356,7 +356,7 @@ const styles = {
 		display: 'inline-flex',
 		alignItems: 'center' as const,
 		justifyContent: 'center',
-		backgroundColor: 'var(--rr-error)',
+		backgroundColor: 'var(--rr-color-error)',
 		color: 'var(--rr-fg-button)',
 		fontSize: '8px',
 		fontWeight: 600,
@@ -374,7 +374,7 @@ const styles = {
 		display: 'inline-flex',
 		alignItems: 'center' as const,
 		justifyContent: 'center',
-		backgroundColor: 'var(--rr-warning)',
+		backgroundColor: 'var(--rr-color-warning)',
 		color: 'var(--rr-fg-button)',
 		fontSize: '8px',
 		fontWeight: 600,
@@ -400,6 +400,7 @@ const styles = {
 		lineHeight: '14px',
 	} as React.CSSProperties,
 	// The P·n badge: this node contributes n public parameters (mockup M-1.1).
+	// The theme's button pair (fill and label), the pair each theme sets for contrast.
 	paramBadge: {
 		display: 'inline-block',
 		fontSize: 'var(--rr-font-size-xs)',
@@ -407,7 +408,7 @@ const styles = {
 		padding: '1px 4px',
 		marginLeft: 4,
 		borderRadius: '3px',
-		backgroundColor: 'var(--rr-color-primary)',
+		backgroundColor: 'var(--rr-bg-button)',
 		color: 'var(--rr-fg-button)',
 		lineHeight: '14px',
 	} as React.CSSProperties,

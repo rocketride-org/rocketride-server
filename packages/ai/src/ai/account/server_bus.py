@@ -84,7 +84,11 @@ the row (``TaskServer.publish_connection_changed``). The
 row, so every process ends that person's runs on it
 (``TaskServer.reach_lost``). The ``consent.revoked``
 topic carries a revoked consent grant, so every process ends the runs that
-rested on it (``TaskServer.publish_consent_revoked``). The Stripe webhook
+rested on it (``TaskServer.publish_consent_revoked``). The ``nodes.changed``
+topic carries a seed's writing of node rows, so every process reads its
+nodes' credential types again and its open screens fetch the node list again
+(``seed_nodes.announce_nodes_changed``, ``TaskServer.push_services_changed``).
+The Stripe webhook
 broadcast and the permission-change publication are the expected next
 topics.
 """
@@ -153,6 +157,12 @@ TOPIC_HOLDS_RELEASE_PUBLISHER = 'holds.release_publisher'
 #: 'team:<tid>' or '<oid>'>}``.
 TOPIC_DOORS_RETIRE_TARGET = 'doors.retire_target'
 
+#: A process wrote node rows on the rail (a seed, which runs in a process of its own): every server process reads
+#: its nodes' credential types again (``node_store.refresh_declarations``) and tells its open screens the node list
+#: changed, so each fetches it again (``TaskServer.push_services_changed``). One message per seed, never one per
+#: node. Payload: ``{'org_id': <the org whose nodes were written: the platform's>}``.
+TOPIC_NODES_CHANGED = 'nodes.changed'
+
 #: The longest database key ``doors.targets.provisioner_key`` makes from ids within the field bound (the bound the
 #: other topics put on each id): a user's, ``'user:' + org_id + ':' + user_id``, two ids and six characters.
 #: One field bound would refuse a key of two long ids, and its retirement would reach no other process.
@@ -191,6 +201,7 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
         TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
         TOPIC_HOLDS_RELEASE_PUBLISHER: MappingProxyType({'user_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
         TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': TARGET_KEY_LENGTH}),
+        TOPIC_NODES_CHANGED: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
     }
 )
 
