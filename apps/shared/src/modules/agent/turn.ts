@@ -118,7 +118,10 @@ export interface NeedsInputRequest {
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
 	choices?: string[];
-	/** For a connection ask_user asked for: the node that needs one (its component id). */
+	/**
+	 * For a connection ask_user asked for: the node that needs one (its component id). Unset for the model's own
+	 * connection (keyRequest): a conversation's first turn that ends on that keeps no model (AgentSession.execute).
+	 */
 	node?: string;
 	/** For a connection ask_user asked for: the node's title, which the card shows in place of its id. */
 	title?: string;

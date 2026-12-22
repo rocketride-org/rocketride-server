@@ -193,6 +193,8 @@ export class AgentSession {
 	readonly turns: TurnRecord[];
 	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
+	/** The id of the error row the conversation was loaded ending on, if it was: seen before, so it does not make the agent 'stuck'. */
+	readonly restoredError: number | undefined;
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
 	private stored = false;
 	/** What screen() sent in place of a message with a key, each with the key it held back, until its turn takes it. */
@@ -257,6 +259,8 @@ export class AgentSession {
 		this.date = date;
 		this.contextRefs = contextRefs;
 		this.messages = messages;
+		const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
+		this.restoredError = last !== undefined && last.isError === true ? last.id : undefined;
 		this.scopeKey = scopeKey;
 		this.turns = turns;
 		this.runsStarted = runsStarted;
@@ -512,6 +516,11 @@ export class AgentSession {
 		return modelAmong(providers, this.wanted, ready) ?? this.chosen;
 	}
 
+	/** Whether a turn's needs-you request is still open: no reply has answered it, and no card press is sending one. */
+	get hasOpenRequest(): boolean {
+		return [...this.turns, ...this.pending.map((p) => p.turn)].some((t) => t.request !== undefined && t.request.answeredBy === undefined && t.request.id !== this.claimed);
+	}
+
 	/**
 	 * Sets the conversation's model, for its next turn: a running turn holds its own copy. It is also
 	 * the last pick, which a new conversation starts from.
@@ -565,11 +574,6 @@ export class AgentSession {
 		this.running++;
 		// the turn holds its model, so a pick during it changes neither what it asks nor what it reports
 		const { choice, listed, offers } = await turnModel(getClient, this.wanted);
-		// step: a conversation that had no model keeps the one its first turn asks, so another conversation's pick never moves it
-		if (choice && !this.picked) {
-			this.chosen = choice;
-			this.picked = true;
-		}
 		const report = turnReport(findAgentHost()?.report, { turnId, conversationId: this.sessionId, model: choice?.model ?? '', modelListed: listed });
 		const opening = turn.history.length;
 		let result: TurnResult | undefined;
@@ -600,6 +604,16 @@ export class AgentSession {
 			throw err;
 		} finally {
 			this.running--;
+			// step: a conversation that had no model keeps the one its first turn asks, so another conversation's
+			// pick never moves it; not a turn that ended asking for that model's own connection (the key card, or
+			// keyRequest's card, which names no node), so the next one starts on whichever provider can serve by
+			// then. A connection ask_user asks for names the pipeline node that needs it, and the model is kept.
+			const request = result?.outcome === 'needs_input' ? result.request : undefined;
+			const modelConnection = request?.kind === 'model_key' || (request?.kind === 'connection' && request.node === undefined);
+			if (choice && !this.picked && !modelConnection) {
+				this.chosen = choice;
+				this.picked = true;
+			}
 			this.keepUndo(turnId, record);
 			if (result) {
 				const recorded = this.ended(result, opening);
