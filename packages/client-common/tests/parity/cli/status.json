@@ -41,6 +41,16 @@
 		}
 	},
 	{
+		"name": "list-password-in-a-bad-address",
+		"why": "Any command's failure message leaves out the password a bad address's parser error quotes, not only status.",
+		"argv": ["list", "--uri", "http://ci:s3cr/et@127.0.0.1:9", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)" } }
+		}
+	},
+	{
 		"name": "status-no-key",
 		"why": "With no API key, status still checks the server, then exits 1 naming the variable to set.",
 		"argv": ["status", "--uri", "{URI}"],

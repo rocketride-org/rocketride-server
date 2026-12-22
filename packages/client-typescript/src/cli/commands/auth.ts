@@ -51,7 +51,7 @@ import { RocketRideClient } from '../../client/client';
 import type { ConnectResult, ServerInfoResult } from '../../client/types';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
+import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -593,11 +593,7 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		// A refused connection and a timeout are named, in the Python CLI's words: the socket's own text differs by language and system
 		const message = err instanceof Error ? err.message : String(err);
 		// The socket's timeout and the probe request's timeout read alike, as Python's TimeoutError does for both
-		// An address the URL parser cannot read (a raw / ? # or @ in its password) comes back quoted in the error
-		const rest = uri.includes('://') ? uri.slice(uri.indexOf('://') + 3) : uri;
-		const userinfo = rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
-		const quotesCredential = userinfo.split(/[:/?#@]/).some((piece) => piece && message.includes(piece));
-		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : quotesCredential ? 'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)' : message;
+		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : safeErrorText(message, uri);
 		return out.fail(`Cannot reach the server at ${shown}: ${reason}`, hint);
 	}
 	const mode = (info.capabilities || []).includes('saas') ? 'cloud' : 'self-hosted';

@@ -44,7 +44,6 @@ import asyncio
 import html
 import json
 import os
-import re
 import socket
 import sys
 import threading
@@ -77,7 +76,15 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
-from ..utils.common import connect_client, disconnect_all, display_uri, prompt_hidden, prompt_line, run_cli_command
+from ..utils.common import (
+    connect_client,
+    disconnect_all,
+    display_uri,
+    prompt_hidden,
+    prompt_line,
+    run_cli_command,
+    safe_error_text,
+)
 from ..utils.output import Output
 
 # How long the loopback listener waits for the browser redirect (seconds)
@@ -890,14 +897,7 @@ def _unreachable_reason(err: BaseException, uri: str) -> str:
             return f'no answer within {STATUS_TIMEOUT_MS // 1000} seconds'
         seen.add(id(cause))
         cause = cause.__cause__ or cause.__context__
-    reason = str(err)
-    # An address the URL parser cannot read (a raw / ? # or @ in its password) comes back quoted in the error
-    _, sep, rest = (uri or '').partition('://')
-    rest = rest if sep else (uri or '')
-    userinfo = rest[: max(rest.rfind('@'), 0)]
-    if any(piece and piece in reason for piece in re.split(r'[:/?#@]', userinfo)):
-        return 'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)'
-    return reason
+    return safe_error_text(str(err), uri)
 
 
 async def run_status(args) -> int:

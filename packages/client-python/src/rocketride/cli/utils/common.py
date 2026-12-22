@@ -108,12 +108,30 @@ async def disconnect_all() -> None:
             pass
 
 
+def uri_userinfo(uri: Optional[str]) -> str:
+    """
+    The ``user:password`` part of a server address, without its ``@``.
+
+    It runs from after the scheme to the last ``@``, so a password holding a
+    raw ``/``, ``?``, ``#`` or ``@`` is all of it. An ``@`` in a path or query
+    is read as one too: the two cannot be told apart, and reading too much
+    only hides more.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The userinfo ('' for none).
+    """
+    _, sep, rest = (uri or '').partition('://')
+    if not sep:
+        rest = uri or ''
+    return rest[: max(rest.rfind('@'), 0)]
+
+
 def display_uri(uri: Optional[str]) -> str:
     """
     A server address safe to print: its userinfo (``user:password@``) is dropped.
-
-    Everything up to the last ``@`` after the scheme goes, so a password
-    holding ``/``, ``?``, ``#`` or a space goes with it.
 
     Args:
         uri: The address as given, possibly empty.
@@ -123,11 +141,35 @@ def display_uri(uri: Optional[str]) -> str:
     """
     if not uri:
         return ''
-    scheme, sep, rest = uri.partition('://')
-    if not sep:
-        scheme, rest = '', uri
-    at = rest.rfind('@')
-    return f'{scheme}{sep}{rest[at + 1 :]}' if at >= 0 else uri
+    prefix = uri[: uri.find('://') + 3] if '://' in uri else ''
+    rest = uri[len(prefix) :]
+    return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
+
+
+#: Said instead of an error that quotes part of the address's user:password
+QUOTED_CREDENTIAL = (
+    'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)'
+)
+
+
+def safe_error_text(text: str, uri: Optional[str]) -> str:
+    """
+    An error message safe to print for a command that talked to ``uri``.
+
+    An address the URL parser cannot read (a raw ``/ ? #`` or ``@`` in its
+    password) comes back quoted in the error, so a message holding any piece
+    of the userinfo (split on ``: / ? # @``, pieces under 3 characters
+    ignored) is replaced by a fixed sentence.
+
+    Args:
+        text: The error's message.
+        uri: The server address the command used, possibly empty.
+
+    Returns:
+        ``text``, or the fixed sentence.
+    """
+    pieces = [piece for piece in re.split(r'[:/?#@]', uri_userinfo(uri)) if len(piece) >= 3]
+    return QUOTED_CREDENTIAL if any(piece in text for piece in pieces) else text
 
 
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
@@ -226,7 +268,9 @@ async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: 
         else:
             code = await fn(out)
     except Exception as err:  # noqa: BLE001
-        code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        code = out.fail(
+            safe_error_text(str(err), getattr(args, 'uri', None)), hint_for(err, getattr(args, 'uri', None))
+        )
         # A refused run: which node needs which connection, beneath the error, on stderr with it
         for line in missing_lines(err):
             print(line, file=sys.stderr)

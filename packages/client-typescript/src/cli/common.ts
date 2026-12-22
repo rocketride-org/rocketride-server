@@ -259,20 +259,53 @@ export function takeInterrupt(): boolean {
 }
 
 /**
- * A server address safe to print: its userinfo (`user:password@`) is dropped.
+ * The `user:password` part of a server address, without its `@`.
  *
- * Everything up to the last `@` after the scheme goes, so a password holding
- * `/`, `?`, `#` or a space goes with it.
+ * It runs from after the scheme to the last `@`, so a password holding a raw
+ * `/`, `?`, `#` or `@` is all of it. An `@` in a path or query is read as one
+ * too: the two cannot be told apart, and reading too much only hides more.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The userinfo ('' for none).
+ */
+export function uriUserinfo(uri?: string): string {
+	const rest = uri?.includes('://') ? uri.slice(uri.indexOf('://') + 3) : (uri ?? '');
+	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
+}
+
+/**
+ * A server address safe to print: its userinfo (`user:password@`) is dropped.
  *
  * @param uri - The address as given, possibly empty.
  * @returns The address without its userinfo ('' for none).
  */
 export function displayUri(uri?: string): string {
 	if (!uri) return '';
-	const sep = uri.indexOf('://');
-	const start = sep >= 0 ? sep + 3 : 0;
-	const at = uri.lastIndexOf('@');
-	return at >= start ? uri.slice(0, start) + uri.slice(at + 1) : uri;
+	const prefix = uri.includes('://') ? uri.slice(0, uri.indexOf('://') + 3) : '';
+	const rest = uri.slice(prefix.length);
+	return rest.includes('@') ? prefix + rest.slice(uriUserinfo(uri).length + 1) : uri;
+}
+
+/** Said instead of an error that quotes part of the address's user:password */
+export const QUOTED_CREDENTIAL = 'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)';
+
+/**
+ * An error message safe to print for a command that talked to `uri`.
+ *
+ * An address the URL parser cannot read (a raw `/ ? #` or `@` in its password)
+ * comes back quoted in the error, so a message holding any piece of the
+ * userinfo (split on `: / ? # @`, pieces under 3 characters ignored) is
+ * replaced by a fixed sentence.
+ *
+ * @param text - The error's message.
+ * @param uri - The server address the command used, possibly empty.
+ * @returns `text`, or the fixed sentence.
+ */
+export function safeErrorText(text: string, uri?: string): string {
+	const pieces = uriUserinfo(uri)
+		.split(/[:/?#@]/)
+		.filter((piece) => piece.length >= 3);
+	return pieces.some((piece) => text.includes(piece)) ? QUOTED_CREDENTIAL : text;
 }
 
 /**
@@ -368,7 +401,7 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 			code = await fn(out);
 		}
 	} catch (err) {
-		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		code = out.fail(safeErrorText(err instanceof Error ? err.message : String(err), options.uri), hintFor(err, options.uri));
 		// A refused run: which node needs which connection, beneath the error, on stderr with it
 		for (const line of missingLines(err)) {
 			if (!Output.silenced) console.error(line);
