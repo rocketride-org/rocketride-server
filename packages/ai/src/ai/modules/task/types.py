@@ -45,7 +45,7 @@ and ensuring consistent event handling across the distributed system.
 """
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from enum import Enum
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -291,6 +291,24 @@ class TaskError(RuntimeError):
             value = getattr(self, name)
             fields[name] = list(value) if isinstance(value, (list, tuple)) else value
         return fields
+
+
+def note_trace(e: BaseException, trace_id: Optional[str]) -> None:
+    """
+    Name on a failed data request's error the request tree it ran under, so its error packet carries ``traceId``.
+
+    A caller of a one-frame ``submit`` never saw an open's answer: the error is
+    the only place it learns the id the run log and task events name the
+    request by. ``TaskConn.build_exception`` puts it on the packet. An error
+    that already names a tree keeps it.
+
+    Args:
+        e: The error the request failed with.
+        trace_id: The tree's wire ``traceId``, or None/empty when it has none.
+    """
+    if trace_id and not getattr(e, 'traceId', None):
+        with suppress(Exception):
+            e.traceId = trace_id
 
 
 class TaskPermissionDenied(TaskError, PermissionError):

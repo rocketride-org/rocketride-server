@@ -3512,6 +3512,23 @@ class TaskEngine(DAPBase):
         body = response.get('body')
         if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
+
+        # An accepted cancel is a line of the tree owner's run log and events, at every trace level: the caller's
+        # close fails TASK_CANCELLED, and the operator finds which request that was, and why, by its traceId
+        if args.get('subcommand') == 'cancel' and isinstance(body, dict) and body.get('cancelled') is True:
+            trace_id = body.get('traceId')
+            if isinstance(trace_id, str) and trace_id:
+                cancelled = {
+                    'message': f'Request {trace_id} was cancelled by its caller ({TaskError.CANCELLED})',
+                    'code': TaskError.CANCELLED,
+                    'traceId': trace_id,
+                }
+                try:
+                    await self._forward_task_event(
+                        EVENT_TYPE.DETAIL, self.build_event('apaevt_status_warning', body=cancelled)
+                    )
+                except Exception as e:
+                    self.debug_message(f'Could not record the cancel of {trace_id}: {e}')
         return response
 
     async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:

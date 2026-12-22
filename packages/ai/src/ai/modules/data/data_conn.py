@@ -2707,7 +2707,8 @@ class DataConn(DAPConn):
             args: ``pipeId`` and the server's ``_caller`` stamp.
 
         Returns:
-            ``{pipeId, cancelled: True}``.
+            ``{pipeId, traceId, cancelled: True}``: ``traceId`` is the request
+            tree's bare counter, which the server answers in its wire form.
 
         Raises:
             ValueError: No ``pipe_id``, the slot is not open, it is open for
@@ -2742,7 +2743,7 @@ class DataConn(DAPConn):
         self._stream_fail(conn_pipe, RequestCancelled(f'Pipe {pipe_id}: the request was cancelled'))
         self._reset_pipe_activity(conn_pipe)
         self.debug_message(f'Cancelled pipe {pipe_id}')
-        return self.build_response(request, body={'pipeId': pipe_id, 'cancelled': True})
+        return self.build_response(request, body={'pipeId': pipe_id, 'traceId': conn_pipe.trace_id, 'cancelled': True})
 
     async def _release(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

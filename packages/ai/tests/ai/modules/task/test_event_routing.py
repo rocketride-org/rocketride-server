@@ -179,6 +179,29 @@ async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_
 
 
 @pytest.mark.asyncio
+async def test_an_accepted_cancel_is_a_line_of_the_trees_owner_with_its_trace_id_and_code(catalog, engines):
+    """At any trace level the cancelled request is found in its owner's run log and events, by its traceId."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, _ops = _capture(ts)
+    _logged(a.task)
+    tree = a.task.trace_ref(7)
+    ts.trace_owners.claim(tree, a.key, 11)
+    a.task._data_client = SimpleNamespace(
+        dap_request=AsyncMock(return_value={'success': True, 'body': {'pipeId': 1, 'traceId': 7, 'cancelled': True}}),
+        did_fail=lambda response: False,
+    )
+
+    answer = await a.task._send_data({'command': 'rrext_process', 'arguments': {'subcommand': 'cancel', 'pipeId': 1}})
+
+    assert answer['body']['traceId'] == tree
+    body = task_events.await_args.kwargs['event']['body']
+    assert task_events.await_args.kwargs['key'] == a.key
+    assert (body['traceId'], body['code']) == (tree, 'TASK_CANCELLED')
+    a.task._run_logs[a.key].append.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, engines):
     """A scan source's own getPipe has no record: on a (hash, owner) engine its events are the owner's."""
     ts = _server()

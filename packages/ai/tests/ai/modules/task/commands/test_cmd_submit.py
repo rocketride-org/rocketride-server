@@ -431,9 +431,12 @@ async def test_a_request_the_engine_refuses_is_what_the_caller_sees_and_counts_f
         raise TaskError(TaskError.CANCELLED, 'the request was cancelled')
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
+    conn = _conn(ts, _caller())
     with pytest.raises(TaskError) as err:
-        await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x')
+        await _submit(conn, name=ADDRESS, data=b'x')
     assert err.value.code == TaskError.CANCELLED
+    # The caller saw no open: the error packet names the request tree its run-log lines and events carry
+    assert conn.build_exception({}, err.value)['traceId'] == seen['tree']
     assert sent == ['process']
     control = await _attach(ts, ADDRESS, _caller(), 'task.data')
     assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 0, 1)

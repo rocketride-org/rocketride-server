@@ -930,9 +930,11 @@ async def test_a_close_retires_the_record_even_when_the_engine_fails(catalog, en
     slot = await _opened(ts, conn)
     monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(side_effect=RuntimeError('engine gone')))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError) as err:
         await _frame(conn, subcommand='close', pipeId=slot)
     assert control.open_pipes == {}
+    # The failure names the pipe's request tree, as its open's answer did
+    assert err.value.traceId == '1.1.7'
 
 
 @pytest.mark.asyncio

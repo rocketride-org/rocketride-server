@@ -389,7 +389,8 @@ class TaskConn(
         the wire (``TaskError.wire_fields``), so a client reads them without
         reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``, a
         ``reason`` when it has no entry, and, on a host with a public origin,
-        ``authUrl``.
+        ``authUrl``. A failed data request names the request tree it ran
+        under (``traceId``, set by ``note_trace``), whatever its code.
 
         Args:
             request: The request that failed.
@@ -404,6 +405,11 @@ class TaskConn(
         # Step 2: a task error's structured fields, beside its code
         if isinstance(e, TaskError):
             response.update(e.wire_fields())
+
+        # Step 2b: the request tree a failed data request ran under, the id its run-log lines and events carry
+        trace_id = getattr(e, 'traceId', None)
+        if isinstance(trace_id, str) and trace_id:
+            response['traceId'] = trace_id
 
         # Step 3: a handler's own session refusal is noted for the dispatch
         # (_call_method), which keeps it rather than putting its own in its place
