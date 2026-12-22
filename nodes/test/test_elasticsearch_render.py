@@ -15,51 +15,17 @@ limit.
 
 from __future__ import annotations
 
-import importlib.util
 import random
-import sys
 import tracemalloc
-from pathlib import Path
 
 import pytest
 
-import nodes.store_elasticsearch
 from nodes.store_elasticsearch.constants import CONTENT_FIELD
+from nodes.store_elasticsearch.elasticsearch_store import Store
 
 # The shared mock, imported as part of this test package: the real
 # elasticsearch package, if loaded, is left alone
 from .mocks import elasticsearch as es_mock
-from .mocks.elasticsearch import helpers as es_mock_helpers
-
-
-def _load_store_class() -> type:
-    """Load the store against the mock, under a private name.
-
-    The store imports elasticsearch at module level, and the engine installs
-    that package only when a pipeline first loads the node. elasticsearch and
-    elasticsearch.helpers point at the mock only while the store loads, and
-    the store module is not registered, so other tests see neither.
-    """
-    swapped = {'elasticsearch': es_mock, 'elasticsearch.helpers': es_mock_helpers}
-    saved = {name: sys.modules.get(name) for name in swapped}
-    sys.modules.update(swapped)
-    try:
-        store_file = Path(nodes.store_elasticsearch.__file__).with_name('elasticsearch_store.py')
-        # A name inside the package, so the store's relative imports resolve
-        spec = importlib.util.spec_from_file_location('nodes.store_elasticsearch._render_test_store', store_file)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module.Store
-    finally:
-        for name, original in saved.items():
-            if original is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = original
-
-
-Store = _load_store_class()
 
 MAX_RESULT_WINDOW = es_mock.MAX_RESULT_WINDOW
 _INDEX = 'test-index'
