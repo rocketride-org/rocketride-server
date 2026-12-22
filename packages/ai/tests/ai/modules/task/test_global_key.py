@@ -989,7 +989,7 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
 async def test_await_live_controls_waits_for_release_globals_to_finish_before_returning(
     catalog, engines, monkeypatch, revoked
 ):
-    """credentials.update/delete/allow must not report released: N before release_globals finishes on the engine."""
+    """credentials.update/delete must not report released: N before release_globals finishes on the engine."""
     from ai.modules.task.commands.cmd_credentials import CredentialsCommands
 
     ts = _server()
