@@ -3,6 +3,8 @@
 	"--rr-palette-mode": "light",
 	"--rr-bg-default": "#f0efe9",
 	"--rr-bg-paper": "#e8e7e1",
+	"--rr-bg-card": "#ffffff",
+	"--rr-bg-panel": "#f6f5f1",
 	"--rr-bg-surface-alt": "#dfdcd4",
 	"--rr-doctabs-bg": "#e8e7e1",
 	"--rr-doctabs-tab-active-bg": "#f0efe9",

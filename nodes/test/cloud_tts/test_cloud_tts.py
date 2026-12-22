@@ -143,6 +143,7 @@ class TestSharedVoiceSchema:
         assert {k: v for k, v in data['credentials'].items() if k not in ('label', 'description')} == {
             'type': kind,
             'properties': [key],
+            'scopes': [{'field': 'model'}],
         }
         # The node's config holds no key: the key is the connection's form field, a secret (by its base)
         assert 'apikey' not in json.dumps(data['properties'])
@@ -151,6 +152,15 @@ class TestSharedVoiceSchema:
         assert common['propertyDefinitions']['llm.cloud.apikey']['secret'] is True
         # The old-format section is gone: no pipeline is converted any more
         assert 'legacy' not in data
+
+    def test_elevenlabs_offers_only_models_its_text_to_speech_endpoint_serves(self):
+        """The node posts to /v1/text-to-speech/{voice}: the list offers neither Eleven v4 nor v4 Turbo.
+
+        ElevenLabs serves both only through Text to Dialogue (https://elevenlabs.io/docs/overview/models).
+        """
+        offered = parse_service_json(_DIR / 'services.tts_elevenlabs.json')['properties'][0]['enum']
+
+        assert 'eleven_v4' not in offered and 'eleven_v4_turbo' not in offered
 
 
 # --------------------------------------------------------------------------- #
@@ -191,6 +201,18 @@ class _FakeClient:
 def fake_client():
     """A stand-in for the httpx client the IGlobal builds on the node's connection."""
     return _FakeClient()
+
+
+def _connection(engine: str, allowed='*'):
+    """The vendor's connection as the node keeps it, allowing ``allowed`` for ``model`` (every model by default)."""
+    return StandInServer({engine: {'apikey': 'tts-key'}}, scopes={engine: {'model': allowed}}).credentials(engine)
+
+
+def _global_on(engine: str, client: _FakeClient, allowed='*'):
+    """The node's IGlobal on ``engine``, holding ``client`` and its connection, as ``beginGlobal`` leaves it."""
+    g = _ig.IGlobal()
+    g._engine, g._client, g._connection = engine, client, _connection(engine, allowed)
+    return g
 
 
 class TestRimeVendorContract:
@@ -261,8 +283,7 @@ class TestRimeDispatch:
         with no temp file. Guards the old always-`astra` bug at the dispatch layer.
         """
         fake_client.response = _FakeResponse(content=b'AUDIO')
-        g = _ig.IGlobal()
-        g._engine, g._client = 'rime', fake_client
+        g = _global_on('rime', fake_client)
         raw, mime = g.synthesize('speak this', 'mistv3', 'cove')
         assert (raw, mime) == (b'AUDIO', 'audio/mpeg')
         assert fake_client.last.json == {'text': 'speak this', 'speaker': 'cove', 'modelId': 'mistv3'}
@@ -270,8 +291,7 @@ class TestRimeDispatch:
     def test_synthesize_rejects_empty_audio(self, fake_client):
         """A 200 with an empty body must raise, not hand back a zero-byte clip."""
         fake_client.response = _FakeResponse(content=b'')
-        g = _ig.IGlobal()
-        g._engine, g._client = 'rime', fake_client
+        g = _global_on('rime', fake_client)
         with pytest.raises(Exception, match='no audio'):
             g.synthesize('speak this', 'mistv3', 'cove')
 
@@ -336,9 +356,7 @@ class TestInputLimit:
 
     @staticmethod
     def _global(engine: str, client: _FakeClient):
-        g = _ig.IGlobal()
-        g._engine, g._client = engine, client
-        return g
+        return _global_on(engine, client)
 
     def test_text_at_the_cap_still_reaches_the_vendor(self, fake_client):
         fake_client.response = _FakeResponse(content=b'AUDIO')
@@ -357,15 +375,12 @@ class TestInputLimit:
             self._global('rime', fake_client).synthesize('a' * 1001, 'coda', 'astra')
         message = str(raised.value)
         assert 'chunker' in message, 'say how to split the text'
-        assert 'arcana' in message, 'name the model that has no cap'
-
-    def test_arcana_is_uncapped(self, fake_client):
-        fake_client.response = _FakeResponse(content=b'AUDIO')
-        self._global('rime', fake_client).synthesize('a' * 50000, 'arcana', 'astra')
-        assert fake_client.last is not None, 'arcana is documented as uncapped'
+        assert 'arcana' not in message, 'no Rime model is uncapped: Coda serves arcana requests'
 
     def test_every_other_rime_model_carries_the_cap(self, fake_client):
-        for model in ('mistv2', 'mistv3'):
+        # arcana included: Rime retired it on August 15, 2026 and serves its requests with Coda
+        # (https://docs.rime.ai/docs/migrate-arcana-to-coda.md), whose cap is 1,000 characters
+        for model in ('arcana', 'mistv2', 'mistv3'):
             fake_client.last = None
             with pytest.raises(Exception, match='1000 characters'):
                 self._global('rime', fake_client).synthesize('a' * 1001, model, 'astra')
@@ -408,17 +423,31 @@ class TestConnection:
     @pytest.mark.parametrize('provider', sorted(_CONNECTIONS))
     def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(self, provider):
         kind, base, header, value = _CONNECTIONS[provider]
-        server = StandInServer({kind: {'apikey': 'tts-key'}})
+        server = StandInServer({kind: {'apikey': 'tts-key'}}, scopes={kind: {'model': '*'}})
         g = self._global(provider, server)
 
         g.beginGlobal()
         client = g._client
-        assert server.fetches == [(kind, ())], 'one fetch, in beginGlobal'
+        assert server.fetches == [kind], 'one fetch, in beginGlobal'
         assert str(client.base_url).rstrip('/') == base.rstrip('/')
         assert client.headers[header] == value, "the connection's key reached the client"
 
         g.endGlobal()
         assert client.is_closed and g._client is None, 'endGlobal closed the client'
+
+    @pytest.mark.parametrize('provider', sorted(_CONNECTIONS))
+    def test_the_connection_is_kept_for_every_call(self, provider):
+        kind = _CONNECTIONS[provider][0]
+        server = StandInServer({kind: {'apikey': 'tts-key'}}, scopes={kind: {'model': ['m-allowed']}})
+        g = self._global(provider, server)
+
+        g.beginGlobal()
+        try:
+            kept = getattr(g, '_connection', None)
+            assert kept is not None, 'beginGlobal keeps the connection it fetched'
+            assert kept.allows('model', 'm-allowed') and not kept.allows('model', 'm-other')
+        finally:
+            g.endGlobal()
 
     def test_a_refused_fetch_fails_the_start(self):
         server = StandInServer({'rime': {'apikey': 'tts-key'}})
@@ -432,3 +461,27 @@ class TestConnection:
         for path in _DIR.glob('*.py'):
             source = path.read_text(encoding='utf-8')
             assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name
+
+
+# ==== What the connection allows ==================================================
+
+
+class TestModelScope:
+    """Every call's model is checked against the models the node's connection allows, before anything is sent."""
+
+    @pytest.mark.parametrize('engine,allowed,other', [('rime', 'coda', 'arcana'), ('openai', 'tts-1', 'tts-1-hd')])
+    def test_a_model_the_connection_does_not_allow_never_reaches_the_vendor(self, fake_client, engine, allowed, other):
+        g = _global_on(engine, fake_client, [allowed])
+
+        with pytest.raises(CredentialRefused) as refused:
+            g.synthesize('speak this', other, 'astra')
+
+        assert refused.value.code == 'not_allowed' and other in str(refused.value)
+        assert fake_client.last is None, 'the request reached the vendor'
+
+    def test_a_model_the_connection_allows_is_spoken(self, fake_client):
+        fake_client.response = _FakeResponse(content=b'AUDIO')
+        g = _global_on('rime', fake_client, ['coda'])
+
+        assert g.synthesize('speak this', 'coda', 'astra') == (b'AUDIO', 'audio/mpeg')
+        assert fake_client.last.json['modelId'] == 'coda'

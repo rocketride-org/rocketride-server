@@ -55,8 +55,9 @@ SUMMARY_FIELDS = (
     'sourceKind',
 )
 
-#: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes
-_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes')
+#: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes,
+#: and the ``when`` under which the block applies
+_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes', 'when')
 
 #: The members of a credentials block that declare its connection's form, as the engine reads them
 FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
@@ -125,8 +126,8 @@ def summary_of(entry: Dict[str, Any], icon_svg: Optional[str]) -> Dict[str, Any]
 
     Returns:
         The ``SUMMARY_FIELDS`` the entry has; ``iconSvg`` when there is an icon; ``credentials``
-        (``type``, ``label``, ``scopes``) when the entry has a resolved credentials block, otherwise
-        ``secrets`` (:func:`secret_fields`) when the node has any.
+        (``type``, ``label``, ``scopes``, ``when``, each the block has) when the entry has a resolved
+        credentials block, otherwise ``secrets`` (:func:`secret_fields`) when the node has any.
     """
     summary: Dict[str, Any] = {key: copy.deepcopy(entry[key]) for key in SUMMARY_FIELDS if key in entry}
     if icon_svg:
@@ -202,7 +203,8 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
 
     Returns:
         The resolved entry: the display fields, the expanded ``properties``, ``params``, ``capabilities``
-        and the resolved ``credentials`` block.
+        and the resolved ``credentials`` block, with the ``when`` of the definition it lists
+        (:func:`with_when`).
 
     Raises:
         Exception: The engine refuses the definition; the message is the engine's.
@@ -212,12 +214,38 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
     from rocketlib import getServiceDefinition, getServiceDefinitions
 
     provider = provider_of(definition)
-    custom = [] if getServiceDefinition(provider) is not None else [definition]
+    own = getServiceDefinition(provider)
+    custom = [] if own is not None else [definition]
     services = as_dict(getServiceDefinitions(custom, True)).get('services') or {}
     for name, entry in services.items():
         if str(name).lower() == provider and isinstance(entry, dict):
-            return entry
+            return with_when(entry, as_dict(own) if own is not None else definition)
     raise NotOffered(f'the engine lists no service {provider!r} for the definition')
+
+
+def with_when(entry: Dict[str, Any], definition: Any) -> Dict[str, Any]:
+    """
+    An engine-resolved entry whose ``credentials`` block carries the ``when`` its definition authors.
+
+    The engine resolves a node's credentials block to its type, the type's
+    form and the node's scopes; the block's ``when`` (the root settings under
+    which the node takes a connection) is the server's to read. A client
+    decides from it whether a node needs a connection without a round trip,
+    so every entry and summary a client receives carries it.
+
+    Args:
+        entry: The entry the engine lists for the definition.
+        definition: The definition as authored.
+
+    Returns:
+        The entry with ``credentials.when`` added when both have a credentials block and the authored one has a
+        ``when``; otherwise the entry as it is. The entry given is not changed.
+    """
+    block = definition.get('credentials') if isinstance(definition, dict) else None
+    resolved = entry.get('credentials')
+    if not isinstance(block, dict) or 'when' not in block or not isinstance(resolved, dict):
+        return entry
+    return {**entry, 'credentials': {**resolved, 'when': copy.deepcopy(block['when'])}}
 
 
 class NotOffered(ValueError):

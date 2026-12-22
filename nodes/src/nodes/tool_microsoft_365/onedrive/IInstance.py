@@ -40,14 +40,13 @@ invoke-time parameters — never node config.
 
 from __future__ import annotations
 
-import urllib.parse
-
 import base64
 import binascii
 
 from rocketlib import tool_function
 
 from ai.common.utils import normalize_tool_input, optional_str, require_str, require_str_list
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
@@ -56,7 +55,6 @@ from .client import (
     DOWNLOAD_INLINE_LIMIT,
     SERVICE,
     SIMPLE_UPLOAD_LIMIT,
-    _seg,
     clean_item,
     clean_permission,
     it,
@@ -76,7 +74,7 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
 
     def _it(self, item: str) -> str:
         return it(self._base(), item)
@@ -86,7 +84,7 @@ class IInstance(MicrosoftToolInstanceBase):
         session = request(
             self._auth(),
             'POST',
-            f'{self._base()}/drive/root:/{urllib.parse.quote(path, safe=chr(47))}:/createUploadSession',
+            f'{self._base()}/drive/root:/{path_of(path)}:/createUploadSession',
             json_body={'item': {'@microsoft.graph.conflictBehavior': 'replace'}},
         )
         upload_url = session.get('uploadUrl')
@@ -110,7 +108,7 @@ class IInstance(MicrosoftToolInstanceBase):
         permission; anything else) refuses the invite rather than guessing.
         """
         try:
-            request(self._auth(), 'GET', f'/users/{_seg(email)}', params={'$select': 'id'})
+            request(self._auth(), 'GET', f'/users/{path_segment(email, "email")}', params={'$select': 'id'})
         except Exception as exc:
             is_permission_error = isinstance(exc, graph_client.GraphError) and 'access denied' in str(exc)
             hint = (
@@ -184,7 +182,7 @@ class IInstance(MicrosoftToolInstanceBase):
         """Search OneDrive by name/content. Read-only."""
         args = normalize_tool_input(args, tool_name='tool_onedrive')
         query = require_str(args, 'query', tool_name='onedrive_search')
-        path = f"{self._base()}/drive/root/search(q='{_seg(query)}')"
+        path = f"{self._base()}/drive/root/search(q='{path_segment(query, 'query')}')"
         data = request(self._auth(), 'GET', path)
         return {'items': [clean_item(i) for i in data.get('value') or []]}
 
@@ -267,7 +265,7 @@ class IInstance(MicrosoftToolInstanceBase):
             data = request(
                 self._auth(),
                 'PUT',
-                f'{self._base()}/drive/root:/{urllib.parse.quote(path, safe=chr(47))}:/content',
+                f'{self._base()}/drive/root:/{path_of(path)}:/content',
                 data=content,
                 content_type='application/octet-stream',
             )
@@ -428,7 +426,7 @@ class IInstance(MicrosoftToolInstanceBase):
                 '(personal Microsoft accounts); it is unavailable under Entra app (service) authentication. '
                 'Restore the item from the OneDrive recycle bin in the web UI instead.'
             )
-        data = request(self._auth(), 'POST', f'{self._base()}/drive/items/{_seg(item)}/restore')
+        data = request(self._auth(), 'POST', f'{self._base()}/drive/items/{path_segment(item, "item")}/restore')
         return clean_item(data)
 
     @tool_function(
@@ -576,5 +574,5 @@ class IInstance(MicrosoftToolInstanceBase):
         self._access().require_write('onedrive_delete_permission')
         item = require_str(args, 'item', tool_name='onedrive_delete_permission')
         permission_id = require_str(args, 'permission_id', tool_name='onedrive_delete_permission')
-        request(self._auth(), 'DELETE', f'{self._it(item)}/permissions/{_seg(permission_id)}')
+        request(self._auth(), 'DELETE', f'{self._it(item)}/permissions/{path_segment(permission_id, "permission")}')
         return {'deleted': permission_id}
