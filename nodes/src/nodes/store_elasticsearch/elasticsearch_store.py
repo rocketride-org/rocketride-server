@@ -616,8 +616,9 @@ class Store(DocumentStoreBase):
         def _run_bulk(actions_batch: List[Dict[str, Any]]) -> None:
             try:
                 # The control row must be searchable before the next batch checks for it, or
-                # createCollection finds an empty index and recreates it.
-                bulk(self.client, actions_batch, refresh=None if checkCollection else 'wait_for')
+                # createCollection finds an empty index and recreates it. True refreshes at once,
+                # where 'wait_for' waits for a scheduled refresh that a disabled interval never runs.
+                bulk(self.client, actions_batch, refresh=None if checkCollection else True)
             except BulkIndexError as e:
                 errors = getattr(e, 'errors', []) or []
                 for item in errors:

@@ -7,7 +7,8 @@
 
 Each batch looks up the index's control row before it writes. The client is a
 stand-in that answers that lookup the way Elasticsearch does: a sorted search
-has a null `_score`, and a write is searchable only after a refresh.
+has a null `_score`, and a write is searchable only after a refresh. The index
+never refreshes on its own, as with `index.refresh_interval: -1`.
 """
 
 import sys
@@ -15,15 +16,16 @@ import types
 from types import SimpleNamespace
 
 import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
-from ai.common.config import Config
 from ai.common.schema import Doc, DocMetadata
 
 STORE_MODULE = 'nodes.store_elasticsearch.elasticsearch_store'
 
 
 class FakeElasticsearch:
-    """One index. The periodic refresh never runs, so only a write sent with refresh='wait_for' is searchable."""
+    """One index. The periodic refresh never runs, so only a write sent with refresh=True is searchable."""
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         self.searchable: list[dict] = []
@@ -46,7 +48,7 @@ class FakeElasticsearch:
 
     def bulk(self, actions: list[dict], refresh: str | None = None) -> None:
         sources = [action['_source'] for action in actions]
-        (self.searchable if refresh == 'wait_for' else self.unrefreshed).extend(sources)
+        (self.searchable if refresh is True else self.unrefreshed).extend(sources)
 
     def search(self, index: str, body: dict) -> dict:
         # The only search here is the sorted control-row lookup, and a sorted search has no score.
@@ -82,7 +84,6 @@ def store_class(monkeypatch: pytest.MonkeyPatch) -> type:
     monkeypatch.setitem(sys.modules, 'elasticsearch.helpers', helpers)
     monkeypatch.setitem(sys.modules, STORE_MODULE, sys.modules.get(STORE_MODULE))
     del sys.modules[STORE_MODULE]
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda provider, conn_config: {'index': 'docs'}))
     from nodes.store_elasticsearch.elasticsearch_store import Store
 
     return Store
@@ -97,7 +98,7 @@ def _batch(objectId: str) -> list[Doc]:
 
 def test_a_second_batch_before_a_refresh_keeps_the_first_batch(store_class: type) -> None:
     """The second batch finds the control row, so the index is not recreated and nothing is lost."""
-    store = store_class('elasticsearch', {}, {})
+    store = store_class('elasticsearch', resolveConfig(rocketlib.getServiceSchema('rocketride.elasticsearch'), {}), {})
     store.addChunks(_batch('first'))
     store.addChunks(_batch('second'))
 
