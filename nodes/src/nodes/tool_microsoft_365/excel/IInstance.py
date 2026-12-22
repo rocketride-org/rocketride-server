@@ -39,21 +39,15 @@ invoke-time parameters — never node config.
 
 from __future__ import annotations
 
-import urllib.parse
-
 from rocketlib import tool_function
 
 from ai.common.utils import normalize_tool_input, optional_bool, require_str
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
 from .client import EMPTY_XLSX, SERVICE, clean_range, clean_table, clean_worksheet, request, wb
 from .IGlobal import IGlobal
-
-
-def _seg(value: str) -> str:
-    """URL-encode a path segment (worksheet/table names may contain spaces, etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 class IInstance(MicrosoftToolInstanceBase):
@@ -73,7 +67,7 @@ class IInstance(MicrosoftToolInstanceBase):
         return values
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
 
     def _wb(self, file: str) -> str:
         return wb(self._base(), file)
@@ -147,7 +141,7 @@ class IInstance(MicrosoftToolInstanceBase):
         file = require_str(args, 'file', tool_name='excel_read_range')
         sheet = require_str(args, 'sheet', tool_name='excel_read_range')
         rng = require_str(args, 'range', tool_name='excel_read_range')
-        path = f"{self._wb(file)}/worksheets/{_seg(sheet)}/range(address='{_seg(rng)}')"
+        path = f"{self._wb(file)}/worksheets/{path_segment(sheet)}/range(address='{path_segment(rng)}')"
         data = request(self._auth(), 'GET', path)
         return clean_range(data)
 
@@ -174,7 +168,7 @@ class IInstance(MicrosoftToolInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_excel')
         file = require_str(args, 'file', tool_name='excel_read_used_range')
         sheet = require_str(args, 'sheet', tool_name='excel_read_used_range')
-        path = f'{self._wb(file)}/worksheets/{_seg(sheet)}/usedRange'
+        path = f'{self._wb(file)}/worksheets/{path_segment(sheet)}/usedRange'
         data = request(self._auth(), 'GET', path)
         return clean_range(data)
 
@@ -213,7 +207,7 @@ class IInstance(MicrosoftToolInstanceBase):
         sheet = require_str(args, 'sheet', tool_name='excel_update_range')
         rng = require_str(args, 'range', tool_name='excel_update_range')
         values = self._values_arg(args, 'values', 'excel_update_range')
-        path = f"{self._wb(file)}/worksheets/{_seg(sheet)}/range(address='{_seg(rng)}')"
+        path = f"{self._wb(file)}/worksheets/{path_segment(sheet)}/range(address='{path_segment(rng)}')"
         data = request(self._auth(), 'PATCH', path, json_body={'values': values})
         return clean_range(data)
 
@@ -239,7 +233,7 @@ class IInstance(MicrosoftToolInstanceBase):
         file = require_str(args, 'file', tool_name='excel_clear_range')
         sheet = require_str(args, 'sheet', tool_name='excel_clear_range')
         rng = require_str(args, 'range', tool_name='excel_clear_range')
-        path = f"{self._wb(file)}/worksheets/{_seg(sheet)}/range(address='{_seg(rng)}')/clear"
+        path = f"{self._wb(file)}/worksheets/{path_segment(sheet)}/range(address='{path_segment(rng)}')/clear"
         request(self._auth(), 'POST', path, json_body={'applyTo': 'Contents'})
         return {'cleared': rng}
 
@@ -317,7 +311,7 @@ class IInstance(MicrosoftToolInstanceBase):
         # Graph may page large tables; follow @odata.nextLink so "every row"
         # holds. Each workbookTableRow.values is a one-row 2-D array
         # ([[a, b, c]]); unwrap it to the documented per-row value-array.
-        path = f'{self._wb(file)}/tables/{_seg(table)}/rows'
+        path = f'{self._wb(file)}/tables/{path_segment(table)}/rows'
         while path:
             data = request(self._auth(), 'GET', path)
             for row in data.get('value') or []:
@@ -357,7 +351,7 @@ class IInstance(MicrosoftToolInstanceBase):
         sheet = require_str(args, 'sheet', tool_name='excel_add_table')
         rng = require_str(args, 'range', tool_name='excel_add_table')
         has_headers = optional_bool(args, 'has_headers', default=True, tool_name='excel_add_table')
-        path = f'{self._wb(file)}/worksheets/{_seg(sheet)}/tables/add'
+        path = f'{self._wb(file)}/worksheets/{path_segment(sheet)}/tables/add'
         data = request(self._auth(), 'POST', path, json_body={'address': rng, 'hasHeaders': has_headers})
         return clean_table(data)
 
@@ -387,7 +381,7 @@ class IInstance(MicrosoftToolInstanceBase):
         file = require_str(args, 'file', tool_name='excel_add_table_rows')
         table = require_str(args, 'table', tool_name='excel_add_table_rows')
         rows = self._values_arg(args, 'rows', 'excel_add_table_rows')
-        path = f'{self._wb(file)}/tables/{_seg(table)}/rows'
+        path = f'{self._wb(file)}/tables/{path_segment(table)}/rows'
         request(self._auth(), 'POST', path, json_body={'values': rows})
         return {'added': len(rows)}
 
@@ -422,7 +416,7 @@ class IInstance(MicrosoftToolInstanceBase):
         sheet = require_str(args, 'sheet', tool_name='excel_add_chart')
         chart_type = require_str(args, 'chart_type', tool_name='excel_add_chart')
         source_range = require_str(args, 'source_range', tool_name='excel_add_chart')
-        path = f'{self._wb(file)}/worksheets/{_seg(sheet)}/charts/add'
+        path = f'{self._wb(file)}/worksheets/{path_segment(sheet)}/charts/add'
         data = request(
             self._auth(),
             'POST',
@@ -480,7 +474,7 @@ class IInstance(MicrosoftToolInstanceBase):
         args = normalize_tool_input(args, tool_name='tool_excel')
         self._access().require_write('excel_create_workbook')
         path_arg = require_str(args, 'path', tool_name='excel_create_workbook')
-        upload_path = f'{self._base()}/drive/root:/{urllib.parse.quote(path_arg, safe=chr(47))}:/content'
+        upload_path = f'{self._base()}/drive/root:/{path_of(path_arg)}:/content'
         data = request(
             self._auth(),
             'PUT',

@@ -48,21 +48,21 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'button': {
-		direct: ['--rr-bg-button', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-text-primary'],
+		direct: ['--rr-bg-button', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-text-primary', '--rr-ui-', '--rr-ui-btn-h', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
 		commonStyles: {},
 	},
 	'card': {
-		direct: ['--rr-bg-surface-alt', '--rr-bg-title', '--rr-border', '--rr-border-hover'],
+		direct: ['--rr-bg-surface-alt', '--rr-bg-title', '--rr-border', '--rr-border-hover', '--rr-ui-', '--rr-ui-card-border'],
 		commonStyles: {
-			card: ['--rr-bg-paper', '--rr-border'],
-			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
+			card: ['--rr-bg-paper', '--rr-border', '--rr-ui-card-bg', '--rr-ui-card-border', '--rr-ui-radius'],
+			cardHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 		},
 	},
 	'chat-view': {
-		direct: ['--rr-bg-default', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
-			cardFlat: ['--rr-bg-paper', '--rr-border'],
-			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
+			cardFlat: ['--rr-bg-paper', '--rr-border', '--rr-ui-card-bg', '--rr-ui-card-border', '--rr-ui-radius'],
+			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary', '--rr-ui-radius-sm'],
 		},
 	},
 	'chip': {
@@ -72,12 +72,12 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'confirm-dialog': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
+			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget', '--rr-ui-btn-h', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
+			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget', '--rr-ui-btn-h', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
+			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary', '--rr-ui-btn-h', '--rr-ui-radius-sm'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
-			modalHeader: ['--rr-bg-title', '--rr-text-primary'],
+			modalHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 		},
 	},
 	'connection-card': {
@@ -89,17 +89,17 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'data-grid': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary', '--rr-ui-font', '--rr-ui-head-bg', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
 		commonStyles: {
-			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
+			cardHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 			fontMono: ['--rr-font-mono'],
-			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
+			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary', '--rr-ui-radius-sm'],
 			popupMenu: ['--rr-bg-paper', '--rr-border', '--rr-shadow-widget'],
 			tableCell: ['--rr-border'],
 		},
 	},
 	'detail-panel': {
-		direct: ['--rr-bg-default', '--rr-border', '--rr-brand', '--rr-sash-hover', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-border', '--rr-brand', '--rr-sash-hover', '--rr-text-primary', '--rr-text-secondary', '--rr-ui-card-bg', '--rr-ui-primary-bg'],
 		commonStyles: {
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 		},
@@ -121,21 +121,21 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'filter-strip': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary', '--rr-ui-font', '--rr-ui-head-bg', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
 		commonStyles: {
-			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
+			cardHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 			fontMono: ['--rr-font-mono'],
-			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
+			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary', '--rr-ui-radius-sm'],
 			popupMenu: ['--rr-bg-paper', '--rr-border', '--rr-shadow-widget'],
 			tableCell: ['--rr-border'],
 		},
 	},
 	'grid-helpers': {
-		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-border', '--rr-border-focus', '--rr-border-hover', '--rr-border-input', '--rr-brand', '--rr-chart-', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-color-warning', '--rr-fg-button', '--rr-font-family', '--rr-font-mono', '--rr-palette-mode', '--rr-shadow-widget', '--rr-text-disabled', '--rr-text-primary', '--rr-text-secondary', '--rr-ui-font', '--rr-ui-head-bg', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
 		commonStyles: {
-			cardHeader: ['--rr-bg-title', '--rr-text-primary'],
+			cardHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 			fontMono: ['--rr-font-mono'],
-			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
+			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary', '--rr-ui-radius-sm'],
 			popupMenu: ['--rr-bg-paper', '--rr-border', '--rr-shadow-widget'],
 			tableCell: ['--rr-border'],
 		},
@@ -143,7 +143,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'input-field': {
 		direct: ['--rr-bg-default', '--rr-text-disabled'],
 		commonStyles: {
-			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
+			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary', '--rr-ui-radius-sm'],
 		},
 	},
 	'mini-card': {
@@ -153,12 +153,12 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'modal': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
+			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget', '--rr-ui-btn-h', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
+			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget', '--rr-ui-btn-h', '--rr-ui-primary-bg', '--rr-ui-primary-fg', '--rr-ui-radius-sm'],
+			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary', '--rr-ui-btn-h', '--rr-ui-radius-sm'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
-			modalHeader: ['--rr-bg-title', '--rr-text-primary'],
+			modalHeader: ['--rr-bg-title', '--rr-text-primary', '--rr-ui-head-bg'],
 		},
 	},
 	'section': {
