@@ -19,7 +19,7 @@ The node exposes four agent functions and has no data lanes. Start with the acco
 
 Set **Identifier** to your application's user ID and **Connections** to a comma-separated list of connection names. Leave identifier overrides off to pin every call to that user. Enabling overrides grants the agent access to other users.
 
-Allowed and denied tool names use case-insensitive comma-separated globs. Deny wins and defaults to blocking names containing delete or remove. Read only defaults on, rejects names containing send and looks for get, list, search, fetch or read anywhere in the name. This heuristic can miss writes such as mark_as_read. Use an explicit allowlist of reviewed names and restrict upstream permissions.
+Allowed and denied tool names use case-insensitive comma-separated globs. Deny wins and defaults to blocking names containing delete or remove. Read only defaults on, rejects names containing send and requires a leading `get`, `list`, `search`, `fetch` or `read` token (split on punctuation or camelCase boundaries). This blocks substring false positives such as `update_target` and `mark_as_read`, and also blocks connector-prefixed or trailing-verb names such as `mail_list` or `github_user_repos_list`. Name matching is only a heuristic, not a guarantee against side effects: a tool with a misleading read-prefixed name can still mutate data, and relaxing read-only can let writes such as `mark_as_read` through. Use an explicit allowlist of reviewed names and restrict upstream permissions.
 
 ## Authentication
 

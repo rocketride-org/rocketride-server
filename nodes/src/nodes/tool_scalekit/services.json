@@ -97,7 +97,7 @@
 		"scalekit.readOnly": {
 			"type": "boolean",
 			"title": "Read only",
-			"description": "Block names containing send and require get, list, search, fetch or read.",
+			"description": "Name heuristic only: block names containing send and require a leading get, list, search, fetch or read token.",
 			"default": true,
 			"enum": [
 				[

@@ -75,10 +75,22 @@ class IInstance(IInstanceBase):
             tool_input={'type': 'object'},
         ),
         output_schema=_RESULT,
-        description='Run a permitted tool on an active account. May modify data if writes are enabled.',
+        description=(
+            'Run a permitted tool on an active account. Read-only mode is a name-based heuristic '
+            '(leading get/list/search/fetch/read token, no send), not a behavior guarantee: '
+            'misleadingly named tools can still modify data, and name filters can miss writes '
+            'such as mark_as_read if read-only is relaxed or misconfigured. Calls may modify data '
+            'when writes are enabled.'
+        ),
     )
     def scalekit_execute(self, args):
-        """Run a permitted tool on an active account. May modify data if writes are enabled."""
+        """Run a permitted tool on an active account.
+
+        Read-only mode is a name-based heuristic (leading get/list/search/fetch/read token, no
+        send), not a behavior guarantee: misleadingly named tools can still modify data, and name
+        filters can miss writes such as mark_as_read if read-only is relaxed or misconfigured.
+        Calls may modify data when writes are enabled.
+        """
         return self._call('execute', args)
 
     @tool_function(

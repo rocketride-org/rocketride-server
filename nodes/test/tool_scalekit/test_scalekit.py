@@ -17,7 +17,7 @@ from nodes.tool_scalekit import scalekit_client as sk
 
 CONFIG = {'identifier': 'alice', 'connections': 'mail, chat'}
 FIELDS = {'clientId': 'app', 'clientSecret': 'fake-secret'}
-ARGS = {'connection_name': 'mail', 'tool_name': 'mail_list', 'tool_input': {}}
+ARGS = {'connection_name': 'mail', 'tool_name': 'list_mail', 'tool_input': {}}
 ACCOUNT = {'id': 'a', 'connector': 'mail', 'identifier': 'alice', 'status': 'ACTIVE'}
 LIMIT = {'error_code': 'TOOL_ERROR', 'tool_error_code': 'RATE_LIMITED', 'message': 'slow down'}
 
@@ -65,7 +65,14 @@ class Server:
                                 'definition': {'name': n, 'description': 'Inbox', 'input_schema': {'type': 'object'}}
                             }
                         }
-                        for n in ('mail_list', 'mail_send', 'mail_delete_list')
+                        for n in (
+                            'list_mail',
+                            'send_mail',
+                            'delete_list_mail',
+                            'update_target',
+                            'mark_as_read',
+                            'mail_list',
+                        )
                     ]
                 },
             )
@@ -107,7 +114,48 @@ def test_disallowed_connection_never_sends(server, operation, name):
 
 @pytest.mark.parametrize('verb', ['GET', 'list', 'search', 'Fetch', 'read'])
 def test_read_verbs(server, verb):
-    assert server.client().run('execute', {**ARGS, 'tool_name': 'app_' + verb})['success']
+    assert server.client().run('execute', {**ARGS, 'tool_name': verb + '_item'})['success']
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['get', 'GET', 'getUser', 'list-items', 'search.docs', 'fetch:thread', 'read/file', 'GET_USER_PROFILE'],
+)
+def test_read_verb_boundaries_allow(server, name):
+    assert server.client().permitted(name)
+    assert server.client().run('execute', {**ARGS, 'tool_name': name})['success']
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'update_target',
+        'mark_as_read',
+        'markAsRead',
+        'gmail_mark_as_read',
+        'mail_update_target',
+        'create_list',
+        'update_read_status',
+        'post_blacklist',
+        'create_widget',
+        'mail_list',
+        'github_user_repos_list',
+        'getaway',
+        'getter',
+        'listing',
+        'reader',
+        'readiness',
+        'prefix_get_user',
+        'set_read',
+        '_get_user',
+    ],
+)
+def test_read_only_blocks_non_leading_or_substring_matches(server, name):
+    client = server.client()
+    assert not client.permitted(name)
+    assert not client.run('execute', {**ARGS, 'tool_name': name})['success']
+    assert not server.calls
+    assert server.client(readOnly=False).permitted(name)
 
 
 @pytest.mark.parametrize('name', ['send', 'post', 'remove_list', 'DELETE_GET', 'update', ''])
@@ -133,7 +181,7 @@ def test_identity_and_wire_format(server, override, user):
     assert json.loads(server.calls[-1].content) == {
         'identifier': user,
         'connector': 'mail',
-        'tool_name': 'mail_list',
+        'tool_name': 'list_mail',
         'params': {},
     }
 
@@ -192,7 +240,7 @@ def test_discovery(server, search, count):
     result = server.client().run('tools_list', {**ARGS, 'search': search})
     assert len(result['tools']) == count
     if count:
-        assert result['tools'][0] == {'name': 'mail_list', 'description': 'Inbox', 'input_schema': {'type': 'object'}}
+        assert result['tools'][0] == {'name': 'list_mail', 'description': 'Inbox', 'input_schema': {'type': 'object'}}
 
 
 def test_pagination(server):

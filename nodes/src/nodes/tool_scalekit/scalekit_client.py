@@ -8,11 +8,21 @@
 """AgentKit REST calls and per-control policy."""
 
 import json
+import re
 import time
 from fnmatch import fnmatchcase
 from threading import Lock
 
 import httpx
+
+_CAMEL_RE = re.compile(r'([a-z0-9])([A-Z])')
+_TOKEN_SPLIT_RE = re.compile(r'[^a-z0-9]+')
+_READ_VERBS = frozenset({'get', 'list', 'search', 'fetch', 'read'})
+
+
+def _starts_with_read_verb(name):
+    tokens = _TOKEN_SPLIT_RE.split(_CAMEL_RE.sub(r'\1_\2', name).lower())
+    return bool(tokens) and tokens[0] in _READ_VERBS
 
 
 def required(value, field):
@@ -50,12 +60,11 @@ class AgentKit:
         self.token = ''
 
     def permitted(self, name):
-        name = name.lower()
+        lower = name.lower()
         return (
-            any(fnmatchcase(name, p) for p in self.allow)
-            and not any(fnmatchcase(name, p) for p in self.deny)
-            and (not self.read_only or 'send' not in name)
-            and (not self.read_only or any(word in name for word in ('get', 'list', 'search', 'fetch', 'read')))
+            any(fnmatchcase(lower, p) for p in self.allow)
+            and not any(fnmatchcase(lower, p) for p in self.deny)
+            and (not self.read_only or ('send' not in lower and _starts_with_read_verb(name)))
         )
 
     def access_token(self):
