@@ -260,6 +260,19 @@ export function takeInterrupt(signal: string = 'SIGINT'): boolean {
 }
 
 /**
+ * Where the address after its `scheme://` starts: 0 for an address without one.
+ *
+ * Only a scheme's own characters may come before the `://`, so a `://` in
+ * the password of an address without a scheme is not taken for one.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The index just past the `://`, or 0.
+ */
+function schemeEnd(uri?: string): number {
+	return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(uri ?? '')?.[0].length ?? 0;
+}
+
+/**
  * The `user:password` part of a server address, without its `@`.
  *
  * It runs from after the scheme to the last `@`, so a raw `@` in the
@@ -270,7 +283,7 @@ export function takeInterrupt(signal: string = 'SIGINT'): boolean {
  * @returns The userinfo ('' for none).
  */
 export function uriUserinfo(uri?: string): string {
-	const rest = uri?.includes('://') ? uri.slice(uri.indexOf('://') + 3) : (uri ?? '');
+	const rest = (uri ?? '').slice(schemeEnd(uri));
 	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
 }
 
@@ -282,7 +295,7 @@ export function uriUserinfo(uri?: string): string {
  */
 export function displayUri(uri?: string): string {
 	if (!uri) return '';
-	const prefix = uri.includes('://') ? uri.slice(0, uri.indexOf('://') + 3) : '';
+	const prefix = uri.slice(0, schemeEnd(uri));
 	const rest = uri.slice(prefix.length);
 	return rest.includes('@') ? prefix + rest.slice(uriUserinfo(uri).length + 1) : uri;
 }

@@ -108,6 +108,17 @@ async def disconnect_all() -> None:
             pass
 
 
+def _scheme_end(uri: Optional[str]) -> int:
+    """
+    Where the address after its ``scheme://`` starts: 0 for an address without one.
+
+    Only a scheme's own characters may come before the ``://``, so a ``://``
+    in the password of an address without a scheme is not taken for one.
+    """
+    match = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri or '')
+    return match.end() if match else 0
+
+
 def uri_userinfo(uri: Optional[str]) -> str:
     """
     The ``user:password`` part of a server address, without its ``@``.
@@ -122,9 +133,7 @@ def uri_userinfo(uri: Optional[str]) -> str:
     Returns:
         The userinfo ('' for none).
     """
-    _, sep, rest = (uri or '').partition('://')
-    if not sep:
-        rest = uri or ''
+    rest = (uri or '')[_scheme_end(uri) :]
     return rest[: max(rest.rfind('@'), 0)]
 
 
@@ -140,7 +149,7 @@ def display_uri(uri: Optional[str]) -> str:
     """
     if not uri:
         return ''
-    prefix = uri[: uri.find('://') + 3] if '://' in uri else ''
+    prefix = uri[: _scheme_end(uri)]
     rest = uri[len(prefix) :]
     return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
 
