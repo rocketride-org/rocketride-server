@@ -35,6 +35,7 @@
  */
 
 import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 
 import { findAgentHost, type AgentHost, type UserView } from './host';
 import type { ChatModel, KeyTrouble } from './model';
@@ -45,7 +46,7 @@ import { Approvals } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
-import { redactDeep, redactText, requireClient, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
+import { redactDeep, redactText, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
@@ -111,6 +112,8 @@ export interface AgentRunOptions {
 	takeQueued: () => string[];
 	/** Shows a "Needs your OK" card in the chat and waits for the answer (the turn's ask). Absent: an act that asks is refused in Ask mode. */
 	ask?: (card: ChatAskCard) => ChatAsking;
+	/** Shows the consent dialog over the conversation for a run the agent started that was refused until its uses are allowed; resolves true once the user allowed them. Absent: such a refusal is the call's failure. */
+	allow?: (question: ConsentQuestion) => Promise<boolean>;
 	/** The turn's id (default: a new one). */
 	turnId?: string;
 	/** The conversation the turn belongs to (its session id), for the runs it starts. */
@@ -511,22 +514,16 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the workspace; every save that works returns the types of an app's TypeScript file
 	// or the validate of a pipeline, and the validate is recorded for the finish rule
 	const { vfs } = host;
-	// step: the runs the conversation started; a fresh use adds one, and Auto stops or restarts only those
+	// step: the runs the conversation started; a use, or a submit that sent a pipeline, that starts or restarts its control adds one, and Auto stops or restarts only those
 	const scopeKey = host.scopeKey ?? '';
 	const currentScope = deps.currentScope ?? (() => findAgentHost()?.scopeKey);
-	// a superseded run is stopped through the approvals' checked client, and only when they let the terminate through with no card
-	const terminate = (token: string): Promise<boolean> =>
-		approvals.runUnasked({ name: 'terminate', params: [token] }, async () => {
-			await requireClient(approvals.client).terminate(token);
-			return '';
-		});
-	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '', terminate });
+	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '' });
 	// step: the run's approvals; the toolkits and the save hook below get its checked client,
 	// and every card it shows is redacted on its way to the chat
 	// step: the run's tool clocks, which a question to the user holds: an unsaved-changes question, and a boot
 	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
 	const userTime = new UserTime();
-	const { ask } = options;
+	const { ask, allow } = options;
 	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
 	const afterSave = async (path: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
@@ -570,7 +567,8 @@ export async function runAgent(request: string, callback: (type: string, content
 	const composed = composeToolkits([
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
-		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger),
+		// a refused run's consent question holds the tool clocks while the user answers it
+		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, allow && ((question) => userTime.during(allow(question))), (method, params) => approvals.renew(method, params)),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
 		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
 		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the

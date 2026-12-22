@@ -40,7 +40,12 @@
 //   identity on the left and the shell status message on the right). The
 //   bar's PRESENCE is content-driven: a non-null registration shows it
 //   (AppLayout registers an empty fragment for a bare `showStatus`),
-//   nothing registered means no bar.
+//   nothing registered means no bar. An optional centre node rides the same
+//   registration (`useStatusBarContent(node, { center })`) and mounts in the
+//   bar's fixed centre column.
+//
+//   Watermark hide — a flag set via useHideWatermark() by a host that draws
+//   its own full frame, so the shell's faint corner mark stays out of it.
 //
 // The registration API lives in a DIFFERENT context than the resolved state
 // the shell reads, so that updating the rendered content does NOT re-render
@@ -84,6 +89,10 @@ export interface HostChromeState {
 	sidebarMode: ShellSidebarMode | null;
 	/** App-declared status-bar content, or null when none is registered. */
 	statusBarContent: ReactNode | null;
+	/** App-declared status-bar centre content, or null when none is registered. */
+	statusBarCenter: ReactNode | null;
+	/** True while any mounted view asks the shell to hide its corner watermark. */
+	hideWatermark: boolean;
 }
 
 /** The stable registration API apps call. Identity never changes across renders. */
@@ -93,9 +102,11 @@ interface HostChromeApi {
 	/** Clear the sidebar content if `token` still owns it. */
 	unregisterSidebarContent: (token: object) => void;
 	/** Register/replace the status-bar content owned by `token`. */
-	registerStatusBarContent: (token: object, content: ReactNode | null) => void;
+	registerStatusBarContent: (token: object, content: ReactNode | null, center: ReactNode | null) => void;
 	/** Clear the status-bar content if `token` still owns it. */
 	unregisterStatusBarContent: (token: object) => void;
+	/** Add (`on`) or drop this token's request to hide the watermark. */
+	setHideWatermark: (token: object, on: boolean) => void;
 }
 
 // =============================================================================
@@ -113,10 +124,11 @@ const NOOP_API: HostChromeApi = {
 	unregisterSidebarContent: () => {},
 	registerStatusBarContent: () => {},
 	unregisterStatusBarContent: () => {},
+	setHideWatermark: () => {},
 };
 
 /** Empty state used when the reader is mounted outside a provider. */
-const EMPTY_STATE: HostChromeState = { sidebarContent: null, sidebarViews: null, sidebarMode: null, statusBarContent: null };
+const EMPTY_STATE: HostChromeState = { sidebarContent: null, sidebarViews: null, sidebarMode: null, statusBarContent: null, statusBarCenter: null, hideWatermark: false };
 
 const HostChromeApiContext = createContext<HostChromeApi>(NOOP_API);
 const HostChromeStateContext = createContext<HostChromeState>(EMPTY_STATE);
@@ -133,6 +145,8 @@ interface ContentSlot {
 	views?: SidebarViewContainer[] | null;
 	/** Sidebar slot only: requested chrome mode (null elsewhere/legacy). */
 	mode?: ShellSidebarMode | null;
+	/** Status-bar slot only: the centred node (null elsewhere/none). */
+	center?: ReactNode | null;
 }
 
 /**
@@ -146,6 +160,8 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 	// --- Owner-tagged slot state -------------------------------------------
 	const [sidebarSlot, setSidebarSlot] = useState<ContentSlot | null>(null);
 	const [statusBarSlot, setStatusBarSlot] = useState<ContentSlot | null>(null);
+	// Every token currently asking to hide the watermark (any one hides it)
+	const [watermarkHiders, setWatermarkHiders] = useState<ReadonlySet<object>>(() => new Set());
 
 	// --- Stable registration API (identity fixed for the provider's life) ---
 	const api = useMemo<HostChromeApi>(() => ({
@@ -165,13 +181,22 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 			// Clear only if this token still owns the slot (last-writer-wins).
 			setSidebarSlot((cur) => (cur && cur.token === token ? null : cur));
 		},
-		registerStatusBarContent: (token, content) => {
-			// Same dedupe rule as the sidebar slot.
-			setStatusBarSlot((cur) => (cur && cur.token === token && cur.content === content ? cur : { token, content }));
+		registerStatusBarContent: (token, content, center) => {
+			// Same dedupe rule as the sidebar slot (owner, node and centre node).
+			setStatusBarSlot((cur) => (cur && cur.token === token && cur.content === content && cur.center === center ? cur : { token, content, center }));
 		},
 		unregisterStatusBarContent: (token) => {
 			// Same last-writer-wins clearing rule as the sidebar slot.
 			setStatusBarSlot((cur) => (cur && cur.token === token ? null : cur));
+		},
+		setHideWatermark: (token, on) => {
+			setWatermarkHiders((cur) => {
+				if (cur.has(token) === on) return cur;
+				const next = new Set(cur);
+				if (on) next.add(token);
+				else next.delete(token);
+				return next;
+			});
 		},
 	}), []);
 
@@ -181,7 +206,9 @@ export const HostChromeProvider: React.FC<{ children: ReactNode }> = ({ children
 		sidebarViews: sidebarSlot?.views ?? null,
 		sidebarMode: sidebarSlot?.mode ?? null,
 		statusBarContent: statusBarSlot ? statusBarSlot.content : null,
-	}), [sidebarSlot, statusBarSlot]);
+		statusBarCenter: statusBarSlot?.center ?? null,
+		hideWatermark: watermarkHiders.size > 0,
+	}), [sidebarSlot, statusBarSlot, watermarkHiders]);
 
 	return (
 		<HostChromeApiContext.Provider value={api}>
@@ -264,8 +291,9 @@ export function useSidebarContent(content: ReactNode | null, chrome?: SidebarChr
  * Same ownership model as the sidebar slot: the mounted active view wins.
  *
  * @param content - The status-bar node to mount, or null to declare nothing.
+ * @param options - `center`: node for the bar's centred column (same owner and lifetime), or null for none.
  */
-export function useStatusBarContent(content: ReactNode | null): void {
+export function useStatusBarContent(content: ReactNode | null, options?: { center?: ReactNode | null }): void {
 	const api = useContext(HostChromeApiContext);
 	// Stable per-instance ownership token for last-writer-wins arbitration.
 	const tokenRef = useRef<object>({});
@@ -279,7 +307,28 @@ export function useStatusBarContent(content: ReactNode | null): void {
 
 	// Sync the current content into the slot whenever it changes. The provider
 	// dedupes by node identity, so a stable node registers once.
+	const center = options?.center ?? null;
 	useLayoutEffect(() => {
-		api.registerStatusBarContent(tokenRef.current, content ?? null);
-	}, [api, content]);
+		api.registerStatusBarContent(tokenRef.current, content ?? null, center);
+	}, [api, content, center]);
+}
+
+/**
+ * Hide the shell's corner watermark while the calling component is mounted.
+ *
+ * For a host that draws its own full frame over the client area: the mark
+ * is the shell's identity for chrome-less apps, and a frame of the host's
+ * own already carries it. Unmounting brings the mark back (unless another
+ * mounted view still asks).
+ */
+export function useHideWatermark(): void {
+	const api = useContext(HostChromeApiContext);
+	// Stable per-instance token, so two callers never clear each other
+	const tokenRef = useRef<object>({});
+
+	useLayoutEffect(() => {
+		const token = tokenRef.current;
+		api.setHideWatermark(token, true);
+		return () => api.setHideWatermark(token, false);
+	}, [api]);
 }

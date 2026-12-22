@@ -64,13 +64,13 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
         if spec is not None and spec.connection is not None:
             state = credentials_mod.evaluate(spec, connections)
             if state['status'] != credentials_mod.CONNECTED:
-                # No usable connection of its type (or none known, or the
-                # type is not served here): it cannot run for this caller
+                # Its type's standard name finds no active connection for the
+                # caller (or none is known, or the type is not served here)
                 skipped += 1
                 continue
-            # Which connection runs it is chosen per pipeline in Agent
-            # Connections; the pipeline names none, so there is no wiring
-            entry['connection'] = spec.connection
+            # The pipeline names the node's connection in its config; this is the name that finds one now
+            entry['connectionType'] = spec.connection
+            entry['connectionName'] = spec.connection_name
         # A node that takes its secret in its own setting is listed like any
         # other: the secret is written in its config (describe_component's
         # schema and list_integrations name the setting), and no read of the
@@ -99,8 +99,8 @@ async def _describe_component(client, tasks, args: Dict[str, Any]) -> dict:
     # a keyring connection carries the engine's resolved `credentials` block
     # (its type's label, fields and auth templates); this ordering
     # deliberately shadows it with the readiness block, which names the
-    # type and scopes again -- consistent with how 'ok' already shadows any
-    # same-named key.
+    # type, its standard name and the scopes again -- consistent with how
+    # 'ok' already shadows any same-named key.
     result = {**service, 'ok': True}
     spec = credentials_mod.catalog_from_definitions({name: service}).get(name)
     if spec is not None:
@@ -126,7 +126,10 @@ async def _validate_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     result = validated or {}
     errors = result.get('errors') or []
     warnings = result.get('warnings') or []
-    return {'ok': not errors, 'errors': errors, 'warnings': warnings}
+    # One entry per node that needs a connection now, as the engine answers it: its name, status and reason
+    credentials = result.get('credentials')
+    entries = [dict(entry) for entry in credentials if isinstance(entry, dict)] if isinstance(credentials, list) else []
+    return {'ok': not errors, 'errors': errors, 'warnings': warnings, 'credentials': entries}
 
 
 async def _resolve_config(client, tasks, args: Dict[str, Any]) -> dict:
@@ -204,6 +207,9 @@ async def _describe_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
 _VALIDATE_PIPELINE_DESCRIPTION = (
     "Validate a pipeline with the engine's validator, which also checks each component's provider, control "
     "entries and lanes against this engine's services. ok is false when errors is non-empty. "
+    'credentials has one entry per node that needs a connection now: its type, the name it gives, and a status '
+    '(bound: the name finds a connection that allows it; unbound or insufficient, with a reason; unchecked). '
+    'A node names its connection in its config: write "connection": "<name>" there. '
     'A whole pipeline is checked statically; '
     "the single-component form {version, component} instead runs that provider's configuration probe, which "
     'may contact the configured provider or database.'
@@ -215,7 +221,9 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         'list_components',
         'List RocketRide components ready to use now (zero-config, nodes that take their secret in their '
-        'own settings, and connection nodes you have a connection for). '
+        "own settings, and connection nodes whose type's standard name, connectionName, finds an active "
+        'connection for you). A connection node names its connection in its config: write '
+        '"connection": "<name>" there, with connectionName or another connection of connectionType. '
         'Call describe_component for a config schema, list_integrations for integrations needing setup.',
         {'type': 'object', 'properties': {}},
         hints=ToolHints.reads(
@@ -227,7 +235,9 @@ def register(registry: ToolRegistry) -> None:
 
     registry.register(
         'describe_component',
-        'Describe a single RocketRide component: full metadata, lanes, and config schema.',
+        'Describe a single RocketRide component: full metadata, lanes, and config schema. A component with '
+        'credentials runs on a connection of credentials.connectionType, which its config names: write '
+        '"connection": "<name>" there (credentials.connectionName is the standard name).',
         {
             'type': 'object',
             'properties': {
