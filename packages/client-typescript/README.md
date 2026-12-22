@@ -99,6 +99,7 @@ All client config options, timeouts, and reconnection behavior:
 - [Overview & quickstart](https://docs.rocketride.ai/clients/typescript)
 - [Running pipelines](https://docs.rocketride.ai/clients/typescript/pipelines) · [Sending data](https://docs.rocketride.ai/clients/typescript/data) · [Chat](https://docs.rocketride.ai/clients/typescript/chat)
 - [Deployments](https://docs.rocketride.ai/clients/typescript/deploy) · [File storage](https://docs.rocketride.ai/clients/typescript/storage) · [Run logs](https://docs.rocketride.ai/clients/typescript/logs)
+- Worked examples: read run traces with [`getTraces()`](https://docs.rocketride.ai/clients/typescript/logs#read-traces-with-gettraces-and-gettrace), run a deployed source now with [`deploy.run()`](https://docs.rocketride.ai/clients/typescript/deploy#run-a-deployed-source-now-with-deployrun).
 - [Error handling](https://docs.rocketride.ai/clients/typescript/errors) · [API reference](https://docs.rocketride.ai/clients/typescript/reference) · [Examples](https://docs.rocketride.ai/clients/typescript/examples)
 
 ## Links
