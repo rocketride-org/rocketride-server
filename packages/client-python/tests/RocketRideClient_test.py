@@ -2655,6 +2655,45 @@ async def test_send_files_closes_the_pipe_when_a_json_write_is_refused(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('streams', [False, True], ids=['one-message', 'streaming'])
+async def test_send_files_refuses_an_oversized_json_file_before_the_pipe_opens(tmp_path, monkeypatch, streams) -> None:
+    """Over the limit, a .json upload is refused before any pipe opens, streaming server or not, as client.ts does."""
+    from rocketride.core import constants as rr_constants
+
+    payload = json.dumps({'rows': ['x' * 100] * 20}).encode()
+    (tmp_path / 'big.json').write_bytes(payload)
+    monkeypatch.setattr(rr_constants, 'CONST_WS_MAX_SIZE', len(payload) - 1)
+    pipe = _RecordingPipe()
+    client = _client_with_pipe(pipe, streams=streams)
+
+    results = await client.send_files([str(tmp_path / 'big.json')], 'task-token')
+
+    assert results[0]['action'] == 'error' and 'maximum supported JSON upload size' in results[0]['error']
+    client.pipe.assert_not_called()
+    assert pipe.writes == [] and pipe.streamed == [] and results[0]['bytes_sent'] == 0
+
+
+@pytest.mark.asyncio
+async def test_send_files_keeps_room_for_the_write_header_on_a_server_that_does_not_stream(
+    tmp_path, monkeypatch
+) -> None:
+    """One WebSocket message carries the file and its write header: a file that fits only without the header is refused."""
+    from rocketride.core import constants as rr_constants
+
+    payload = json.dumps({'rows': ['x' * 100] * 20}).encode()
+    (tmp_path / 'big.json').write_bytes(payload)
+    monkeypatch.setattr(rr_constants, 'CONST_WS_MAX_SIZE', len(payload) + 10)
+
+    refused = _RecordingPipe()
+    results = await _client_with_pipe(refused).send_files([str(tmp_path / 'big.json')], 'task-token')
+    assert results[0]['action'] == 'error' and refused.writes == []
+
+    streamed = _RecordingPipe()
+    results = await _client_with_pipe(streamed, streams=True).send_files([str(tmp_path / 'big.json')], 'task-token')
+    assert results[0]['action'] == 'complete' and streamed.writes + streamed.streamed == [payload]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
 async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
     """A max_concurrent that is not a positive integer raises instead of waiting forever."""
