@@ -447,12 +447,21 @@ def _stubbed_google_sdk():
     def mocked(name):
         return any(name == pkg or name.startswith(pkg + '.') for pkg in _MOCKED_SDK)
 
+    def forget_sdk_classes():
+        """The node builds classes on the Google SDK on first use and keeps them: one built on the other SDK goes."""
+        client = sys.modules.get('nodes.tool_google_workspace.google_client')
+        if client is not None:
+            client._signed_in_class.cache_clear()
+            client._transport_error_types.cache_clear()
+
     saved = {name: sys.modules.pop(name) for name in [n for n in sys.modules if mocked(n)]}
     sys.path.insert(0, str(_MOCKS_DIR))
     importlib.invalidate_caches()
+    forget_sdk_classes()
     try:
         yield
     finally:
+        forget_sdk_classes()
         if str(_MOCKS_DIR) in sys.path:
             sys.path.remove(str(_MOCKS_DIR))
         for name in [n for n in sys.modules if mocked(n)]:
