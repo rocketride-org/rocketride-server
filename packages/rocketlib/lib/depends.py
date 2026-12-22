@@ -1462,6 +1462,31 @@ def _run_base_constraints_path() -> str:
     return _base_constraints_path()
 
 
+def _snapshot_base_constraints(base_path: str) -> str:
+    """
+    Keep the base constraints as they are now in a file nothing rewrites, named for its content.
+
+    It is in the engine's cache, not the run's folder, because it is named to uv
+    with ``--constraints``, and uv splits that value on spaces, which a run's
+    folder may hold. The caller holds install.lock.
+
+    Args:
+        base_path: The shared base constraints.
+
+    Returns:
+        The path of the snapshot.
+    """
+    with open(base_path, 'rb') as f:
+        data = f.read()
+    name = f'base-constraints.{hashlib.sha256(data).hexdigest()[:16]}.txt'
+    snapshot = os.path.join(engine_cache_dir(), name)
+    if not os.path.exists(snapshot):
+        with open(snapshot + '.tmp', 'wb') as f:
+            f.write(data)
+        os.replace(snapshot + '.tmp', snapshot)
+    return snapshot
+
+
 def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
     """
     Bring the base set's constraints up to date: the engine's baseline, the shared core, ai's and rocketlib's files.
@@ -1659,10 +1684,14 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     # non-empty one after overrides were removed — must trigger a rebuild,
     # not be silently reused.
     overrides_cache_nonempty = os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0
+    # A run with a folder of its own reads its own copy of the base constraints: one without it
+    # (a cache written by an earlier engine) is rebuilt, so the copy is taken under install.lock
+    base_own = None if _env_dir is None else os.path.join(_run_cache_dir(), 'base-constraints.txt')
     if (
         current_hash == stored_hash
         and os.path.exists(constraints_path)
         and bool(override_files) == overrides_cache_nonempty
+        and (base_own is None or os.path.exists(base_own))
         # An environment installs from the kept node pins: without them the nodes are resolved again
         and (_env_dir is None or not node_files or os.path.exists(_get_scope_path()))
     ):
@@ -1686,8 +1715,6 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     overrides_next = overrides_path + '.tmp'
     scope_next = constraints_path + '.tmp'
     joint_next = constraints_path + '.joint'
-    # A run with a folder of its own reads a copy of the base constraints from here on
-    base_own = None if _env_dir is None else os.path.join(_run_cache_dir(), 'base-constraints.txt')
     base_next = None if base_own is None else base_own + '.tmp'
     joint = False
     try:
@@ -1699,8 +1726,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
                 base_path = _ensure_base_constraints(base_files, base_overrides)
                 if base_next is not None:
                     # Copied before the lock is released: another process may rewrite the shared file
+                    base_path = _snapshot_base_constraints(base_path)
                     shutil.copyfile(base_path, base_next)
-                    base_path = base_next
 
             _combine_requirements(req_files, combined_next)
 
