@@ -74,6 +74,30 @@
       }
     },
     {
+      "id": "memory_internal_1",
+      "provider": "rocketride.memory_internal",
+      "name": "Memory (Internal)",
+      "config": {},
+      "control": [
+        {
+          "classType": "memory",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 350,
+          "y": 380
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
       "id": "tool_github_1",
       "provider": "rocketride.tool_github",
       "name": "GitHub",
@@ -91,7 +115,7 @@
       ],
       "ui": {
         "position": {
-          "x": 350,
+          "x": 570,
           "y": 380
         },
         "measured": {

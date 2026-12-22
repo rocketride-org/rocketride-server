@@ -110,6 +110,12 @@ const CATEGORY_DESCRIPTIONS = {
 	Other: 'Nodes that do not fall into a single category above.',
 };
 
+// The /nodes page's meta description (70 to 160 characters): the generated
+// page has no source file to carry front matter, so it is set here.
+const NODES_DESCRIPTION =
+	'Reference for every RocketRide node: what a node is, how the engine loads and runs it, ' +
+	'and the full catalog grouped by type.';
+
 // Authored prose that frames the generated catalog. The node list itself is
 // generated from the manifest so it never drifts from the shipped nodes.
 const OVERVIEW_INTRO = [
@@ -205,7 +211,16 @@ function nodeCatalogMarkdown(nodes) {
 	// Title comes from front matter (theme renders it); no body H1 to avoid a
 	// duplicate heading. Authored prose frames a catalog that is generated from
 	// the manifest and grouped by category to match the sidebar dropdown.
-	const lines = ['---', 'title: Overview', 'slug: /nodes', 'sidebar_position: 0', '---', ''];
+	const lines = [
+		'---',
+		'title: "RocketRide nodes: models and tools"',
+		'sidebar_label: Overview',
+		`description: "${NODES_DESCRIPTION}"`,
+		'slug: /nodes',
+		'sidebar_position: 0',
+		'---',
+		'',
+	];
 	if (!nodes.length) {
 		lines.push('_No node documentation has been migrated yet._', '');
 		return lines.join('\n');

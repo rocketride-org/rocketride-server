@@ -1,5 +1,6 @@
 ---
 title: Tools
+description: "A RocketRide source node that carries no data and hosts tool nodes, so your own code can call them with client.tool() and no agent or LLM."
 date: 2026-07-26
 sidebar_position: 1
 ---

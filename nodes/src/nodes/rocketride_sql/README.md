@@ -69,7 +69,7 @@ columns from the database's catalog, inside the pipe's transaction when one is
 open, so a column added or dropped since is picked up by the next batch.
 
 In what get_schema and refresh_schema return, database is the scope word the
-node reaches (@org, @team, @me or @<team name>), not the name of a database.
+node reaches (@org, @team, @me or `@<team name>`), not the name of a database.
 The node names only a scope; the server picks the database for each run and
 never tells the node its name, so there is no name for these tools to report.
 
@@ -258,9 +258,9 @@ that every caller must share belongs in @org or a named team.
   deployment has no team, and the node refuses with a sentence that says so.
 - **@me**: your own database in this organization. On a team or organization
   deployment run with no caller there is no person, and the node refuses.
-- **@<team name>**: a team of the organization you are a member of, by its name
+- **`@<team name>`**: a team of the organization you are a member of, by its name
   in any case (for example @Development). Membership is checked at each run.
-- **=team/<team id>**: a team of your organization by its id: your own team, or
+- **`=team/<team id>`**: a team of your organization by its id: your own team, or
   another as that team's admin or an organization admin. A person's own run with
   no caller (a schedule, a listener, a scan) may name a team that person is a
   member of (any team of the organization for an organization admin), checked

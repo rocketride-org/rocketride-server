@@ -1,5 +1,6 @@
 ---
 title: File Storage
+description: Read, write, browse, and manage files in your account's server-side store with the RocketRide Python SDK, including binary handles and direct URLs.
 sidebar_position: 6
 ---
 
