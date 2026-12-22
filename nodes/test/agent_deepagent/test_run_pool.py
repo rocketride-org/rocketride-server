@@ -86,9 +86,6 @@ def test_a_runs_calls_are_charged_to_the_request_that_started_it(adapter, one_wo
         def add_time_to(self, trace_id, timers):
             booked.append((trace_id, timers.get('cpu_thread', 0.0)))
 
-        def take_excluded(self):
-            return 0.0
-
     monkeypatch.setattr(process, '_meter', _Meter())
     api = process.ProcessApi()
 

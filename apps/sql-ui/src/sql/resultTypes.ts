@@ -235,7 +235,7 @@ function singleSourceTable(sql: string, dialect: SqlDialect): string | null {
  *
  * @param rows - The result rows (column set taken from every row, so a column
  *               that is absent from the first row is still typed).
- * @param schema - The connection's schema snapshot, when one is loaded.
+ * @param schema - The database's schema snapshot, when one is loaded.
  * @param sql - The statement that produced the rows, when it is known.
  * @param dialect - The engine dialect.
  * @returns One {@link ColumnTypeInfo} per column, keyed by column name.

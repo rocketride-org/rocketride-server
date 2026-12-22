@@ -89,7 +89,7 @@ export interface IOnItsOwnPageProps {
 	simple: boolean;
 	/** Opens the README. */
 	onAbout: () => void;
-	/** Opens another of its sources in a connection of its own. */
+	/** Opens another of its sources as a recent agent of its own. */
 	onUseSource: (source: AgentSource) => void;
 	/** Back to the picker. */
 	onChooseAnother: () => void;
