@@ -3,12 +3,12 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Ollama's client takes the node's key and server, never OPENAI_* from the environment.
+"""Ollama's client takes the fixed local key and the node's server, never OPENAI_* from the environment.
 
 ChatOpenAI given no key reads OPENAI_API_KEY, and the openai SDK under it does
 the same; given no base URL they read OPENAI_API_BASE and OPENAI_BASE_URL. An
-Ollama server takes any key, so a node with none, or a blank one, sends the
-fixed local key, and the server address always goes to the client. These tests
+Ollama server takes any key and the node has no key setting, so it always sends
+the fixed local key, and the server address always goes to the client. These tests
 build the real driver and the real langchain-openai and openai clients with
 every one of those variables set; no request is sent.
 """
@@ -39,7 +39,7 @@ _ENVIRONMENT = {
 
 
 class _WithKey(Mapping):
-    """The resolved view with an ``apikey`` entry, as a stored key would give it."""
+    """The resolved view with an ``apikey`` entry, as a hand-written config holding a key would give it."""
 
     def __init__(self, view, apikey):
         self._view = view
@@ -93,22 +93,26 @@ def test_a_node_without_a_key_sends_the_local_key_to_its_own_server(environment)
     assert str(llm.root_client.base_url).startswith('http://localhost:11434/v1')
 
 
-@pytest.mark.parametrize('apikey', [None, '', '   '])
-def test_a_stored_null_or_blank_key_sends_the_local_key(environment, apikey):
-    """None would make the SDKs read OPENAI_API_KEY, and '' makes them refuse in their own words."""
-    llm = _chat(apikey=apikey)._llm
+@pytest.mark.parametrize('apikey', [None, '', '   ', 'node-key'])
+def test_the_node_reads_no_key_and_always_sends_the_local_key(environment, apikey):
+    """The node has no key setting. Red on the code that read an ``apikey`` from the config and sent it."""
+    llm = _chat({'serverbase': 'http://ollama.internal:11434'}, apikey=apikey)._llm
 
     assert _key(llm) == 'dummy-key'
     assert llm.root_client.api_key == 'dummy-key'
-
-
-def test_a_set_key_and_server_are_used_as_given(environment):
-    """The happy path: the node's key and server reach the client unchanged, /v1 added to the server."""
-    llm = _chat({'serverbase': 'http://ollama.internal:11434'}, apikey='node-key')._llm
-
-    assert _key(llm) == 'node-key'
     assert llm.openai_api_base == 'http://ollama.internal:11434/v1'
-    assert llm.root_client.api_key == 'node-key'
+
+
+@pytest.mark.parametrize(
+    'serverbase', ['http://admin:S3cret-typed@ollama.internal:11434', 'http://admin@ollama.internal:11434/v1']
+)
+def test_a_server_address_that_carries_a_login_is_refused(environment, serverbase):
+    """Red on the code that sent the login in the plain LLM URL setting to the server as a Basic header."""
+    with pytest.raises(ValueError) as refused:
+        _chat({'serverbase': serverbase})
+    said = str(refused.value)
+    assert said.startswith('Ollama: the LLM URL holds a login') and 'OpenAI-Compatible API' in said
+    assert 'S3cret-typed' not in said and 'admin' not in said and 'ollama.internal' not in said
 
 
 def test_the_chat_builds_one_http_client_that_end_global_closes(environment):

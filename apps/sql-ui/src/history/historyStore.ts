@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// HISTORY STORE — per-connection statement history (App + Sidebar shared state)
+// HISTORY STORE — per-database statement history (App + Sidebar shared state)
 // =============================================================================
 //
 // Module-level store, same pattern as schemaStore, persisted
@@ -63,16 +63,16 @@ import { subscribeRuns } from './runEvents';
 // CONSTANTS
 // =============================================================================
 
-/** Preference key holding every connection's entries. */
+/** Preference key holding every database's entries. */
 const PREF_HISTORY = 'sql.history';
 
-/** Preference key holding the per-connection recording switch. */
+/** Preference key holding the per-database recording switch. */
 const PREF_RECORDING = 'sql.historyRecording';
 
 /** Delay before a batch of mutations is written to the workspace file (ms). */
 const PERSIST_DELAY_MS = 300;
 
-/** Shared empty list, so an unknown connection keeps a stable snapshot. */
+/** Shared empty list, so an unknown database keeps a stable snapshot. */
 const NO_ENTRIES: HistoryEntry[] = [];
 
 /**
@@ -98,7 +98,7 @@ let hydrated = false;
  * every hydrate prefer a value that may be arbitrarily old: a flag that has
  * already reached disk is re-read from disk, so a second copy of it in memory
  * can only ever be stale — and a stale `true` surviving a detach would turn
- * recording back on for a connection the workspace file says is off.
+ * recording back on for a database the workspace file says is off.
  */
 let unsavedRecording: Record<string, boolean> = {};
 
@@ -161,7 +161,7 @@ function readEntry(value: unknown): HistoryEntry | null {
  * bridge detaches. Replacing the bag wholesale would throw them away at the
  * moment persistence became possible, which is the one moment they could have
  * been saved — so the in-memory entry wins on a shared id and the two lists
- * are merged by age. Unknown connections read as empty.
+ * are merged by age. Unknown databases read as empty.
  *
  * Runs that finished while the recording switch was unknown are decided at
  * the END of this function, once the stored flags are in hand.
@@ -259,7 +259,7 @@ function persistNow(): void {
  * Attach the shell's preference accessor and hydrate from it.
  *
  * Attachment is reference-counted so more than one bridge may be mounted
- * (the connection workbench keeps one alive; the History drawer mounts its
+ * (the database workbench keeps one alive; the History drawer mounts its
  * own). The LAST detach drops any pending write and forgets the accessor —
  * see this file's header for why a background write must never happen.
  *
@@ -295,10 +295,10 @@ export function attachPrefs(api: IPrefsApi): () => void {
 // =============================================================================
 
 /**
- * Replace one connection's entries and schedule a write.
+ * Replace one database's entries and schedule a write.
  *
- * @param key - The connection's endpoint key.
- * @param entries - The connection's new entries, newest first.
+ * @param key - The database's endpoint key.
+ * @param entries - The database's new entries, newest first.
  */
 function setEntries(key: string, entries: HistoryEntry[]): void {
 	if (entries.length === 0) {
@@ -314,7 +314,7 @@ function setEntries(key: string, entries: HistoryEntry[]): void {
 }
 
 /**
- * Record one finished statement, unless recording is off for that connection.
+ * Record one finished statement, unless recording is off for that database.
  *
  * Before hydration the stored switch is UNREADABLE, and `recording[key]` is
  * simply absent — which reads as the default, on. Recording the run then
@@ -322,7 +322,7 @@ function setEntries(key: string, entries: HistoryEntry[]): void {
  * merges whatever is already in the bag and schedules a write. So a run that
  * arrives early waits in {@link pendingRuns} until the switch is known.
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param entry - The finished statement's record.
  */
 function recordRun(key: string, entry: HistoryEntry): void {
@@ -338,7 +338,7 @@ function recordRun(key: string, entry: HistoryEntry): void {
 /**
  * Forget one entry.
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param id - The entry to remove.
  */
 export function removeEntry(key: string, id: string): void {
@@ -350,7 +350,7 @@ export function removeEntry(key: string, id: string): void {
 /**
  * Flip one entry's pinned state.
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param id - The entry to pin or unpin.
  */
 export function togglePin(key: string, id: string): void {
@@ -364,7 +364,7 @@ export function togglePin(key: string, id: string): void {
 /**
  * Set (or clear) one entry's note.
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param id - The entry to annotate.
  * @param note - The note text; empty clears it.
  */
@@ -381,20 +381,20 @@ export function setNote(key: string, id: string, note: string): void {
 }
 
 /**
- * Forget every entry for one connection, pinned entries included.
+ * Forget every entry for one database, pinned entries included.
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  */
 export function clearForKey(key: string): void {
 	setEntries(key, []);
 }
 
 /**
- * Turn recording on or off for one connection. Existing entries are kept
+ * Turn recording on or off for one database. Existing entries are kept
  * either way — switching off stops new records, it does not erase old ones.
  *
- * @param key - The connection's endpoint key.
- * @param on - Whether to record runs on this connection.
+ * @param key - The database's endpoint key.
+ * @param on - Whether to record runs on this database.
  */
 export function setRecording(key: string, on: boolean): void {
 	if ((recording[key] ?? true) === on) return;
@@ -428,20 +428,20 @@ function subscribe(callback: () => void): () => void {
 }
 
 /**
- * Subscribe to one connection's history.
+ * Subscribe to one database's history.
  *
- * @param key - The connection's endpoint key.
- * @returns The entries, newest first (empty for an unknown connection).
+ * @param key - The database's endpoint key.
+ * @returns The entries, newest first (empty for an unknown database).
  */
 export function useHistory(key: string): HistoryEntry[] {
 	return useSyncExternalStore(subscribe, () => bag[key] ?? NO_ENTRIES);
 }
 
 /**
- * Subscribe to one connection's recording switch (default on).
+ * Subscribe to one database's recording switch (default on).
  *
- * @param key - The connection's endpoint key.
- * @returns Whether runs on that connection are being recorded.
+ * @param key - The database's endpoint key.
+ * @returns Whether runs on that database are being recorded.
  */
 export function useRecording(key: string): boolean {
 	return useSyncExternalStore(subscribe, () => recording[key] ?? true);
@@ -455,7 +455,7 @@ export function useRecording(key: string): boolean {
  * Mounts the store's access to workspace preferences.
  *
  * Renders nothing. Mount it wherever SQL Explorer is on screen and history
- * should be kept — the connection workbench does, and the History drawer
+ * should be kept — the database workbench does, and the History drawer
  * mounts its own so the drawer works even from a query document whose
  * workbench tab was closed. Multiple mounts are safe.
  *

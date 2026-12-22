@@ -13,10 +13,16 @@ OUT_OF_CREDITS code on the way back to the client. The same answer is the
 engine-side backstop of the store gate (plan 8.4): a binding whose control
 serves a paid listing is refused with SUBSCRIPTION_REQUIRED when the caller's
 org holds no subscription, the verdict cached on the control.
+
+The server asks the same question before anything runs: every start (a sent
+pipeline, a name call, a schedule fire, a run-now), every repoint and every
+engine a dormant control builds again asks the control's paying org, and a
+refusal starts nothing and leaves a live control as it was.
 """
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -27,9 +33,19 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_BILLING_UNAVAILABLE
 from ai.modules.task import task_channel
 from ai.modules.task.task_channel import ChannelRefused
-from ai.modules.task.task_control import DeploymentRef, Listing, TaskControl
+from ai.modules.task.task_control import DeploymentRef, Listing, TaskControl, unattended_attribution
 from ai.modules.task.task_engine import CONST_NO_PAYING_UNIT, TaskEngine, _check_spend
+from ai.modules.task.task_server_facade import start_server_task_as_team
 from ai.modules.task.types import TaskError
+
+from . import test_task_engine_sharing as sharing
+
+# The runtime-model fixtures, shared with the engine-sharing tests
+catalog = sharing.catalog
+clock = sharing.clock
+deployments = sharing.deployments
+engines = sharing.engines
+serving = sharing.serving
 
 REFUSAL = 'Out of credits: add capacity on the Billing page to keep running pipelines'
 
@@ -404,3 +420,133 @@ def test_the_no_paying_unit_refusal_names_no_engine_kind():
     """R525 (CodeRabbit AZcgW): the one refusal also answers a private engine's binding, so it says nobody can pay, not why on a shared engine."""
     assert CONST_NO_PAYING_UNIT.startswith('No paying unit can be named for this pipe')
     assert 'shared engine' not in CONST_NO_PAYING_UNIT
+
+
+# =============================================================================
+# THE START CREDIT CHECK: EVERY START, REPOINT AND ENGINE BUILD
+# =============================================================================
+
+
+def _nothing_started(ts) -> bool:
+    """Whether ``ts`` holds no control and no engine."""
+    return len(ts._task_control) == 0 and len(ts._engines) == 0
+
+
+def _refusing(account) -> AsyncMock:
+    """Make ``account`` refuse every org's spend; the check, to read who was asked."""
+    check = AsyncMock(return_value=REFUSAL)
+    account.check_spend = check
+    return check
+
+
+@pytest.mark.asyncio
+async def test_a_name_call_start_is_refused_on_the_callers_paying_org_and_starts_nothing(catalog, engines, deployments):
+    """A caller of another org starts org-1's @public pipe by name: their own org pays, so their org is asked."""
+    deployments.publish(org='org-1')
+    stranger = sharing._caller('user-z', dev_team='team-z', teams=('team-z',), org='org-2', developer_id='globex')
+    ts = sharing._server()
+    check = _refusing(deployments)
+
+    with pytest.raises(OutOfCreditsError) as err:
+        await sharing._resolve(ts, sharing.ADDRESS, stranger, 'task.data')
+
+    assert err.value.code == 'OUT_OF_CREDITS'
+    check.assert_awaited_once_with('org-2')
+    assert _nothing_started(ts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'trigger, audience',
+    [('schedule', '=team/team-1'), ('manual', '@public')],
+    ids=['schedule-fire', 'run-now'],
+)
+async def test_a_fire_with_no_caller_is_refused_on_its_paying_org_and_starts_nothing(
+    catalog, engines, deployments, trigger, audience
+):
+    """A schedule fire and a run-now come through the trusted dispatch: the run's org pays and is asked."""
+    deployments.deploy(audience, billing='team-1')
+    pipeline = await deployments.deployments_artifact('org-1', 'acme.docBrain', 1)
+    pipeline['source'] = 'webhook_1'
+    ts = sharing._server()
+    check = _refusing(deployments)
+
+    with pytest.raises(OutOfCreditsError) as err:
+        await start_server_task_as_team(
+            ts,
+            pipeline,
+            attribution=unattended_attribution(audience, org_id='org-1', billing_stamp='team-1'),
+            deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id='acme.docBrain'),
+            trigger=trigger,
+        )
+
+    assert err.value.code == 'OUT_OF_CREDITS'
+    check.assert_awaited_once_with('org-1')
+    assert _nothing_started(ts)
+
+
+@pytest.mark.asyncio
+async def test_a_repoint_is_refused_and_the_control_stays_on_its_version(catalog, engines, deployments):
+    """A promotion moves the caller's run to version 2 on its next call: refused, version 1 keeps running."""
+    deployments.deploy('=team/team-1', version=1, pipeline=sharing._pipeline(instructions=['v1']))
+    ts = sharing._server()
+    caller = sharing._caller('user-a')
+    first = await sharing._resolve(ts, sharing.ADDRESS, caller, 'task.data')
+    engine, spec = first.task, copy.deepcopy(first.pipeline)
+    check = _refusing(deployments)
+    deployments.deploy('=team/team-1', version=2, pipeline=sharing._pipeline(instructions=['v2']))
+
+    with pytest.raises(OutOfCreditsError):
+        await sharing._resolve(ts, sharing.ADDRESS, caller, 'task.data')
+
+    check.assert_awaited_once_with('org-1')
+    assert (first.version, first.pipeline, first.task) == (1, spec, engine)
+    assert list(ts._task_control) == [first.key] and list(ts._engines.values()) == [engine]
+
+
+@pytest.mark.asyncio
+async def test_a_dormant_controls_engine_build_is_refused_and_the_control_stays_dormant(
+    catalog, engines, clock, monkeypatch
+):
+    """The engine a dormant control would start again is not built for an org that may not spend."""
+    ts = sharing._server()
+    control = await sharing._start(ts, sharing._pipeline(), user='user-a', org='org-2', ttl=3600)
+    stopped = control.task
+    await sharing._idle_out(ts, clock)
+    assert control.dormant
+    check = AsyncMock(return_value=REFUSAL)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
+
+    with pytest.raises(OutOfCreditsError) as err:
+        await ts.ensure_engine(control)
+
+    assert err.value.code == 'OUT_OF_CREDITS'
+    check.assert_awaited_once_with('org-2')
+    assert control.dormant and control.task is stopped and len(ts._engines) == 0
+    assert ts._task_control[control.key] is control
+
+
+@pytest.mark.asyncio
+async def test_only_the_wake_that_builds_the_engine_asks_and_a_live_engine_asks_nothing(
+    catalog, engines, clock, monkeypatch
+):
+    """Two dormant holders of one engine: the first builds it and its org is asked; the second joins, unasked.
+
+    A request through a control whose engine runs asks nothing either: the
+    data path checks each request on its own.
+    """
+    ts = sharing._server()
+    a = await sharing._start(ts, sharing._pipeline(), user='user-a', org='org-a', ttl=3600)
+    b = await sharing._start(ts, sharing._copy(), user='user-b', org='org-b', ttl=3600)
+    assert a.task is b.task
+    await sharing._idle_out(ts, clock)
+    assert a.dormant and b.dormant
+    check = AsyncMock(return_value=None)
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
+
+    engine = await ts.ensure_engine(a)
+    assert await ts.ensure_engine(b) is engine
+    assert await ts.ensure_engine(a) is engine
+
+    check.assert_awaited_once_with('org-a')
+    assert engine.holds == {a.key, b.key}

@@ -116,9 +116,9 @@
 			"param": true,
 			"default": "gpt-4o-mini-tts",
 			"enum": {
-				"gpt-4o-mini-tts": { "title": "GPT-4o mini TTS - Fast, steerable, multilingual" },
-				"tts-1": { "title": "TTS-1          - Low latency, standard quality" },
-				"tts-1-hd": { "title": "TTS-1 HD       - Higher quality, slower" }
+				"gpt-4o-mini-tts": { "title": "GPT-4o mini TTS" },
+				"tts-1": { "title": "TTS-1", "deprecated": true },
+				"tts-1-hd": { "title": "TTS-1 HD", "deprecated": true }
 			}
 		},
 		"tts_openai.voice"
@@ -134,7 +134,8 @@
 		"type": "openai",
 		"label": "OpenAI",
 		"description": "The OpenAI API, with an API key.",
-		"properties": ["tts_openai.apikey"]
+		"properties": ["tts_openai.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -150,7 +151,7 @@
 			// (ROCKETRIDE_TTS_OPENAI_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_OPENAI_KEY"],
 			"avoidMocks": true,
-			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_OPENAI_KEY}" } },
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_OPENAI_KEY}" }, "scopes": { "model": "*" } },
 			"profiles": ["gpt-4o-mini-tts"],
 			"outputs": ["audio"],
 			"cases": [

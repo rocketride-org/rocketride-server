@@ -36,8 +36,8 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'pinecone'
 
-    # Its connection lists the collections it may reach, and a call names one
-    CREDENTIAL_TARGET = 'collection'
+    # Its service scopes the collection: a call names one, which its connection must allow
+    SCOPED_SETTINGS = ('collection',)
 
     def _build_client(self, creds: Any) -> Any:
         """Refuse a blank key, then build the caller's one Pinecone client from the connection's key; the base closes it at the end.

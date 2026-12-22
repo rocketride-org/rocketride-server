@@ -150,6 +150,12 @@ from .types.account import (
     InvitedMember,
     TeamAssignment,
     TeamMemberParams,
+    SetDesktopResult,
+    AppRequestRecord,
+    InboxApp,
+    InboxTeam,
+    InboxLine,
+    InboxReply,
 )
 from .types.billing import (
     BillingDetail,
@@ -309,6 +315,12 @@ __all__ = [
     'InvitedMember',
     'TeamAssignment',
     'TeamMemberParams',
+    'SetDesktopResult',
+    'AppRequestRecord',
+    'InboxApp',
+    'InboxTeam',
+    'InboxLine',
+    'InboxReply',
     # Billing types
     'BillingDetail',
     'StripePlan',

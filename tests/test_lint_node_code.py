@@ -4404,8 +4404,8 @@ def other(http, url, *, verify_tls=True):
 """
 
 
-def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_calls_only(tmp_path):
-    # In tool_n8n/n8n_client.py, call's request and preflight's get carry the node's Verify TLS setting
+def test_the_n8n_connections_verify_tls_field_is_a_named_exception_in_its_two_request_calls_only(tmp_path):
+    # In tool_n8n/n8n_client.py, call's request and preflight's get carry the n8n connection's Verify TLS field
     found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N}))
     assert found == [('n8n_client.py', 14, 'verify=')]
     # Another file of the node, or another node, still finds all three
@@ -4425,8 +4425,8 @@ def start_session(http, url, *, verify_tls=True):
 """
 
 
-def test_guilds_own_verify_tls_setting_is_a_named_exception_in_its_call_helper_only(tmp_path):
-    # In tool_guild/guild_client.py only call's request carries the node's Verify TLS setting to requests
+def test_the_guild_connections_verify_tls_field_is_a_named_exception_in_its_call_helper_only(tmp_path):
+    # In tool_guild/guild_client.py only call's request carries the Guild connection's Verify TLS field to requests
     found = outbound_found(named_node(tmp_path / 'a', 'tool_guild', {'guild_client.py': _GUILD}))
     assert found == [('guild_client.py', 7, 'verify=')]
     other_node = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'guild_client.py': _GUILD}))
@@ -4734,8 +4734,8 @@ def preflight_other(http, url, *, verify_tls=True):
 
 
 def test_the_verify_tls_exceptions_hold_for_the_nodes_own_parameter_and_receiver_only(tmp_path):
-    # trigger_webhook's dict carries the node's Verify TLS parameter: excepted. A literal, a module constant
-    # bound to False, the parameter bound again, or another receiver are still findings
+    # trigger_webhook's dict carries the connection's Verify TLS field, as its verify_tls parameter: excepted. A
+    # literal, a module constant bound to False, the parameter bound again, or another receiver are still findings
     found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N_WEBHOOK}))
     assert _lines(found) == [11, 16, 21, 25]
 

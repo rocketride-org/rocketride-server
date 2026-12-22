@@ -6,8 +6,12 @@
 /**
  * Plain words for what the Playground shows: friendly field names, relative
  * dates, conversation titles, and an agent name worked out from an address.
- * Pure functions, no imports, so node:test drives them directly.
+ * Pure functions, so node:test drives them directly; the plan test is the
+ * shell's own.
  */
+
+import { holdsPlatformPlan } from 'shell';
+import type { PlatformPlan } from 'shell';
 
 // =============================================================================
 // CONSTANTS
@@ -153,4 +157,50 @@ export function titleFromFiles(names: string[]): string {
  */
 export function fileCount(count: number): string {
 	return count === 1 ? '1 file' : `${count} files`;
+}
+
+// =============================================================================
+// FAILURES
+// =============================================================================
+
+/** Who reads a failure: an org admin or not, and whether the workspace holds a plan. */
+export interface FailureViewer {
+	admin: boolean;
+	held: boolean;
+}
+
+/**
+ * Whether the workspace holds a plan, for the out-of-tokens sentence. No
+ * plan at all is a server that sells none: never offer one there. A plan
+ * that is present is held as the shell's holdsPlatformPlan says (the Free
+ * plan is not held).
+ *
+ * @param plan - The sign-in reply's platformPlan, if any.
+ * @returns True when no plan should be offered.
+ */
+export function planHeld(plan: PlatformPlan | null | undefined): boolean {
+	if (!plan) return true;
+	return holdsPlatformPlan(plan);
+}
+
+/**
+ * The plain-words sentence for a failed request (Simple shows only this).
+ * Out of tokens, only an admin is told where to buy; anyone else gets the
+ * fact and nothing to press. An unknown viewer reads as a member.
+ *
+ * @param code - The failure's code, if any.
+ * @param agentName - The agent's name.
+ * @param error - The failure's own message, if any.
+ * @param who - Who is reading (default: a member).
+ * @returns The sentence.
+ */
+export function failureSentence(code: string | undefined, agentName: string, error: string | undefined, who: FailureViewer = { admin: false, held: false }): string {
+	if (code === 'SUBSCRIPTION_REQUIRED') return `${agentName} needs a subscription. Subscribe in the Catalog, then send again.`;
+	if (code === 'OUT_OF_CREDITS') {
+		const fact = `Your workspace is out of tokens, so ${agentName} couldn't run.`;
+		if (!who.admin) return fact;
+		return who.held ? `${fact} Buy tokens in Settings, Billing.` : `${fact} Buy tokens or choose a plan in Settings, Billing.`;
+	}
+	if (code === 'TASK_NOT_REGISTERED' || code === 'permission_denied') return "This agent isn't available to you. It may have been removed, or it isn't shared with you.";
+	return `${agentName} couldn't answer: ${error ?? 'the request failed'}`;
 }

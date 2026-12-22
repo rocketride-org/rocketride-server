@@ -68,11 +68,11 @@ folder is visible in the file browser, so a person can open a download there.
 
 ## Configuration
 
-Choose the node's Google Cloud Storage connection (see Authentication) and set
+Choose the node's Google Cloud connection (see Authentication) and set
 the bucket per call; the rest has working defaults. **Bucket Name** is what
 makes the tool functions usable: without it both functions return a "Bucket
 name not configured" error. The bucket is a per-call parameter and is not
-checked at startup: a bucket the connection does not list, a missing bucket or
+checked at startup: a bucket the connection does not allow, a missing bucket or
 insufficient permission comes back as an `error` from the agent's first call
 that reaches it.
 
@@ -80,9 +80,10 @@ that reaches it.
 
 The Google Cloud Storage bucket a call reads, set per call by the caller (a
 pipeline parameter); the agent cannot supply it. It must be one of the buckets
-the node's connection lists (by name or by pattern): a call naming another is
+the node's connection allows (by name or by pattern): a call naming another is
 refused with "Bucket '<name>' is not one this connection may read.", and nothing
-is sent to Google.
+is sent to Google. A call that names none reads the one bucket the connection
+allows, when it allows exactly one.
 
 ### Path Prefix
 
@@ -109,30 +110,31 @@ of large files.
 
 ## Authentication
 
-The node reads Cloud Storage through a **Google Cloud Storage connection** (Settings > Agent Connections): a service account's JSON key file,
-kept encrypted in the server's keyring, and the buckets the connection may read.
+The node reads Cloud Storage through a **Google Cloud connection** (Settings > Agent Connections): a service account's JSON key file,
+kept encrypted in the server's keyring, and the buckets the connection may read. The same connection
+serves the Firestore, Vertex AI Vector Search and Google Workspace (app) nodes, so one key is entered once.
 Choose the connection for the node (for yourself, your team or the workspace).
 The node fetches its key when the pipeline starts and uses it with the read-only
 Cloud Storage scope (`https://www.googleapis.com/auth/devstorage.read_only`). A pipeline
-started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node, and one whose connection lists no bucket
+started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node, and one whose connection allows no bucket
 is refused at start too.
 
-The service account needs permission to read the buckets the connection lists
+The service account needs permission to read the buckets the connection allows
 and to list their objects; without it, each tool call returns an `error`.
 
 **Application Default Credentials are not supported.** The engine host's own
 Google identity is not a connection, and a node no longer holds credentials.
-Create a Google Cloud Storage connection with a service account key instead.
+Create a Google Cloud connection with a service account key instead.
 
-**An emulator or a private endpoint** is the connection's **Custom endpoint**,
+**An emulator or a private endpoint** is the connection's **Cloud Storage endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
 do not reroute the node: the client is always built with an endpoint, Cloud
 Storage's or the connection's. An endpoint behind a private CA, or with a
 self-signed certificate, takes that CA's PEM certificate in the connection's
-**CA certificate**: the bucket calls and the token refresh trust it beside the
+**Cloud Storage endpoint CA certificate**: the bucket calls and the token refresh trust it beside the
 usual roots and the server's outbound CA, never instead of them. It is used only
-with a Custom endpoint.
+with a Cloud Storage endpoint. Other nodes on the connection ignore both.
 
 **Project ID** is optional and kept: it is passed to the storage client as
 before. None of the node's calls sends it, since a bucket's name is global.
@@ -159,15 +161,15 @@ there is no write, upload, or delete path in this node.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `gcs.bucketName` | `string` | **Bucket Name**<br/>The Google Cloud Storage bucket name. |  |
-| `gcs.maxDownloadBytes` | `integer` | **Max Download Bytes**<br/>Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects. | `52428800` |
-| `gcs.prefix` | `string` | **Path Prefix**<br/>Optional path prefix inside the bucket. |  |
-| `gcs.profile` | `string` |  | `"default"` |
+| `projectId` | `string` | **Project ID**<br/>Optional: Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |  |
+| `bucketName` | `string` | **Bucket Name**<br/>The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud connection allows. | `""` |
+| `prefix` | `string` | **Path Prefix**<br/>Optional path prefix inside the bucket. | `""` |
+| `maxDownloadBytes` | `integer` | **Max Download Bytes**<br/>Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects. | `52428800` |
 
 ## Dependencies
 
 - `google-auth` `>=2.23.3`
-- `google-cloud-storage` `>=2.13.0`
+- `google-cloud-storage` `>=2.13.0,<4`
 
 ## Source
 
