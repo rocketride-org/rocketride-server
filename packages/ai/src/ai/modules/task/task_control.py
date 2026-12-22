@@ -1684,6 +1684,20 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
+    @property
+    def place(self) -> str:
+        """
+        Which copy answers through this run, for a sentence a caller reads.
+
+        A publication's run names its rung and version (``@team team-1, version 3``); the caller's own sent
+        pipeline, which answers their calls by name on ``@me`` too, says it is that.
+        """
+        if self.deployment is None:
+            return 'your sent pipeline on @me'
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
     def connections(self) -> Dict[str, Dict[str, str]]:
         """
         The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
@@ -1791,7 +1805,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1805,7 +1819,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1847,7 +1861,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )

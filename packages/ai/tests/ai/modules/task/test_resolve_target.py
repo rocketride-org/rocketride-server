@@ -1779,15 +1779,19 @@ def rungs(catalog, engines, deployments, ticking, monkeypatch):
     return world
 
 
-async def _call(world, door='submit', name=ADDRESS):
+async def _call(world, door='submit', name=ADDRESS, params=None):
     """One request by ``name`` through ``door``: a submit, or a data frame that starts a binding."""
     from .commands.test_cmd_submit import _conn
 
     conn = _conn(world.ts, _caller())
     if door == 'submit':
         arguments = {'name': name, 'data': b'ping'}
+        if params is not None:
+            arguments['params'] = params
         return (await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments=arguments)))['body']
     frame = {'token': name, 'subcommand': door, 'object': {'name': 'x'}, 'mimeType': 'text/plain'}
+    if params is not None:
+        frame['params'] = params
     if door == 'process':
         frame['data'] = b'ping'
     return (await conn.on_rrext_process(conn.build_request('rrext_process', arguments=frame)))['body']
@@ -1980,3 +1984,37 @@ async def test_a_rollback_after_the_call_read_the_promotion_is_answered_by_the_r
         assert (body['resolved'], body['version'], body['token']) == ('@team', 1, mine.control_id)
     assert rungs.sent == [mine.task]
     _nothing_left(rungs)
+
+
+# =============================================================================
+# A REFUSAL OF PARAMETERS SAYS WHICH COPY REFUSED
+# =============================================================================
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process'])
+@pytest.mark.parametrize(
+    ('audience', 'place'),
+    [(ME, '@me, version 4'), (TEAM, '@team team-1, version 4'), (PUBLIC, '@public, version 4')],
+)
+async def test_a_parameter_refusal_names_the_place_and_version_that_answered(rungs, audience, place, door):
+    """R03-C10-07-b2. Before: the same sentence from the caller's sent pipeline and from every published copy."""
+    rungs.publish(audience, 4)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, params={'mood': 'x', 'tone': 'y'})
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' ({place}): mood, tone"
+    assert refused.value.code == TaskError.PARAM_REJECTED
+    assert [error['name'] for error in refused.value.errors] == ['mood', 'tone']
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process'])
+async def test_a_parameter_refusal_by_the_callers_sent_pipeline_says_so(rungs, door):
+    """R03-C10-07-b2. The published copy takes the parameter; the caller's sent pipeline, which answers the name on
+    @me, does not. Its refusal named no copy, so it read as the publication's.
+    """
+    takes = _pipeline(instructions=['v1'], parameters={'instructions': 'prompt_1.instructions'})
+    rungs.deployments.deploy(ME, version=1, pipeline=takes)
+    await sharing._start(rungs.ts, _pipeline())
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, params={'instructions': 'x'})
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' (your sent pipeline on @me): instructions"
+    assert refused.value.code == TaskError.PARAM_REJECTED
