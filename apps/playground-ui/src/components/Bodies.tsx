@@ -20,7 +20,8 @@ import { Button, formatBytes } from 'shell';
 import type { ChatMessage, ChatMessageBodyRenderer, ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
-import { elapsedWords } from '../core/friendly';
+import { elapsedWords, failureSentence as accountFailureSentence } from '../core/friendly';
+import type { FailureViewer } from '../core/friendly';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from '../core/model';
 import type { AnswerBodyData, RefusalBodyData, UploadBodyData, UploadFile } from '../core/model';
 import { consentActionOf, failureSentence, refusalLines } from '../core/refusal';
@@ -304,6 +305,37 @@ const RefusalLines: React.FC<{ lines: IRefusalLine[]; onOpenPane: (request: Conn
 );
 
 /**
+ * The plain-words sentence for a failed request (Simple shows only this).
+ * A refusal for the workspace's account (out of tokens, no subscription)
+ * reads by who is reading; every other failure, a refusal for connections or
+ * for consent among them, reads as the refusal says.
+ *
+ * @param data - The answer.
+ * @param agentName - The agent's name.
+ * @param who - Who is reading (default: a member).
+ * @returns The sentence.
+ */
+export function sentenceOf(data: AnswerBodyData, agentName: string, who: FailureViewer | undefined): string {
+	if (data.code === 'OUT_OF_CREDITS' || data.code === 'SUBSCRIPTION_REQUIRED') return accountFailureSentence(data.code, agentName, data.error, who);
+	return failureSentence(data, agentName);
+}
+
+/** The codes of a refusal for the workspace's account. */
+const ACCOUNT_CODES: ReadonlySet<string> = new Set(['OUT_OF_CREDITS', 'SUBSCRIPTION_REQUIRED']);
+
+/**
+ * Whether a failed request that sent files reads as one refusal for the
+ * workspace's account: its code is an account code, and so is every
+ * file's. A file that failed for a reason of its own keeps its row.
+ *
+ * @param data - The answer.
+ * @returns True when the account sentence replaces the file rows.
+ */
+export function refusedForAccount(data: AnswerBodyData): boolean {
+	return data.state === 'failed' && ACCOUNT_CODES.has(data.code ?? '') && (data.files ?? []).every((f) => f.state === 'failed' && ACCOUNT_CODES.has(f.code ?? ''));
+}
+
+/**
  * Copies text to the clipboard (best effort).
  *
  * @param text - The text.
@@ -338,6 +370,8 @@ export interface IAnswerBodyProps {
 	onOpenPane: (request: ConnectionPaneRequest) => void;
 	/** Opens the consent dialog on the question a refusal carried. */
 	onReviewConsent: (question: ConsentQuestion) => void;
+	/** Who is reading, for the out-of-tokens sentence (default: a member). */
+	who?: FailureViewer;
 }
 
 /**
@@ -346,7 +380,7 @@ export interface IAnswerBodyProps {
  * @param props - {@link IAnswerBodyProps}.
  * @returns The body.
  */
-export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, editable, onOpenPane, onReviewConsent }) => {
+export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, editable, onOpenPane, onReviewConsent, who }) => {
 	const [now, setNow] = useState(Date.now());
 	const [showThinking, setShowThinking] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
@@ -403,6 +437,10 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 	}
 
 	// ── Settled ───────────────────────────────────────────────────────────
+	// A refusal of the whole request (tokens, subscription) reads as its sentence even when files were sent:
+	// every file failed with the server's line, which stays in Raw
+	const refusedWhole = refusedForAccount(data);
+	const failedWhole = data.state === 'failed' && (files.length === 0 || refusedWhole);
 	const seconds = data.endedAt ? Math.max(1, Math.round((data.endedAt - data.startedAt) / 1000)) : null;
 	const lines = refusalLines(data, editable);
 	const consent = consentActionOf(data);
@@ -440,23 +478,23 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 			)}
 
 			{data.state === 'interrupted' && <div style={styles.sentence}>This request was interrupted before it finished.</div>}
-			{data.state === 'failed' && files.length === 0 && (
+			{failedWhole && (
 				<div>
-					<div style={styles.sentence}>{failureSentence(data, agentName)}</div>
+					<div style={styles.sentence}>{sentenceOf(data, agentName, who)}</div>
 					{lines.length > 0 && <RefusalLines lines={lines} onOpenPane={onOpenPane} />}
 					{consentButton}
-					{!simple && data.code && <div style={styles.code}>{data.code}</div>}
+					{!simple && data.code && data.code !== 'OUT_OF_CREDITS' && <div style={styles.code}>{data.code}</div>}
 				</div>
 			)}
 			{/* Files refused for a connection, or until their uses are allowed: the same sentence and action above what each file got */}
-			{files.length > 0 && (lines.length > 0 || consent) && (
+			{files.length > 0 && !failedWhole && (lines.length > 0 || consent) && (
 				<div>
-					<div style={styles.sentence}>{failureSentence(data, agentName)}</div>
+					<div style={styles.sentence}>{sentenceOf(data, agentName, who)}</div>
 					{lines.length > 0 && <RefusalLines lines={lines} onOpenPane={onOpenPane} />}
 					{consentButton}
 				</div>
 			)}
-			{data.state !== 'interrupted' && !(data.state === 'failed' && files.length === 0) && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
+			{data.state !== 'interrupted' && !failedWhole && <ResultView result={data.result} files={files.length > 0 ? files : undefined} simple={simple} agentName={agentName} />}
 
 			{data.state !== 'interrupted' && (
 				<div style={styles.actions}>
@@ -465,9 +503,11 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 							Copy
 						</Button>
 					)}
-					<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
-						Download
-					</Button>
+					{!failedWhole && (
+						<Button variant="ghost" mini onClick={() => download(`${agentName.replace(/\W+/g, '-').toLowerCase() || 'answer'}.json`, JSON.stringify(rawBody, null, 2))}>
+							Download
+						</Button>
+					)}
 					{!simple && (
 						<Button variant="ghost" mini pressed={showRaw} onClick={() => setShowRaw((s) => !s)}>
 							Raw
@@ -496,14 +536,15 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
  * @param editable - The ids of the connections the person may edit.
  * @param onOpenPane - Opens the connection screen for a node a refusal names, with that answer's row id.
  * @param onReviewConsent - Opens the consent dialog on the question a refused answer carried, with that answer's row id.
+ * @param who - Who is reading, for the out-of-tokens sentence.
  * @returns The renderer.
  */
-export function playgroundBodies(simple: boolean, agentName: string, editable: ReadonlySet<string>, onOpenPane: (request: ConnectionPaneRequest, answerId: number) => void, onReviewConsent: (question: ConsentQuestion, answerId: number) => void): ChatMessageBodyRenderer {
+export function playgroundBodies(simple: boolean, agentName: string, editable: ReadonlySet<string>, onOpenPane: (request: ConnectionPaneRequest, answerId: number) => void, onReviewConsent: (question: ConsentQuestion, answerId: number) => void, who?: FailureViewer): ChatMessageBodyRenderer {
 	return (message: ChatMessage) => {
 		const body = message.body;
 		if (!body) return null;
 		if (body.kind === BODY_UPLOAD) return <UploadBody data={body.data as UploadBodyData} />;
-		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} editable={editable} onOpenPane={(request) => onOpenPane(request, message.id)} onReviewConsent={(question) => onReviewConsent(question, message.id)} />;
+		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} editable={editable} onOpenPane={(request) => onOpenPane(request, message.id)} onReviewConsent={(question) => onReviewConsent(question, message.id)} who={who} />;
 		if (body.kind === BODY_REFUSAL) return <div style={styles.sentence}>{(body.data as RefusalBodyData).text}</div>;
 		return null;
 	};

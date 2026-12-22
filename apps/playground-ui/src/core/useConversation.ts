@@ -376,7 +376,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 				} catch (err) {
 					const failure = failureOf(err);
 					setUpload(i, { state: 'failed', reason: failure.message });
-					setFile(i, { state: 'failed', error: failure.message });
+					setFile(i, { state: 'failed', error: failure.message, ...(failure.code ? { code: failure.code } : {}) });
 					updateBody<AnswerBodyData>(answerId, (d) => (d.code ? d : { ...d, code: failure.code, ...(failure.missing ? { missing: failure.missing } : {}), ...(failure.consent ? { consent: failure.consent } : {}) }));
 				}
 			}).finally(() => {

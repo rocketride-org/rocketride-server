@@ -40,7 +40,7 @@
 //
 // Key spelling stays `rocketride.pipeBuilder.*` (the historical cloud keys)
 // so existing override values keep applying — nav labels are not keys: the
-// section renders as "Pipelines" under the "Rocket Builder" group.
+// section renders as "Pipelines" under the "RocketRide" group.
 //
 // Path settings are VIRTUAL-workspace-relative, shared by both hosts: the
 // cloud maps `apps/` → its physical `.appdev` tree in its mount translation;
@@ -52,7 +52,7 @@ import type { AppConfiguration, SettingSchema } from 'shell/core';
 import type { Grant } from '../modules/agent/grants';
 
 /** The settings-nav group every DEV TOOL's section folds under. */
-export const TOOL_SETTINGS_GROUP = { id: 'rocket-builder', label: 'Rocket Builder' } as const;
+export const TOOL_SETTINGS_GROUP = { id: 'rocket-builder', label: 'RocketRide' } as const;
 
 /**
  * The PRODUCT partition builtin tool settings store into
@@ -150,7 +150,7 @@ export const APPROVAL_MODE_TEXT: Readonly<Record<'ask' | 'auto', string>> = {
 	auto: "Auto: the agent does those without asking, except that it won't stop, restart or send data to a pipeline run its chat didn't start. Nothing judges the risk for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked.",
 };
 
-/** The pipelines tool's settings (section "Pipelines" under Rocket Builder). */
+/** The pipelines tool's settings (section "Pipelines" under RocketRide). */
 export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 	title: 'Pipelines',
 	properties: {
@@ -229,7 +229,7 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 	},
 };
 
-/** The apps tool's settings (section "Apps" under Rocket Builder). */
+/** The apps tool's settings (section "Apps" under RocketRide). */
 export const APPS_TOOL_SETTINGS: AppConfiguration = {
 	title: 'Apps',
 	properties: {

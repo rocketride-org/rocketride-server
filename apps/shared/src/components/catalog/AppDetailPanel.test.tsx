@@ -119,23 +119,6 @@ test('a version that recorded nothing says so after the README', () => {
 	assert.match(html, /What this agent uses<\/h3>.*What this agent uses was not recorded for this version\./s);
 });
 
-/** The stats bar's Developer cell: its value, then its caption when it has one. */
-function developerCell(app: Partial<AppManifestEntry> & { publisherName?: string | null }): string {
-	const entry = { id: 'connlive_b.steak_info', moduleId: 'm', name: 'Steak company info', ...app } as AppManifestEntry;
-	const html = renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={entry} open onClose={() => {}} ctaLabel="Open" onCta={() => {}} />);
-	const start = html.indexOf('DEVELOPER</div>');
-	assert.ok(start >= 0, 'the stats bar has a Developer cell');
-	return html.slice(start, html.indexOf('</div></div>', start) + 12);
-}
-
-test("the Developer cell names the publishing organization, the developer id small beneath; the id alone when no name is given", () => {
-	const named = developerCell({ publisher: 'connlive_b', publisherName: 'Conn Live B' });
-	assert.match(named, />Conn Live B<\/div><div[^>]*>connlive_b<\/div>/);
-	const bare = developerCell({ publisher: 'connlive_b', publisherName: null });
-	assert.match(bare, />connlive_b<\/div>/);
-	assert.doesNotMatch(bare, /Conn Live B/);
-});
-
 test('"you have none" has Add… beside it, which opens the connection screen for that type and name', () => {
 	store.connections = [];
 	const html = panelWith([{ node: 'db_1', title: 'Orders', provider: 'rocketride.mysql', type: 'mysql', label: 'MySQL', name: 'Sales DB', settings: { database: 'sales' }, platformNode: true }]);
@@ -161,4 +144,35 @@ test('the Add… beside a connection the reader lacks asks for the screen to add
 	};
 	(walk(lines)!.props as { onClick: () => void }).onClick();
 	assert.deepEqual(added, [{ mode: 'add', type: 'mysql', name: 'Sales DB' }]);
+});
+
+/** The panel open on a neutral entry with `fields` over it, as the drawer unless `more` says otherwise. */
+function panelHtml(fields: Partial<AppManifestEntry> & { publisherName?: string } = {}, more: Record<string, unknown> = {}): string {
+	const app = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', description: 'Talk.', publisher: 'acme', ...fields } as AppManifestEntry;
+	return renderToStaticMarkup(<AppDetailPanel t={SHELL_PALETTE} app={app} open onClose={() => {}} ctaLabel="Add" onCta={() => {}} {...more} />);
+}
+
+test('an open request draws its action disabled with Cancel request under it; a live action has neither', () => {
+	const open = panelHtml({}, { ctaLabel: 'Requested · 20 Dec', ctaQuiet: true, onCancelRequest: () => {} });
+	assert.match(open, /<button\b[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Requested · 20 Dec/);
+	assert.match(open, />Cancel request<\/button>/);
+	const live = panelHtml({}, { ctaLabel: 'Request permission' });
+	assert.doesNotMatch(live, /disabled=""|Cancel request/);
+});
+
+test('the publisher line shows the public name and the developer id, or the id once', () => {
+	assert.match(panelHtml({ publisherName: 'Acme Tools' }), />Acme Tools<\/span> <span\b[^>]*>acme<\/span>/);
+	assert.equal((panelHtml({ id: 'zeta.notes', publisher: 'zeta' }).match(/>zeta</g) ?? []).length, 1);
+});
+
+test('the listing page has no cost stat and ends with About the publisher; the drawer is the reverse', () => {
+	const fields = { costPer1k: { tokens: 1200, cents: 3, period: 202611 }, publisherName: 'Acme Tools' } as Partial<AppManifestEntry>;
+	const more = { reportTo: 'reports@example.com', viewerDeveloperId: 'zeta' };
+	const page = panelHtml(fields, { ...more, variant: 'page' });
+	assert.doesNotMatch(page, /Cost per 1,000 requests/);
+	assert.match(page, />About the publisher</);
+	assert.match(page, />Report this listing<\/a>/);
+	const drawer = panelHtml(fields, { ...more, variant: 'drawer' });
+	assert.match(drawer, /Cost per 1,000 requests/);
+	assert.doesNotMatch(drawer, /About the publisher|Report this listing/);
 });

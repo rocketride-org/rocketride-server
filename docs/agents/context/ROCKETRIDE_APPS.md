@@ -163,7 +163,7 @@ publications; nothing in the file decides whose it is.
 
 Your organization claims its developer id once (an org admin, self-service:
 letters and underscores only). While connected to RocketRide Cloud with no
-developer id for the organization, Rocket Builder and the VS Code
+developer id for the organization, RocketRide and the VS Code
 extension's tool views (the sidebar's tools, the pipeline editor, the App
 Builder, the dev tools) show a page that asks for it in place of their
 content; a member is told an org admin must set it, with the admins' names
@@ -653,7 +653,8 @@ interface AppLayoutProps {
 	sidebarViews?: SidebarViewContainer[]; // optional: one activity-rail icon per view; REQUIRED for the rail chromes
 	sidebarMode?: 'rocketride' | 'vscode' | 'cursor'; // chrome projection ('vscode' default when sidebarViews is declared; without sidebarViews always the classic column); a non-'default' General > Sidebar user setting overrides it
 	showStatus?: boolean;   // show the status bar (default false)
-	status?: ReactNode;     // status-bar middle slot; implies showStatus
+	status?: ReactNode;     // status-bar app slot, after the connection identity; implies showStatus
+	statusCenter?: ReactNode; // centred status-bar column (e.g. a mode switch); implies showStatus
 	children: ReactNode;    // the client-area content
 }
 ```
@@ -674,13 +675,13 @@ without their own `content` share the `sidebar` node and read
 an explicit opt-in. `sidebarMode: 'cursor'` swaps the vertical rail for a
 horizontal icon strip across the panel top (closed, a slim reopen strip
 remains). The status bar's connection identity is stock; your
-`status` node fills its middle slot.
+`status` node follows it, and a `statusCenter` node sits in a centred column.
 
 | Zone | Owner | Content |
 |---|---|---|
 | **Sidebar** | Shell frame + your `sidebar` node / `sidebarViews` | Activity rail, app-identity panel header, your navigation, account footer |
 | **Client Area** | Your app | Whatever you render inside `AppLayout` |
-| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your middle slot |
+| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your slot, optional centre |
 | **Debug Panel** | Shell (ALT+D) | Live log of every `shell:*` event |
 | **Overlays** | Shell | Account, Settings, Environment (sidebar footer, or `shell:openOverlay`) |
 
@@ -2028,7 +2029,7 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, Rocket Builder and the VS Code
+If your org has no developer id yet, RocketRide and the VS Code
 extension's tool views show the developer-id page in place of their content
 while connected to RocketRide Cloud (Settings, sign-out and organization
 switching stay available; offline use is not gated): an org admin claims a
