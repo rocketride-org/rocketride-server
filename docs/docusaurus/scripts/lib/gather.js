@@ -842,7 +842,8 @@ async function gather({ projectRoot, contentStaticDir, contentDir, staticDir, mo
 	// The MCP server card is the root server.json, copied (not hand-kept) to its served path.
 	const serverJson = path.join(projectRoot, 'server.json');
 	if (await exists(serverJson)) {
-		await writeFileEnsure(path.join(staticDir, '.well-known', 'mcp', 'server-card.json'), await readFile(serverJson, 'utf8'));
+		const cardPath = path.join(staticDir, '.well-known', 'mcp', 'server-card.json');
+		await writeFileEnsure(cardPath, await readFile(serverJson, 'utf8'));
 	}
 
 	// 5. Persist the manifest for docs:index (Phase 3).
