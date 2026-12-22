@@ -53,7 +53,7 @@ const styles = {
 		width: '100%',
 		fontFamily: 'var(--rr-font-family-widget)',
 		color: 'var(--rr-fg-widget)',
-		boxShadow: '0 14px 34px rgba(0,0,0,0.2)',
+		boxShadow: '0 14px 34px var(--rr-shadow-widget)',
 	},
 	titleRow: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' },
 	mark: { width: 18, height: 18, color: 'var(--rr-brand)', flexShrink: 0 },

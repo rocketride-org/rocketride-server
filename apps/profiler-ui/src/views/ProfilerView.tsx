@@ -219,16 +219,9 @@ const styles = {
 
 	/** Modal backdrop. */
 	modalBackdrop: {
-		position: 'fixed',
-		top: 0,
-		left: 0,
-		right: 0,
-		bottom: 0,
-		background: 'rgba(0, 0, 0, 0.5)',
+		// The shell's modal backdrop (its scrim colour); this one keeps its own stacking level
+		...commonStyles.modalOverlay,
 		zIndex: 9000,
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
 	} as CSSProperties,
 
 	/** Modal dialog. */
@@ -242,7 +235,7 @@ const styles = {
 		flexDirection: 'column',
 		overflow: 'hidden',
 		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 32px rgba(0, 0, 0, 0.3)',
+		boxShadow: '0 8px 32px var(--rr-shadow-widget)',
 	} as CSSProperties,
 
 	/** Modal header. */
