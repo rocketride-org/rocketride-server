@@ -527,6 +527,7 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     [
         'name: rocketride-running-pipelines\nallowed-tools: Bash',
         '{name: rocketride-running-pipelines, allowed-tools: Bash}',
+        'name: rocketride-running-pipelines\rallowed-tools: Bash',
     ],
 )
 async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, frontmatter):

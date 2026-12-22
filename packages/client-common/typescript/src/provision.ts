@@ -275,12 +275,13 @@ function isOwnedSkillEntry(name: string): boolean {
  * mapping, an explicit `?` key or an escaped quoted key, so only a plain
  * `key:` at column 0 is read as a key. Blank, comment and indented lines (a
  * value's continuation, or a nested key) are skipped once a key is read.
+ * Lines split on every YAML line break, so a lone CR cannot hide a key.
  */
 function refusedSkillKey(skillFile: string): string | undefined {
 	const lines = fs
 		.readFileSync(skillFile, 'utf8')
 		.replace(/^\uFEFF+/, '')
-		.split('\n');
+		.split(/\r\n|[\r\n\u0085\u2028\u2029]/);
 	if (lines[0].trim() !== '---') {
 		return undefined;
 	}

@@ -331,9 +331,10 @@ def _refused_skill_key(skill_file: str) -> Optional[str]:
     mapping, an explicit ``?`` key or an escaped quoted key, so only a plain
     ``key:`` at column 0 is read as a key. Blank, comment and indented lines
     (a value's continuation, or a nested key) are skipped once a key is read.
+    Lines split on every YAML line break, so a lone CR cannot hide a key.
     """
     with open(skill_file, encoding='utf-8', errors='replace', newline='') as f:
-        lines = f.read().lstrip('\ufeff').split('\n')
+        lines = re.split(r'\r\n|[\r\n\x85\u2028\u2029]', f.read().lstrip('\ufeff'))
     if not lines or lines[0].strip() != '---':
         return None
     seen_key = False
