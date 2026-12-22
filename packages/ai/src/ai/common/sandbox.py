@@ -1842,6 +1842,116 @@ def _limit_cpu_time_windows(seconds: int) -> bool:
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
+def _die_with_parent_linux(parent_pid: int | None) -> None:
+    """Have the kernel SIGKILL this worker the moment the engine that started it dies (Linux only).
+
+    ``PR_SET_PDEATHSIG`` needs no GIL, so it ends a script stuck in one C call at once,
+    whatever the core count. A parent that died before the call is caught by ``getppid``.
+    """
+    import ctypes
+
+    pr_set_pdeathsig = 1
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_pdeathsig, int(signal.SIGKILL), 0, 0, 0) != 0:
+        return
+    if parent_pid is not None and os.getppid() != parent_pid:
+        os._exit(1)
+
+
+_ENGINE_JOB: int | None = None
+_ENGINE_JOB_LOCK = threading.Lock()
+
+
+def _engine_job_windows() -> int | None:
+    """The engine's one ``KILL_ON_JOB_CLOSE`` Job Object, made on first use and kept open for the process's life.
+
+    When the engine dies its handle closes and the kernel ends every worker in the job.
+    Returns None when the job cannot be made.
+    """
+    global _ENGINE_JOB
+    with _ENGINE_JOB_LOCK:
+        if _ENGINE_JOB is not None:
+            return _ENGINE_JOB
+        import ctypes
+        from ctypes import wintypes
+
+        class _BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ('PerProcessUserTimeLimit', ctypes.c_int64),
+                ('PerJobUserTimeLimit', ctypes.c_int64),
+                ('LimitFlags', wintypes.DWORD),
+                ('MinimumWorkingSetSize', ctypes.c_size_t),
+                ('MaximumWorkingSetSize', ctypes.c_size_t),
+                ('ActiveProcessLimit', wintypes.DWORD),
+                ('Affinity', ctypes.c_size_t),
+                ('PriorityClass', wintypes.DWORD),
+                ('SchedulingClass', wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_uint64)
+                for name in (
+                    'ReadOperationCount',
+                    'WriteOperationCount',
+                    'OtherOperationCount',
+                    'ReadTransferCount',
+                    'WriteTransferCount',
+                    'OtherTransferCount',
+                )
+            ]
+
+        class _ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ('BasicLimitInformation', _BasicLimits),
+                ('IoInfo', _IoCounters),
+                ('ProcessMemoryLimit', ctypes.c_size_t),
+                ('JobMemoryLimit', ctypes.c_size_t),
+                ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                ('PeakJobMemoryUsed', ctypes.c_size_t),
+            ]
+
+        job_object_extended_limit_information = 9
+        job_object_limit_kill_on_job_close = 0x00002000
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = job_object_limit_kill_on_job_close
+        if not kernel32.SetInformationJobObject(
+            job, job_object_extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            kernel32.CloseHandle(job)
+            return None
+        # Never closed: the handle must live exactly as long as the engine does.
+        _ENGINE_JOB = int(job)
+        return _ENGINE_JOB
+
+
+def _assign_to_engine_job_windows(proc: subprocess.Popen[bytes]) -> bool:
+    """Put a just-started worker in the engine's kill-on-close job, before it is sent a script."""
+    import ctypes
+    from ctypes import wintypes
+
+    job = _engine_job_windows()
+    handle = getattr(proc, '_handle', None)
+    if job is None or handle is None:
+        return False
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    return bool(kernel32.AssignProcessToJobObject(job, int(handle)))
+
+
 def _depends_done() -> list[str]:
     """Requirement files this process's ``depends()`` has installed, for the worker to skip."""
     module = sys.modules.get('depends')
@@ -1852,9 +1962,17 @@ def _depends_done() -> list[str]:
 def _worker_main(payload: Dict[str, Any]) -> None:
     """Entry point invoked inside the isolated worker subprocess."""
     global _WARNING_STREAM
+    if sys.platform.startswith('linux'):
+        raw_ppid = payload.get('parent_pid')
+        try:
+            _die_with_parent_linux(raw_ppid if isinstance(raw_ppid, int) and not isinstance(raw_ppid, bool) else None)
+        except (OSError, AttributeError):
+            pass
     if 'int_max_str_digits' in payload:
         sys.set_int_max_str_digits(payload['int_max_str_digits'])
-    # Self-deadline so an orphaned worker exits on its own if its parent dies.
+    # Self-deadline so an orphaned worker exits on its own if its parent dies. Linux and
+    # Windows also end it the moment the engine dies (parent-death signal, kill-on-close
+    # job); macOS has neither, so there the CPU cap below is the only bound on a C call.
     timeout = payload.get('timeout')
     deadline_timer: threading.Timer | None = None
     if isinstance(timeout, (int, float)) and timeout >= 0:
@@ -1975,6 +2093,7 @@ def execute_sandboxed(
             'sentinel': sentinel,
             'timeout': effective_timeout,
             'cpu_count': os.cpu_count() or 1,
+            'parent_pid': os.getpid(),
             'depends_done': _depends_done(),
         }
     ).encode('utf-8')
@@ -1995,6 +2114,13 @@ def execute_sandboxed(
             'exit_code': 1,
             'timed_out': False,
         }
+    if os.name == 'nt':
+        # Before the payload goes out, so no script runs outside the job. Best effort:
+        # the worker's own CPU cap still bounds it if the job cannot be used.
+        try:
+            _assign_to_engine_job_windows(proc)
+        except (OSError, AttributeError, ValueError):
+            pass
     try:
         try:
             out_bytes, err_bytes = proc.communicate(input=payload, timeout=effective_timeout)

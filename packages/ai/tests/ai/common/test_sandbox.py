@@ -2653,6 +2653,9 @@ def test_windows_job_cpu_limit_ends_a_gil_holding_c_call():
     assert elapsed < 15.0, f'took {elapsed:.1f}s'
 
 
+_PARENT_DEATH_KILLS = sys.platform.startswith('linux') or os.name == 'nt'
+
+
 @pytest.mark.parametrize(
     'script',
     [
@@ -2661,25 +2664,33 @@ def test_windows_job_cpu_limit_ends_a_gil_holding_c_call():
     ],
 )
 def test_sandbox_worker_exits_after_parent_is_killed(script):
-    """An orphaned sandbox worker terminates on its own self-deadline when its parent dies."""
+    """An orphaned sandbox worker ends soon after its parent dies, whatever the core count.
+
+    On Linux (parent-death signal) and Windows (kill-on-close Job Object) the worker
+    must end at once, long before its 30 s self-deadline or its CPU cap, with the
+    host's real core count. macOS has neither, so there the core count is pinned to 1
+    and the 1 s timeout's self-deadline and CPU cap end it.
+    """
     import json
     import subprocess
     import time
 
     import psutil
 
+    timeout = 30 if _PARENT_DEATH_KILLS else 1
     parent_script = (
         'import json, sys\n'
         'sys.path[:] = json.loads(sys.stdin.readline())\n'
         'import ai.common.sandbox as sandbox\n'
         'orig_popen = sandbox.MeteredPopen\n'
-        'def _tracking_popen(*args, **kwargs):\n'
-        '    proc = orig_popen(*args, **kwargs)\n'
-        '    print(f"WORKER_PID={proc.pid}", flush=True)\n'
-        '    return proc\n'
-        'sandbox.MeteredPopen = _tracking_popen\n'
-        'sandbox.os.cpu_count = lambda: 1\n'
-        f'sandbox.execute_sandboxed({script!r}, timeout=1)\n'
+        'class _TrackingPopen(orig_popen):\n'
+        '    def communicate(self, *args, **kwargs):\n'
+        '        if kwargs.get("input") is not None:\n'
+        '            print(f"WORKER_PID={self.pid}", flush=True)\n'
+        '        return super().communicate(*args, **kwargs)\n'
+        'sandbox.MeteredPopen = _TrackingPopen\n'
+        + ('' if _PARENT_DEATH_KILLS else 'sandbox.os.cpu_count = lambda: 1\n')
+        + f'sandbox.execute_sandboxed({script!r}, timeout={timeout})\n'
     )
 
     parent = subprocess.Popen(
@@ -2709,14 +2720,18 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
             f'parent did not report worker PID; stderr={parent.stderr.read() if parent.stderr else ""}'
         )
         worker = psutil.Process(worker_pid)
+        if _PARENT_DEATH_KILLS:
+            # The payload is in the worker's pipe: let it start the script before the parent dies.
+            time.sleep(2.0)
         assert worker.is_running()
 
         # Kill the parent directly (not the worker's session) to simulate a crashed/killed engine.
         parent.kill()
         parent.wait(timeout=5)
 
-        # Worker deadline is timeout + 2s = 3s; allow generous CI headroom.
-        exit_deadline = time.monotonic() + 12.0
+        # Linux/Windows: the kernel ends it at once (5 s of headroom, far below the 32 s
+        # self-deadline). macOS: self-deadline timeout + 2 = 3 s, CPU cap 4 s; CI headroom.
+        exit_deadline = time.monotonic() + (5.0 if _PARENT_DEATH_KILLS else 12.0)
         exited = False
         while time.monotonic() < exit_deadline:
             try:
@@ -2728,7 +2743,7 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
                 break
             time.sleep(0.1)
 
-        assert exited, f'sandbox worker {worker_pid} survived past its self-deadline after parent death'
+        assert exited, f'sandbox worker {worker_pid} survived its parent'
     finally:
         if parent.poll() is None:
             parent.kill()
@@ -2741,13 +2756,79 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
                 pass
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux parent-death signal')
+def test_linux_worker_whose_parent_already_died_exits():
+    """A worker whose parent died before it asked for the parent-death signal exits at once."""
+    import subprocess
+
+    code = 'import os\nfrom ai.common.sandbox import _die_with_parent_linux\n_die_with_parent_linux(os.getppid() + 1)\n'
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
+    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60)
+    assert proc.returncode == 1, proc.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows kill-on-close Job Object')
+def test_windows_worker_is_in_the_engine_job_before_it_gets_a_script():
+    """Each worker joins the engine's kill-on-close job before its payload is written."""
+    import ctypes
+    from ctypes import wintypes
+
+    from ai.common import sandbox
+
+    seen: list[bool] = []
+    orig_popen = sandbox.MeteredPopen
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel32.IsProcessInJob.restype = wintypes.BOOL
+
+    class _CheckingPopen(orig_popen):
+        def communicate(self, *args, **kwargs):
+            if kwargs.get('input') is not None:
+                inside = wintypes.BOOL(False)
+                assert kernel32.IsProcessInJob(int(self._handle), sandbox._engine_job_windows(), ctypes.byref(inside))
+                seen.append(bool(inside.value))
+            return super().communicate(*args, **kwargs)
+
+    sandbox.MeteredPopen = _CheckingPopen
+    try:
+        res = execute_sandboxed('result = 1 + 1', timeout=10)
+    finally:
+        sandbox.MeteredPopen = orig_popen
+    assert res['result'] == 2, res
+    assert seen == [True]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='RLIMIT_CPU is POSIX')
+def test_worker_cpu_cap_scales_with_core_count(monkeypatch):
+    """The worker's RLIMIT_CPU is (timeout + 3) * cores, so a multi-threaded script is not cut short."""
+    import resource
+
+    inherited_soft, _ = resource.getrlimit(resource.RLIMIT_CPU)
+    timeout, cores = 5, 3
+    cap = (timeout + 3) * cores
+    if inherited_soft != resource.RLIM_INFINITY and inherited_soft <= cap:
+        pytest.skip('an inherited RLIMIT_CPU is already tighter than the cap')
+    monkeypatch.setattr(os, 'cpu_count', lambda: cores)
+    res = execute_sandboxed(
+        'import resource\nresult = list(resource.getrlimit(resource.RLIMIT_CPU))\n',
+        allowed_modules={'resource'},
+        timeout=timeout,
+    )
+    assert res['exit_code'] == 0, res
+    assert res['result'][0] == cap, res
+
+
 def test_multithreaded_script_exceeding_wall_cpu_completes_inside_timeout():
-    """A multi-threaded script burning > timeout+3 CPU seconds across cores completes when within wall timeout."""
+    """A multi-threaded script burning > timeout+3 CPU seconds across cores completes when within wall timeout.
+
+    The 30 s timeout leaves wide margin: the script needs about 1.2 cores for the run,
+    so a busy runner shared with other test modules still finishes it.
+    """
     cores = os.cpu_count() or 1
     if cores < 2:
         pytest.skip('requires at least 2 CPU cores')
 
-    timeout = 5 if cores >= 4 else (9 if cores == 3 else 16)
+    timeout = 30
     target_cpu = float(timeout + 4.5)
     workers = min(cores, 8)
     script = (
