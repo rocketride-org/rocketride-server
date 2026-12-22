@@ -922,7 +922,11 @@ class DeployCommands(_DeployBase):
         from .. import node_store
         from ..pipeline import is_format_marker
 
-        # An unmarked pipe is refused by the publish on its format marker: its nodes are not read for it
+        # What the version uses, read from its nodes as the rail serves them, now and never again. The server's
+        # key comes after the caller's metadata: a client that sends `uses` never has it stored as sent
+        uses: List[Dict[str, Any]] = []
+        # An unmarked pipe is refused by the publish on its format marker: its nodes are not read for it, so it
+        # records no uses (read without its rail nodes, a rail node's connection would be missing from them)
         if is_format_marker(pipeline.get('schema')):
             standing = session_standing(getattr(self, '_account_info', None))
             node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
@@ -931,9 +935,8 @@ class DeployCommands(_DeployBase):
                 standing,
                 "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
             )
-        # What the version uses, read from its nodes as the rail serves them, now and never again. The server's
-        # key comes after the caller's metadata: a client that sends `uses` never has it stored as sent
-        metadata[connection_uses.USES_KEY] = connection_uses.uses_of(pipeline)
+            uses = connection_uses.uses_of(pipeline)
+        metadata[connection_uses.USES_KEY] = uses
         return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

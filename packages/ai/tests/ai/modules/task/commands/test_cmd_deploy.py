@@ -758,6 +758,26 @@ class TestWhatAVersionUses:
         assert resp['body']['artifact']['uses'] == [USE]
 
     @pytest.mark.asyncio
+    async def test_the_pipe_door_records_no_uses_for_an_unmarked_pipe_whose_nodes_it_never_read(
+        self, account_stub, monkeypatch
+    ):
+        """Its rail nodes are never resolved (node_store.use), so uses_of would miss their connections: none stored."""
+        from ai.modules.task import connection_uses, node_store
+
+        read, resolved = [], []
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: read.append(pipeline) or [USE])
+        monkeypatch.setattr(node_store, 'use', lambda served: resolved.append(served))
+        account_stub.deployments_publish = AsyncMock(return_value={'version': 3, 'sha256': 'abc', 'metadata': {}})
+        conn = _make_conn(_account_info())
+        unmarked = {key: value for key, value in PIPE.items() if key != 'schema'}
+        forged = [{'node': 'evil', 'type': 'anthropic', 'name': 'Theirs'}]
+
+        await conn._deploy_add_pipe({}, {'pipeline': unmarked, 'metadata': {'uses': forged}})
+
+        stored = account_stub.deployments_publish.await_args.kwargs['metadata']
+        assert (stored['uses'], read, resolved) == ([], [], [])
+
+    @pytest.mark.asyncio
     async def test_the_version_rail_carries_each_versions_record_and_none_where_none_was_recorded(self, account_stub):
         account_stub.deployments_versions = AsyncMock(
             return_value=[{'version': 3, 'metadata': {'uses': [USE]}}, {'version': 2, 'metadata': {}}]
