@@ -1602,17 +1602,6 @@ def _guarded_inplace(
                 check(value)
             x |= incoming
             return x
-            # Which of y's other key objects stay is read by identity from the union made on a copy: looking
-            # them up in x would hash and compare them again. Filling the emptied x from it compares nothing
-            staged = dict(x)
-            staged |= incoming
-            added = {id(key) for key in staged} - {id(key) for key in x}
-            for key in incoming:
-                if id(key) in added:
-                    check(key)
-            x.clear()
-            x.update(staged)
-            return x
     if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
         return _INPLACE_OPS[op](x, y)
     method = _INPLACE_METHODS[op]
