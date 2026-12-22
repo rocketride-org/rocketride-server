@@ -2293,3 +2293,151 @@ async def test_a_waiting_call_hears_of_the_failures_it_waited_through_and_no_oth
     await call('after', 1, after)
     assert heard == {'same': 'v1 failed', 'other': None, 'after': None}
     assert not starts._control_starts
+
+
+# =============================================================================
+# A MOVE IS RECORDED IN THE RUN'S LOG
+# =============================================================================
+
+
+class _Log:
+    """An open run log that keeps its ``restart`` markers."""
+
+    def __init__(self, *, live=True, fails=False):
+        self.is_live, self.is_opening, self.fails, self.last_seq, self.markers = live, False, fails, 7, []
+
+    def append_restart(self, **fields):
+        if self.fails:
+            raise OSError('disk full')
+        self.markers.append(fields)
+
+
+def _moved_by(mine, user='user-a', old=1, new=2):
+    return {'user': user, 'controlId': mine.key, 'fromVersion': old, 'toVersion': new}
+
+
+async def _on_version_1(rungs):
+    """The caller's @me run of version 1, and version 2 published since."""
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    rungs.publish(ME, 2)
+    rungs.sent.clear()
+    return mine
+
+
+@pytest.fixture
+def server_log(monkeypatch):
+    """The warnings of the server log; no run log is open unless the test opens one."""
+    from ai.modules.task import run_log, task_server
+
+    monkeypatch.setattr(task_server, 'live_writer', lambda *stream: None)
+    lines = []
+    monkeypatch.setattr(run_log, 'warning', lines.append)
+    return lines
+
+
+@pytest.mark.parametrize('extra', [None, '_PROMPT_2'], ids=['same-engine', 'another-engine'])
+async def test_a_move_is_recorded_once_in_the_runs_open_log(rungs, monkeypatch, extra):
+    """R01-C11-03-b1. Before: one debug line, which the default log level drops, and nothing in the run's log."""
+    from ai.modules.task import task_server as task_server_module
+
+    log, asked = _Log(), []
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: asked.append(stream) or log)
+    rungs.publish(ME, 2, pipeline=_pipeline(instructions=['v2'], extra=extra and _PROMPT_2))
+    await _call(rungs)
+    await _call(rungs)
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []
+    assert asked == [(mine.owner, mine.project_id, mine.source, mine.run_kind, None)]
+
+
+async def test_a_rollback_and_a_run_already_moved_leave_no_record(rungs, monkeypatch):
+    """R01-C11-03-b1. One move, one record: none for a rollback met on the way, none for the calls that come after."""
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs)
+    log = _Log()
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
+
+    async def rolled_back(pins):
+        if pins.first is not None and pins.first.version == 2:
+            rungs.publish(ME, 1)
+
+    with monkeypatch.context() as patched:
+        _after_each_read(patched, rolled_back)
+        await _call(rungs)
+    assert mine.version == 1 and log.markers == [] and mine.unlogged_moves == []
+    rungs.publish(ME, 2)
+    await asyncio.gather(_call(rungs), _call(rungs), _call(rungs))
+    assert log.markers == [_moved_by(mine)]
+
+
+async def test_a_move_made_while_the_log_is_closed_is_recorded_when_it_opens(rungs, server_log):
+    """R01-C11-03-b1. The log is closed: the record waits on the run, and goes into the next log, once."""
+    mine = await _on_version_1(rungs)
+    await _call(rungs)
+    assert mine.unlogged_moves == [_moved_by(mine)]
+    engine, log = mine.task, _Log()
+    engine._run_logs[mine.key] = log
+    assert await engine._run_log_for(mine.key) is log and await engine._run_log_for(mine.key) is log
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == [] and server_log == []
+
+
+async def test_a_record_the_log_refuses_is_said_in_the_server_log_and_fails_no_call(rungs, monkeypatch, server_log):
+    """R01-C11-03-b1. The log refuses the write: the server log has who moved which run, and between which versions."""
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs)
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: _Log(fails=True))
+    assert (await _call(rungs))['version'] == 2
+    assert len(server_log) == 1 and mine.key in server_log[0] and mine.unlogged_moves == []
+    assert 'from version 1 to version 2 by user-a: disk full' in server_log[0]
+
+
+async def test_a_record_waits_past_a_launch_that_could_not_open_the_log(rungs, server_log):
+    """R01-C11-03-b1. One launch runs unlogged; the next one opens the log, and the marker goes into it."""
+    mine = await _on_version_1(rungs)
+    engine = mine.task
+    engine._run_log_failed.add(mine.key)
+    await _call(rungs)
+    assert await engine._run_log_for(mine.key) is None and mine.unlogged_moves == [_moved_by(mine)]
+    engine._run_log_failed.clear()
+    engine._run_logs[mine.key] = log = _Log()
+    await engine._run_log_for(mine.key)
+    assert log.markers == [_moved_by(mine)] and server_log == []
+
+
+async def test_a_record_whose_run_ends_first_is_said_in_the_server_log(rungs, server_log):
+    """R01-C11-03-b1. The run ends before its log opens again."""
+    await _on_version_1(rungs)
+    await _call(rungs)
+    await rungs.unpublish(ME)
+    assert len(server_log) == 1 and 'from version 1 to version 2 by user-a' in server_log[0]
+
+
+async def test_a_move_whose_run_is_removed_while_its_old_engine_stops_is_recorded(rungs, monkeypatch):
+    """R01-C11-03-b1. The record is written before the swap awaits, while the old engine's log is still open."""
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine, log, stop = rungs.control('me'), _Log(), TaskEngine.stop_task
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
+    rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+
+    async def stopping(self, reason='user'):
+        await stop(self, reason)
+        log.is_live = False
+        if reason == 'restart':
+            await rungs.unpublish(ME)
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', stopping)
+    try:
+        await _call(rungs)
+    except TaskError:
+        pass
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []

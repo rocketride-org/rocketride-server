@@ -5482,6 +5482,29 @@ class TaskEngine(DAPBase):
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
+        The run-log writer of the control ``key``, opened on first use (``_find_run_log``).
+
+        The version moves the control made while its log was closed are written to it first
+        (``run_log.record_moves``).
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The writer, or None (``_find_run_log``).
+        """
+        writer = await self._find_run_log(key)
+        if writer is not None:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                control = None
+            if getattr(control, 'unlogged_moves', None):
+                run_log.record_moves(control, writer)
+        return writer
+
+    async def _find_run_log(self, key: str) -> Optional[RunLogWriter]:
+        """
         The run-log writer of the control ``key``, opened on first use.
 
         Args:

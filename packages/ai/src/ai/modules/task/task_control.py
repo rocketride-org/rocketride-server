@@ -1025,6 +1025,8 @@ class TaskControl:
             a ``restart``, recorded under ``lifecycle``: what its ``end``
             names (``ended_body``), since a move puts the new version on the
             control before its listeners hear that the old run ended.
+        unlogged_moves: The version moves not yet written to the run's log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -1227,6 +1229,9 @@ class TaskControl:
 
     # The version of the run the control's listeners last heard begin or restart
     run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def run_kind(self) -> str:

@@ -157,7 +157,7 @@ from ai.account.server_bus import (
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
 from . import credential_scrub, node_store, store_gate
-from .run_log import end_live_runs
+from .run_log import end_live_runs, live_writer, record_moves, unrecorded_move
 from .task_control import (
     OWNER_KINDS,
     RESOLVE_ATTACH,
@@ -3842,6 +3842,9 @@ class TaskServer(DAPBase):
             control.version = pin.version
             control.listing = listing or Listing()
             control.subscription_allowed_at = confirmed_at
+            # Recorded (who, which control, from and to which version) before the swap awaits: the run can be removed
+            # while its old engine stops, and that engine's log is still open now
+            self._record_move(control, old_version, account_info)
             moved = await self._apply_spec(control, candidate, shape)
             # An event while the spec went on may have judged the spec it replaced: the run on the new one ends as
             # that event's walk ends one
@@ -3857,12 +3860,40 @@ class TaskServer(DAPBase):
             if control.restarting is restarting:
                 control.restarting = None
 
-        # Step 5: recorded as a restart is: who, which control, from and to which version
         self.debug_message(
             f'Task "{control.id}" repointed from version {old_version} to version {pin.version} '
             f'by {getattr(account_info, "userId", "") or "?"} ({moved})'
         )
         return control
+
+    def _record_move(self, control: TaskControl, old_version: Optional[int], account_info: AccountInfo) -> None:
+        """
+        One ``restart`` marker in the run's log: the run was put on another version, by whose call.
+
+        Written now when the log of the control's continuum is open, else when it next opens
+        (``run_log.record_moves``).
+
+        Args:
+            control: The run, on its new version.
+            old_version: The version it was on.
+            account_info: The account of the call that moved it.
+        """
+        control.unlogged_moves.append(
+            {
+                'user': getattr(account_info, 'userId', '') or '',
+                'controlId': control.key,
+                'fromVersion': old_version,
+                'toVersion': control.version,
+            }
+        )
+        try:
+            writer = live_writer(
+                control.owner, control.project_id, control.source, control.run_kind, control.pinned_version
+            )
+        except (TypeError, ValueError):
+            # A control whose identity is not string-shaped names no stream (TaskEngine._shared_run_log)
+            writer = None
+        record_moves(control, writer)
 
     def assign_port(self) -> int:
         """
@@ -4391,6 +4422,9 @@ class TaskServer(DAPBase):
         if self._task_control.get(control.key) is control:
             self._task_control.pop(control.key, None)
             self._engine_unavailable.pop(control.key, None)
+            # A version move its run log never opened to take is said in the server log
+            for move in control.unlogged_moves:
+                unrecorded_move(move, 'the run ended before its log took the record')
             # Its request trees go with it (their records did)
             self.trace_owners.forget_control(control.key)
             # So do the credentials its fetches handed out: their masking ends now, or once no engine it held
