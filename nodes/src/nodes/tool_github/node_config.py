@@ -47,6 +47,13 @@ from . import credentials, github_client
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
 # The fields of the connection type's GitHub App group ("oneOf"); either held means the connection holds an App.
 _APP_FIELDS = ('appId', 'privateKey')
+# Every field of the connection the node reads, with the words a message names it by.
+_FIELD_WORDS = (
+    ('pat', 'token'),
+    ('appId', 'App ID'),
+    ('privateKey', 'private key'),
+    ('installationId', 'installation ID'),
+)
 
 
 def _decode_pem_blob(value: str) -> str:
@@ -64,6 +71,29 @@ def _decode_pem_blob(value: str) -> str:
 def _text(value) -> str:
     """A config value as stripped text; zero is a value, not an absent field."""
     return '' if value is None else str(value).strip()
+
+
+def _check_filled(what: str, value: str) -> None:
+    """
+    Refuse a field of the GitHub connection that holds ``<REDACTED>``, never printing the value.
+
+    ``<REDACTED>`` stands where a credential was taken out, so it is not a
+    credential to send. The message writes the word without its angle
+    brackets: the server masks a connection's value wherever it shows, and
+    the mask would hide what is wrong.
+
+    Args:
+        what: The field as a person reads it (``token``, ``App ID``).
+        value: The field's value as text.
+
+    Raises:
+        ValueError: The value holds ``<REDACTED>``.
+    """
+    if '<REDACTED>' in value:
+        raise ValueError(
+            f"tool_github: the GitHub connection's {what} holds REDACTED in place of a credential; write the "
+            'credential itself in the GitHub connection'
+        )
 
 
 # ==== The connection =========================================================
@@ -90,9 +120,12 @@ def read_connection(fields: Mapping) -> dict:
 
     Raises:
         ValueError: The connection holds both a token and App fields, neither,
-            a token with a space or line break in it, or a missing or
-            malformed App field. The message never holds a value.
+            a token with a space or line break in it, a field holding
+            ``<REDACTED>``, or a missing or malformed App field. The message
+            never holds a value.
     """
+    for name, what in _FIELD_WORDS:
+        _check_filled(what, _text(fields.get(name)))
     token = _text(fields.get('pat'))
     app = [name for name in _APP_FIELDS if _text(fields.get(name))]
     if token and app:
@@ -101,6 +134,8 @@ def read_connection(fields: Mapping) -> dict:
             'keep one of them in the connection: the token, or the App ID and private key'
         )
     if app:
+        # Checked above as stored; an uploaded key file is stored encoded, so its text is checked too
+        _check_filled('private key', _decode_pem_blob(fields.get('privateKey')))
         return {'kind': 'app', **_read_app(fields.get('appId'), fields.get('privateKey'), fields.get('installationId'))}
     if not token:
         raise ValueError(

@@ -9,6 +9,7 @@ The GitHub connection's token, per-repository GitHub App installations and the
 token cache per installation. Only HTTP is faked.
 """
 
+import base64
 import types
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -58,6 +59,93 @@ def test_a_token_holding_dollar_brace_is_a_token_as_written(token):
         from tool_github import node_config
 
         assert node_config.read_connection({'pat': token}) == {'kind': 'pat', 'token': token}
+
+
+# ---------------------------------------------------------------------------
+# <REDACTED> in the connection: the mark left where a credential was taken out
+# ---------------------------------------------------------------------------
+
+
+def _start_on_connection(fields: dict):
+    """Start a node whose GitHub connection holds ``fields``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    with scoped_stubs({}):
+        from tool_github.IGlobal import IGlobal
+
+        glb = IGlobal()
+        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
+        with patch.object(IGlobal, 'server', StandInServer({'github': fields}), create=True):
+            glb.beginGlobal()
+        return glb
+
+
+def _holds_redacted(what: str) -> str:
+    """The refusal for a connection field holding the mark; the word is written without its brackets."""
+    return (
+        f"tool_github: the GitHub connection's {what} holds REDACTED in place of a credential; write the credential "
+        'itself in the GitHub connection'
+    )
+
+
+def _uploaded(text: str) -> str:
+    """A key file as the connection screen stores an upload: a data URL of its bytes."""
+    return 'data:application/x-pem-file;base64,' + base64.b64encode(text.encode()).decode()
+
+
+@pytest.mark.parametrize('held', ['<REDACTED>', f'{SENTINEL}<REDACTED>'])
+def test_redacted_in_the_connections_token_fails_at_start_before_any_request(github, held):
+    with pytest.raises(ValueError) as error:
+        _start_on_connection({'pat': held})
+    assert str(error.value) == _holds_redacted('token')
+    assert SENTINEL not in str(error.value)
+    assert github.calls == []
+
+
+@pytest.mark.parametrize('held', ['<REDACTED>', 'ghp_sentinel_<REDACTED>'])
+@pytest.mark.parametrize(
+    ('fields', 'what'),
+    [
+        ({'appId': None, 'privateKey': 'key'}, 'App ID'),
+        ({'appId': '111', 'privateKey': None}, 'private key'),
+        ({'appId': '111', 'privateKey': 'key', 'installationId': None}, 'installation ID'),
+    ],
+)
+def test_redacted_in_a_connections_app_field_fails_at_start_naming_the_field(github, fields, what, held):
+    # Without the check the App ID was sent to GitHub, and the key was only a file that does not load
+    with pytest.raises(ValueError) as error:
+        _start_on_connection({name: held if value is None else value for name, value in fields.items()})
+    assert str(error.value) == _holds_redacted(what)
+    assert github.calls == []
+
+
+def test_redacted_inside_an_uploaded_key_file_fails_at_start_like_text(github):
+    pem = _uploaded('-----BEGIN RSA PRIVATE KEY-----\n<REDACTED>\n-----END RSA PRIVATE KEY-----\n')
+    with pytest.raises(ValueError) as error:
+        _start_on_connection({'appId': '111', 'privateKey': pem})
+    assert str(error.value) == _holds_redacted('private key')
+    assert github.calls == []
+
+
+@pytest.mark.parametrize('body', ['<REDACTED>', 'QUJD<REDACTED>'])
+def test_redacted_in_place_of_an_uploads_bytes_is_named_not_read_as_a_bad_upload(github, body):
+    with pytest.raises(ValueError) as error:
+        _start_on_connection({'appId': '1', 'privateKey': f'data:application/x-pem-file;base64,{body}'})
+    assert str(error.value) == _holds_redacted('private key')
+
+
+def test_a_connection_changed_to_redacted_is_refused_at_the_next_start(github):
+    # The engine starts a caller's node again once its connection was changed
+    assert _start_on_connection({'pat': 'ghp_good'}).get_token('a/b') == 'ghp_good'
+    with pytest.raises(ValueError, match='holds REDACTED'):
+        _start_on_connection({'pat': '<REDACTED>'})
+    assert _start_on_connection({'pat': 'ghp_good'}).get_token('a/b') == 'ghp_good'
+
+
+@pytest.mark.parametrize('token', ['REDACTED', '<redacted>', 'ghp_REDACTED'])
+def test_a_token_that_is_not_the_mark_itself_is_used_as_written(github, token):
+    assert _start_on_connection({'pat': token}).get_token('a/b') == token
 
 
 def test_concurrent_calls_share_one_token_per_installation(github, rsa_private_key_pem):

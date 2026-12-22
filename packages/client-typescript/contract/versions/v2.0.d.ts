@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 2857da695e56e816f9ef6d9cf7c45baebbbd2ef9
+// Source commit: 691b5d4b8bb0e9fa09a72ed095e56b1f8d3ed4af
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2937,7 +2937,7 @@ export interface PipeInterfaces {
     version: number | null;
     /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
     name?: string;
-    /** The answering team on the `team` rung. */
+    /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
     /** The map. */
     interfaces: PipeInterfaceMap;
@@ -8426,8 +8426,10 @@ export declare class RocketRideClient extends DAPClient {
      * take. Use it to find a control another session started (the id a
      * `use()` or `submit()` returned stays valid across a restart).
      *
-     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-     * omit it to resolve your own run of a pipeline you sent.
+     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+     * Omit it and the first run that answers is resolved: your own run of a
+     * pipeline you sent, your own deployment's, your teams' in team order,
+     * your organization's, then yours on the store, so it may be a deployment's.
      *
      * THROWS when there is no such run, and when there is one the caller may
      * not see: the server resolves the run and checks `task.monitor` through
@@ -8435,11 +8437,16 @@ export declare class RocketRideClient extends DAPClient {
      * rather than as a value. There is no "not found" return to read -- a
      * successful answer always carries the control id.
      *
-     * @param options.projectId - The project identifier.
+     * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+     *   row has it); your run of another publisher's store pipeline is found by the full name only.
      * @param options.source - The source component identifier.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
+     * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+     *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+     *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+     *   the first run that answers (above).
      * @returns The control id.
      * @throws CommandException - No such run, or one this caller may not monitor.
+     * @throws Error when an untyped caller passes the retired `team`, before anything is sent
      */
     getTaskToken(options: {
         projectId: string;
