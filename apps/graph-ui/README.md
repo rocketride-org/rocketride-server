@@ -224,7 +224,9 @@ lists, asked each time it opens: how many labels, relationship types,
 property keys and `(type, start, end)` patterns, then each label with its
 property keys and each relationship type with the label pairs it joins.
 `get_schema` reports no node or relationship counts, so the drawer shows
-none.
+none. The AGE and FalkorDB nodes list at most 200 labels, and at most 100
+relationship types (AGE) or patterns (FalkorDB); when a count reaches that,
+the drawer says there may be more.
 
 **Export** on the Graph tab saves the canvas as SVG or PNG. The picture holds
 every node drawn (the first 300, or up to 1,000 after **Show more nodes**, as

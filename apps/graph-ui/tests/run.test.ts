@@ -33,6 +33,7 @@ import { gridColumns, gridRows, inspectRow } from '../src/graph/rowInspect';
 import { graphRunHooks } from '../src/graph/runConfig';
 import type { IGraphFailureNotice, IGraphRun } from '../src/graph/runConfig';
 import { node } from './support/generate';
+// By path, not from 'shell': these tests run with that module stubbed, and this needs the real CSV writer.
 import { rowsToCsv } from '../../../packages/shell/src/components/data-grid/defaults';
 
 /** A reply in the shape read_query sends. */

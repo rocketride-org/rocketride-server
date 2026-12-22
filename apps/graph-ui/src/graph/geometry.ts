@@ -78,6 +78,8 @@ export interface IEdgeShape {
 	path: string;
 	/** SVG polygon points for the arrow head. */
 	arrow: string;
+	/** Every point `path` and `arrow` are drawn from, control points included; the drawing stays inside their hull. */
+	points: Point[];
 	/** Where the arrow's tip touches the end circle. */
 	tip: Point;
 	/** Where the line leaves the start circle. */
@@ -185,15 +187,25 @@ function upright(degrees: number): number {
  *
  * @param tip - Where the arrow touches the circle.
  * @param heading - Unit vector of the travel direction at the tip.
- * @returns SVG polygon points.
+ * @returns The tip and the two base corners.
  */
-function arrowPoints(tip: Point, heading: Point): string {
+function arrowPoints(tip: Point, heading: Point): Point[] {
 	const base = { x: tip.x - heading.x * ARROW_LENGTH, y: tip.y - heading.y * ARROW_LENGTH };
 	const nx = -heading.y;
 	const ny = heading.x;
 	const a = { x: base.x + nx * ARROW_HALF_WIDTH, y: base.y + ny * ARROW_HALF_WIDTH };
 	const b = { x: base.x - nx * ARROW_HALF_WIDTH, y: base.y - ny * ARROW_HALF_WIDTH };
-	return `${fmt(tip.x)},${fmt(tip.y)} ${fmt(a.x)},${fmt(a.y)} ${fmt(b.x)},${fmt(b.y)}`;
+	return [tip, a, b];
+}
+
+/**
+ * Points as SVG polygon text.
+ *
+ * @param points - The corners.
+ * @returns The `points` attribute.
+ */
+function polygonText(points: readonly Point[]): string {
+	return points.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(' ');
 }
 
 // =============================================================================
@@ -262,9 +274,11 @@ function pairShape(source: Point, target: Point, sourceRadius: number, targetRad
 
 	const straight = Math.abs(apex) < 1e-9;
 	const path = straight ? `M${fmt(from.x)} ${fmt(from.y)}L${fmt(base.x)} ${fmt(base.y)}` : `M${fmt(from.x)} ${fmt(from.y)}Q${fmt(control.x)} ${fmt(control.y)} ${fmt(base.x)} ${fmt(base.y)}`;
+	const head = arrowPoints(tip, heading);
+	const points = straight ? [from, base, ...head] : [from, control, base, ...head];
 	const label = straight ? { x: (from.x + tip.x) / 2, y: (from.y + tip.y) / 2 } : quad(from, control, tip, 0.5);
 	const tangent = straight ? unit(from, tip) : unit(quad(from, control, tip, 0.45), quad(from, control, tip, 0.55));
-	return { path, arrow: arrowPoints(tip, heading), tip, from, label, labelAngle: upright((Math.atan2(tangent.y, tangent.x) * 180) / Math.PI), loop: false };
+	return { path, arrow: polygonText(head), points, tip, from, label, labelAngle: upright((Math.atan2(tangent.y, tangent.x) * 180) / Math.PI), loop: false };
 }
 
 /**
@@ -292,13 +306,14 @@ function loopShape(center: Point, radius: number, slot: IEdgeSlot): IEdgeShape {
 	const heading = unit(c2, tip);
 	const base = { x: tip.x - heading.x * ARROW_LENGTH, y: tip.y - heading.y * ARROW_LENGTH };
 	const path = `M${fmt(from.x)} ${fmt(from.y)}C${fmt(c1.x)} ${fmt(c1.y)} ${fmt(c2.x)} ${fmt(c2.y)} ${fmt(base.x)} ${fmt(base.y)}`;
+	const head = arrowPoints(tip, heading);
 	// The cubic's apex (t = 0.5) of the curve ending at the arrow's tip.
 	const label = {
 		x: 0.125 * from.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * tip.x,
 		y: 0.125 * from.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * tip.y,
 	};
 	// A loop's label stays horizontal: it sits outside the circle, away from the node's own caption.
-	return { path, arrow: arrowPoints(tip, heading), tip, from, label, labelAngle: 0, loop: true };
+	return { path, arrow: polygonText(head), points: [from, c1, c2, base, ...head], tip, from, label, labelAngle: 0, loop: true };
 }
 
 /**

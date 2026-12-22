@@ -182,7 +182,7 @@ export const GraphView: React.FC<GraphViewProps> = ({ entities, endpointKey }) =
 				<span ref={status} role="status" tabIndex={-1}>{budget ?? `${model.nodes.size} nodes · ${model.relationships.size} relationships`}</span>
 				{model.hiddenNodes > 0 && model.nodes.size < MAX_NODES && <Button variant="ghost" small onClick={showMore}>Show more nodes</Button>}
 				<span style={styles.spacer} />
-				<ExportMenu picture={picture} />
+				<ExportMenu picture={picture} result={entities} />
 				<Button variant="ghost" small ariaExpanded={helpOpen} title="Keyboard keys of the canvas (?)" onClick={() => setHelpOpen(true)}>Keys</Button>
 			</div>
 

@@ -306,7 +306,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<SavedQueriesPanel store={savedQueries} endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorText={query} onOpen={openSaved} persistKey="graphSavedWidth" privacyNotice={SAVED_PRIVACY_NOTICE} />
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
-			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
+			<OverviewPanel session={session} dialect={probe.dialect} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
 			<WriteConsole runner={writes} endpoint={endpoint} dialect={dialect} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog

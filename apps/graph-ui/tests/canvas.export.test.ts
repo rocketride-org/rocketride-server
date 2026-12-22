@@ -27,7 +27,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSvg, exportImage, pictureOf, pngScale } from '../src/canvas/exportImage';
 import type { IExportEdge, IExportNode, IExportTheme } from '../src/canvas/exportImage';
-import { edgeSlots } from '../src/graph/geometry';
+import { statusFor } from '../src/components/ExportMenu';
+import { edgeShape, edgeSlots } from '../src/graph/geometry';
 
 const THEME: IExportTheme = { paper: 'var(--rr-bg-paper)', text: 'var(--rr-text-primary)', accent: 'var(--rr-border-focus)', edge: 'var(--rr-text-secondary)' };
 const COLOURS: Record<string, string> = { '--rr-bg-paper': '#1a1f24', '--rr-text-primary': '#f0f0f0', '--rr-border-focus': '#4da3ff', '--rr-text-secondary': '#a0a0a0', '--rr-chart-1': '#3366cc' };
@@ -59,6 +60,20 @@ describe('canvas export', () => {
 			const v = m[1].match(/-?\d+(?:\.\d+)?/g)!.map(Number);
 			for (let i = 0; i + 1 < v.length; i += 2) assert.ok(v[i] >= x && v[i] <= x + w && v[i + 1] >= y && v[i + 1] <= y + h);
 		}
+	});
+
+	it('a relationship lists every point its line and arrow are drawn from', () => {
+		const slots = edgeSlots([{ id: 'r1', source: 'a', target: 'b' }, { id: 'r2', source: 'a', target: 'b' }, { id: 'only', source: 'a', target: 'c' }, { id: 'loop', source: 'a', target: 'a' }]);
+		const check = (id: string, end: { x: number; y: number }): void => {
+			const shape = edgeShape({ x: 10, y: 20 }, end, slots.get(id)!, 28, 28);
+			const written = `${shape.path} ${shape.arrow}`.match(/-?[0-9.]+/g)!.map(Number);
+			const listed = shape.points.flatMap((p) => [p.x, p.y]);
+			assert.equal(listed.length, written.length, id);
+			listed.forEach((n, i) => assert.ok(Math.abs(n - written[i]) <= 0.0051, `${id} number ${i}`));
+		};
+		check('only', { x: 300, y: 90 });
+		check('r1', { x: -200, y: 140 });
+		check('loop', { x: 10, y: 20 });
 	});
 
 	it('the canvas hands the export every drawn node where it is, and every relationship', () => {
@@ -121,5 +136,13 @@ describe('canvas export', () => {
 		assert.deepEqual(await exportImage('png', { ...built, width: 400000, height: 400000 }, async () => png), { blob: null, reason: 'too-large' });
 		assert.deepEqual(await exportImage('png', built, async () => null), { blob: null, reason: 'render-failed' });
 		assert.deepEqual(await exportImage('png', built, async () => { throw new Error('tainted'); }), { blob: null, reason: 'render-failed' });
+	});
+
+	it('shows an export outcome only beside the result it saved', () => {
+		const first = {};
+		const outcome = { text: 'Saved 300 nodes as SVG.', result: first };
+		assert.equal(statusFor(null, first), '');
+		assert.equal(statusFor(outcome, first), 'Saved 300 nodes as SVG.');
+		assert.equal(statusFor(outcome, {}), '');
 	});
 });
