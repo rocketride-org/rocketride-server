@@ -90,8 +90,8 @@ export interface AgentInfo {
 	rung: string;
 	/** The registry version that answered: null for a run you sent, and for a publication's live control that reports none. */
 	version: number | null;
-	/** The answering team, on the team rung. */
-	teamId?: string;
+	/** The answering team as the server names it to this reader (`@Development`), on the team rung. */
+	team?: string;
 	/** Every source, in the pipeline's order. */
 	sources: AgentSource[];
 	/** The source this agent talks to. */
