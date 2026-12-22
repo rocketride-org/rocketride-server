@@ -136,7 +136,7 @@ The node imports `google-cloud-firestore` at load time and raises an explicit `I
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `projectId` | `string` | **Project ID**<br/>The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The node's Google Cloud connection must hold the key of a service account with access to it. |  |
+| `projectId` | `string` | **Project ID**<br/>The Google Cloud project whose Firestore database the node reads and writes. Left blank, the node uses the project_id named in the connection's service account key; a start with neither fails. The node's Google Cloud connection must hold the key of a service account with access to it. |  |
 | `database` | `string` | **Database ID**<br/>The Firestore database ID. Usually '(default)'. | `"(default)"` |
 | `collection` | `string` | **Collection**<br/>The Firestore collection to query or insert into. | `""` |
 

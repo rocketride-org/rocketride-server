@@ -9,6 +9,10 @@
  * everything else on a node page is hand-authored prose, so README.md, the
  * rendered page, and the LLM .md surface all carry the same content.
  *
+ * A node whose `model` property is a selector with a `custom` branch also gets
+ * a "Change the model" block, between its own CHANGE-MODEL markers where the
+ * README carries them: a model to switch to, and the custom-model branch.
+ *
  * The generated content lives strictly between the markers; hand-written prose
  * around them is preserved. The co-located doc is README.md when it
  * already carries the generated markers (GitHub-standard naming — README.md
@@ -29,6 +33,8 @@ const NODES_DIR = path.join(HERE, '..', 'src', 'nodes');
 
 const START = '<!-- ROCKETRIDE:GENERATED:PARAMS START -->';
 const END = '<!-- ROCKETRIDE:GENERATED:PARAMS END -->';
+const MODEL_START = '<!-- ROCKETRIDE:GENERATED:CHANGE-MODEL START -->';
+const MODEL_END = '<!-- ROCKETRIDE:GENERATED:CHANGE-MODEL END -->';
 
 // Source links point at the node's directory on the open-source repo's default
 // branch, derived once from git so the link tracks renames instead of pinning a
@@ -105,6 +111,18 @@ function formatDescription(field) {
 	let desc = field.description || '';
 	if (Array.isArray(desc)) desc = desc.join('');
 	desc = String(desc).replace(/\|/g, '\\|').replace(/\r?\n/g, '<br/>').trim();
+	// A placeholder such as <account> is text, not a tag: escape it, keep the markup descriptions use on purpose.
+	// Outside code spans only: Markdown shows an entity inside backticks literally.
+	desc = desc
+		.split(/(`[^`]*`)/)
+		.map((part) =>
+			part.startsWith('`')
+				? part
+				: part.replace(/<(?!\/?(?:a|b|i|em|strong|code|br|p|ul|ol|li)\b)([^<>]*)>/g, '&lt;$1&gt;'),
+		)
+		.join('');
+	// A localhost address in a description is an example, not a link the reader can open: show it as code.
+	desc = desc.replace(/(?<![`\w/])https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:[^\s<`|)]*[^\s<`|).,;:])?/g, (url) => `\`${url}\``);
 	let title = field.title || '';
 	if (title) {
 		title = String(title).replace(/\|/g, '\\|').trim();
@@ -330,6 +348,84 @@ function schemaBlock(dir) {
 	return ['## Schema', '', serviceBlocks.join('\n\n')].join('\n');
 }
 
+/** The first protocol service of a node that has a `model` selector with a `custom` branch, or null. */
+function modelService(dir) {
+	const files = readdirSync(dir)
+		.filter((f) => /^services.*\.json$/.test(f))
+		.sort();
+	for (const filename of files) {
+		const data = readJsonSync(path.join(dir, filename));
+		if (!data.protocol || !Array.isArray(data.properties)) continue;
+		const definitions = { ...loadSharedDefinitions(), ...(data.propertyDefinitions || {}) };
+		for (const entry of data.properties) {
+			const resolved = resolveProperty(entry, definitions);
+			if (!resolved || resolved.name !== 'model' || !isSelector(resolved.descriptor)) continue;
+			if (!resolved.descriptor.enum.custom) continue;
+			return { data, definitions, selector: resolved.descriptor };
+		}
+	}
+	return null;
+}
+
+/** The connection's standard name: the credentials label with characters outside A-Za-z0-9 space - _ . turned to spaces. */
+function connectionName(data) {
+	const label = data.credentials && data.credentials.label;
+	return label ? String(label).replace(/[^A-Za-z0-9 _.-]/g, ' ') : '';
+}
+
+/** The context limit the custom branch starts at: the default of its modelTotalTokens property. */
+function customTokens(selector, definitions) {
+	for (const entry of selector.enum.custom.properties || []) {
+		const resolved = resolveProperty(entry, definitions);
+		if (resolved && resolved.name === 'modelTotalTokens' && resolved.descriptor.default !== undefined) {
+			return resolved.descriptor.default;
+		}
+	}
+	return null;
+}
+
+/** "Change the model" section: switch to a listed model, or name one the catalog does not list. */
+function changeModelBlock(dir) {
+	const found = modelService(dir);
+	if (!found) return '';
+	const { data, definitions, selector } = found;
+	const provider = String(data.protocol).replace(/:\/\/$/, '');
+	const connection = connectionName(data);
+	const tokens = customTokens(selector, definitions);
+	if (tokens === null) return '';
+	// A listed text model other than the default, not deprecated (image models such as Nano Banana are skipped)
+	const isImage = (body) => /image|nano banana/i.test(String((body && body.title) || ''));
+	const listed = Object.entries(selector.enum).filter(([key, body]) => key !== 'custom' && !(body && body.deprecated) && !isImage(body));
+	const pick = listed.find(([key]) => key !== selector.default) || listed[0];
+	if (!pick) return '';
+	const connectionPair = connection ? `"connection": ${JSON.stringify(connection)}, ` : '';
+	const customConfig = connection ? `    "connection": ${JSON.stringify(connection)},\n` : '';
+	return [
+		'### Change the model',
+		'',
+		"To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:",
+		'',
+		'```json',
+		`{ "id": "llm_1", "provider": "${provider}", "config": { ${connectionPair}"model": ${JSON.stringify(pick[0])} } }`,
+		'```',
+		'',
+		'For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:',
+		'',
+		'```json',
+		'{',
+		'  "id": "llm_1",',
+		`  "provider": "${provider}",`,
+		'  "config": {',
+		`${customConfig}    "model": "custom",`,
+		`    "custom": { "customModel": "<model id>", "modelTotalTokens": ${tokens} }`,
+		'  }',
+		'}',
+		'```',
+		'',
+		"Write `customModel` exactly as the provider names the model, and set `modelTotalTokens` to that model's real context limit. `custom.modelOutputTokens` is optional; it cannot exceed `modelTotalTokens`.",
+	].join('\n');
+}
+
 function generateBlock(dir, name) {
 	const parts = [];
 
@@ -346,6 +442,23 @@ function generateBlock(dir, name) {
 		.filter(Boolean)
 		.join('\n\n')
 		.trim();
+}
+
+/** Rewrite the CHANGE-MODEL region in place, when the README carries its markers. */
+function injectModelBlock(docPath, block) {
+	const original = readFileSync(docPath, 'utf8').replace(/\r\n/g, '\n');
+	const s = original.indexOf(MODEL_START);
+	const e = original.indexOf(MODEL_END);
+	if (s === -1 || e === -1 || e < s || !block) return false;
+	const next =
+		original.slice(0, s) +
+		`${MODEL_START}\n<!-- Generated by nodes:docs-generate. Do not edit by hand. -->\n\n${block}\n${MODEL_END}` +
+		original.slice(e + MODEL_END.length);
+	if (next !== original) {
+		writeFileSync(docPath, next);
+		return true;
+	}
+	return false;
 }
 
 function injectBlock(docPath, block) {
@@ -395,7 +508,8 @@ function main() {
 			skipped++;
 			continue;
 		}
-		if (injectBlock(docPath, generateBlock(dir, name))) updated++;
+		const wrote = injectBlock(docPath, generateBlock(dir, name));
+		if (injectModelBlock(docPath, changeModelBlock(dir)) || wrote) updated++;
 	}
 	console.log(`nodes:docs-generate updated ${updated} docs, skipped ${skipped} without a co-located doc`);
 }

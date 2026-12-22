@@ -164,7 +164,7 @@ The unit tests need `beautifulsoup4` and `requests`; they use a local HTTP serve
 | `parameters.maxBodyChars` | `number` | **Max item body characters**<br/>Item bodies are trimmed to this many characters. | `20000` |
 | `parameters.userAgent` | `string` | **User agent**<br/>User-Agent header sent with every request. Leave blank for the default. Some sites (e.g. Reddit) reject generic agents. | `""` |
 | `parameters.urlAllowList` | `array` | **URL allow-list**<br/>Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked. |  |
-| `parameters.urlAllowList[].allowPattern` | `string` | **URL pattern (regex)**<br/>Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by /, \?, (?=/\|$) or $, e.g. ^https://news\.ycombinator\.com/ | `""` |
+| `parameters.urlAllowList[].allowPattern` | `string` | **URL pattern (regex)**<br/>Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by `/`, `\?`, `(?=/\|$)` or `$`, e.g. `^https://news\.ycombinator\.com/` | `""` |
 
 ### Web Scraper (`services.tool.json`)
 
@@ -177,7 +177,7 @@ The unit tests need `beautifulsoup4` and `requests`; they use a local HTTP serve
 | `maxToolChars` | `number` | **Max characters per tool result**<br/>Ceiling on what one tool call returns to the agent, 1000-200000 characters. The agent's max_chars can only lower it; longer content and item lists are cut and marked truncated. | `20000` |
 | `userAgent` | `string` | **User agent**<br/>User-Agent header sent with every request. Leave blank for the default. | `""` |
 | `urlAllowList` | `array` | **URL allow-list**<br/>Optional. When one or more patterns are set, a URL (and every redirect target) must match at least one. Empty allows every public URL; private and local addresses are always blocked. The node's setting: a call cannot change it. |  |
-| `urlAllowList[].allowPattern` | `string` | **URL pattern (regex)**<br/>Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by /, \?, (?=/\|$) or $, e.g. ^https://news\.ycombinator\.com/ | `""` |
+| `urlAllowList[].allowPattern` | `string` | **URL pattern (regex)**<br/>Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by `/`, `\?`, `(?=/\|$)` or `$`, e.g. `^https://news\.ycombinator\.com/` | `""` |
 
 ## Dependencies
 

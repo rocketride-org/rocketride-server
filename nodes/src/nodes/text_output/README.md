@@ -59,8 +59,8 @@ For each object, the node writes `<store path>/<the object's own path>.txt`, the
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `parameters.storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
-| `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Enable it if you want to mask any sensitive data in the text. If you leave it disabled, the text will be output as it is.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***********". If you disable it, the text will remain "SSN: 064 70 6733". | `false` |
+| `parameters.storePath` | `string` | **Store path**<br/>The share name, then any folders below it, for example exports/reports. Not rooted (no drive letter, leading slash or \\server prefix), no . or .. folders, and none of the characters a share refuses; 3 to 256 characters. |  |
+| `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Leave off. Text Output writes text unchanged and refuses this setting at validation and at start. To mask sensitive content, place the Anonymize node before this one. | `false` |
 
 ## Dependencies
 

@@ -290,9 +290,9 @@ API triggers are set up.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `owner` | `string` | **Workspace owner**<br/>The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). Sessions are started at /api/workspaces/<owner>/<workspace>. |  |
+| `owner` | `string` | **Workspace owner**<br/>The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/&lt;owner&gt;/&lt;workspace&gt;). Sessions are started at /api/workspaces/&lt;owner&gt;/&lt;workspace&gt;. |  |
 | `workspace` | `string` | **Workspace**<br/>The Guild workspace holding the agent to run, as it appears in the app URL. |  |
-| `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling <node-id>.run_agent may pass an agent per call. | `""` |
+| `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling &lt;node-id&gt;.run_agent may pass an agent per call. | `""` |
 | `resultMode` | `string` | **Result mode**<br/>Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting, useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream). | `"wait"` |
 | `timeout` | `integer` | **Session timeout (seconds)**<br/>Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable. | `300` |
 | `maxSessions` | `integer` | **Max sessions per run**<br/>Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop. | `10` |
