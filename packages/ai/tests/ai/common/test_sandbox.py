@@ -1561,6 +1561,43 @@ def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_ite
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        '[x, *_] = h.LISTS',
+        '[[x]] = h.DEEP_LISTS[:1]',
+        '([x], _) = h.DEEP_LISTS',
+        'for [x] in h.DEEP_LISTS:\n    break',
+        'x = [a for [a] in h.DEEP_LISTS][0]',
+        'def f():\n    yield from h.LISTS\nx = next(f())',
+    ],
+)
+def test_list_target_and_yield_from_keep_the_items_refused(stand_in, body):
+    """A list target and ``yield from`` iterate past the unpacking guard unless the transform covers them (#4430)."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('[a, b] = [1, 2]\nresult = a + b', 3),
+        ('[a, *b] = [1, 2, 3]\nresult = b', [2, 3]),
+        ('result = [a + b for [a, b] in [[1, 2]]]', [3]),
+        (
+            'def g():\n    yield 1\n    return 2\ndef f():\n    r = yield from g()\n    yield r\nresult = list(f())',
+            [1, 2],
+        ),
+    ],
+)
+def test_list_target_and_yield_from_on_the_scripts_own_values_still_work(code, expected):
+    """Ordinary use of both forms is unaffected, a delegated generator's return value included."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
 def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
     """``h.MODS * 0`` never hands any of MODS's items back (CodeRabbit review of #4428): the module inside MODS
     must not be refused merely for sitting in the foreign operand when the operator itself discards it.

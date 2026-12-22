@@ -1594,8 +1594,24 @@ class _SandboxTransformer(RestrictingNodeTransformer):
     the script without going through any of its guards (#4304): a binary operator (CPython's BINARY_OP opcode
     calls the operand type's own ``__add__`` and friends directly, in C) and a ``*``/``**`` spread in a literal
     or a call (Python unpacks both before any guard runs; a plain ``a, b = x`` unpack is already covered, by
-    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``).
+    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``). That protection looks for a tuple
+    target only, and ``yield from`` delegates in C: both are covered here too (#4430).
     """
+
+    def visit_List(self, node: ast.List) -> Any:
+        node = super().visit_List(node)
+        if not isinstance(node.ctx, ast.Store):
+            return node
+        # ``[a, b] = x`` means exactly ``a, b = x``: as a tuple target it gets protect_unpack_sequence. The children
+        # are visited first, so the statement holding the target (assignment, for, with) sees the tuple.
+        target = ast.Tuple(elts=node.elts, ctx=node.ctx)
+        ast.copy_location(target, node)
+        return target
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> Any:
+        node = super().visit_YieldFrom(node)
+        node.value = _wrapped_call('_getiter_', [node.value], node.value)
+        return node
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
         node = super().visit_BinOp(node)
