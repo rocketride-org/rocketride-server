@@ -1148,7 +1148,8 @@ test("a node's sentence for a key its provider refused is the provider refusing 
 
 test("a plain question the engine refused (a setting the node lacks) is the agent's request refused, tried again fresh and not billed", async () => {
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	const error = { code: 'invalid_request', message: 'llm_anthropic_1 has no model' };
+	// The response node writes the entry with a null `reason`
+	const error = { code: 'invalid_request', message: 'llm_anthropic_1 has no model', reason: null };
 	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, submit: async () => ({ token: 'tk', answers: [{ error }] }) }) as never)
 		.send({ kind: 'text', spec: question })
 		.catch((thrown: unknown) => thrown);

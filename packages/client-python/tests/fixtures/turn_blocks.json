@@ -58,5 +58,6 @@
 			}
 		]
 	},
-	"agentResult": { "answers": ["C = 42, from the first step only"], "stop_reason": "max_waves" }
+	"agentResult": { "answers": ["C = 42, from the first step only"], "stop_reason": "max_waves" },
+	"errorResult": { "answers": [{ "tokens": { "input": 3, "output": 0 }, "error": { "code": "provider_error", "message": "The model provider call failed (RateLimitError)", "reason": null } }] }
 }

@@ -339,7 +339,7 @@ From `rocketride.schema`. Parses chat response content — see
 | `isJson` | `isJson(self) -> bool` | Returns the `expectJson` flag (does not inspect content). |
 | `parsePython` | `parsePython(self, value: str) -> Any` | Extracts Python code from a code block in the response. |
 | `tokens` | field | Turn-total LLM token usage reported by the server. |
-| `fromResult` | `Answer.fromResult(result: dict, key: str = 'answers') -> Answer` | Classmethod. Reads the last answer a `client.chat()` returned: a turn, an error, a JSON `Answer` for any other object or list, or a text `Answer`, with `agentStopReason` from the result's `stop_reason`. Raises `ValueError` if `result` has no entry under `key`. |
+| `fromResult` | `Answer.fromResult(result: dict, key: str = 'answers') -> Answer` | Classmethod. Reads the last answer a `client.chat()` returned: a turn, an error, a JSON `Answer` for any other object or list, or a text `Answer`, with `agentStopReason` from the result's `stop_reason`. Raises `ValueError` if `result` has no entry under `key`, or a pydantic `ValidationError` if its turn or error entry does not validate. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
 | `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
 | `error` | field | `AnswerError(code, message)` when the model call or the agent's run failed; the answer then has no text. `code` is `tools_unsupported`, `invalid_request` or `provider_error` (a failed agent run, whatever failed, included). |

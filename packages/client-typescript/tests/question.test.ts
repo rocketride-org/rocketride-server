@@ -109,6 +109,14 @@ describe('Question turn mode', () => {
 		expect(answer.getJson()).toEqual(entry);
 	});
 
+	it('reads the error entry the response node writes, with its null reason, as the failure', () => {
+		const answer = Answer.fromResult(FIXTURE.errorResult);
+
+		expect(answer.error).toEqual({ code: 'provider_error', message: 'The model provider call failed (RateLimitError)' });
+		expect(answer.tokens).toEqual({ input: 3, output: 0 });
+		expect(answer.isJson()).toBe(false);
+	});
+
 	it("reads an agent result's stop reason", () => {
 		expect(Answer.fromResult(FIXTURE.agentResult).agentStopReason).toBe('max_waves');
 	});

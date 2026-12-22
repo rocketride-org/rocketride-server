@@ -199,17 +199,19 @@ export class Answer {
 		if (entry === undefined) {
 			throw new Error(`no '${key}' entry in the result`);
 		}
-		// A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer
+		// A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer.
+		// The Python Answer.fromResult decides the same way.
 		const turn = (typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? entry : {}) as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
 		const content = turn.message?.content;
 		const isTurn = turn.message?.role === 'assistant' && (typeof content === 'string' || Array.isArray(content));
 		const failure = turn.error;
-		const isFailure = typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code) && (failure.reason === undefined || failure.reason === 'not_allowed');
+		const isFailure = typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code);
 		const answer = new Answer(!isTurn && !isFailure && typeof entry === 'object' && entry !== null);
 		if (isTurn || isFailure) {
 			answer.message = isTurn ? turn.message : undefined;
 			answer.stopReason = turn.stopReason;
-			answer.error = isFailure ? failure : undefined;
+			// The response node writes a null `reason`; it and an unknown one are dropped
+			answer.error = isFailure && failure ? { code: failure.code, message: failure.message, ...(failure.reason === 'not_allowed' ? { reason: failure.reason } : {}) } : undefined;
 			answer.tokens = turn.tokens;
 		} else {
 			answer.setAnswer(entry as string | object);

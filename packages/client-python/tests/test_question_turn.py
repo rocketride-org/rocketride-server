@@ -12,7 +12,15 @@ import pytest
 from pydantic import ValidationError
 
 from rocketride.mixins.chat import ChatMixin
-from rocketride.schema import Answer, AssistantMessage, Question, QuestionHistory, ToolCallBlock, UserMessage
+from rocketride.schema import (
+    Answer,
+    AnswerError,
+    AssistantMessage,
+    Question,
+    QuestionHistory,
+    ToolCallBlock,
+    UserMessage,
+)
 from rocketride.schema.doc import Doc
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures')
@@ -99,6 +107,29 @@ def test_answer_from_a_json_result_is_a_json_answer_not_an_error():
 
     assert answer.error is None
     assert answer.getJson() == entry
+
+
+def test_answer_from_an_error_entry_the_response_node_writes_is_the_error():
+    """The fixture's error entry is what the response node writes (a null `reason`); both SDKs read it as the failure."""
+    failed = Answer(
+        error=AnswerError(code='provider_error', message='The model provider call failed (RateLimitError)'),
+        tokens={'input': 3, 'output': 0},
+    )
+    written = failed.model_dump(include={'message', 'stopReason', 'error', 'tokens'})
+    assert FIXTURE['errorResult']['answers'] == [{k: v for k, v in written.items() if v is not None}]
+
+    answer = Answer.fromResult(FIXTURE['errorResult'])
+
+    assert answer.error == failed.error and answer.tokens == failed.tokens
+    assert not answer.isJson()
+
+
+def test_answer_from_a_turn_that_does_not_validate_raises():
+    """A turn entry the SDK cannot read is never taken for a JSON reply."""
+    with pytest.raises(ValidationError):
+        Answer.fromResult(
+            {'answers': [{'message': {'role': 'assistant', 'content': 'hi'}, 'stopReason': 'pause_turn'}]}
+        )
 
 
 def test_answer_from_an_agent_result_carries_its_stop_reason():

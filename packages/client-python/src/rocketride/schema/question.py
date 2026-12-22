@@ -54,7 +54,7 @@ import json
 import textwrap
 from enum import Enum
 from typing import Annotated, Literal, Union, List, Dict, Optional, Any
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_serializer, model_validator
 from .doc import Doc
 from .doc_filter import DocFilter
 
@@ -163,6 +163,10 @@ class AnswerError(BaseModel):
     reason: Optional[Literal['not_allowed']] = None
 
 
+# The codes an AnswerError can have.
+_ANSWER_ERROR_CODES = ('tools_unsupported', 'invalid_request', 'provider_error')
+
+
 class Answer(BaseModel):
     """
     Handles AI responses from RocketRide chat operations.
@@ -247,20 +251,44 @@ class Answer(BaseModel):
             when an agent reported one.
 
         Raises:
-            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key).
+            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key),
+                or a pydantic ValidationError if its turn or error entry does not validate.
         """
         entries = result.get(key) or []
         if not entries:
             raise ValueError(f"no '{key}' entry in the result")
         entry = entries[-1]
-        answer = None
-        # A turn has an assistant `message`, a failure an `error` AnswerError reads; any other object is a JSON answer
-        if isinstance(entry, dict) and (isinstance(entry.get('message'), dict) or isinstance(entry.get('error'), dict)):
-            try:
-                answer = cls.model_validate(entry)
-            except ValidationError:
-                pass
-        if answer is None:
+        fields = entry if isinstance(entry, dict) else {}
+        # A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer.
+        # The TypeScript Answer.fromResult decides the same way.
+        message, error = fields.get('message'), fields.get('error')
+        is_turn = (
+            isinstance(message, dict)
+            and message.get('role') == 'assistant'
+            and isinstance(message.get('content'), (str, list))
+        )
+        is_failure = (
+            isinstance(error, dict)
+            and error.get('code') in _ANSWER_ERROR_CODES
+            and isinstance(error.get('message'), str)
+        )
+        if is_turn or is_failure:
+            # The response node writes a null `reason`; it and an unknown one are dropped
+            failure = None
+            if is_failure:
+                failure = {'code': error['code'], 'message': error['message']}
+                if error.get('reason') == 'not_allowed':
+                    failure['reason'] = 'not_allowed'
+            # A turn or failure that does not validate raises, so it is never read as a reply
+            answer = cls.model_validate(
+                {
+                    'message': message if is_turn else None,
+                    'stopReason': fields.get('stopReason'),
+                    'error': failure,
+                    'tokens': fields.get('tokens'),
+                }
+            )
+        else:
             answer = cls(expectJson=isinstance(entry, (dict, list)))
             answer.setAnswer(entry)
         stop_reason = result.get('stop_reason')
