@@ -36,8 +36,8 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'weaviate'
 
-    # Its connection lists the collections it may reach, and a call names one
-    CREDENTIAL_TARGET = 'collection'
+    # Its service scopes the collection: a call names one, which its connection must allow
+    SCOPED_SETTINGS = ('collection',)
 
     def _build_client(self, creds: Any) -> Any:
         """Open the caller's one client: the host type is the node's, the URL, gRPC port and key the connection's; the base closes it."""

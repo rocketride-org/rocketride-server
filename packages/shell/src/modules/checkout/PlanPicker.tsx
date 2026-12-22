@@ -25,6 +25,7 @@ import React, { useState, useMemo, useCallback, useEffect, type CSSProperties } 
 import type { CheckoutPlan, PlanAction } from './types';
 import { planTrialDays, trialHeadline, trialTerms } from './trial';
 import { StatusBadge } from '../../components/status-badge/StatusBadge';
+import { injectCheckoutStyles } from './checkoutStyles';
 
 // =============================================================================
 // HELPERS
@@ -143,109 +144,15 @@ const GitHubMark: React.FC = () => (
 // STYLES
 // =============================================================================
 
+// The rest of the look is in checkoutStyles (classes rr-co-*); only what is
+// computed per render stays inline.
 const S = {
-	// ── Interval toggle ──────────────────────────────────────────────────
-	toggleRow: {
-		display: 'flex',
-		justifyContent: 'center',
-		marginBottom: 20,
-	} as CSSProperties,
-
-	toggleBar: {
-		display: 'inline-flex',
-		background: 'var(--rr-bg-titleBar-inactive)',
-		borderRadius: 8,
-		padding: 3,
-		border: '1px solid var(--rr-border)',
-	} as CSSProperties,
-
-	toggleBtn: (active: boolean): CSSProperties => ({
-		padding: '6px 22px',
-		borderRadius: 6,
-		border: 'none',
-		fontSize: 13,
-		fontWeight: 600,
-		cursor: 'pointer',
-		background: active ? 'var(--rr-brand)' : 'transparent',
-		color: active ? 'var(--rr-fg-button)' : 'var(--rr-text-secondary)',
-		transition: 'background 0.15s, color 0.15s',
-	}),
-
-	// ── Plan card grid ───────────────────────────────────────────────────
+	// Columns: side by side for one or two plans, wrapping for more.
 	planGrid: (count: number): CSSProperties => ({
-		display: 'grid',
 		gridTemplateColumns: count <= 2
 			? `repeat(${count}, 1fr)`
 			: `repeat(auto-fit, minmax(150px, 1fr))`,
-		gap: 10,
-		marginBottom: 16,
 	}),
-
-	planCard: (selected: boolean, interactive: boolean): CSSProperties => ({
-		display: 'flex',
-		flexDirection: 'column',
-		borderRadius: 10,
-		border: `2px solid ${selected ? 'var(--rr-brand)' : 'var(--rr-border)'}`,
-		background: 'var(--rr-bg-paper)',
-		// Only show the pointer when the whole card selects a plan (the modal).
-		// On display-only pages (pricing) the card isn't clickable — the CTA
-		// button is — so a pointer here is misleading.
-		cursor: interactive ? 'pointer' : 'default',
-		transition: 'border-color 0.15s, box-shadow 0.15s',
-		boxShadow: selected ? '0 0 0 1px var(--rr-brand)' : 'none',
-		overflow: 'hidden',
-	}),
-
-	cardHead: (selected: boolean): CSSProperties => ({
-		padding: '12px 12px 10px',
-		background: selected ? 'var(--rr-bg-list-active)' : 'var(--rr-bg-titleBar-inactive)',
-		textAlign: 'center',
-	}),
-
-	cardTier: {
-		fontSize: 10,
-		fontWeight: 700,
-		letterSpacing: 1.2,
-		textTransform: 'uppercase' as const,
-		color: 'var(--rr-text-secondary)',
-		margin: 0,
-	} as CSSProperties,
-
-	cardPrice: {
-		fontSize: 22,
-		fontWeight: 700,
-		color: 'var(--rr-text-primary)',
-		margin: '4px 0 0',
-	} as CSSProperties,
-
-	/** The trial block under the price: the badge, then its terms. */
-	cardTrial: {
-		display: 'flex',
-		flexDirection: 'column',
-		alignItems: 'center',
-		gap: 4,
-		marginTop: 8,
-	} as CSSProperties,
-
-	/** What follows the trial (price, card, how to avoid the charge). */
-	cardTrialTerms: {
-		fontSize: 11,
-		lineHeight: 1.4,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	cardInterval: {
-		fontSize: 11,
-		color: 'var(--rr-text-secondary)',
-		marginTop: 1,
-	} as CSSProperties,
-
-	cardImage: {
-		display: 'block',
-		width: '100%',
-		height: 'auto',
-		// Full-bleed within the card (the card has overflow: 'hidden').
-	} as CSSProperties,
 
 	// Panorama mode: the shared image is one wide strip and each card crops its
 	// own horizontal segment. Setting the element's aspect-ratio to (strip
@@ -259,101 +166,6 @@ const S = {
 		objectFit: 'cover' as const,
 		objectPosition: `${count > 1 ? (index / (count - 1)) * 100 : 50}% 50%`,
 	}),
-
-	// One grid cell: with ``uniformCardHeight`` the other interval's list is stacked hidden in it too, so the
-	// cell sizes to the taller list at the card's real width.
-	cardFeatures: {
-		flex: 1,
-		padding: '8px 12px 12px',
-		display: 'grid',
-	} as CSSProperties,
-
-	featureList: {
-		gridArea: '1 / 1',
-		display: 'flex',
-		flexDirection: 'column' as const,
-		gap: 3,
-	} as CSSProperties,
-
-	featureLine: {
-		fontSize: 11,
-		color: 'var(--rr-text-secondary)',
-		lineHeight: 1.4,
-		display: 'flex',
-		alignItems: 'baseline',
-		gap: 6,
-	} as CSSProperties,
-
-	// ``anywhere`` (unlike ``break-word``) counts its break points in the min-content width, so this flex item can
-	// shrink and a long unbroken word (a URL, a model name) wraps instead of running past the clipping card.
-	featureText: {
-		overflowWrap: 'anywhere',
-		wordBreak: 'break-word', // Safari before 15.4 lacks overflow-wrap: anywhere.
-	} as CSSProperties,
-
-	featureCheck: {
-		color: 'var(--rr-color-success)',
-		fontSize: 11,
-		fontWeight: 700,
-		flexShrink: 0,
-	} as CSSProperties,
-
-	// ── Action button inside a card (for link/mailto plans) ──────────────
-	cardAction: {
-		display: 'block',
-		margin: '6px 12px 12px',
-		padding: '6px 0',
-		borderRadius: 6,
-		border: '1px solid var(--rr-border)',
-		background: 'transparent',
-		color: 'var(--rr-text-primary)',
-		fontSize: 12,
-		fontWeight: 600,
-		textAlign: 'center' as const,
-		textDecoration: 'none',
-		cursor: 'pointer',
-		transition: 'background 0.15s',
-	} as CSSProperties,
-
-	// ── Primary CTA button inside a billable card (opt-in via onPlanCta) ──
-	cardCta: {
-		display: 'block',
-		width: 'calc(100% - 24px)',
-		margin: '6px 12px 12px',
-		padding: '8px 0',
-		borderRadius: 6,
-		border: 'none',
-		background: 'var(--rr-brand)',
-		color: 'var(--rr-fg-button)',
-		fontSize: 12,
-		fontWeight: 700,
-		textAlign: 'center' as const,
-		cursor: 'pointer',
-		transition: 'opacity 0.15s',
-	} as CSSProperties,
-
-	// "Current plan" badge shown on the user's active card (selection mode).
-	currentBadge: {
-		display: 'inline-block',
-		alignSelf: 'center',
-		fontSize: 10,
-		fontWeight: 700,
-		letterSpacing: 0.4,
-		textTransform: 'uppercase' as const,
-		color: 'var(--rr-brand)',
-		border: '1px solid var(--rr-brand)',
-		borderRadius: 999,
-		padding: '1px 8px',
-		marginBottom: 6,
-	} as CSSProperties,
-
-	// ── Loading / empty state ────────────────────────────────────────────
-	status: {
-		textAlign: 'center' as const,
-		color: 'var(--rr-text-secondary)',
-		fontSize: 14,
-		padding: '32px 0',
-	} as CSSProperties,
 };
 
 // =============================================================================
@@ -587,23 +399,24 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 
 	// ── Render ───────────────────────────────────────────────────────────
 
+	injectCheckoutStyles();
+
 	// Loading state
 	if (loading) {
-		return <p style={S.status}>Loading plans&hellip;</p>;
+		return <p className="rr-co-status">Loading plans&hellip;</p>;
 	}
 
 	// Empty state
 	if (plans.length === 0) {
-		return <p style={S.status}>No plans available.</p>;
+		return <p className="rr-co-status">No plans available.</p>;
 	}
 
-	let featureLineStyle: CSSProperties = S.featureLine;
-	if (featureFontSize) featureLineStyle = { ...S.featureLine, fontSize: featureFontSize };
+	const featureLineStyle: CSSProperties | undefined = featureFontSize ? { fontSize: featureFontSize } : undefined;
 	const renderFeatureLine = (line: string, i: number) => {
 		return (
-			<div key={i} style={featureLineStyle}>
-				<span style={S.featureCheck}>&#10003;</span>
-				<span style={S.featureText}>{line}</span>
+			<div key={i} className="rr-co-feat" style={featureLineStyle}>
+				<span className="rr-co-feat-check">&#10003;</span>
+				<span className="rr-co-feat-text">{line}</span>
 			</div>
 		);
 	};
@@ -612,12 +425,12 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 		<div>
 			{/* Interval toggle */}
 			{showToggle && (
-				<div style={S.toggleRow}>
-					<div style={S.toggleBar}>
-						<button style={S.toggleBtn(interval === 'month')} onClick={() => handleToggle('month')}>
+				<div className="rr-co-seg-row">
+					<div className="rr-co-seg">
+						<button type="button" className={interval === 'month' ? 'is-on' : undefined} onClick={() => handleToggle('month')}>
 							Monthly
 						</button>
-						<button style={S.toggleBtn(interval === 'year')} onClick={() => handleToggle('year')}>
+						<button type="button" className={interval === 'year' ? 'is-on' : undefined} onClick={() => handleToggle('year')}>
 							Annual
 						</button>
 					</div>
@@ -627,6 +440,7 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 			{/* Plan cards grid. Only a radiogroup when cards are selectable
 			    (modal); on display-only pages it's a plain container. */}
 			<div
+				className="rr-co-grid"
 				style={S.planGrid(visiblePlans.length)}
 				role={onSelectPlan ? 'radiogroup' : undefined}
 				aria-label={onSelectPlan ? 'Subscription plans' : undefined}
@@ -662,7 +476,7 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 							// image (checkout/upgrade modals) keep the original price-ID key so
 							// those consumers are unaffected.
 							key={cardImageSrc ? (plan.nickname || plan.stripePriceId || plan.id) : (plan.stripePriceId || plan.id)}
-							style={S.planCard(selected, interactive)}
+							className={`rr-co-card${selected ? ' is-on' : ''}${interactive ? ' is-pick' : ''}`}
 							onClick={interactive ? () => onSelectPlan!(plan) : undefined}
 							onKeyDown={
 								interactive
@@ -679,20 +493,20 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 							aria-checked={interactive ? selected : undefined}
 						>
 							{/* Card header: tier name, price, interval */}
-							<div style={S.cardHead(selected)}>
-								{isCurrent && <div style={S.currentBadge}>Current plan</div>}
-								<div style={S.cardTier}>{plan.nickname}</div>
-								<div style={S.cardPrice}>{planDisplayAmount(plan)}</div>
+							<div className="rr-co-card-head">
+								{isCurrent && <div className="rr-co-current">Current plan</div>}
+								<div className="rr-co-tier">{plan.nickname}</div>
+								<div className="rr-co-price">{planDisplayAmount(plan)}</div>
 								{planIntervalLabel(plan) ? (
-									<div style={S.cardInterval}>{planIntervalLabel(plan)}</div>
+									<div className="rr-co-interval">{planIntervalLabel(plan)}</div>
 								) : cardImageSrc ? (
-									<div style={S.cardInterval} aria-hidden="true">&#160;</div>
+									<div className="rr-co-interval" aria-hidden="true">&#160;</div>
 								) : null}
 								{/* A free trial, plainly: its length, the price after, the card, the way out */}
 								{planTrialDays(plan) > 0 && (
-									<div style={S.cardTrial}>
+									<div className="rr-co-card-trial">
 										<StatusBadge variant="info">{trialHeadline(planTrialDays(plan))}</StatusBadge>
-										<div style={S.cardTrialTerms}>{trialTerms(`${planAmount(plan)}${plan.interval === 'month' ? '/mo' : plan.interval === 'year' ? '/yr' : ''}`)}</div>
+										<div className="rr-co-card-trial-terms">{trialTerms(`${planAmount(plan)}${plan.interval === 'month' ? '/mo' : plan.interval === 'year' ? '/yr' : ''}`)}</div>
 									</div>
 								)}
 							</div>
@@ -703,9 +517,8 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 									src={cardImageSrc}
 									alt=""
 									aria-hidden="true"
-									style={cardImageAspect
-										? S.cardImageSlice(cardImageAspect, planIdx, visiblePlans.length)
-										: S.cardImage}
+									className={cardImageAspect ? undefined : 'rr-co-card-img'}
+									style={cardImageAspect ? S.cardImageSlice(cardImageAspect, planIdx, visiblePlans.length) : undefined}
 								/>
 							)}
 
@@ -714,10 +527,10 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 							    and the block is always rendered so it fills the card and
 							    keeps the CTA at the bottom. */}
 							{hasFeatureBlock && (
-								<div style={S.cardFeatures}>
-									<div style={S.featureList}>{(desc ?? []).map(renderFeatureLine)}</div>
+								<div className="rr-co-feats">
+									<div className="rr-co-feat-list">{(desc ?? []).map(renderFeatureLine)}</div>
 									{twinDesc && (
-										<div style={{ ...S.featureList, visibility: 'hidden' }} aria-hidden="true">
+										<div className="rr-co-feat-list is-twin" aria-hidden="true">
 											{twinDesc.map(renderFeatureLine)}
 										</div>
 									)}
@@ -730,11 +543,7 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 									href={actionHref(action)}
 									target={action.type === 'link' ? '_blank' : undefined}
 									rel={action.type === 'link' ? 'noopener noreferrer' : undefined}
-									style={
-										isGithubAction(action)
-											? { ...S.cardAction, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }
-											: S.cardAction
-									}
+									className={isGithubAction(action) ? 'rr-co-action is-mark' : 'rr-co-action'}
 									onClick={(e) => {
 										e.stopPropagation();
 										e.preventDefault();
@@ -753,11 +562,7 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 								<button
 									type="button"
 									disabled={ctaDisabled}
-									style={
-										ctaDisabled
-											? { ...S.cardCta, background: 'transparent', color: 'var(--rr-text-secondary)', border: '1px solid var(--rr-border)', cursor: 'default' }
-											: S.cardCta
-									}
+									className="rr-co-cta"
 									onClick={(e) => {
 										e.stopPropagation();
 										if (!ctaDisabled) onPlanCta(plan);

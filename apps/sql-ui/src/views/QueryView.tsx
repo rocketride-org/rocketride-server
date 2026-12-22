@@ -92,7 +92,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link QueryView} component. */
 export interface QueryViewProps {
-	/** The connection this query document executes against. */
+	/** The database this query document executes against. */
 	endpoint: SqlEndpoint;
 	/** Tab label ("Query 3") for the page header. */
 	label: string;
@@ -154,9 +154,9 @@ const SAFETY_OPTIONS: { id: SafetyLevel; label: string }[] = [
 
 /** What each level confirms, read aloud when it changes. */
 const SAFETY_ANNOUNCEMENTS: Record<SafetyLevel, string> = {
-	strict: 'Safety level strict: every write, schema change and unrecognised statement is confirmed on this connection',
-	default: 'Safety level default: pattern matches are confirmed on this connection',
-	off: 'Safety level off: nothing is confirmed on this connection',
+	strict: 'Safety level strict: every write, schema change and unrecognised statement is confirmed on this database',
+	default: 'Safety level default: pattern matches are confirmed on this database',
+	off: 'Safety level off: nothing is confirmed on this database',
 };
 
 /** How long a run must last before "Stop waiting" is offered. */
@@ -427,7 +427,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	// ── Preferences ──────────────────────────────────────────────────────────
 
 	/**
-	 * Set the safety level for THIS connection, in the workspace prefs
+	 * Set the safety level for THIS database, in the workspace prefs
 	 * (server-side, per user), and say so.
 	 *
 	 * @param level - The new level.
@@ -967,7 +967,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="ghost"
 							pressed={historyOpen}
 							ariaExpanded={historyOpen}
-							title="Show the statements run on this connection"
+							title="Show the statements run on this database"
 							onClick={() => { setSavedOpen(false); setHistoryOpen((open) => !open); }}
 						>
 							History
@@ -1050,7 +1050,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					<span>{preview.text}</span>
 					<span
 						style={styles.safety}
-						title="What this connection confirms before running: Strict, every write, schema change and unrecognised statement; Default, unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER; Off, nothing."
+						title="What this database confirms before running: Strict, every write, schema change and unrecognised statement; Default, unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER; Off, nothing."
 					>
 						Safety
 						<ToggleGroup options={SAFETY_OPTIONS} value={safetyLevel} onChange={setSafetyLevel} />
@@ -1146,7 +1146,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onClose={() => setInspected(null)}
 			/>
 
-			{/* Statements run on this connection. */}
+			{/* Statements run on this database. */}
 			<HistoryPanel
 				endpoint={endpoint}
 				open={historyOpen}
@@ -1202,7 +1202,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						</>
 					}
 					confirmLabel="Run statement"
-					secondaryLabel={safetyLevel === 'strict' ? 'Run and ask only about risky statements' : 'Run and stop asking on this connection'}
+					secondaryLabel={safetyLevel === 'strict' ? 'Run and ask only about risky statements' : 'Run and stop asking on this database'}
 					onConfirm={() => answerPattern('run')}
 					onSecondary={() => answerPattern('always')}
 					onCancel={() => answerPattern('cancel')}
