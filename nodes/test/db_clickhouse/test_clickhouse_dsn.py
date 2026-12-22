@@ -21,11 +21,12 @@
 # SOFTWARE.
 # =============================================================================
 """
-db_clickhouse DSN tests: the resolved config -> connection params -> SQLAlchemy URL.
+db_clickhouse DSN tests: the connection and the resolved config -> connection params -> SQLAlchemy URL.
 
 The config reaches ``_connection_params`` the way ``beginGlobal`` hands it over:
 through the real resolver, against the engine's schema for the real
-services.json. No ClickHouse server is needed.
+services.json. The host and login are the connection's, as ``beginGlobal``
+holds them after the fetch. No ClickHouse server is needed.
 """
 
 import contextlib
@@ -38,6 +39,7 @@ from pathlib import Path
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.testing.credentials import StandInServer
 
 from .._operator_ca import private_ca
 
@@ -97,50 +99,42 @@ def _resolve(conn_config):
 # ---------------------------------------------------------------------------
 
 
-def test_connection_params_defaults(g):
-    """An unconfigured node yields the schema defaults; the password is unset; tls off."""
-    p = g._connection_params(_resolve({}))
+def _params(g, stored=None, **login):
+    """The connection params of a node on ``stored``, with a fetched login of ``login`` over a default one."""
+    g.login = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', **login}
+    return g._connection_params(_resolve(stored or {}))
+
+
+def test_connection_params_are_the_connections_login_and_the_nodes_database(g):
+    """The host and login are the fetched connection's; the database and table the node's, stripped."""
+    p = _params(g, {'database': ' db ', 'table': ' t '}, host='ch.example.com', user='u', password='  pw  ', tls='true')
     assert p == {
-        'host': 'localhost',
-        'user': 'default',
-        'password': '',
-        'database': 'default',
-        'table': 'table',
-        'tls': '',
+        'host': 'ch.example.com',
+        'user': 'u',
+        'password': '  pw  ',
+        'database': 'db',
+        'table': 't',
+        'tls': 'true',
     }
 
 
-def test_connection_params_strips_but_keeps_password_whitespace(g):
-    """Host/user/db/table are stripped; password is preserved verbatim."""
-    p = g._connection_params(
-        _resolve({'host': '  h  ', 'user': ' u ', 'database': ' db ', 'table': ' t ', 'password': '  pw  '})
-    )
-    assert (p['host'], p['user'], p['database'], p['table']) == ('h', 'u', 'db', 't')
-    assert p['password'] == '  pw  '
+def test_connection_params_defaults_and_nulls(g):
+    """An unconfigured node, or one with stored nulls, takes the schema's database and table."""
+    for stored in ({}, {'database': None, 'table': None}):
+        p = _params(g, stored)
+        assert (p['database'], p['table']) == ('default', 'table')
 
 
-def test_connection_params_null_values_mean_use_the_default(g):
-    """A stored null is "unset": the resolver supplies the default instead of raising."""
-    p = g._connection_params(_resolve({'host': None, 'user': None, 'password': None, 'database': None, 'table': None}))
-    assert p == {
-        'host': 'localhost',
-        'user': 'default',
-        'password': '',
-        'database': 'default',
-        'table': 'table',
-        'tls': '',
-    }
+def test_connection_params_with_no_fetched_connection_is_refused(g):
+    """The params are never built from anything but the fetched connection."""
+    g.login = None
+    with pytest.raises(ValueError, match='none was fetched'):
+        g._connection_params(_resolve({}))
 
 
-@pytest.mark.parametrize('value, expected', [(True, 'true'), (False, '')])
-def test_connection_params_tls_flag(g, value, expected):
-    """The tls boolean becomes the flag string _build_connection_url reads."""
-    assert g._connection_params(_resolve({'tls': value}))['tls'] == expected
-
-
-@pytest.mark.parametrize('stored', [{'tls': 'true'}, {'tls': '1'}, {'table': 42}, {'host': 7}])
+@pytest.mark.parametrize('stored', [{'table': 42}, {'database': 7}, {'max_attempts': '7'}])
 def test_connection_params_refuses_wrongly_typed_values(stored):
-    """Type coercion is gone: a string where the schema says boolean (or a number for a string) is a hard error."""
+    """Type coercion is gone: a number where the schema says string (or a string for a number) is a hard error."""
     with pytest.raises(ConfigError):
         _resolve(stored)
 
@@ -152,50 +146,44 @@ def test_connection_params_refuses_wrongly_typed_values(stored):
 
 def test_build_url_plaintext_local(g):
     """Without tls: plain native DSN, no port forced, no secure param."""
-    url = g._build_connection_url(g._connection_params(_resolve({'host': 'localhost', 'user': 'u', 'password': 'p'})))
+    url = g._build_connection_url(_params(g, host='localhost', user='u', password='p'))
     assert url == 'clickhouse+native://u:p@localhost/default'
 
 
 def test_build_url_tls_bare_host_defaults_to_9440(g):
     """With tls and no explicit port: assume the ClickHouse Cloud native TLS port 9440 and add ?secure=true."""
-    url = g._build_connection_url(
-        g._connection_params(_resolve({'host': 'cloud.example.com', 'user': 'default', 'password': 'pw', 'tls': True}))
-    )
+    url = g._build_connection_url(_params(g, host='cloud.example.com', password='pw', tls='true'))
     assert url == 'clickhouse+native://default:pw@cloud.example.com:9440/default?secure=true'
 
 
 def test_build_url_tls_keeps_explicit_port(g):
     """An explicit port is respected even when tls is on."""
-    url = g._build_connection_url(
-        g._connection_params(_resolve({'host': 'cloud.example.com:9000', 'password': 'pw', 'tls': True}))
-    )
+    url = g._build_connection_url(_params(g, host='cloud.example.com:9000', password='pw', tls='true'))
     assert url == 'clickhouse+native://default:pw@cloud.example.com:9000/default?secure=true'
 
 
 def test_build_url_url_encodes_password(g):
     """Special characters in the password are URL-encoded so the DSN stays valid."""
-    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'user': 'u', 'password': 'p@s/s#1'})))
+    url = g._build_connection_url(_params(g, user='u', password='p@s/s#1'))
     assert 'p%40s%2Fs%231' in url
     assert url == 'clickhouse+native://u:p%40s%2Fs%231@h/default'
 
 
 def test_build_url_url_encodes_user_and_database(g):
     """User and database with reserved characters are URL-encoded, not just the password."""
-    url = g._build_connection_url(
-        g._connection_params(_resolve({'host': 'h', 'user': 'a@b', 'password': 'p', 'database': 'db/1'}))
-    )
+    url = g._build_connection_url(_params(g, {'database': 'db/1'}, user='a@b', password='p'))
     assert url == 'clickhouse+native://a%40b:p@h/db%2F1'
 
 
 def test_build_url_tls_ipv6_bare_defaults_to_9440(g):
     """A bracketed IPv6 literal with no port gets :9440 appended (brackets preserved)."""
-    url = g._build_connection_url(g._connection_params(_resolve({'host': '[::1]', 'password': 'pw', 'tls': True})))
+    url = g._build_connection_url(_params(g, host='[::1]', password='pw', tls='true'))
     assert url == 'clickhouse+native://default:pw@[::1]:9440/default?secure=true'
 
 
 def test_build_url_tls_ipv6_keeps_explicit_port(g):
     """A bracketed IPv6 literal that already has a port is left unchanged."""
-    url = g._build_connection_url(g._connection_params(_resolve({'host': '[::1]:9000', 'password': 'pw', 'tls': True})))
+    url = g._build_connection_url(_params(g, host='[::1]:9000', password='pw', tls='true'))
     assert url == 'clickhouse+native://default:pw@[::1]:9000/default?secure=true'
 
 
@@ -206,12 +194,12 @@ def test_build_url_tls_trusts_the_operator_ca_through_a_file_removed_at_end(g, m
 
     # The node bound roots_pem and connection_roots_pem from this module when it loaded, so the CA is set there
     monkeypatch.setattr(outbound, '_current', None)
-    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    url = g._build_connection_url(_params(g, password='pw', tls='true'))
     assert 'ca_certs=' not in url
 
     pem = private_ca('ClickHouse test operator CA')
     monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
-    url = g._build_connection_url(g._connection_params(_resolve({'host': 'h', 'password': 'pw', 'tls': True})))
+    url = g._build_connection_url(_params(g, password='pw', tls='true'))
     prefix = 'clickhouse+native://default:pw@h:9440/default?secure=true&ca_certs='
     assert url.startswith(prefix)
     path = Path(urllib.parse.unquote(url[len(prefix) :]))
@@ -265,9 +253,10 @@ def test_a_failed_start_removes_the_roots_file_it_wrote(g, IGlobal, monkeypatch)
         raise ConnectionError('the first connection failed')
 
     monkeypatch.setattr(IGlobal.__mro__[1], 'beginGlobal', failing_start)
-    # The node's own settings (Sign in with these settings): the start reads the config to see whether it runs on a
-    # connection, which a bare instance has no engine binding to give
-    monkeypatch.setattr(IGlobal, 'config', property(lambda self: {'authMode': 'settings'}))
+    # The start resolves the config and fetches the node's connection first, which a bare instance has no engine
+    # binding to give
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: {}))
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'clickhouse': {'host': 'h', 'user': 'u', 'password': ''}}))
 
     with pytest.raises(ConnectionError):
         g.beginGlobal()

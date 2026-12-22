@@ -33,7 +33,7 @@ A successful call returns a list of `{id, distance}` objects, one per neighbor, 
 
 ## Configuration
 
-Point the node at one deployed index: the region it lives in, the index endpoint, and the deployed index on that endpoint. Those three, plus the credential settings under Authentication, are the whole configuration — there is a single profile and nothing else to choose.
+Point the node at one deployed index: the region it lives in, the index endpoint, and the deployed index on that endpoint. Those three, plus the authentication choice and project under Authentication, are the whole configuration — there is a single profile and nothing else to choose.
 
 ### Index Endpoint ID and Deployed Index ID
 
@@ -47,13 +47,15 @@ The Google Cloud region holding the index endpoint, defaulting to `us-central1`.
 
 The node uses RocketRide's shared Google Cloud credential resolution and requests the `https://www.googleapis.com/auth/cloud-platform` scope.
 
-**Authentication Type** selects between Application Default Credentials and Service Account JSON. Application Default Credentials is the default and suits an engine running on Google Cloud infrastructure with an attached service account, or any host where ADC has already been provisioned. Selecting Service Account JSON reveals **Service Account Key JSON**, an upload field for the key file; it is stored as a secret and is required in that mode.
+**Authentication Type** selects between Application Default Credentials and Service account connection. Application Default Credentials is the default and suits an engine running on Google Cloud infrastructure with an attached service account, or any host where ADC has already been provisioned; it is refused on RocketRide Cloud, where the host's identity is never a pipeline's. It holds no secret and asks for no connection.
 
-**Project ID** is optional. Left blank, the project is taken from the uploaded key file or from the ambient default credentials; set it explicitly when the credentials could resolve to a different project than the one holding the index.
+With **Service account connection** the node takes a Google Cloud connection, named in its config (`"connection": "Google Cloud"`). The connection's **Service account key** is the service account's JSON key file, its whole text as Google downloads it; the same connection serves the Firestore, Cloud Storage and Google Workspace (app) nodes, so one key is entered once, and this node does not use its Cloud Storage endpoint. The node holds no key of its own: it fetches the connection's key when the pipeline starts, and a run whose node names no connection is refused at start, naming the node. The connection reaches every index endpoint the service account can, so grant the service account only the projects and endpoints it needs.
+
+**Project ID** is optional. Left blank, the project is taken from the connection's key or from the ambient default credentials; set it explicitly when the credentials could resolve to a different project than the one holding the index.
 
 Grant the credential enough IAM to read the index endpoint and query the deployed index.
 
-Saving the node checks the authentication type and that an uploaded key is present and parses as a JSON object; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming the field: "Vertex AI Vector Search: Google refused the service account key: check the node's Service Account Key JSON", "Vertex AI Vector Search: Google refused the service account's sign-in (invalid_grant): check the node's Service Account Key JSON, and that this server's clock is right" (Google answers `invalid_grant` for a bad key and for a token dated wrong by a server clock that is off), or "Vertex AI Vector Search: no Google credentials: choose a service account key on the node" (also when the Compute Engine metadata server has no credentials to give).
+Saving the node checks the configuration against the schema only; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming what to fix: "Vertex AI Vector Search: Google refused the service account key: check the connection chosen for this node in Agent Connections" (also for a key that is not a JSON key file), "Vertex AI Vector Search: Google refused the service account's sign-in (invalid_grant): check the key of the connection chosen for this node in Agent Connections, and that this server's clock is right" (Google answers `invalid_grant` for a bad key and for a token dated wrong by a server clock that is off), or "Vertex AI Vector Search: no Google credentials: set the node's Authentication Type to Service account connection" (also when the Compute Engine metadata server has no credentials to give).
 
 ## Limitations
 
@@ -81,10 +83,11 @@ Connecting builds the index endpoint handle with the resolved project, region, a
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `vertex.deployedIndexId` | `string` | **Deployed Index ID**<br/>The ID of the deployed index. |  |
-| `vertex.indexEndpointId` | `string` | **Index Endpoint ID**<br/>The ID of the Vector Search Index Endpoint. |  |
-| `vertex.location` | `string` | **Location**<br/>The Google Cloud region, e.g. us-central1. | `"us-central1"` |
-| `vertex.profile` | `string` |  | `"default"` |
+| `authType` | `string (selector)` | **Authentication Type**<br/>Choose how to authenticate to Google Cloud Platform: the engine host's Application Default Credentials, or the service account key of the node's Google Cloud connection.<br/>One of: `adc`, `service_account` | `"adc"` |
+| `projectId` | `string` | **Project ID**<br/>Optional: Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |  |
+| `location` | `string` | **Location**<br/>The Google Cloud region, e.g. us-central1. | `"us-central1"` |
+| `indexEndpointId` | `string` | **Index Endpoint ID**<br/>The ID of the Vector Search Index Endpoint. |  |
+| `deployedIndexId` | `string` | **Deployed Index ID**<br/>The ID of the deployed index. |  |
 
 ## Dependencies
 

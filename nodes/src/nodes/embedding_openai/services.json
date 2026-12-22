@@ -94,15 +94,9 @@
 			"description": "OpenAI embedding model",
 			"default": "text-embedding-3-small",
 			"enum": {
-				"text-embedding-3-small": { "title": "Text Small   - A highly efficient model" },
-				"text-embedding-3-large": { "title": "Text Large   - A larger and more powerful model" },
-				"text-embedding-ada-002": { "title": "Text Ada     - First OpenAI embeddings model" },
-				"text-embedding-004": { "title": "Text Embedding 004" },
-				"text-embedding-005": { "title": "Text Embedding 005" },
-				"text-embedding-3-small-inference": { "title": "Text Embedding 3 Small Inference" },
-				"text-embedding-ada-002-v2": { "title": "Text Embedding Ada 002 V2" },
-				"text-embedding-large-exp-03-07": { "title": "Text Embedding Large Exp 03.07" },
-				"text-embedding-preview-0409": { "title": "Text Embedding Preview 0409" }
+				"text-embedding-3-small": { "title": "text-embedding-3-small" },
+				"text-embedding-3-large": { "title": "text-embedding-3-large" },
+				"text-embedding-ada-002": { "title": "text-embedding-ada-002", "deprecated": true }
 			}
 		}
 	],
@@ -117,6 +111,7 @@
 		"type": "openai",
 		"label": "OpenAI",
 		"description": "The OpenAI API, with an API key.",
-		"properties": ["embedding.apikey"]
+		"properties": ["embedding.apikey"],
+		"scopes": [{ "field": "model" }]
 	}
 }

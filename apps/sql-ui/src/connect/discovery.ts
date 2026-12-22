@@ -22,10 +22,10 @@
 // =============================================================================
 // DISCOVERY — database nodes by pipe address and node id (plan 3.6)
 //
-// A connection needs two facts: the ADDRESS to call and the NODE to call on
+// A database needs two facts: the ADDRESS to call and the NODE to call on
 // it. Both come from the shared pipe picker (`shared/components/pipe-picker`),
 // filtered to the `database` classType, and the shared explorer library turns
-// the choice into the endpoint a saved connection binds to. This module holds
+// the choice into the endpoint a saved database binds to. This module holds
 // the catalog word.
 // =============================================================================
 

@@ -169,7 +169,7 @@ CALLBACK_PALETTES = {
         'bg': '#080808',
         'paper': '#161616',
         'text': '#ffffff',
-        'muted': 'rgba(255,255,255,0.40)',
+        'muted': 'rgba(255,255,255,0.60)',
         'border': 'rgba(255,255,255,0.08)',
         'buttonBg': '#00b9ec',
         'buttonFg': '#ffffff',

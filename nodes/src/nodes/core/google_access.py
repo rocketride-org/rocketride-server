@@ -40,11 +40,14 @@ class GoogleAccessError(PermissionError):
 
 @dataclass(frozen=True)
 class AccessSpec:
-    """Per-API access contract: tier->scopes, default tier, and honored gate flags."""
+    """Per-API access contract: tier->scopes, default tier, honored gate flags, and the setting holding the tier."""
 
     scopes: dict[str, list[str]]  # access tier -> OAuth scopes
     default: str  # tier used when config omits access
     flags: tuple[str, ...] = ()  # config boolean field names honored
+    # The node setting that holds the tier: one name per service, so a Google connection's allowed part
+    # (kept by setting name) says which service may use which tier
+    setting: str = 'access'
 
     def __post_init__(self) -> None:
         """Validate the spec at construction."""
@@ -102,7 +105,7 @@ def resolve_google_access(config: dict, spec: AccessSpec) -> GoogleAccess:
     # Blank/omitted access means "use the default tier" (e.g. an empty UI field).
     # Any other non-string value is malformed config and must raise rather than
     # silently fall through to the default.
-    raw = config.get('access')
+    raw = config.get(spec.setting)
     if raw is None or raw == '':
         tier = spec.default
     elif not isinstance(raw, str):
@@ -171,19 +174,23 @@ GMAIL = AccessSpec(
     },
     default='modify',
     flags=('allowHardDelete',),
+    setting='gmailAccess',
 )
 DRIVE = AccessSpec(
     scopes={'readonly': [f'{_G}/drive.readonly'], 'write': [f'{_G}/drive']},
     default='write',
     flags=('allowPublicSharing', 'allowHardDelete'),
+    setting='driveAccess',
 )
 SHEETS = AccessSpec(
     scopes={'readonly': [f'{_G}/spreadsheets.readonly'], 'write': [f'{_G}/spreadsheets']},
     default='write',
+    setting='sheetsAccess',
 )
 DOCS = AccessSpec(
     scopes={'readonly': [f'{_G}/documents.readonly'], 'write': [f'{_G}/documents']},
     default='write',
+    setting='docsAccess',
 )
 CALENDAR = AccessSpec(
     scopes={'readonly': [f'{_G}/calendar.readonly'], 'write': [f'{_G}/calendar']},
@@ -191,6 +198,7 @@ CALENDAR = AccessSpec(
     # allowPublicSharing gates default/domain ACL grants (calendar exposure),
     # mirroring the Drive sharing gate; allowDelete gates event/calendar deletion.
     flags=('allowDelete', 'allowPublicSharing'),
+    setting='calendarAccess',
 )
 SLIDES = AccessSpec(
     scopes={'readonly': [f'{_G}/presentations.readonly'], 'write': [f'{_G}/presentations']},
