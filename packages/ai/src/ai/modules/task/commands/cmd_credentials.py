@@ -1789,10 +1789,17 @@ class CredentialsCommands(DAPConn):
         # declares, under its path, and every required one is there
         _apart(fields, secrets)
         fields = _check_declared(kind, fields, secrets)
-        # A switch the form shows with its default, left out, is stored as the form shows it: a new database
-        # connection may write until its owner says otherwise
-        switches = {name: value for name, value in (ctype.defaults if ctype else {}).items() if isinstance(value, bool)}
-        fields = {**switches, **(fields or {})}
+        # A plain field the form shows with its default, left out, is stored as the form shows it (the form sends
+        # each at its default): a new database connection may write until its owner says otherwise, and reaches its
+        # engine's port (3306, 5432) when none is given. A field of a oneOf group is the chosen group's to give, but
+        # a switch, which holds nothing while off
+        grouped = {name for group in (ctype.one_of if ctype else ()) for name in group}
+        shown = {
+            name: value
+            for name, value in (ctype.defaults if ctype else {}).items()
+            if name not in ctype.secret and (isinstance(value, bool) or name not in grouped)
+        }
+        fields = {**shown, **(fields or {})}
         # Exactly one of its type's oneOf groups
         held = _held_plain(ctype, fields or {}) | held_fields(secrets)
         _check_auth_fields(kind, fields or {}, secrets, held)

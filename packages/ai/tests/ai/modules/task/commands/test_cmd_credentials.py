@@ -1440,6 +1440,42 @@ async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_ot
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kind, fields, secrets, defaulted',
+    [
+        ('mysql', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 3306}),
+        ('mariadb', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 3306}),
+        ('postgres', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 5432}),
+        ('memory_redis', {'host': 'cache.example.com'}, {}, {'port': 6379}),
+        ('weaviate', {'url': 'https://w.example.com'}, {}, {'grpcPort': 50051}),
+    ],
+)
+async def test_a_field_the_form_shows_at_its_default_left_out_is_stored_at_it(
+    keyring, kind, fields, secrets, defaulted
+):
+    """A port under More options, left untouched, reaches the node: the types as the services declare them, read by the engine."""
+    await _call(_conn(), 'create', **_create_args(type=kind, name=f'my-{kind}', fields=fields, secretFields=secrets))
+
+    stored = keyring.created[-1]['fields']
+    assert {name: stored.get(name) for name in defaulted} == defaulted
+    # What was given is kept as given, and the connection's other defaults are stored as the form shows them
+    assert {name: stored[name] for name in fields} == fields
+
+
+@pytest.mark.asyncio
+async def test_a_default_of_a_field_in_a_oneof_group_is_left_to_the_group_chosen(keyring):
+    """FalkorDB takes a host and port, or a URL: one given its URL holds no host or port group by a default."""
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='falkordb', name='graph', fields={}, secretFields={'url': 'redis://g.example.com:6379'}),
+    )
+
+    stored = keyring.created[-1]['fields']
+    assert 'host' not in stored and 'port' not in stored
+
+
+@pytest.mark.asyncio
 async def test_a_field_both_secret_and_not_is_named_never_its_value(keyring):
     args = _create_args(fields={'apikey': APIKEY}, secretFields={'apikey': APIKEY})
 
