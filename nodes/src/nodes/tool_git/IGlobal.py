@@ -24,9 +24,10 @@
 """
 Git tool node - global (shared) state.
 
-Reads the resolved node config (repo path/URL and the selected authentication
-branch): what this configuration determines, shared by every caller whose
-resolved configuration is the same. It holds no repository. The working tree
+Reads the resolved node config (repo path/URL and the authentication type)
+and, with a Git connection, the connection's credentials: what this
+configuration determines, shared by every caller whose resolved configuration
+is the same. It holds no repository. The working tree
 is one request's: the instance clones the configured remote URL (or the
 agent's ``clone`` / ``init`` creates one) into a temporary folder of its own,
 uses it for that request's tool calls and deletes it when the request ends. A
@@ -46,7 +47,18 @@ from urllib.parse import urlparse, urlunparse
 
 from rocketlib import IGlobalBase
 
-from .git_repo import GitError, GitRepo, scrub_credentials
+from .git_repo import (
+    GitError,
+    GitRepo,
+    _endpoint,
+    _remote_authority,
+    _ssh_on_origin,
+    scrub_credentials,
+    ssh_host_of,
+)
+
+#: The authentication types the schema offers
+_AUTH_TYPES = ('none', 'connection')
 
 
 # ---------------------------------------------------------------------------
@@ -95,39 +107,49 @@ class IGlobal(IGlobalBase):
     #: The Git connection's origin (``ai.common.utils.ConnectionOrigin``), set on the instance in the connection mode
     #: only; None in every other mode
     origin: Any = None
+    #: The Git connection's SSH host (``ssh_host_of``), '' for its URL's host; set in the connection mode only
+    ssh_host: str = ''
 
     def beginGlobal(self) -> None:
-        """Read the repository location and the credentials; no repository is opened or cloned here."""
-        # Step 1: the resolved node config. The active authType branch is
-        # flattened in: the token branch carries username/token, the ssh branch
-        # sshKey/sshPassphrase, both required by the schema where the branch
-        # needs them; "none" carries nothing. safeMode and readOnlyMode are each
-        # call's gates: the instance passes them per operation
+        """
+        Read the repository location and, with a Git connection, its credentials; no repository is opened here.
+
+        Raises:
+            ValueError: The authentication type is not one the node offers, or the connection cannot be had or used
+                for the configured repository. Never quotes a secret.
+        """
+        # Step 1: the resolved node config: the repository and the authentication type. safeMode and readOnlyMode
+        # are each call's gates: the instance passes them per operation. A type the node does not offer is refused,
+        # never run as none
         cfg = self.config
         self.repo_path = str(cfg.repoPath or '').strip()
+        _refuse_login(self.repo_path)
+        if cfg.authType not in _AUTH_TYPES:
+            raise ValueError('tool_git: authType must be none or connection')
         self.auth_type = cfg.authType
-        self.username = str(cfg.get('username') or '').strip()
-        self.token = str(cfg.get('token') or '').strip()
-        self.ssh_key = str(cfg.get('sshKey') or '').strip()
-        self.ssh_passphrase = str(cfg.get('sshPassphrase') or '').strip()
 
-        # Step 2: the connection mode: the user name and token are the Git connection's, given only to its origin;
-        # a configured remote URL must be on it (a local path is opened in place, its remotes checked as it pushes)
+        # Step 2: the connection mode: the credentials are the Git connection's, each given only where it names; a
+        # configured remote URL there must have its credential (a local path is opened in place, its remotes checked
+        # as it pushes)
         if self.auth_type == 'connection':
-            self.username, self.token, self.origin = self._fetch_connection()
+            (
+                self.username,
+                self.token,
+                self.ssh_key,
+                self.ssh_passphrase,
+                self.origin,
+                self.ssh_host,
+            ) = self._fetch_connection()
             if self.is_remote:
-                try:
-                    self.origin.require(self.repo_path, 'The repository URL')
-                except ValueError as exc:
-                    raise ValueError(f'tool_git: {exc}') from None
+                self._require_on_connection(self.repo_path)
 
     def _fetch_connection(self) -> tuple:
         """
-        The Git connection's user name, token and origin, fetched from the server for this control.
+        The Git connection's user name, token, SSH key and passphrase, origin and SSH host, fetched for this control.
 
         Raises:
-            ValueError: No connection could be had (the server's words, and what to do), or the connection's URL or
-                token is unusable. Never quotes a secret.
+            ValueError: No connection could be had (the server's words, and what to do), the connection holds
+                neither a token nor an SSH key, or its URL or SSH host is unusable. Never quotes a secret.
         """
         # Deferred: the stubbed unit suite imports this module without the engine's packages
         from ai.common.utils import ConnectionOrigin, ConnectionOriginError
@@ -136,30 +158,61 @@ class IGlobal(IGlobalBase):
             fields = self.server.credentials('git').fields
         except Exception as e:
             raise ValueError(
-                f'tool_git: Authentication is a Git connection, but none could be had ({e}); choose one for this node '
-                'in its settings, or add one under Settings > Agent Connections'
+                f'tool_git: Authentication is a Git connection, but none could be had ({e}); pick one in this '
+                "node's settings, or add one under Settings > Agent Connections"
             ) from None
         token = str(fields.get('connectionToken') or '').strip()
-        if not token:
-            raise ValueError("tool_git: the Git connection's token is empty")
+        ssh_key = str(fields.get('connectionSshKey') or '').strip()
+        if not token and not ssh_key:
+            raise ValueError('tool_git: the Git connection holds neither a token nor an SSH key')
         try:
             origin = ConnectionOrigin.of(str(fields.get('connectionUrl') or '').strip())
         except ConnectionOriginError as exc:
             raise ValueError(f'tool_git: the Git connection cannot be used: {exc}') from None
-        return str(fields.get('connectionUsername') or '').strip(), token, origin
+        try:
+            ssh_host = ssh_host_of(fields.get('connectionSshHost'))
+        except GitError as exc:
+            raise ValueError(f'tool_git: {exc}') from None
+        # Do NOT strip the passphrase: whitespace is valid in one
+        passphrase = str(fields.get('connectionSshPassphrase') or '')
+        return str(fields.get('connectionUsername') or '').strip(), token, ssh_key, passphrase, origin, ssh_host
+
+    def _require_on_connection(self, url: str) -> None:
+        """
+        Refuse a configured remote URL the Git connection cannot serve.
+
+        An SSH URL must be on the connection's SSH host under its path, and the connection must hold an SSH key: an
+        SSH server always asks for a key, and the connection's goes nowhere else. An http(s) URL on the connection's
+        origin needs the connection's token; one on another server is cloned with no credential, so it starts.
+
+        Raises:
+            ValueError: An SSH URL off the connection, or a URL on it whose kind of credential the connection does
+                not hold. Never quotes a login or a secret.
+        """
+        endpoint = _endpoint(url)
+        if endpoint is not None and endpoint[0] == 'ssh':
+            if not _ssh_on_origin(url, self.origin, self.ssh_host):
+                raise ValueError(
+                    f"tool_git: The repository URL is not an SSH remote on the Git connection's server "
+                    f'(SSH host {self.ssh_host or self.origin.host}, under the path of {self.origin.url})'
+                )
+            if not self.ssh_key:
+                raise ValueError(
+                    'tool_git: the repository URL is an SSH remote, but the Git connection holds no SSH key'
+                )
+            return
+        if self.origin.admits(url) and not self.token:
+            raise ValueError('tool_git: the repository URL is an HTTPS remote, but the Git connection holds no token')
 
     def endGlobal(self) -> None:
-        """Let go of the credentials, so nothing secret is held once the node ends.
-
-        The repository location goes too: a remote URL can carry a user name
-        and token (``https://user:token@host/repo``).
-        """
+        """Let go of the credentials and the repository location, so nothing of the control is held once it ends."""
         self.repo_path = ''
         self.username = ''
         self.token = ''
         self.ssh_key = ''
         self.ssh_passphrase = ''
         self.__dict__.pop('origin', None)
+        self.__dict__.pop('ssh_host', None)
 
     @property
     def is_remote(self) -> bool:
@@ -169,9 +222,9 @@ class IGlobal(IGlobalBase):
     def new_repo(self) -> GitRepo:
         """A GitRepo wrapper with this configuration's credentials and no repository bound yet.
 
-        The credentials are given only to the configured remote URL's scheme,
-        host and port (or a configured local repository's own remotes): a
-        clone URL from a tool call on any other host gets none.
+        A Git connection's token is given only to URLs on its origin, and its
+        SSH key only to SSH URLs on its SSH host under its path: a clone URL
+        from a tool call anywhere else gets none, and a push there is refused.
         """
         return GitRepo(
             repo_path='',
@@ -180,8 +233,8 @@ class IGlobal(IGlobalBase):
             token=self.token,
             ssh_key=self.ssh_key,
             ssh_passphrase=self.ssh_passphrase,
-            credential_url=self.repo_path if self.is_remote else '',
             origin=self.origin,
+            ssh_host=self.ssh_host,
         )
 
     def bind_configured(self, git: GitRepo, clone_path: Callable[[], str]) -> None:
@@ -222,6 +275,31 @@ class IGlobal(IGlobalBase):
 # ---------------------------------------------------------------------------
 # Small config-parsing helpers
 # ---------------------------------------------------------------------------
+
+
+def _refuse_login(repo_path: str) -> None:
+    """
+    Refuse a configured remote URL that carries a login: the Repository Path is saved in the pipeline in clear.
+
+    An HTTP(S) or ``git://`` URL may hold no user part at all. An SSH remote names its user (``git@github.com``),
+    which is no secret, so only a password there is refused. A local path is opened in place and never looked at.
+
+    Raises:
+        ValueError: The URL carries a login; the message says to use a Git connection and never quotes the URL.
+    """
+    from ai.common.utils import refuse_login  # deferred: the tests stand in for ai.common.utils
+
+    remote = _remote_authority(repo_path)
+    if remote is None:
+        return
+    scheme, authority = remote
+    user = authority.rpartition('@')[0]
+    refuse_login(
+        authority if scheme != 'ssh' or ':' in user else '',
+        'tool_git: the Repository Path',
+        'remove it, and set Authentication Type to a Git connection, which keeps the user name, token and SSH key '
+        'secret',
+    )
 
 
 def _is_url(value: str) -> bool:

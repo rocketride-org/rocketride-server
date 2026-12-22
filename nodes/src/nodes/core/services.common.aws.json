@@ -4,16 +4,31 @@
 //
 {
 	"propertyDefinitions": {
-		"aws.accessKey": {
+		//
+		//	THE AWS CONNECTION'S FIELDS. Every node that signs AWS requests
+		//	with an access key lists all three, in this order, in its
+		//	"credentials" block, so the "aws" type has one form wherever it is
+		//	declared: one key, entered once, serves every such node. The
+		//	region is not among them: it is where a node's own resource is,
+		//	so it stays the node's setting.
+		//
+		"aws.accessKeyId": {
 			"type": "string",
-			"title": "Access key",
-			"description": "This is a key which gives access to your AWS resources. It is provided by the service provider. It is used to sign the requests you send to Amazon S3.",
-			"secret": true
+			"title": "Access key ID",
+			"description": "The ID of the AWS access key the nodes sign their requests with, such as AKIAIOSFODNN7EXAMPLE. It names the key and is not secret.",
+			"required": true
 		},
-		"aws.secretKey": {
+		"aws.secretAccessKey": {
 			"type": "string",
-			"title": "Secret key",
-			"description": "This is a key used to access the AWS services.",
+			"title": "Secret access key",
+			"description": "The access key's secret. It signs each request (AWS Signature Version 4) and is never sent.",
+			"secret": true,
+			"required": true
+		},
+		"aws.sessionToken": {
+			"type": "string",
+			"title": "Session token (optional)",
+			"description": "For temporary credentials from AWS STS only: the session token issued with them. Empty for a long-term access key.",
 			"secret": true
 		},
 		"aws.region": {

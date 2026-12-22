@@ -112,28 +112,32 @@ class RerankClient:
 
     _client: CohereClient
 
-    def __init__(self, logicalType: str, bag: Dict[str, Any], apikey: str):
+    def __init__(self, logicalType: str, bag: Dict[str, Any], connection: Any):
         """
         Initialize the Cohere rerank client from the connection's key.
 
         The model, the result count and the score threshold are each call's:
         ``rerank`` and ``rerank_with_threshold`` take them, so one client (one
-        connection) serves every call.
+        connection) serves every call, each on a model the connection allows.
 
         Args:
             logicalType: The logical type of the node.
             bag: Shared bag for cross-node communication.
-            apikey: The key of the node's Cohere connection, fetched by the IGlobal.
+            connection: The node's Cohere connection (the Credential the IGlobal fetched): its key, and the
+                models it allows (its ``profile`` scope).
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
         from ai.common.utils.outbound import httpx_kwargs
 
         self._logicalType = logicalType
+        self._connection = connection
 
         # The node calls the SDK synchronously only, so it builds the sync client alone
         self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
-        self._client = CohereClient(api_key=apikey, base_url='https://api.cohere.com', httpx_client=self._http_client)
+        self._client = CohereClient(
+            api_key=connection.fields['apikey'], base_url='https://api.cohere.com', httpx_client=self._http_client
+        )
 
     def close(self) -> None:
         """Close the httpx client the SDK sends through."""
@@ -154,6 +158,7 @@ class RerankClient:
 
         Raises:
             ValueError: If documents list is empty or query is empty.
+            CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).
             Exception: On Cohere API errors (auth, rate limit, server).
         """
         if not isinstance(query, str) or not query.strip():
@@ -173,6 +178,10 @@ class RerankClient:
         if not isinstance(model, str) or not model.strip():
             raise ValueError('Cohere model name is required')
         effective_model = model.strip()
+
+        # The model is one the node's connection allows (a named entry's, or the id typed for Custom), or
+        # nothing is sent
+        self._connection.require('profile', effective_model)
 
         try:
             response = self._client.rerank(

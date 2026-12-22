@@ -54,7 +54,7 @@ from ai.doors import channel as node_doors
 from ai.modules.task import task_channel
 from ai.doors.scope import ScopeRefused, scope_word
 from ai.modules.task.task_channel import ChannelStreams, handle
-from ai.modules.task.task_control import TaskControl
+from ai.modules.task.task_control import DeploymentRef, TaskControl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import TaskError
 from rocketlib.doors import DoorError, NodeFiles, setNodeChannel
@@ -92,7 +92,7 @@ def _control(**overrides):
         'key': '=control/' + uuid.uuid4().hex,
         'address': 'acme.monitor.webhook',
         'project_id': 'monitor',
-        'rung': 'spec',
+        'rung': 'me',
         'owner_kind': 'user',
         'userId': 'alice',
         'teamId': 'team-ops',
@@ -111,7 +111,12 @@ OTHER_PIPE = _control(address='acme.digest.webhook', project_id='digest')
 
 #: Org-1's Development team publication, as a caller reaches it (one control per caller), and as a
 #: team deployment's listener runs it (no caller).
-TEAM_PUB = _control(rung='team', owner_kind='team', teamId='team-dev', run_kind='deploy')
+TEAM_PUB = _control(
+    rung='team',
+    owner_kind='team',
+    teamId='team-dev',
+    deployment=DeploymentRef('org-1', '=team/team-dev', 'acme.monitor'),
+)
 TEAM_RUN = _control(rung='team', owner_kind='team', teamId='team-dev', userId='', caller_id='', env_team='team-dev')
 
 #: Org-1's org deployment run with no caller.

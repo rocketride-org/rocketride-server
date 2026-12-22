@@ -24,7 +24,8 @@
 /**
  * ArrayWidget — an array property is ONE leaf (plan P25): the stored value is
  * the whole list and every edit stores the whole list. Three item shapes:
- *   - an enum item → a checkbox list (pick a subset, in declaration order);
+ *   - an enum item, or a text item whose values the node's connection lists
+ *     exactly → a checkbox list (pick a subset, in declaration order);
  *   - a scalar item (string / number / integer / boolean) → one row per item
  *     with add / remove;
  *   - an object item (its own `properties`) → one small sub-form per item,
@@ -36,9 +37,12 @@
 import { CSSProperties, ReactElement } from 'react';
 import type { ServiceProperty } from 'rocketride';
 import { Button } from '../../button/Button';
+import { Checkbox } from '../../checkbox/Checkbox';
 import { commonStyles } from '../../../themes/styles';
 
-import { arrayItem, enumOptions, isFlagged, isGroup } from '../model';
+import { arrayItem, choicesFor, defaultOf, isDeprecated, isFlagged, isGroup, markDeprecated, notAllowedBy } from '../model';
+import type { IAllowance } from '../model';
+import { exactValues } from '../scopes';
 import BooleanWidget from './BooleanWidget';
 import EnumWidget from './EnumWidget';
 import { fieldStyles } from './PropertyField';
@@ -88,14 +92,6 @@ const styles = {
 		marginBottom: 3,
 	} as CSSProperties,
 
-	checkRow: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 8,
-		fontSize: 13,
-		cursor: 'pointer',
-	} as CSSProperties,
-
 	ghostNote: {
 		...commonStyles.textMuted,
 		fontStyle: 'italic',
@@ -139,6 +135,13 @@ export interface IArrayWidgetProps {
 	describedBy?: string;
 	/** Required state, announced on the group. */
 	required?: boolean;
+	/**
+	 * What the node's connection allows for the list's members: a list of
+	 * choices offers only the allowed ones; a list of text the connection
+	 * lists exactly becomes a checkbox list of those values. A stored member
+	 * that is not allowed stays, marked. Absent: nothing narrows it.
+	 */
+	allowance?: IAllowance;
 }
 
 // =============================================================================
@@ -151,7 +154,7 @@ export interface IArrayWidgetProps {
  * @param props - {@link IArrayWidgetProps}.
  * @returns The control.
  */
-export default function ArrayWidget({ id, property, value, ghost, onChange, disabled, describedBy, required }: IArrayWidgetProps): ReactElement {
+export default function ArrayWidget({ id, property, value, ghost, onChange, disabled, describedBy, required, allowance }: IArrayWidgetProps): ReactElement {
 	const item = arrayItem(property);
 	const title = String(property.title ?? property.name ?? 'Item');
 	// The frame's label names the group; items are named by title and position.
@@ -167,30 +170,30 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, disa
 	const itemType = typeof item?.type === 'string' ? item.type : 'string';
 	const list = Array.isArray(value) ? value : [];
 
-	// --- Enum item: pick a subset ---------------------------------------------
-	if (item && Array.isArray(item.enum)) {
-		const options = enumOptions(item);
+	// --- Enum item, or text the connection lists exactly: pick a subset -------
+	// A choice not offered (deprecated, not allowed) is listed only while it is among the values
+	const listed = allowance && !(item && Array.isArray(item.enum)) && itemType === 'string' ? exactValues(allowance.entry) : null;
+	if ((item && Array.isArray(item.enum)) || listed) {
+		const options: Array<[unknown, string]> = listed
+			? [...list.filter((member) => !listed.includes(String(member))).map((member): [unknown, string] => [member, `${String(member)} (${notAllowedBy(allowance!.connection)})`]), ...listed.map((entry): [unknown, string] => [entry, entry])]
+			: choicesFor(item!, list, allowance);
 		return (
 			<div style={styles.list} {...group}>
 				{requiredNote}
-				{options.map(([optionValue, label]) => {
-					const checked = list.includes(optionValue);
-					return (
-						<label key={String(optionValue)} style={{ ...styles.checkRow, ...(ghost ? fieldStyles.ghostControl : {}) }}>
-							<input
-								type="checkbox"
-								checked={checked}
-								disabled={disabled}
-								onChange={(event) => {
-									// Keep declaration order so the stored list is stable
-									const next = options.map(([candidate]) => candidate).filter((candidate) => (candidate === optionValue ? event.target.checked : list.includes(candidate)));
-									onChange(next);
-								}}
-							/>
-							<span>{label}</span>
-						</label>
-					);
-				})}
+				{options.map(([optionValue, label]) => (
+					<Checkbox
+						key={String(optionValue)}
+						label={label}
+						checked={list.includes(optionValue)}
+						disabled={disabled}
+						style={ghost ? fieldStyles.ghostControl : undefined}
+						onChange={(ticked) => {
+							// Keep declaration order so the stored list is stable
+							const next = options.map(([candidate]) => candidate).filter((candidate) => (candidate === optionValue ? ticked : list.includes(candidate)));
+							onChange(next);
+						}}
+					/>
+				))}
 			</div>
 		);
 	}
@@ -219,6 +222,9 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, disa
 								const name = typeof child.name === 'string' ? child.name : (typeof child.path === 'string' ? child.path.split('.').pop() ?? '' : '');
 								if (!name || isFlagged(child, 'hidden') || child.type === 'constant') return null;
 								const record = element !== null && typeof element === 'object' ? (element as Record<string, unknown>) : {};
+								// A deprecated child is drawn only while the item holds a value for it
+								const deprecated = isDeprecated(child);
+								if (deprecated && record[name] === undefined) return null;
 								const childId = `${id}-${index}-${name}`;
 								const set = (next: unknown): void => {
 									const copy = { ...record };
@@ -229,7 +235,7 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, disa
 								return (
 									<div key={name} style={styles.subField}>
 										<label style={styles.subLabel} htmlFor={childId}>
-											{String(child.title ?? name)}
+											{markDeprecated(String(child.title ?? name), deprecated)}
 											{isFlagged(child, 'required') && <span style={fieldStyles.required}> *</span>}
 										</label>
 										{renderScalar(childId, child, record[name], set, disabled || isFlagged(child, 'readonly'))}
@@ -266,15 +272,16 @@ export default function ArrayWidget({ id, property, value, ghost, onChange, disa
  * Renders one scalar control inside an array (item or object-item child).
  * Items carry no `path`, so they are addressed by position / short name. An
  * absent child key still MEANS the child's default, so a choice control shows
- * that default without writing it into the item.
+ * that default without writing it into the item. A deprecated choice is
+ * listed only while it is the value, and is never the default.
  */
 function renderScalar(id: string, descriptor: ServiceProperty, value: unknown, onChange: (next: unknown) => void, disabled: boolean | undefined, label?: string): ReactElement {
 	const type = typeof descriptor.type === 'string' ? descriptor.type : 'string';
 	const absent = value === undefined || value === null;
-	const shown = absent ? descriptor.default : value;
+	const shown = absent ? defaultOf(descriptor) : value;
 	const required = isFlagged(descriptor, 'required');
 	if (Array.isArray(descriptor.enum)) {
-		return <EnumWidget id={id} options={enumOptions(descriptor)} value={shown} ghost={absent && shown !== undefined} onChange={onChange} disabled={disabled} required={required} label={label} />;
+		return <EnumWidget id={id} options={choicesFor(descriptor, [shown])} value={shown} ghost={absent && shown !== undefined} onChange={onChange} disabled={disabled} required={required} label={label} />;
 	}
 	if (type === 'boolean') {
 		return <BooleanWidget id={id} value={shown === true} ghost={absent} onChange={onChange} disabled={disabled} required={required} label={label} />;
