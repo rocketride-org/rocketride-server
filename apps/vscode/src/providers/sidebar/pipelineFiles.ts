@@ -42,9 +42,10 @@ import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
-import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, starterReadme, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
+import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
 import type { PipeFileEvent } from '../../shared/util/pipeFileDecision';
 import { SerialQueue } from '../../shared/util/serialQueue';
+import { ensureStarterReadme } from '../../shared/util/pipelineSave';
 import { ReloadingCache, isUnderNodeModules } from '../../shared/util/reloadingCache';
 import { getPipelineProvider } from '../../extension';
 
@@ -134,6 +135,7 @@ export class PipelineFiles {
 			watcherPipe.onDidCreate(outsideNodeModules((uri) => this.enqueueCreatedFile(uri))),
 			watcherPipe.onDidDelete(outsideNodeModules((uri) => this.handleFileDeleted(uri))),
 			watcherPipe.onDidChange(outsideNodeModules((uri) => this.handleFileChanged(uri))),
+			vscode.workspace.onWillSaveTextDocument((event) => this.stampStoreOnSave(event)),
 			{
 				dispose: () => {
 					this.disposed = true;
@@ -306,18 +308,13 @@ export class PipelineFiles {
 				// the author picks the short id on PACKAGE › Identity.
 				const skeleton = emptyPipelineSkeleton(crypto.randomUUID());
 				await this.writePipeText(uri, skeleton, 'new empty file, wrote the starter pipeline');
-				await this.ensureStarterReadme(uri, skeleton);
+				await this.writeStarterReadme(uri, skeleton);
 				return;
 			}
 			case 'assign-id':
 				// Only a pipeline without a usable id gets here; assignProjectId
 				// re-reads the file and writes only while that is still so.
 				await this.assignProjectId(uri, null, 'had no project_id, assigned one');
-				return;
-			case 'assign-store':
-				// A saved pipe without a store block (plan §9): the default block is
-				// written the way a missing id is, re-read first.
-				await this.assignStoreBlock(uri);
 				return;
 			case 'refuse-dotted':
 				// Never rewritten: the user typed an address where a short id goes
@@ -346,43 +343,34 @@ export class PipelineFiles {
 
 
 	/**
-	 * Writes the default store block into a pipeline that has none. The file is
-	 * read again first and left alone if a block arrived meanwhile.
+	 * Stamps the default store block into a `.pipe` the editor is about to
+	 * save when it has none (plan §9: a pipe gets the block when it is saved
+	 * in the editor, packed or deployed). Runs for every save VS Code makes
+	 * (Ctrl+S, Run's save-first, auto save), as an edit to the document
+	 * before it is written, so the document and the file agree. A file that
+	 * only appears or changes on disk is never stamped (the watcher leaves it).
 	 */
-	private async assignStoreBlock(uri: vscode.Uri): Promise<void> {
-		const text = await this.readFileText(uri);
-		if (text === null) return;
+	private stampStoreOnSave(event: vscode.TextDocumentWillSaveEvent): void {
+		const { document } = event;
+		if (this.disposed || document.uri.scheme !== 'file' || !/\.pipe$/i.test(document.uri.fsPath)) return;
+		if (isUnderNodeModules(vscode.workspace.asRelativePath(document.uri, false))) return;
+		const text = document.getText();
 		const next = withStoreBlock(text);
 		if (next === undefined || next === text) return;
-		await this.writePipeText(uri, next, 'had no store block, wrote the default one');
-		await this.ensureStarterReadme(uri, next);
+		const all = new vscode.Range(document.positionAt(0), document.positionAt(text.length));
+		event.waitUntil(Promise.resolve([vscode.TextEdit.replace(all, next)]));
+		this.logger.info(`Pipeline ${vscode.workspace.asRelativePath(document.uri)}: had no store block, saved with the default one.`);
+		void this.writeStarterReadme(document.uri, next);
 	}
 
-	/**
-	 * Writes the starter README beside a pipeline that was just given the
-	 * default store block, when the folder has no such file: the block names
-	 * `./README.md`, and the file it names exists from the start. An author
-	 * who wants no README removes the path from the block and deletes the
-	 * file. A README that is already there is never replaced: two pipes may
-	 * share a folder and its README.
-	 */
-	private async ensureStarterReadme(uri: vscode.Uri, text: string): Promise<void> {
+	/** {@link ensureStarterReadme}, logged, never thrown. */
+	private async writeStarterReadme(uri: vscode.Uri, text: string): Promise<void> {
 		if (this.disposed) return;
-		const readme = starterReadme(text, path.basename(uri.fsPath).replace(/\.pipe$/i, ''));
-		if (!readme) return;
-		const target = vscode.Uri.joinPath(uri, '..', ...readme.relPath.split('/'));
 		try {
-			await vscode.workspace.fs.stat(target);
-			return;
-		} catch {
-			// Not there: written below
-		}
-		const file = vscode.workspace.asRelativePath(target);
-		try {
-			await vscode.workspace.fs.writeFile(target, Buffer.from(readme.content, 'utf8'));
-			this.logger.info(`Pipeline ${vscode.workspace.asRelativePath(uri)}: wrote the starter ${file}.`);
+			const written = await ensureStarterReadme(uri, text);
+			if (written) this.logger.info(`Pipeline ${vscode.workspace.asRelativePath(uri)}: wrote the starter ${vscode.workspace.asRelativePath(written)}.`);
 		} catch (error) {
-			this.logger.error(`Pipeline ${vscode.workspace.asRelativePath(uri)}: the starter ${file} could not be written (${error instanceof Error ? error.message : String(error)}).`);
+			this.logger.error(`Pipeline ${vscode.workspace.asRelativePath(uri)}: the starter README could not be written (${error instanceof Error ? error.message : String(error)}).`);
 		}
 	}
 

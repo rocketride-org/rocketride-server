@@ -86,10 +86,11 @@ test('the wrapped { pipeline: ... } shape is handled like the bare one', () => {
 
 // --- missing store block -------------------------------------------------------
 
-test('a pipeline with an id but no store block gets the default one', () => {
+test('the watcher leaves a pipe without a store block; a save stamps the default one', () => {
 	const bare = JSON.stringify({ schema: 2, components: [], project_id: ID_A });
-	assert.deepEqual(decide(bare, 'changed'), { kind: 'assign-store' });
-	assert.deepEqual(decide(JSON.stringify({ pipeline: { schema: 2, components: [], project_id: ID_A } })), { kind: 'assign-store' });
+	// A file that appears or changes on disk (checkout, pull, another tool) is never rewritten
+	assert.deepEqual(decide(bare, 'changed'), { kind: 'leave', reason: 'id-ok' });
+	assert.deepEqual(decide(JSON.stringify({ pipeline: { schema: 2, components: [], project_id: ID_A } })), { kind: 'leave', reason: 'id-ok' });
 	const stamped = withStoreBlock(bare + '\n');
 	assert.ok(stamped?.endsWith('\n'));
 	assert.deepEqual(JSON.parse(stamped ?? '').store, defaultStoreBlock());
