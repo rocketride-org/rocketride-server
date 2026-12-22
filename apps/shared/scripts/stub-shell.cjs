@@ -152,8 +152,18 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere.
-	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
+	// The bus: a test's emits (file-change notices and the like) go nowhere;
+	// not connected, and retained topics never publish.
+	ConnectionManager: {
+		getInstance: () => ({
+			emit: () => {},
+			on: () => () => {},
+			isConnected: () => false,
+			subscribe: () => () => {},
+		}),
+	},
+	// The retained system topic hosts publish the connection level on.
+	HOST_CONNECTION_TOPIC: 'host:connection',
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -285,6 +295,7 @@ const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
+	'modules/desktop/teamShare.ts': ['shareTargets'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',

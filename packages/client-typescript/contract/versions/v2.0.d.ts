@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 691b5d4b8bb0e9fa09a72ed095e56b1f8d3ed4af
+// Source commit: bb714d2b186302a7ccdeddc420a7fc9b85c9f413
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1930,6 +1930,89 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `tokens` (admins only) is the workspace out of tokens or running low;
+ * `payment_failed` (admins only) is a subscription of the workspace past due;
+ * `team_added`, `team_version` and `team_removed` are a team (or the whole
+ * workspace) adding an app, moving an app on the reader's Desktop to a newer
+ * `version`, and taking an app off; `team_joined` is the reader added to a
+ * team; `asked` is a member's open request for an app (admins only; `who` is
+ * the asker's display name, `givenName` their first name when the server
+ * sends it); `request` is the asker's own request once answered. A newer
+ * server may send kinds not listed here; a reader skips a kind it does not know.
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "payment_failed";
+    at: number;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_version";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+    version: number;
+} | {
+    key: string;
+    kind: "team_removed";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    givenName?: string | null;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -2018,6 +2101,35 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The asker's first name, when the account has one. */
+    givenName?: string | null;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -3774,6 +3886,26 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
+}
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -3875,7 +4007,19 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+            interval?: "month" | "year" | null;
+        } | null;
     };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -3990,6 +4134,8 @@ export interface AppManifestEntry {
     requiredPermissions?: string[];
     /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
     rung?: string;
+    /** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+    teamId?: string;
     /** An agent entry's one-line pitch from its store block. Absent on an app. */
     tagline?: string;
     /** An agent entry's search tags from its store block. Absent on an app. */
@@ -5498,6 +5644,16 @@ declare class AccountApi {
      */
     setTeamOrder(order: string[]): Promise<void>;
     /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
+    /**
      * Makes a team the user's HOME team: moves it to the front of their team order.
      *
      * @param teamId - The team ID to put first.
@@ -5529,8 +5685,14 @@ declare class AccountApi {
      *
      * @param orgId - Organisation UUID.
      * @param name  - The new organization name.
+     * @param options - Optional request settings.
+     * @param options.timeout - Per-request timeout in ms; on expiry the request
+     *   rejects and is dropped from the pending table (the rename may still land
+     *   on the server, so callers should re-read the organization).
      */
-    updateOrgName(orgId: string, name: string): Promise<void>;
+    updateOrgName(orgId: string, name: string, options?: {
+        timeout?: number;
+    }): Promise<void>;
     /**
      * Creates a new organization (workspace); the caller becomes its admin.
      *
@@ -5644,6 +5806,44 @@ declare class AccountApi {
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
     /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
+    /**
      * Fetches the flat list of teams in the organization.
      *
      * @param orgId - Organisation UUID.
@@ -5733,6 +5933,14 @@ declare class AccountApi {
      * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
