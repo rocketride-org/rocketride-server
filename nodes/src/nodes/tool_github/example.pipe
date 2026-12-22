@@ -53,7 +53,7 @@
       "id": "llm_anthropic_1",
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {"model": "claude-sonnet-4-6"},
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",
@@ -78,6 +78,7 @@
       "provider": "rocketride.tool_github",
       "name": "GitHub",
       "config": {
+        "connection": "GitHub",
         "type": "rocketride.tool_github",
         "defaultRepo": "rocketride-org/rocketride-server",
         "readOnly": true

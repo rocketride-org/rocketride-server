@@ -217,11 +217,12 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
 
     client = await _connect(server['uri'], on_event)
     try:
-        # Its own run on its own engine, never an earlier test's control. use()
+        # Its own run on its own engine (isolated: the engine's own status and
+        # output reach its caller), never an earlier test's control. use()
         # answers once the run confirmed running, so the text below always
         # reaches a running task
         pipeline = _pipeline(server['provider'])
-        started = await client.use(pipeline=pipeline)
+        started = await client.use(pipeline=pipeline, args=['--isolated'])
         assert started['converged'] == 'started', started
         token = started['token']
         await client.add_monitor({'token': token}, ['output'])
@@ -357,9 +358,10 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
     """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
     client = await _connect(server['uri'], None)
     try:
-        # A folder the engine's own folder lacks; no space, which the server would split on
+        # A folder the engine's own folder lacks; no space, which the server would split on. Isolated, so the
+        # run's own arguments reach its engine
         with pytest.raises(RuntimeError) as stopped:
-            await client.use(pipeline=_pipeline(server['provider']), args=['--log.file=missing/task.log'])
+            await client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--log.file=missing/task.log'])
         assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
     finally:
         await client.disconnect()

@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A component that connects to Perplexity AI's Sonar models for advanced natural language ", "processing with real-time web search capabilities. It supports tasks such as research, ", "question answering, and chat-based interactions with access to current web information. ", "Configurable with API keys and multiple model options including reasoning and deep research ", "models for comprehensive, fact-based responses."],
+	"description": ["A component that connects to Perplexity AI's Sonar models for advanced natural language ", "processing with real-time web search capabilities. It supports tasks such as research, ", "question answering, and chat-based interactions with access to current web information. ", "Configurable with API keys and a model choice ", "for comprehensive, fact-based responses."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -125,13 +125,6 @@
 			"description": "Perplexity AI model",
 			"default": "sonar",
 			"enum": {
-				"sonar-pro": {
-					"title": "Sonar Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 8000 }
-					]
-				},
 				"sonar": {
 					"title": "Sonar",
 					"properties": [
@@ -141,33 +134,36 @@
 				},
 				"sonar-reasoning-pro": {
 					"title": "Sonar Reasoning Pro",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 115200 },
 						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"sonar-reasoning": {
-					"title": "Sonar Reasoning",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"sonar-deep-research": {
 					"title": "Sonar Deep Research",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 115200 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
-				"sonar-pro-search": {
-					"title": "Perplexity: Sonar Pro Search",
+				"sonar-pro": {
+					"title": "Sonar Pro",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 8000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 8000 }
+					]
+				},
+				"sonar-reasoning": {
+					"title": "Sonar Reasoning",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"custom": {
@@ -188,7 +184,8 @@
 		"type": "perplexity",
 		"label": "Perplexity",
 		"description": "The Perplexity API, with an API key.",
-		"properties": ["llm_perplexity.apikey"]
+		"properties": ["llm_perplexity.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -201,7 +198,7 @@
 	"test": {
 		"profiles": ["sonar"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "secretFields": { "apikey": "pplx-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "secretFields": { "apikey": "pplx-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
