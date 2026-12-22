@@ -370,6 +370,10 @@ test('inline code is styled as a span; a fenced or indented block with no langua
 	assert.doesNotMatch(highlighted, /<pre\b/);
 });
 
+test('a fence with nothing in it yet shows no text', () => {
+	assert.doesNotMatch(renderToStaticMarkup(<MarkdownRenderer content={'```js\n```'} />), /undefined/);
+});
+
 test('inheritText: inline code keeps its typeface and box but takes the note color and size', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer inheritText content="run `npm test` now" />);
 	assert.match(html, /<code style="background-color:var\(--rr-bg-widget\);[^"]*font-family:var\(--rr-font-mono, monospace\)">npm test<\/code>/);

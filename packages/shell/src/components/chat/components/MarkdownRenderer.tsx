@@ -327,7 +327,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				code: ({ node: _node, className, children, ...rest }: any) => {
 					const match = /language-(\w+)/.exec(className ?? '');
 					const lang = match?.[1];
-					const text = String(children);
+					const text = String(children ?? '');
 					// react-markdown 10 passes no `inline` flag. A code span has no language
 					// class and no newline (CommonMark turns its line endings into spaces); a
 					// block's text, fenced or indented, always ends in one
