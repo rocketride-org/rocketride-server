@@ -66,6 +66,15 @@ LOCAL_ENGINE_ONLY_TOOL_NAMES = ('send_files',)
 FAKE_ARTIFACT = {'version': 3, 'pipelineName': 'demo', 'sha256': 'abc'}
 FAKE_DEPLOYMENT = {'projectId': 'proj-1', 'teamId': 'team-1', 'version': 3, 'state': 'enabled', 'schedules': {}}
 
+# The task address use() answers beside the control id in its token slot (C.22):
+# stable across runs, where the control id names ONE run.
+FAKE_ADDRESS = 'acme.proj-fake.src-fake'
+
+# The provider of the entry source use() answers with, and its service
+# definition: a source its callers send data to, as the webhook declares it.
+FAKE_SOURCE_PROVIDER = 'rocketride.webhook'
+FAKE_SOURCE_DEF = {'title': 'Webhook', 'classType': ['source', 'webhook'], 'sourceKind': 'request'}
+
 
 class FakeEngineClient:
     def __init__(
@@ -83,9 +92,9 @@ class FakeEngineClient:
         base_url='http://localhost:5565',
         fs_stat_result=None,
         fs_get_url_result='https://signed.example/f?sig=abc',
-        env_keys=None,
         auth=None,
-        capabilities=None,
+        credential_types=None,
+        credential_records=None,
     ):
         self._tasks = (
             tasks
@@ -97,7 +106,6 @@ class FakeEngineClient:
         self._nodes = nodes if nodes is not None else [{'type': 'parse'}]
         self._token = token
         self._result = result
-        self._public_token = public_token
         self.base_url = base_url
         self.sent = []
         self.used = []
@@ -118,7 +126,6 @@ class FakeEngineClient:
             'get': dict(FAKE_DEPLOYMENT),
             'versions': {'rows': [dict(FAKE_ARTIFACT), {'version': 2}], 'total': 2, 'page': 1, 'pageSize': 50},
             'deploy': dict(FAKE_DEPLOYMENT),
-            'artifact': {'components': []},
             'set_schedule': dict(FAKE_DEPLOYMENT),
             'enable': dict(FAKE_DEPLOYMENT),
             'disable': {**FAKE_DEPLOYMENT, 'state': 'disabled'},
@@ -145,15 +152,15 @@ class FakeEngineClient:
             if services is not None
             else {
                 'services': {
-                    'ocr': {
+                    'rocketride.ocr': {
                         'title': 'OCR',
-                        'protocol': 'ocr',
+                        'protocol': 'rocketride.ocr',
                         'classType': ['source'],
                         'description': 'Optical character recognition component',
                     },
-                    'anthropic': {
+                    'rocketride.anthropic': {
                         'title': 'Anthropic LLM',
-                        'protocol': 'anthropic',
+                        'protocol': 'rocketride.anthropic',
                         'classType': ['agent', 'tool'],
                         'description': 'Anthropic-backed LLM component',
                     },
@@ -162,6 +169,9 @@ class FakeEngineClient:
             }
         )
         self._service_defs = service_defs if service_defs is not None else dict(self._services.get('services', {}))
+        # The entry source use() answers with (FAKE_SOURCE_PROVIDER) is always
+        # defined, so a start tool that reads its source's kind finds it
+        self._service_defs.setdefault(FAKE_SOURCE_PROVIDER, dict(FAKE_SOURCE_DEF))
         self._validate_result = validate_result if validate_result is not None else {'errors': [], 'warnings': []}
         self._resolve_config_result = resolve_config_result or {}
         self.resolve_config_calls = []
@@ -181,11 +191,14 @@ class FakeEngineClient:
         # for tests asserting engine_factory() built a per-caller client from
         # the right ContextVar-carried value (rather than the service config).
         self.auth = auth
-        self._env_keys = env_keys if env_keys is not None else []
-        self.get_environment_keys_calls = 0
-        # The capability tags of the engine's sign-in result (or an exception to raise)
-        self._capabilities = capabilities if capabilities is not None else []
-        self.get_capabilities_calls = 0
+        # -- Agent Connections (credentials.types / credentials.list) --
+        # credential_types: the types the server serves ([{type, label, ...}])
+        # or an exception to raise; credential_records: every record the
+        # unfiltered credentials.list answers, or an exception to raise.
+        self._credential_types = credential_types if credential_types is not None else []
+        self._credential_records = credential_records if credential_records is not None else []
+        self.credential_types_calls = 0
+        self.credential_list_calls = 0
         self.closed = False
         self.close_calls = 0
 
@@ -223,10 +236,11 @@ class FakeEngineClient:
         self.used.append(kwargs)
         return {
             'token': self._token,
-            'publicToken': self._public_token,
-            'id': 'abcd1234.websrc',
+            'id': FAKE_ADDRESS,
+            'address': FAKE_ADDRESS,
             'projectId': 'proj-fake',
             'source': 'src-fake',
+            'provider': FAKE_SOURCE_PROVIDER,
             **kwargs,
         }
 
@@ -283,9 +297,6 @@ class FakeEngineClient:
 
     async def deploy_deploy(self, project_id, version, team_id):
         return self._deploy('deploy', project_id=project_id, version=version, team_id=team_id)
-
-    async def deploy_artifact(self, project_id, version):
-        return self._deploy('artifact', project_id=project_id, version=version)
 
     async def deploy_set_schedule(self, project_id, source_id, schedule, team_id, *, ttl=None):
         return self._deploy(
@@ -381,17 +392,17 @@ class FakeEngineClient:
             raise self.log_trace_result
         return self.log_trace_result
 
-    async def get_environment_keys(self):
-        self.get_environment_keys_calls += 1
-        if isinstance(self._env_keys, Exception):
-            raise self._env_keys
-        return list(self._env_keys)
+    async def credential_types(self):
+        self.credential_types_calls += 1
+        if isinstance(self._credential_types, Exception):
+            raise self._credential_types
+        return [dict(entry) for entry in self._credential_types]
 
-    async def get_capabilities(self):
-        self.get_capabilities_calls += 1
-        if isinstance(self._capabilities, Exception):
-            raise self._capabilities
-        return list(self._capabilities)
+    async def credential_list(self):
+        self.credential_list_calls += 1
+        if isinstance(self._credential_records, Exception):
+            raise self._credential_records
+        return [dict(record) for record in self._credential_records]
 
     async def close(self):
         self.close_calls += 1

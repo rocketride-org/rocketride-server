@@ -4,12 +4,14 @@
 # MIT License
 # Copyright (c) 2026 RocketRide
 #
-# engine-base plus a warmed wheel cache. Tagged with the engine version, as is
-# the engine-base it is built FROM: the task protocol is not versioned, so a
-# server only ever starts a node image of its own version.
+# engine-base plus a warmed wheel cache and tiktoken's encodings. Tagged with
+# the engine version, as is the engine-base it is built FROM: the task protocol
+# is not versioned, so a server only ever starts a node image of its own
+# version.
 #
 #   docker build -f docker/Dockerfile.node \
 #     --build-arg ENGINE_BASE=rocketride/engine-base:<version> \
+#     --build-context seed-nodes=dist/server/seed/nodes \
 #     -t rocketride/node:<version> .
 # ---------------------------------------------------------------------------
 
@@ -23,12 +25,59 @@ ENV UV_CACHE_DIR=/opt/uv-cache \
     UV_LINK_MODE=copy
 
 USER root
-RUN mkdir -p "$UV_CACHE_DIR" && chown rocketride:rocketride "$UV_CACHE_DIR"
+RUN mkdir -p "$UV_CACHE_DIR" && chown rocketride:rocketride "$UV_CACHE_DIR" && chmod 2775 "$UV_CACHE_DIR"
 COPY --chmod=0755 docker/warm-wheel-cache.sh /usr/local/bin/warm-wheel-cache
 USER rocketride
 
-# Downloaded here, never copied from the build host.
-RUN warm-wheel-cache
+# Downloaded here, never copied from the build host. Group-writable in the same
+# RUN, as engine-base does: a task may run as another uid in the image's group,
+# and uv writes into its cache.
+#
+# The nodes a run downloads are not in this image; the cache is warmed for each
+# of them from its requirement files. They come from the seed-nodes build
+# context (the build's dist/server/seed/nodes), mounted read-only for this RUN
+# alone, so none of them lands in a layer. A build without that context fails
+# here.
+RUN --mount=type=bind,from=seed-nodes,target=/tmp/seed-nodes \
+    touch /tmp/.layer-start \
+    && warm-wheel-cache /tmp/seed-nodes \
+    && find "$UV_CACHE_DIR" /opt/rocketride -cnewer /tmp/.layer-start -user rocketride \
+            -perm -u=w ! -perm -g=w ! -type l -exec chmod g+w {} + \
+    && rm /tmp/.layer-start
+
+# tiktoken's encodings. tiktoken downloads an encoding from
+# openaipublic.blob.core.windows.net the first time it is used, and a task's
+# network may not reach that host: the chunker's token mode loads one, and so
+# do the OpenAI embeddings node and a chat node that counts a prompt's tokens
+# with LangChain's OpenAI client. Here tiktoken itself fetches every encoding
+# it knows into TIKTOKEN_CACHE_DIR, under its own file names and hash checks,
+# from a throwaway install of the chunker's requirement file (no uv cache: the
+# warmed one stays as it is). A file is named by the hash of the URL it came
+# from, so the tiktoken a run installs finds it; test-node-image.sh loads each
+# one with no network as a run does. A task reads them from there: the
+# launchers keep the host's TIKTOKEN_CACHE_DIR out of a task. The folder is
+# group-writable, as the uv cache is: tiktoken raises when it cannot keep a
+# file it fetched in a TIKTOKEN_CACHE_DIR. The build needs to reach that host.
+# A folder, not a secret: hadolint reads the TOKEN in TIKTOKEN as one.
+# hadolint ignore=DL3064
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+USER root
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" && chown rocketride:rocketride "$TIKTOKEN_CACHE_DIR" && chmod 2775 "$TIKTOKEN_CACHE_DIR"
+USER rocketride
+RUN --mount=type=bind,from=seed-nodes,source=chunker,target=/tmp/chunker \
+    target=$(mktemp -d) \
+    && ./bin/uv pip install --quiet --no-cache -r /tmp/chunker/requirements.txt \
+            -c cache/constraints.txt \
+            --python ./engine \
+            --target "$target" \
+            --index-strategy unsafe-best-match \
+    && for attempt in 1 2 3; do \
+           ./engine -c 'import sys; sys.path.insert(0, sys.argv[1]); import tiktoken; names = tiktoken.list_encoding_names(); [tiktoken.get_encoding(name) for name in names]; print("tiktoken %s: %s" % (tiktoken.__version__, ", ".join(names)))' "$target" && break; \
+           if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+           sleep 10; \
+       done \
+    && rm -rf "$target" \
+    && du -sh "$TIKTOKEN_CACHE_DIR"
 
 # The Launcher supplies the whole command line. tini reaps the uv processes a
 # task spawns.

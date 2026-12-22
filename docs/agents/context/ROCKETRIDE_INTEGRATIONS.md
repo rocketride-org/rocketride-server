@@ -100,19 +100,29 @@ unencrypted. Three rules apply:
 
 1. On an engine not bound to localhost (the Docker image is one), an API key must start
    with `rr_`. This does not apply on a localhost bind.
-2. Set `ROCKETRIDE_URI` so tool calls reach your engine. For an engine in Docker on the
-   same machine as the client, use `ROCKETRIDE_URI=ws://127.0.0.1:5565`. For an engine
+2. Set `RR_MCP_ENGINE_URI` on the engine so tool calls reach it. For an engine in Docker on
+   the same machine as the client, use `RR_MCP_ENGINE_URI=ws://127.0.0.1:5565`. For an engine
    reached from other machines, put it behind a TLS proxy and use
-   `ROCKETRIDE_URI=wss://<public host>`. The MCP server refuses to start if
-   `ROCKETRIDE_URI` is an unencrypted address (`ws://` or `http://`) for any host that is
+   `RR_MCP_ENGINE_URI=wss://<public host>`. The MCP server refuses to start if
+   `RR_MCP_ENGINE_URI` is an unencrypted address (`ws://` or `http://`) for any host that is
    not a loopback address (`localhost`, `127.0.0.1`, `::1`). A LAN address of the
-   engine's own machine is refused too. If neither `ROCKETRIDE_URI` nor `MCP_RESOURCE_IDENTIFIER`
-   is set, engine image 3.6.0 and earlier connect MCP tool calls to RocketRide Cloud, where
-   they fail with `Invalid or revoked API key`.
-3. `ROCKETRIDE_URI` and `MCP_RESOURCE_IDENTIFIER` are not interchangeable.
+   engine's own machine is refused too. It is the engine's own setting: `ROCKETRIDE_URI` is
+   what a client reads. Engine images before 4.0 read it as `ROCKETRIDE_URI`; on image 3.6.0
+   and earlier, with neither it nor `MCP_RESOURCE_IDENTIFIER` set, MCP tool calls connect to
+   RocketRide Cloud, where they fail with `Invalid or revoked API key`.
+3. `RR_MCP_ENGINE_URI` and `MCP_RESOURCE_IDENTIFIER` are not interchangeable.
    `MCP_RESOURCE_IDENTIFIER` is the public URL of your `/mcp` endpoint. For OAuth sign-in on
    a self-hosted engine it must equal that URL exactly. `MCP_EXPECTED_AUDIENCE` is also
-   needed, but only when the engine is not bound to localhost. API key sign-in needs neither.
+   needed, but only when the engine is not bound to localhost. API key sign-in needs neither
+   to sign in.
+4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link a
+   file-drop tool returns (`upload_url`) names the MCP server's own address. With only
+   `RR_MCP_ENGINE_URI=wss://<public host>` set, tool calls reach the engine but the link
+   still names this machine (for the Docker image, `http://127.0.0.1:5565`), so a client
+   elsewhere sends its upload to itself. For clients on other machines also set
+   `MCP_RESOURCE_IDENTIFIER=https://<public host>/mcp`, whichever way they sign in, on an
+   engine that is not bound to localhost: an engine bound to localhost always names
+   `http://127.0.0.1:<port>`.
 
 A reverse proxy in front of an engine bound to localhost makes remote callers look local:
 `send_files`, which uploads files from the engine host's own disk, is then offered to anyone
@@ -164,8 +174,8 @@ pipeline starts:
 ```json
 {
 	"id": "webhook_1",
-	"provider": "webhook",
-	"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" }
+	"provider": "rocketride.webhook",
+	"config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" }
 }
 ```
 
@@ -175,39 +185,47 @@ lanes you need (ROCKETRIDE_PIPELINES.md §Lanes).
 
 ### URL and credentials
 
-When the pipeline starts, the Project Log (IDE task monitor) publishes three things:
+When the pipeline starts, the source node's **Endpoint Info** panel (on the canvas node and
+in the DEVELOPMENT panel) shows:
 
-- **Webhook interface URL** — `<server>/webhook/<project_id>/<source>`, where
-  `project_id` is the pipeline's GUID and `source` is the source component id
-  (e.g. `webhook_1`). On a local engine `<server>` defaults to `http://localhost:5565`.
-- **Public Authorization Key** — a `pk_...` token.
-- **Private Token** — a `tk_...` token.
+- **Endpoint URL** — `<server>/webhook/<address>`, the dotted address
+  `<developerId>.<pipelineId>.<source>`, e.g.
+  `https://api.rocketride.ai/webhook/acme.docBrain.webhook_1`. On a local engine
+  `<server>` defaults to `http://localhost:5565`. The path takes the whole address
+  grammar: a root pins one rung and never falls through
+  (`/webhook/@Production/acme.docBrain.webhook_1`, or
+  `/webhook/=team/<tid>/acme.docBrain.webhook_1` for a URL that survives a team
+  rename); `/task/data/<address>` is the same door.
+- **Address** — the same `developerId.pipelineId.source`; what a key is scoped to.
+- **Key for this endpoint** — a **Create API key** button that mints an account key
+  scoped to `task.data` on exactly this address, frozen to your home team, shown once.
+  It is listed in Settings › Account › API Keys, where you revoke it.
 
-The legacy `POST <server>/webhook` (no path segments) also works; address the run with a
-`?token=<task token>` query parameter or a task-scoped key.
+The notes carry no credential: the endpoint is reached with an account API key, never a
+per-run key.
 
 ### Authentication
 
-All requests carry an `Authorization` header. The `Bearer` scheme prefix is optional — the
-server strips it if present. Three credential types are accepted:
+Every request carries an **account API key** (`rr_...`) in the `Authorization` header
+(`Bearer` prefix optional). `?auth=` on the URL is not accepted. Who pays is whose key is
+on the request.
 
-| Credential | Prefix | Scope | Use it for |
-|---|---|---|---|
-| Public Authorization Key | `pk_` | data submission only, locked to this one run | handing to external systems (n8n, partners, webhooks) |
-| Private Token | `tk_` | this one run only: send data, monitor, read status and pipeline, terminate, restart | your own server-side automation; never share |
-| Account API key | — | your whole account | first-party callers; enables the selectors below |
+| Key | Scope | Use it for |
+|---|---|---|
+| Endpoint-scoped key (from the panel's Create API key) | `task.data` on one address, one team | handing to external systems that can set a header (n8n, scripts, partners); native GitHub/Stripe webhooks cannot, so they go through a relay that verifies the provider signature and adds the key |
+| Account key with an `endpoints` list (Settings › Account › API Keys) | `task.data` on the listed addresses or `developerId.pipelineId.*` | several webhooks of one integration |
+| Full account key | your whole account | first-party callers and your own automation |
 
-With an **account API key** and the path-addressed URL, the server resolves *your* running
-task for that project/source — your dev run by default. Two query selectors change that:
-`?teamId=<id>` addresses the team's deploy run of the same project, and `?runKind=deploy`
-addresses your personal deploy run. `pk_`/`tk_` keys are already locked to their run, so
-they need no token or selector at all. They are task-capability keys, not account keys: over
-WebSocket or HTTP they can only send that run's own commands (a `pk_` only data and event
-subscription; a `tk_` also status, pipeline, terminate and restart). Account, deploy, store,
-log and launch commands are refused for both, so use an account API key for those.
-
-If the pipeline is not running, the call fails with `Your pipeline is not running` —
-webhook endpoints exist only while their pipeline is up.
+The server resolves the address through the caller's rungs, one rung at a time: `@me` (a
+run of a pipeline the caller sent, such as a Play'd one, or of their personal deployment),
+each team in their team order (`@team`), the active organization (`@org`), then the store
+(`@public`). On each rung the caller's run there answers as it is, else that rung's
+publication starts one, before any later rung is looked at. An address that names a version
+(`acme.docBrain:2`) is always answered by a run of that published version, never by a
+pipeline the caller sent. A key with an `endpoints` scope is the account's own credential,
+so it reaches that account's live run of a pipeline it sent like any other call: stop a
+Play'd run before pointing a production webhook at the same pipe. A name nothing publishes
+fails with `not_found` listing the rungs tried.
 
 ### Calling it
 
@@ -215,7 +233,7 @@ Multipart upload (file plus text fields):
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -F 'file=@document.pdf' \
      -F 'question=What is this about?'
 ```
@@ -224,7 +242,7 @@ Raw body stream (any content type; `Content-Disposition` names the file):
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -H 'Content-Type: application/pdf' \
      -H 'Content-Disposition: attachment; filename=document.pdf' \
      --data-binary @document.pdf
@@ -234,7 +252,7 @@ Plain text or JSON:
 
 ```bash
 curl -X POST "$WEBHOOK_URL" \
-     -H "Authorization: $ROCKETRIDE_PUBLIC_KEY" \
+     -H "Authorization: Bearer $ROCKETRIDE_API_KEY" \
      -H 'Content-Type: application/json' \
      -d '{"customer": "ACME", "total": 129.90}'
 ```
@@ -297,14 +315,14 @@ Any pipeline with a `webhook` (or `chat`/`dropper`) source is callable with n8n'
 | Setting | Value |
 |---|---|
 | Method | `POST` |
-| URL | the pipeline's webhook interface URL (from the Project Log) |
-| Header | `Authorization: <public authorization key>` |
+| URL | the pipeline's webhook interface URL, `<server>/webhook/<developerId>.<pipelineId>.<source>` (from the source node's Endpoint Info) |
+| Header | `Authorization: Bearer rr_...`: an account key, or one scoped to this endpoint (§Authentication) |
 | Body | JSON payload (or multipart / raw, as above) |
 
 The pipeline's `response_*` nodes determine what the HTTP Request node receives back, so a
 typical n8n workflow is `Webhook trigger -> HTTP Request (RocketRide) -> Respond to
-Webhook`. Remember the run must be up — a stopped pipeline answers
-`Your pipeline is not running`.
+Webhook`. A deployed pipeline that is not running is started by the call; a live run of a
+pipeline the key's account sent answers first (§Authentication).
 
 ### Calling n8n from a pipeline (`tool_n8n`)
 
@@ -313,39 +331,41 @@ The `tool_n8n` node triggers n8n workflows. It has two faces:
 - **Pipeline step** — wire a lane into it; it POSTs the data to the workflow's webhook and
   emits the workflow's response on its output lanes. Deterministic: fires on every item.
 - **Agent tool** — attach it to an agent via `control` and the agent gets callable tools
-  (`n8n.trigger_workflow`, `n8n.list_workflows`, `n8n.get_workflow`,
-  `n8n.list_executions`, `n8n.get_execution`, `n8n.activate_workflow`,
-  `n8n.deactivate_workflow`), letting the LLM decide at runtime which automation to fire.
+  (`trigger_workflow`, `list_workflows`, `get_workflow`, `list_executions`,
+  `get_execution`, `activate_workflow`, `deactivate_workflow`, each called as
+  `<nodeId>.<function>`), letting the LLM decide at runtime which automation to fire.
 
-As a pipeline step (adapted from the shipped round-trip template):
+As a pipeline step (adapted from the shipped round-trip template). Pipeline file:
 
 ```json
 {
 	"id": "tool_n8n_1",
-	"provider": "tool_n8n",
+	"provider": "rocketride.tool_n8n",
 	"config": {
-		"type": "tool_n8n",
-		"baseUrl": "${ROCKETRIDE_N8N_URL}",
-		"apiKey": "${ROCKETRIDE_N8N_KEY}",
+		"connection": "n8n",
+		"type": "rocketride.tool_n8n",
 		"workflow": "my-workflow-path",
-		"mode": "sync",
-		"parameters": {}
+		"mode": "sync"
 	},
 	"input": [{ "lane": "text", "from": "webhook_1" }]
 }
 ```
 
+The node always takes an n8n connection (type `n8n`, standard name `n8n`), which holds the n8n
+URL, the optional public API key (`X-N8N-API-KEY`, needed only for listing, inspecting, polling
+and `async` mode) and the credential the workflow's Webhook node checks. The node's settings
+hold none of them.
+
 Key config fields (see the `tool_n8n` schema for the full set):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `baseUrl` | `http://localhost:5678` | Your n8n instance URL |
-| `apiKey` | — | n8n public API key (`X-N8N-API-KEY`); needed only for listing/inspecting/polling and `async` mode |
+| `connection` | — | The name of the n8n connection (required) |
 | `workflow` | — | The webhook path the target workflow listens on |
 | `payloadMode` | `simple` | `simple` sends `{"data": "<text>"}`; `structured` sends `{text, documents:[{content, metadata}]}` preserving document boundaries |
 | `mode` | `sync` | `sync` waits for the webhook response; `async` triggers then polls executions via the public API |
 | `syncTimeout` / `asyncTimeout` | `30` / `120` | Max seconds to wait (sync 1-3600, async 5-3600) |
-| `webhookAuth` | `none` | Auth configured on the workflow's Webhook node: `none` / `header` / `basic` / `bearer` / `jwt` |
+| `webhookAuth` | `none` | The kind of auth the workflow's Webhook node checks: `none` / `header` / `basic` / `bearer` / `jwt`; the credential itself is the connection's |
 | `verifyTls` | on | Disable only for a self-signed local n8n over HTTPS |
 | `readOnly` | on | Blocks activate/deactivate operations |
 
@@ -372,7 +392,7 @@ results carry a `url` deep-link to the execution in n8n's UI.
 
 **Reachability.** Both directions are plain HTTP, so process placement decides the URL:
 
-| RocketRide runs... | n8n Base URL to configure |
+| RocketRide runs... | n8n URL to set in the n8n connection |
 |---|---|
 | Locally (native process) | `http://localhost:5678` |
 | In Docker | `http://host.docker.internal:5678` (Linux: add the `host-gateway` extra host), or same Docker network + `http://n8n:5678` |
@@ -381,8 +401,9 @@ results carry a `url` deep-link to the execution in n8n's UI.
 The same physics applies in reverse: n8n in Docker calling a native RocketRide must use
 `host.docker.internal`, not `localhost`. If n8n itself sits behind Docker or a reverse
 proxy, set n8n's `WEBHOOK_URL` env var to its externally reachable URL, or it advertises
-webhook URLs nobody can reach. Configure the node through env vars rather than
-hardcoding: `ROCKETRIDE_N8N_URL` (base URL) and `ROCKETRIDE_N8N_KEY` (public API key).
+webhook URLs nobody can reach. The URL above goes in the n8n connection (Settings > Agent
+Connections), beside its public API key and webhook credential. No `${...}` placeholder:
+nothing fills one.
 
 **Round-trips** (RocketRide -> n8n -> RocketRide) chain both directions: pipeline A's
 `tool_n8n` step triggers a workflow whose HTTP Request node calls pipeline B's webhook;
@@ -398,67 +419,74 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 ### Setup
 
 1. Message `@BotFather` on Telegram, run `/newbot`, and copy the bot token it issues.
-2. Put the token in `.env` as a `ROCKETRIDE_*` variable so it substitutes server-side
-   (ROCKETRIDE_PIPELINES.md §Environment variable substitution).
-3. Author the pipeline with a `telegram` source and start it.
+2. In Settings > Agent Connections, add a Telegram bot connection (type `telegram`) named
+   `Telegram bot`, holding that token. The node's config names it: `"connection": "Telegram
+   bot"`. The node holds no token, and nothing fills a `${...}` placeholder
+   (ROCKETRIDE_PIPELINES.md §No placeholders: where values go). Telegram lets one listener
+   at a time take a bot's updates, so use one connection per pipeline that listens: give each
+   its own name.
+3. Author the pipeline with a `telegram` source.
+4. Make sure the person who runs it (or their team, or the workspace) has an OpenAI connection
+   named `OpenAI`: the LLM node (`llm_openai_1` below) names it, and its config holds no key.
+   Over MCP, `list_integrations` gives the setup steps. Then start the pipeline.
 
-Node configuration (fields live under `config.parameters`):
+Node configuration (`connection` at the root of `config`; the other fields live under
+`config.parameters`):
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `botToken` | string | — | Bot token from @BotFather (required) |
+| `connection` | string | — | The name of the Telegram bot connection that holds the bot token (required) |
 | `mode` | string | `polling` | `polling` works anywhere with no public URL; `webhook` needs a public HTTPS endpoint |
 | `webhookUrl` | string | — | Public HTTPS URL Telegram POSTs updates to; required in webhook mode |
 
 A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; the
-`question` node converts the `text` lane to `questions` for the LLM):
+`question` node converts the `text` lane to `questions` for the LLM). Pipeline file:
 
 ```json
 {
 	"name": "telegram-support-bot",
-	"description": "Answers Telegram messages with GPT-4o.",
+	"description": "Answers Telegram messages with GPT-6.2 Sol.",
 	"components": [
 		{
 			"id": "telegram_1",
-			"provider": "telegram",
+			"provider": "rocketride.telegram",
 			"config": {
-				"hideForm": true,
-				"mode": "Source",
-				"type": "telegram",
+				"connection": "Telegram bot",
+				"type": "rocketride.telegram",
 				"parameters": {
-					"botToken": "${ROCKETRIDE_TELEGRAM_TOKEN}",
 					"mode": "polling"
 				}
 			}
 		},
 		{
 			"id": "question_1",
-			"provider": "question",
-			"config": { "type": "question" },
+			"provider": "rocketride.question",
+			"config": {},
 			"input": [{ "lane": "text", "from": "telegram_1" }]
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
-			"config": {
-				"profile": "openai-4o",
-				"openai-4o": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
-				"parameters": {}
-			},
+			"provider": "rocketride.llm_openai",
+			"config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
 			"input": [{ "lane": "questions", "from": "question_1" }]
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }]
 		}
 	],
+	"source": "telegram_1",
 	"project_id": "REPLACE-WITH-A-FRESH-GUID",
 	"viewport": { "x": 0, "y": 0, "zoom": 1 },
-	"version": 1
+	"schema": 2
 }
 ```
+
+The `telegram` schema declares no `mode`, so the top-level `source` names the entry point.
+`llm_openai_1` holds no key: it names the `OpenAI` connection, found as the person's own, their
+home team's or the workspace's.
 
 ### Message routing
 
@@ -481,9 +509,8 @@ The **first answer** in the pipeline response is sent back to the originating ch
 automatically; additional answers are discarded, and no reply is sent if the pipeline
 produces none — so wire `response_*` nodes so the pipeline actually produces a response.
 Replies beyond Telegram's 4096-character limit are truncated with `...`; files above
-Telegram's 20 MB bot-API download limit are skipped. The task monitor shows the last 6
-characters of the bot token so you can verify which bot is connected without exposing the
-secret.
+Telegram's 20 MB bot-API download limit are skipped. The task monitor shows that a bot
+token is set and nothing of the token itself.
 
 ### Polling vs webhook mode
 
@@ -508,15 +535,15 @@ what arguments) or **deterministic** (fires for every item that flows through)?
 ### Agent-directed: `tool_http_request`
 
 `tool_http_request` is "curl for agents": it exposes a single tool, `http_request`
-(registered as `<serverName>.http_request`, default `http.http_request`), to any agent it
-is attached to. It has no data lanes — attach it on the control plane
+(the agent calls it as `<nodeId>.http_request`, for example `tool_http_request_1.http_request`),
+to any agent it is attached to. It has no data lanes — attach it on the control plane
 (ROCKETRIDE_PIPELINES.md §Control Connections & Invoke):
 
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
-	"config": { "type": "tool_http_request" },
+	"provider": "rocketride.tool_http_request",
+	"config": { "type": "rocketride.tool_http_request" },
 	"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
@@ -538,32 +565,37 @@ content_type}` — `json` is auto-parsed when the response is JSON, otherwise `n
 |---|---|---|
 | `allowGET` ... `allowDELETE` | `true` | Per-method toggles |
 | `allowHEAD`, `allowOPTIONS` | `false` | Off by default |
-| `urlWhitelist` | empty | Rows of `{ "whitelistPattern": "<regex>" }` the final URL must match. **Empty allows ALL public URLs** (a config warning reminds you); mandatory, exact https hosts only, while `authType` is set |
-| `authType` | `none` | Credential sent with every request: `none`, `bearer` (`authToken`), `basic` (`authUsername` + `authPassword`), or `api_key` (`authHeaderName` + `authHeaderValue`, header only) |
-| `defaultHeaders` | empty | Rows of `{ "headerName", "headerValue" }` sent with every request; a per-call header of the same name wins. `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding` refused. Non-empty rows require a pinned https whitelist |
+| `urlWhitelist` | empty | Rows of `{ "whitelistPattern": "<regex>" }` the final URL must match. **Empty allows ALL public URLs** (a config warning reminds you); with a connection it is optional and only narrows the connection's server |
+| `authType` | `none` | `none`: the caller supplies auth per request. `connection`: the credential is the HTTP API connection's, named in `connection` |
+| `defaultHeaders` | empty | Rows of `{ "headerName", "headerValue" }` sent with every request; a per-call header of the same name wins. `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding` and the connection's API key header refused. Without a connection, non-empty rows require a whitelist pinning exact https hosts |
 | `rateLimitPerSecond` | `10` | Token-bucket per-second cap |
 | `rateLimitPerMinute` | `100` | Broader throttle |
 | `maxConcurrentRequests` | `5` | In-flight cap |
 
 These live directly in the node's `config`, e.g.
-`"config": { "type": "tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
+`"config": { "type": "rocketride.tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
 For production, always set `urlWhitelist`; an invalid regex fails config validation
 rather than widening the restriction. When a rate limit is hit the call fails immediately
 with a retry hint rather than queueing; set all three limits to `0` to disable rate
 limiting entirely.
 
-To call an API with a secret, put the credential in the node config and reference it as a
-`${ROCKETRIDE_*}` placeholder: the engine substitutes it from the org/team/user environment
-when the pipeline starts, so it never reaches the browser, the agent, or the pipeline JSON.
+To call an API with a secret, set `authType` to `connection` and name an HTTP API connection
+(type `http`, standard name `HTTP API`) in the node's `connection`. The connection holds the
+API's URL, `http://` or `https://` (its server, and optionally the path every request stays
+under), and the credential (a bearer token, a user name and password, or an API key header);
+the node sends it only to that server, over that scheme and port, under that path, and it is not in the browser or the
+pipeline file. The node does not give it to the agent, but a response that repeats it is
+returned to the agent as it is. The whitelist is optional there and only narrows it. With
+`authType` `none` the node takes no connection and names none. Pipeline file:
 
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
+	"provider": "rocketride.tool_http_request",
 	"config": {
-		"type": "tool_http_request",
-		"authType": "bearer",
-		"authToken": "${ROCKETRIDE_GITHUB_TOKEN}",
+		"connection": "HTTP API",
+		"type": "rocketride.tool_http_request",
+		"authType": "connection",
 		"urlWhitelist": [{ "whitelistPattern": "^https://api\\.github\\.com(?:/|$)" }],
 		"defaultHeaders": [{ "headerName": "Accept", "headerValue": "application/vnd.github+json" }]
 	},
@@ -571,13 +603,11 @@ when the pipeline starts, so it never reaches the browser, the agent, or the pip
 }
 ```
 
-With `authType` set, the node refuses to start without an exact-host `https://` whitelist
-(a configured token must not be sendable to any host the agent names), fails loudly if the
-placeholder did not resolve, and rejects per-call `bearer_token`, `basic_auth`, `auth` other
+With a connection, the node rejects per-call `bearer_token`, `basic_auth`, `auth` other
 than `{type: none}`, and `Authorization` / `Proxy-Authorization` / `Cookie` / `Host` headers
 so the agent cannot swap the credential. To fetch tokened and
-anonymous hosts from the same agent, attach two `tool_http_request` nodes with different
-`serverName` values. Never hardcode secrets in the pipeline JSON, and do not route them
+anonymous hosts from the same agent, attach two `tool_http_request` nodes; the agent tells
+their tools apart by node id. Never hardcode secrets in the pipeline JSON, and do not route them
 through the agent's instructions: that puts the secret in the model context.
 
 ### Deterministic: `tool_n8n` as a pipeline step
@@ -603,13 +633,14 @@ npm install -g rocketride     # or npx rocketride for a local install
 Every command takes `--uri <uri>` (default: `ROCKETRIDE_URI` env var, else
 `http://localhost:5565` — note the CLI defaults to the *local* server),
 `--apikey <key>` (default: `ROCKETRIDE_APIKEY` env var), and
-`--json [file]` for a machine-readable result (one JSON value on stdout,
-or written to `file`; failures become an `{"error": ...}` envelope with a
-non-zero exit — parse that instead of scraping text).
+`--json` for a machine-readable result (one JSON value on stdout, or
+written to a file with `--json=<file>`; failures become an `{"error": ...}`
+envelope with a non-zero exit — parse that instead of scraping text). A
+bare `--json` never takes the next argument as its file.
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 on start, 1 on any error |
+| `rocketride start --pipeline <file>` | Starts a pipeline, prints its task token, exits | 0 / 1 |
 | `rocketride upload <files...> --pipeline <file>` | Starts the pipeline, uploads the files, **terminates the run** | 0 / 1 |
 | `rocketride upload <files...> --token <token>` | Uploads into an already-running task (does not stop it) | 0 / 1 |
 | `rocketride list` | One-shot list of your active tasks | 0 / 1 |
@@ -617,6 +648,8 @@ non-zero exit — parse that instead of scraping text).
 | `rocketride store <dir/type/write/rm/mkdir/stat>` | Cloud file store operations | 0 / 1 |
 | `rocketride app <create/verify/deploy>` | App scaffold / precheck / registry deploy | 0 / 1 |
 | `rocketride deploy <add/publish/run/schedule/...>` | Deploy lifecycle one-shots (deployment target) | 0 / 1 |
+
+Every command exits 2 when its command line cannot be parsed (an unknown flag, a flag with no value, a missing or stray argument, a group with no verb). Checks the commands above make after parsing, such as `start` with no pipeline, exit 1. `--help` and `--version` exit 0.
 
 `upload --pipeline` is the CI workhorse: one command exercises connect, auth, pipeline
 start, data flow, and teardown, and cleans up after itself. For live monitoring use
@@ -669,28 +702,29 @@ Notes for reliable CI runs:
 
 - **Secrets stay in env vars.** The CLI reads `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`,
   `ROCKETRIDE_PIPELINE`, and `ROCKETRIDE_TOKEN` from the environment, so no key needs to
-  appear on the command line. If the pipeline itself references `${ROCKETRIDE_*}`
-  placeholders (API keys for LLM nodes etc.), export those in the job env too — the client
-  forwards its `ROCKETRIDE_*` variables and the server substitutes them at start.
+  appear on the command line. Nothing the pipeline needs goes in the job env: its nodes'
+  keys are in the connections the pipeline names, found for the account the key belongs to
+  (its own, its home team's, its workspace's), and nothing fills a `${ROCKETRIDE_...}`
+  placeholder in a pipeline from the job env. A refused start prints one line per node,
+  `  <node>: <sentence>`, after the `Error:` line.
 - **Exit-code semantics.** The exit code covers connection, auth, pipeline start, and
   teardown failures. Per-file upload failures are reported in the output summary
   (`Failed uploads: N`) but do **not** flip the exit code — keep the fixture small and
   known-good, or grep the log if you need a per-file gate.
-- **Output is a TTY monitor** (box-style frames with ANSI codes) — noisy in a CI log but
-  harmless. Do **not** use `status` in CI: it monitors continuously until interrupted.
+- **Output is plain lines.** Every command is one-shot, and the CLI has no monitor command.
   For richer assertions drive the SDK directly (ROCKETRIDE_typescript_API.md §8 Events &
   Monitoring).
 - An alternative HTTP-level smoke for an always-on deployment: `curl` its webhook URL with
-  the `pk_` key (§Webhooks) and assert on the JSON response.
+  an `rr_` key scoped to that endpoint (§Webhooks) and assert on the JSON response.
 
 ---
 
 ## Cross-references
 
 - **Authoring the pipelines these integrations expose** — ROCKETRIDE_PIPELINES.md
-  (file format, lanes, source/response nodes, env substitution) and
-  ROCKETRIDE_COMPONENT_REFERENCE.md (node catalog; per-node schemas live in
-  `.rocketride/schema/<name>.json`).
+  (file format, lanes, source/response nodes, where values go) and
+  ROCKETRIDE_COMPONENT_REFERENCE.md (node catalog; `getService(name)` returns a node's
+  schema, and a local checkout copies it to `.rocketride/schema/<name>.json`).
 - **Driving pipelines from your own code** — ROCKETRIDE_python_API.md /
   ROCKETRIDE_typescript_API.md, §3 Pipeline Execution and §4 Sending Data; the full CLI
   reference is §15 of the TypeScript doc.

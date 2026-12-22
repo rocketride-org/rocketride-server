@@ -12,57 +12,67 @@ Provides text generation against an Ollama server running on your own hardware. 
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
-
-Default: **Llama 3.3** (`llama3_3`).
-
-| Profile | Model | Context |
-| ------- | ----- | ------- |
-| `llama3_3` **(default)** | `llama3.3:latest` | 128,000 |
-| `llama4-latest` | `llama4:latest` | 10,000,000 |
-| `qwen3-latest` | `qwen3:latest` | 128,000 |
-
-<details>
-<summary><strong>View 20 more models</strong></summary>
-
-| Profile | Model | Context |
-| ------- | ----- | ------- |
-| `custom` | _(user-specified)_ | 16,385 |
-| `llama3_1-8b` | `llama3.1:8b` | 128,000 |
-| `llama3_1-70b` | `llama3.1:70b` | 128,000 |
-| `llama3_1-405b` | `llama3.1:405b` | 128,000 |
-| `phi4-14b` | `phi4` | 16,000 |
-| `llama3_2-3b` | `llama3.2` | 128,000 |
-| `llama3_2-1b` | `llama3.2:1b` | 128,000 |
-| `mistral-7b` | `mistral` | 32,000 |
-| `qwen2_5-7b` | `qwen2.5` | 128,000 |
-| `qwen2_5-0_5b` | `qwen2.5:0.5b` | 128,000 |
-| `qwen2_5-1_5b` | `qwen2.5:1.5b` | 128,000 |
-| `qwen2_5-3b` | `qwen2.5:3b` | 128,000 |
-| `qwen2_5-14b` | `qwen2.5:14b` | 128,000 |
-| `qwen2_5-32b` | `qwen2.5:32b` | 128,000 |
-| `qwen2_5-72b` | `qwen2.5:72b` | 128,000 |
-| `deepseek-r1-1_5b` | `deepseek-r1:1.5b` | 128,000 |
-| `deepseek-r1-7b` | `deepseek-r1:7b` | 128,000 |
-| `deepseek-r1-14b` | `deepseek-r1:14b` | 128,000 |
-| `deepseek-r1-32b` | `deepseek-r1:32b` | 128,000 |
-| `deepseek-r1-671b` | `deepseek-r1:671b` | 128,000 |
-
-</details>
-
 ## Configuration
 
-Pick a profile to prefill the Ollama model, context limit, and server URL. Use `custom` to supply another Ollama tag, context token count, output limit, and endpoint; its initial context value is 16,385 tokens and its output limit 4,096.
+Choose a model from the **Model** selector to set the Ollama model id and context
+limit. The default is **Qwen3.8-27B** (`qwen3.8:latest`), a mid-sized model (about 19 GB) that thinks
+before it answers. Listed models pin no output
+limit, so the node's default of 4,096 output tokens applies. Select **Custom model** to
+supply another Ollama tag, a context token count, and an output limit; its initial
+context value is 16,385 tokens, and an empty output limit keeps the 4,096 default.
+
+The model settings (the selector, a custom model id and its token limits), the temperature and the reasoning effort are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and server address and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature and the reasoning effort.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Qwen4-35B-A3B | `qwen4:latest` | 1,000,000 | — |
+| Qwen3.8-27B **(default)** | `qwen3.8:latest` | 256,000 | — |
+| Gemma 4 12B | `gemma4:12b` | 256,000 | — |
+| Gemma 4 31B | `gemma4:31b` | 256,000 | — |
+| Gemma 4 26B A4B | `gemma4:26b` | 256,000 | — |
+| Gemma 4 E4B | `gemma4:e4b` | 128,000 | — |
+| Gemma 4 E2B | `gemma4:e2b` | 128,000 | — |
+| Qwen 3 Latest | `qwen3:latest` | 40,000 | — |
+| Llama 4 Scout | `llama4:latest` | 10,000,000 | — |
+| DeepSeek R1 1.5B | `deepseek-r1:1.5b` | 128,000 | — |
+| DeepSeek R1 7B | `deepseek-r1:7b` | 128,000 | — |
+| DeepSeek R1 14B | `deepseek-r1:14b` | 128,000 | — |
+| DeepSeek R1 32B | `deepseek-r1:32b` | 128,000 | — |
+| DeepSeek R1 671B | `deepseek-r1:671b` | 160,000 | — |
+| Phi 4 14B | `phi4` | 16,000 | — |
+| Llama 3.3 70B | `llama3.3:latest` | 128,000 | — |
+| Llama 3.2 3B | `llama3.2` | 128,000 | — |
+| Llama 3.2 1B | `llama3.2:1b` | 128,000 | — |
+| Qwen 2.5 7B | `qwen2.5` | 32,000 | — |
+| Qwen 2.5 0.5B | `qwen2.5:0.5b` | 32,000 | — |
+| Qwen 2.5 1.5B | `qwen2.5:1.5b` | 32,000 | — |
+| Qwen 2.5 3B | `qwen2.5:3b` | 32,000 | — |
+| Qwen 2.5 14B | `qwen2.5:14b` | 32,000 | — |
+| Qwen 2.5 32B | `qwen2.5:32b` | 32,000 | — |
+| Qwen 2.5 72B | `qwen2.5:72b` | 32,000 | — |
+| Llama 3.1 8B | `llama3.1:8b` | 128,000 | — |
+| Llama 3.1 70B | `llama3.1:70b` | 128,000 | — |
+| Llama 3.1 405B | `llama3.1:405b` | 128,000 | — |
+| Mistral 7B | `mistral` | 32,000 | — |
+| Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: every Llama, DeepSeek R1, Phi 4, Mistral 7B, Qwen 2.5 and Qwen 3 entry. Newer open models of the
+same size have replaced them. The settings form does not offer them for a new choice. A pipeline that already uses
+one keeps it, and the form shows it marked deprecated. Move such pipelines to a current model, for example
+`qwen3.8:latest` in place of `llama3.3:latest` or `qwen3:latest`, or `gemma4:12b` in place of `phi4` or
+`llama3.1:8b`.
 
 ### Server base URL
 
-Point the node at the Ollama server, normally `http://localhost:11434`. If the URL does not end in `/v1`, the node appends it automatically, so both `http://localhost:11434` and `http://localhost:11434/v1` work.
+Point the node at the Ollama server; the default is `http://localhost:11434/v1`. If the URL does not end in `/v1`, the node appends it automatically, so both `http://localhost:11434` and `http://localhost:11434/v1` work.
 
 ### Temperature and reasoning effort
 
-Temperature defaults to `0`. When it is left unset for a reasoning model such as `gpt-oss`, the node uses `1.0`; set `reasoning_effort` to `low`, `medium`, or `high` when the selected model supports that control.
+Temperature is unset by default, and the node chooses it by model: `0` for standard models and `1.0` for reasoning models, detected by a stamped reasoning capability or a model name containing `gpt-oss`, `deepseek-r1`, `qwen3`, `qwen4`, `qwq`, `magistral`, or `-thinking`. Reasoning models also send `reasoning_effort` `low` unless you set `low`, `medium`, or `high` yourself; non-reasoning models send none unless one is set. An explicit temperature always wins.
 
-The OpenAI client requires a non-empty API key, so the node sends the placeholder `dummy-key`, which Ollama ignores.
+The OpenAI client requires a non-empty API key, so the node sends the placeholder `dummy-key`, which Ollama ignores. The node has no key setting and signs in to no server: an LLM URL with a user name or password in it is refused when the node starts. For a server that needs a key, use the OpenAI-Compatible API node with its connection.
 
 ## Upstream docs
 
@@ -78,15 +88,17 @@ The OpenAI client requires a non-empty API key, so the node sends the placeholde
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string` | **Model**<br/>Ollama model |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `ollama.profile` | `string` | **Model**<br/>LLM model | `"llama3_3"` |
-| `reasoning_effort` | `string` | **Reasoning Effort**<br/>Optional reasoning budget for reasoning models: low, medium, or high. Leave unset to let reasoning models auto-use 'low'; a value set here always wins. Ignored by non-reasoning models. |  |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `qwen4:latest`, `qwen3.8:latest`, `gemma4:12b`, `gemma4:31b`, `gemma4:26b`, `gemma4:e4b`, `gemma4:e2b`, `qwen3:latest`, `llama4:latest`, `deepseek-r1:1.5b`, `deepseek-r1:7b`, `deepseek-r1:14b`, `deepseek-r1:32b`, `deepseek-r1:671b`, `phi4`, `llama3.3:latest`, `llama3.2`, `llama3.2:1b`, `qwen2.5`, `qwen2.5:0.5b`, `qwen2.5:1.5b`, `qwen2.5:3b`, `qwen2.5:14b`, `qwen2.5:32b`, `qwen2.5:72b`, `llama3.1:8b`, `llama3.1:70b`, `llama3.1:405b`, `mistral`, `custom` | `"qwen3.8:latest"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16385` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `serverbase` | `string` | **LLM URL**<br/>Base url the model is hosted under. | `"http://localhost:11434/v1"` |
 | `temperature` | `number` | **Temperature**<br/>Sampling temperature. Left unset by default so ollama.py can choose: 0 for standard models, and 1.0 for reasoning models (gpt-oss, deepseek-r1, qwen3, qwq, ...) so they emit a final answer instead of looping on empty output. Set an explicit value here to override the auto behavior. |  |
+| `reasoning_effort` | `string` | **Reasoning Effort**<br/>Optional reasoning budget for reasoning models: low, medium, or high. Leave unset to let reasoning models auto-use 'low'; a value set here always wins. Ignored by non-reasoning models. |  |
 
 ## Dependencies
 
+- `openai`
 - `langchain-openai`
 - `langchain-core`
 - `langchain`

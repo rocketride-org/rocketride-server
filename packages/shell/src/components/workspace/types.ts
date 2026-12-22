@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { ConnectResult } from 'rocketride';
+import type { ConnectResult, ConnectionUse } from 'rocketride';
 import type { ToolChannel } from './toolChannel';
 
 // =============================================================================
@@ -172,10 +172,12 @@ export interface SettingSchema {
 	/**
 	 * RocketRide editor extension via the JSON-Schema `format` keyword:
 	 *
-	 * - `'rocketride.envkey'`  — the value is the NAME of a server-side
-	 *   Variable (never the secret itself); renders as a Variable picker.
 	 * - `'rocketride.service'` — the value is a service id from the cached
 	 *   service catalog; renders as a service dropdown (see `classType`).
+	 * - `'rocketride.envkey'`  — named a stored environment variable, which
+	 *   has been removed; the setting renders as a plain text field.
+	 *
+	 * Any other format renders as a plain text field.
 	 */
 	format?: string;
 	/** Service classType filter — only used with format 'rocketride.service'. */
@@ -300,6 +302,30 @@ export interface AppManifestEntry {
 	/** Whether this app is on the user's desktop. */
 	onDesktop?: boolean;
 	/**
+	 * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+	 * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+	 * bound to `pipe`. Absent on an app.
+	 */
+	kind?: 'app' | 'pipe';
+	/** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+	pipe?: string;
+	/** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+	hostAppId?: string;
+	/**
+	 * What 1,000 requests cost on average across every customer in the last
+	 * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
+	 * of a token. The catalog sends it only above its usage thresholds (100
+	 * requests from 3 customers); absent otherwise, and the stat is left out.
+	 */
+	costPer1k?: { tokens: number; cents: number; period?: number };
+	/**
+	 * What the version the entry resolves to uses, as the server recorded it
+	 * when it was published: each connection a node names, its type, the
+	 * scoped settings it stores, and whether the node is a platform node. An
+	 * app's entries also carry the pipeline file. Absent: nothing recorded.
+	 */
+	uses?: ConnectionUse[];
+	/**
 	 * The shell-api contract version this app was built against (stamped into
 	 * apps.json by the registration step from shell's apiver.ts). The lowest
 	 * value across all registered apps is the oldest frozen version still in use,
@@ -313,6 +339,12 @@ export interface AppManifestEntry {
 // =============================================================================
 // APP DESCRIPTOR — what each app plugin contributes
 // =============================================================================
+
+/** How the shell's own windows are drawn (Settings, the checkout, buying
+ *  tokens): 'vscode', a settings editor's square corners, borders and accent
+ *  buttons, or 'desktop', the Desktop's floating windows with round corners,
+ *  white cards and ink buttons. */
+export type ShellLook = 'vscode' | 'desktop';
 
 /**
  * Full descriptor contributed by each app plugin bundle.
@@ -363,6 +395,12 @@ export interface AppDescriptor {
 	 * "collapsed" has no meaning.
 	 */
 	sidebar?: 'expanded' | 'collapsed';
+	/**
+	 * How the shell draws its own windows (Settings, the checkout, buying
+	 * tokens) while this app is active (default 'vscode'). The Desktop asks
+	 * for 'desktop'.
+	 */
+	look?: ShellLook;
 	/**
 	 * Optional cross-app component catalog. Never mounted by the shell —
 	 * entries are loadable by other apps via `useAppComponent()`.

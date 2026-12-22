@@ -60,7 +60,6 @@ _STUBBED_MODULE_NAMES = (
     'ai.common.schema',
     'ai.common.store',
     'ai.common.config',
-    'nodes.store_chroma.mode',
     'chroma_store_under_test',
 )
 
@@ -118,14 +117,6 @@ def _install_stubs() -> None:
     config_mod = types.ModuleType('ai.common.config')
     config_mod.Config = MagicMock()
     sys.modules['ai.common.config'] = config_mod
-
-    # The driver reads local vs cloud from the node package's helper. Importing it
-    # through the package would load the whole node, so register the file alone.
-    mode_py = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'store_chroma' / 'mode.py'
-    mode_spec = importlib.util.spec_from_file_location('nodes.store_chroma.mode', mode_py)
-    mode_mod = importlib.util.module_from_spec(mode_spec)
-    mode_spec.loader.exec_module(mode_mod)
-    sys.modules['nodes.store_chroma.mode'] = mode_mod
 
 
 @contextmanager
@@ -305,9 +296,8 @@ def test_coerce_top_k_invalid(value):
 def test_coerce_top_k_rejects_malformed_strings(value):
     """An explicit-but-malformed string is a misconfiguration, not an "unset".
 
-    Only a *fully* unresolved '${...}' placeholder gets the silent fallback;
-    everything else (including float-looking and scientific-notation strings,
-    which the schema's integer type also forbids) must fail loudly at startup.
+    Every one (including float-looking and scientific-notation strings, which
+    the schema's integer type also forbids) must fail loudly at startup.
     """
     with pytest.raises(ValueError):
         Store._coerceTopK(value)
@@ -322,26 +312,11 @@ def test_coerce_top_k_rejects_out_of_range_strings(value):
 
 
 @pytest.mark.parametrize('value', ['${ROCKETRIDE_TOP_K}', '  ${ROCKETRIDE_TOP_K}  ', '${SOME_OTHER_VAR}'])
-def test_coerce_top_k_unresolved_placeholder_falls_back_to_caller_limit(value, monkeypatch):
-    """An unresolved placeholder yields None (no override), not a hardcoded number.
-
-    None is the right fallback precisely because "unset" already means "use the
-    caller's DocFilter.limit" -- substituting 25 here would hardcode the data
-    lane's default and silently override any other caller.
-    """
-    messages: list[str] = []
-    monkeypatch.setattr(_CHROMA, 'debug', lambda message, *a, **k: messages.append(str(message)))
-
-    assert Store._coerceTopK(value) is None
-
-    assert messages, 'an unresolved placeholder should be reported via debug()'
-    assert 'unresolved env var' in messages[0]
-
-
-def test_unresolved_placeholder_leaves_caller_limit_in_effect():
-    """End-to-end of the fallback: retrieval still uses the incoming DocFilter limit."""
-    store = _make_store(top_k=Store._coerceTopK('${ROCKETRIDE_TOP_K}'))
-    assert store._effectiveLimit(_docfilter(limit=25)) == 25
+def test_coerce_top_k_refuses_dollar_brace_text_as_any_other_text(value):
+    """A ${...} is text, not a whole number: the ordinary Top K check refuses it, with no word of its own."""
+    with pytest.raises(ValueError) as excinfo:
+        Store._coerceTopK(value)
+    assert str(excinfo.value).startswith(f'top_k must be an integer 1..{Store.MAX_TOP_K}')
 
 
 @pytest.mark.parametrize('value', [1001, 10_000_000, 1001.0])

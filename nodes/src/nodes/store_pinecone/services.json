@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Pinecone",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "pinecone://",
+	"protocol": "rocketride.pinecone://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -65,7 +66,7 @@
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
-	"tile": ["Mode: ${parameters.pinecone.profile}", "Collection: ${parameters.pinecone.${profile}.collection}"],
+	"tile": ["Mode: ${parameters.pinecone.profile}", "Collection: ${parameters.pinecone.collection}"],
 	//
 	// Optional:
 	//      As a pipe component, define what this pipe component takes
@@ -80,6 +81,16 @@
 	//
 	"test": {
 		"profiles": ["serverless-dense"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): what it allows and its secret
+		// fields, as rrext_credentials create takes them. Its collections cover the
+		// node's default collection, which the cases write to
+		//
+		"connection": {
+			"scopes": { "collection": ["rocketride"] },
+			"secretFields": { "apikey": "mock-pinecone-placeholder-for-tests" } // gitleaks:allow (a dummy key: the mocked SDK never reads it)
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -130,115 +141,69 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "serverless-dense",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"pod-based": {
-				"mode": "pod-based",
-				"title": "Pinecone Pod-Based Index",
-				"apikey": "",
-				"collection": "rocketride",
-				"serverName": "pinecone"
-			},
-			"serverless-dense": {
-				"mode": "serverless-dense",
-				"title": "Pinecone Serverless Dense Index",
-				"apikey": "",
-				"collection": "rocketride",
-				"serverName": "pinecone"
-			}
-		}
-	},
-	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions. The key and the collections it may
+	//     reach are the connection's (see "credentials" below); the key is
+	//     required, as Pinecone has no local server. The index type is the
+	//     node's selector; the score, the collection and the tool name are
+	//     referenced by both branches, so they are shared and stored flat.
 	//
-	"fields": {
+	"propertyDefinitions": {
+		"pinecone.apikey": {
+			"base": "vector.apikey",
+			"required": true
+		},
 		"pinecone.collection": {
 			"type": "string",
 			"title": "Collection",
 			"description": "Enter the name of the collection. Accepted are: Lower case, alphanumeric characters, hyphens",
-			"default": "rocketride"
+			"default": "rocketride",
+			"param": true,
+			"tool": false
 		},
 		"pinecone.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names pinecone.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
 			"default": "pinecone",
-			"minLength": 1
-		},
-		"pinecone.pod-based": {
-			"object": "pod-based",
-			"properties": ["vector.apikey", "vector.score", "pinecone.collection", "pinecone.serverName"]
-		},
-		"pinecone.serverless-dense": {
-			"object": "serverless-dense",
-			"properties": ["vector.apikey", "vector.score", "pinecone.collection", "pinecone.serverName"]
-		},
-		"pinecone.profile": {
-			"title": "Type of Pinecone Connection",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "pod-based",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "pod-based",
-					"properties": ["pinecone.pod-based"]
-				},
-				{
-					"value": "serverless-dense",
-					"properties": ["pinecone.serverless-dense"]
-				}
-			]
-		},
-		"pinecone.provider": {
-			"type": "string",
-			"const": "pinecone",
-			"default": "pinecone"
-		},
-		"pinecone.pinecone": {
-			"object": "pinecone",
-			"properties": ["pinecone.profile"]
-		},
-		"pinecone.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["pinecone.provider", "pinecone.pinecone"]
-		},
-		"pinecone.target.autopipe": {
-			"object": "parameters",
-			"properties": ["remote", "pinecone.store", "all.embedding"]
-		},
-		"pinecone.target.parameters": {
-			"object": "parameters",
-			"properties": ["pinecone.target.autopipe"]
+			"minLength": 1,
+			"param": true,
+			"tool": false
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the properties shown in the node's config panel, in order
 	//
-	"shape": [
+	"properties": [
 		{
-			"section": "Pipe",
-			"title": "Pinecone Vector Store",
-			"properties": ["pinecone.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "Pinecone",
-			"properties": ["type", "pinecone.target.parameters", "target.mode"]
+			"name": "profile",
+			"title": "Type of Pinecone index",
+			"description": "Connect to...",
+			"type": "string",
+			"default": "serverless-dense",
+			"enum": {
+				"serverless-dense": {
+					"title": "Pinecone Serverless Dense Index",
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+				},
+				"pod-based": {
+					"title": "Pinecone Pod-Based Index",
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+				}
+			}
 		}
-	]
+	],
+	//
+	// Optional:
+	//     The fields of this node's own pinecone connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('pinecone')
+	//
+	"credentials": {
+		"type": "pinecone",
+		"label": "Pinecone",
+		"description": "A Pinecone project: its API key, and the collections (indexes) the connection may reach.",
+		"properties": ["pinecone.apikey"],
+		"scopes": [{ "field": "collection", "segment": true }]
+	}
 }

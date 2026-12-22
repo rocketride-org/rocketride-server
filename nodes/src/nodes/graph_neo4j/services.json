@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Neo4J",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "graph_neo4j://",
+	"protocol": "rocketride.graph_neo4j://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -75,104 +76,69 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {
-				"database": "neo4j"
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The URI and the login are the node's
+	//		Neo4j connection's: the graph_neo4j_connection.* fields, which only
+	//		the credentials block below uses. The database and the query
+	//		settings are the node's own, at the root.
 	//
-	"fields": {
-		"graph_neo4j.uri": {
+	"propertyDefinitions": {
+		"graph_neo4j.db_description": {
 			"type": "string",
-			"title": "Connection URI",
-			"default": "neo4j://localhost:7687",
-			"description": "Bolt URI for the Neo4J instance. Use neo4j:// or bolt:// for plaintext, neo4j+s:// or bolt+s:// for TLS (e.g. Neo4J Aura cloud)"
-		},
-		"graph_neo4j.auth_method": {
-			"type": "string",
-			"title": "Authentication",
-			"default": "userpass",
-			"enum": [
-				["userpass", "Username & Password"],
-				["token", "Bearer Token"]
-			],
-			"conditional": [
-				{
-					"value": "userpass",
-					"properties": ["graph_neo4j.user", "graph_neo4j.password"]
-				},
-				{
-					"value": "token",
-					"properties": ["graph_neo4j.token"]
-				}
-			]
-		},
-		"graph_neo4j.user": {
-			"type": "string",
-			"title": "User",
-			"default": "neo4j",
-			"description": "Username to authenticate with the Neo4J instance."
-		},
-		"graph_neo4j.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to authenticate with the Neo4J instance.",
-			"secure": true,
-			"ui": {
-				"ui:widget": "password"
-			}
-		},
-		"graph_neo4j.token": {
-			"type": "string",
-			"title": "Bearer token",
-			"description": "Bearer token for token-based authentication (e.g. Neo4J Aura cloud).",
-			"secure": true,
-			"ui": {
-				"ui:widget": "password"
-			}
+			"format": "textarea",
+			"title": "Graph description",
+			"default": "",
+			"param": true,
+			"description": "What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries."
 		},
 		"graph_neo4j.database": {
 			"type": "string",
 			"title": "Database name",
 			"default": "neo4j",
+			"minLength": 1,
 			"description": "Name of the Neo4J database to connect to. Use 'neo4j' for the default database."
 		},
-		// "graph_neo4j.label": {
-		// 	"type": "string",
-		// 	"title": "Node label",
-		// 	"default": "Row",
-		// 	"description": "Label applied to graph nodes created when inserting data from the pipeline (e.g. Person, Event, Row)."
-		// },
-		"graph_neo4j.db_description": {
+		"graph_neo4j_connection.uri": {
 			"type": "string",
-			"title": "Graph description",
-			"default": "",
-			"description": "What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"title": "Connection URI",
+			"description": "Bolt URI of the Neo4j server: neo4j+s://<id>.databases.neo4j.io for Neo4j Aura, or neo4j+s://<host>:7687 or bolt+s://<host>:7687 for a self-hosted server with TLS (neo4j:// and bolt:// are plaintext). The node sends the password or token only to this URI.",
+			"format": "url",
+			"required": true
+		},
+		"graph_neo4j_connection.user": {
+			"type": "string",
+			"title": "User",
+			"default": "neo4j",
+			"description": "Username the password signs in as. Empty is 'neo4j'. A token login does not use it."
+		},
+		"graph_neo4j_connection.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Set the password or the token, not both.",
+			"secret": true,
+			"trim": false
+		},
+		"graph_neo4j_connection.token": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "Bearer token for token-based authentication (e.g. Neo4j Aura with single sign-on). Set the password or the token, not both.",
+			"secret": true
+		},
+		"graph_neo4j_connection.noLogin": {
+			"type": "boolean",
+			"title": "No authentication",
+			"default": false,
+			"description": "On for a server with authentication off: the node signs in with no user, password or token. Leave the password and the token empty."
 		},
 		"graph_neo4j.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max validation attempts",
 			"default": 5,
 			"minimum": 1,
-			"maximum": 20,
+			"maximum": 10,
+			"param": true,
+			"tool": false,
 			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query"
 		},
 		"graph_neo4j.allow_execute": {
@@ -181,41 +147,43 @@
 			"default": false,
 			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
-		"graph_neo4j.default": {
-			"object": "default",
-			"properties": [
-				"graph_neo4j.db_description",
-				"graph_neo4j.uri",
-				"graph_neo4j.auth_method",
-				"graph_neo4j.database",
-				// "graph_neo4j.label",
-				"graph_neo4j.max_attempts",
-				"graph_neo4j.allow_execute"
-			]
-		},
-		"graph_neo4j.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["graph_neo4j.default"]
-				}
-			]
+		"graph_neo4j.max_execute_rows": {
+			"advanced": true,
+			"type": "integer",
+			"title": "Max execute rows",
+			"default": 25000,
+			"minimum": 1,
+			"maximum": 25000,
+			"param": true,
+			"tool": false,
+			"description": "Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too."
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		may be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Neo4J",
-			"properties": ["graph_neo4j.profile"]
-		}
-	]
+	"properties": [
+		"graph_neo4j.db_description",
+		"graph_neo4j.database",
+		"graph_neo4j.max_attempts",
+		"graph_neo4j.allow_execute",
+		"graph_neo4j.max_execute_rows"
+	],
+	//
+	// Optional:
+	//		The node's Neo4j connection, which it always takes: its Bolt URI and
+	//		a login, a user's password or a bearer token, or the No
+	//		authentication switch for a server with authentication off. The
+	//		node fetches it when it starts, with self.server.credentials('neo4j'),
+	//		refuses a connection holding both or neither (without the switch),
+	//		and sends the login only to the connection's URI; the Database name
+	//		stays the node's.
+	//
+	"credentials": {
+		"type": "neo4j",
+		"label": "Neo4j",
+		"description": "A Neo4j server (self-hosted or Neo4j Aura) at its Bolt URI, with a user's password, a bearer token, or No authentication for a server with authentication off. The node sends the login only to that URI.",
+		"properties": ["graph_neo4j_connection.uri", "graph_neo4j_connection.user", "graph_neo4j_connection.password", "graph_neo4j_connection.token", "graph_neo4j_connection.noLogin"]
+	}
 }

@@ -154,7 +154,16 @@ function(rocketride_add_node targetName)
 
     rocketride_load_sources(targetDeps ${sourceGlobs})
 
+    # Every module exports the layout stamp of the engine headers it is built
+    # against; the loader refuses one that differs from the engine's
+    list(APPEND targetDeps ${ROCKETRIDE_SERVER_DIR}/cmake/node_abi.cpp)
+
     add_library(${targetName} SHARED ${targetDeps})
+
+    # The headers' content hash the stamp folds in, computed as the engine
+    # computes its own (cmake/engine-abi.cmake)
+    include(${ROCKETRIDE_SERVER_DIR}/cmake/engine-abi.cmake)
+    rocketride_engine_abi(${targetName})
 
     set_target_properties(${targetName} PROPERTIES
         OUTPUT_NAME ${targetName})
@@ -175,7 +184,9 @@ function(rocketride_add_node targetName)
 
     # Third-party libraries engineMod does not re-export, so the node links its
     # own copy. Python/pybind11 are required even for a node holding no python
-    # code - filter.hpp puts pybind11 types on its virtual interface
+    # code - filter.hpp puts pybind11 types on its virtual interface. Every Py*
+    # symbol must come from libengine.so: on Linux libpython is LLVM bitcode,
+    # which this GNU ld link cannot read
     find_package(Python3 COMPONENTS Development REQUIRED)
     find_package(pybind11 REQUIRED)
     target_link_libraries(${targetName} PRIVATE Python3::Python pybind11::embed)
@@ -199,16 +210,18 @@ function(rocketride_add_node targetName)
         target_compile_options(${targetName} PRIVATE /wd4275)
     endif()
 
-    # The loader resolves a node library relative to the engine executable, so
-    # it has to land in dist/server/nodes/<node-dir>
+    # A node's library is part of its seed: it lands in
+    # dist/server/seed/nodes/<node-dir>, beside the node's definition files.
+    # The seed step publishes the folder, and a run downloads the node into
+    # nodes/<node-dir> beside the engine, where the loader resolves the library
     get_filename_component(nodeDir ${CMAKE_CURRENT_SOURCE_DIR} NAME)
-    set(distDir "${ROCKETRIDE_DIST_DIR}/nodes/${nodeDir}")
+    set(distDir "${ROCKETRIDE_DIST_DIR}/seed/nodes/${nodeDir}")
 
     if(ROCKETRIDE_CMAKE_KITS)
         add_custom_command(TARGET ${targetName} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "${distDir}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:${targetName}> "${distDir}/"
-            COMMENT "Copying $<TARGET_FILE_NAME:${targetName}> to dist/server/nodes/${nodeDir}")
+            COMMENT "Copying $<TARGET_FILE_NAME:${targetName}> to dist/server/seed/nodes/${nodeDir}")
     endif()
 
     # On *nix the node resolves engineMod out of the engine's own directory,

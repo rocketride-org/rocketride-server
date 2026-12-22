@@ -6,7 +6,7 @@ description: Official client libraries for the RocketRide Engine. The TypeScript
 
 # RocketRide Client Libraries
 
-Official client libraries for the RocketRide Engine. The TypeScript and Python clients communicate with the server over DAP (Debug Adapter Protocol) on WebSocket and offer the same capabilities. The engine's built-in MCP server lets AI assistants build, run and observe pipelines over the Model Context Protocol. The chat widget embeds a brandable pipeline chat UI in any web page.
+Official client libraries for the RocketRide Engine. The TypeScript and Python clients communicate with the server over DAP (Debug Adapter Protocol) on WebSocket and offer the same capabilities. The engine's built-in MCP server lets AI assistants build, run and observe pipelines over the Model Context Protocol. A pipeline's chat and dropper sources are fronted by the Playground, a platform app (`rocketride.playground`), not an embeddable widget.
 
 ---
 
@@ -19,6 +19,17 @@ Official client libraries for the RocketRide Engine. The TypeScript and Python c
 - **Timeouts**: per-request timeout; optional max retry time for reconnects.
 
 URIs: clients accept `http`/`https` or `ws`/`wss` and convert to WebSocket (`http` to `ws`, `https` to `wss`) when needed.
+
+### Which API key is used
+
+What you pass in code beats what the machine has. Both clients pick the first key that is set and not empty:
+
+1. The credential passed to `login()` / `connect()`.
+2. A `ROCKETRIDE_APIKEY` given later with `set_env()` / `setEnv()`.
+3. The `auth` passed to the client constructor.
+4. `ROCKETRIDE_APIKEY` from the environment.
+
+An empty `auth` counts as not given, so the client falls through to `ROCKETRIDE_APIKEY`. After a login the client keeps the session it got, so a later `login()` with no credential stays on that session, unless `set_env()` / `setEnv()` gave a key, which still goes first.
 
 ---
 
@@ -50,19 +61,13 @@ changed between two `.pipe` revisions.
 # TypeScript
 npm install rocketride
 
-# Python
+# Python (Python 3.10 or newer)
 pip install rocketride
 ```
 
 The `rocketride-mcp` package is deprecated. Use the built-in server instead; see [HTTP MCP Server](/connect/mcp/http). Existing users can still find the old package on the [stdio MCP page](/connect/mcp/stdio).
 
-The chat widget is **not on a public registry yet**; build it from this repository and self-host the bundle:
-
-```bash
-./builder chat-widget:build   # -> packages/chat-widget/dist/rocketride-chat.js
-```
-
-See the [chat widget README](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/public/chat-widget/README.md#getting-the-bundle) for the embed snippets and for what changes once `rocketride-chat-widget` is published.
+There is no embeddable chat widget: a pipeline's chat and dropper sources are fronted by the Playground, the platform app `rocketride.playground`, opened from the pipe's node in the Builder or by a signed-in deep link (`?appid=rocketride.playground&pipe=<address>`).
 
 ### From the Engine (self-hosted download)
 

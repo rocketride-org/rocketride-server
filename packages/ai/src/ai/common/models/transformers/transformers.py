@@ -14,9 +14,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
-from ai.web.metrics import metrics
+from ai.web.metrics import _metrics  # the engine's own reference, never the public name (R389)
 from ai.common.utils.cuda_utils import model_gpu_gb
-from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..base import BaseLoader, get_model_server_address, ModelClient, refusing_remote_code, remote_code_allowed
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.transformers')
 
@@ -121,8 +122,9 @@ class TransformersLoader(BaseLoader):
         from transformers import AutoModel
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         logger.info(f'Loading Transformers model {model_name}...')
 
@@ -136,7 +138,8 @@ class TransformersLoader(BaseLoader):
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first loading ===
-            model = ModelClass.from_pretrained(model_name, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ModelClass.from_pretrained(model_name, **kwargs)
             model.eval()
 
             # Load tokenizer/processor
@@ -159,7 +162,8 @@ class TransformersLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             # Load directly to device
-            model = ModelClass.from_pretrained(model_name, **kwargs)
+            with refusing_remote_code(model_name):
+                model = ModelClass.from_pretrained(model_name, **kwargs)
             model = model.to(device)
             model.eval()
 
@@ -193,8 +197,9 @@ class TransformersLoader(BaseLoader):
         from transformers import pipeline as hf_pipeline
         from ai.common.torch import torch
 
-        # Enable trust_remote_code by default (can be overridden via kwargs)
-        kwargs.setdefault('trust_remote_code', True)
+        # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
+        # caller's own flag is not read
+        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
 
         if allocate_gpu:
             # === SERVER MODE: Estimate, allocate, load ===
@@ -205,7 +210,8 @@ class TransformersLoader(BaseLoader):
             logger.info(f'Allocated GPU {gpu_index} ({device}) for pipeline {task}/{model_name}')
 
             # Load pipeline directly to GPU
-            pipe = hf_pipeline(task=task, model=model_name, device=gpu_index, **kwargs)
+            with refusing_remote_code(model_name):
+                pipe = hf_pipeline(task=task, model=model_name, device=gpu_index, **kwargs)
         else:
             # === LOCAL MODE ===
             if device is None:
@@ -218,7 +224,8 @@ class TransformersLoader(BaseLoader):
                 elif device == 'cuda':
                     device = 0
 
-            pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
+            with refusing_remote_code(model_name):
+                pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
             gpu_index = device if device >= 0 else -1
             memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
 
@@ -567,7 +574,7 @@ class PipelineProxy:
     def __call__(self, inputs: Any, **kwargs) -> Any:
         """Execute pipeline on inputs via model server RPC."""
         # Count inference call (ModelClient.send_command handles perf timing)
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
         result = self._client.send_command(
             'rrext_ms_inference',
             {
@@ -587,6 +594,10 @@ class PipelineProxy:
 class PipelineLocal:
     """Local pipeline wrapper using TransformersLoader."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         task: str,
@@ -601,12 +612,16 @@ class PipelineLocal:
         self.output_fields = output_fields
 
         # Load using loader
-        self._pipeline, self._metadata, _ = TransformersLoader.load(
+        self._shared = acquire(
+            TransformersLoader,
             model_name=model,
             device=device if device != 'server' else None,
             task=task,
             **kwargs,
+            owner=self,
         )
+        self._pipeline, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
         device_str = self._metadata.get('device', 'cpu')
         if device_str and 'cuda' in str(device_str):
             logger.info('GPU processing is enabled for transformers pipeline')
@@ -623,9 +638,14 @@ class PipelineLocal:
         preprocessed = TransformersLoader.preprocess(self._pipeline, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
         t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._pipeline, raw_output, len(inputs), self.output_fields)
@@ -633,16 +653,16 @@ class PipelineLocal:
 
         # Report all perf counters — same keys as model server response
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._pipeline) * inference_sec,
             }
         )
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         return results
 
@@ -714,7 +734,7 @@ class ModelProxy:
     def generate(self, **kwargs) -> Any:
         """Generate text via model server RPC (for language models)."""
         # Count inference call (ModelClient.send_command handles perf timing)
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
         result = self._client.send_command(
             'rrext_ms_inference',
             {
@@ -729,6 +749,10 @@ class ModelProxy:
 class ModelLocal:
     """Local model wrapper using TransformersLoader."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name: str,
@@ -740,11 +764,15 @@ class ModelLocal:
         self.model_name = model_name
         self.output_fields = output_fields
 
-        self._model, self._metadata, _ = TransformersLoader.load(
+        self._shared = acquire(
+            TransformersLoader,
             model_name=model_name,
             device=device if device != 'server' else None,
             **kwargs,
+            owner=self,
         )
+        self._model, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
 
     def __call__(self, inputs: Any, **kwargs) -> Any:
         """Run model inference locally with perf timing."""
@@ -756,9 +784,14 @@ class ModelLocal:
         preprocessed = TransformersLoader.preprocess(self._model, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
         t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._model, raw_output, len(inputs), self.output_fields)
@@ -766,16 +799,16 @@ class ModelLocal:
 
         # Report all perf counters — same keys as model server response
         inference_sec = (t_pre + t_gpu + t_post) / 1000.0
-        metrics.add_time(
+        _metrics._add_engine_time(
             {
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._model) * inference_sec,
             }
         )
-        metrics.counter('gpu_inference_count', 1)
+        _metrics._count_engine('gpu_inference_count', 1)
 
         return results
 

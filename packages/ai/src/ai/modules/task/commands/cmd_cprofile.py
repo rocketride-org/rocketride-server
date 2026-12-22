@@ -30,7 +30,7 @@ Direct mode (target is None):
     Profiles the local server process (eaas) by calling the process-level
     CProfileManager singleton directly.
 
-Proxy mode (target is a task token):
+Proxy mode (target is a control id):
     Forwards the profiling command to a pipeline's engine subprocess via
     Task._send_data(), the same mechanism used for rrext_process commands.
     The engine subprocess has its own CProfileManager singleton.
@@ -49,15 +49,31 @@ Architecture:
 - Inherits from DAPConn to leverage DAP protocol handling
 - Uses the module-level profiler singleton from ai.common.cprofile_manager
 - Proxies to engine subprocesses via the same path as cmd_data.py
+- An engine records that a session is open on it and who opened it
+  (``TaskEngine.profiling``). A session on an engine outlives the connection
+  that opened it (the CLI starts, reads and stops one from separate
+  invocations): any stop ends it, and a connection's close ends only the
+  server process's own session (``release_profiler``)
 """
 
-from typing import TYPE_CHECKING, Dict, Any
+from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
+from .engine_access import engine_for, wait_running
+from ..engine_key import key_owner
 from ai.common.cprofile_manager import profiler
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
     from ..task_server import TaskServer
+
+
+# =============================================================================
+# THE PROFILER GATE
+# =============================================================================
+
+#: What a refused profile request needed (plan 7.5): the ``required`` field
+#: of the ``permission_denied`` error body.
+PROFILE_REQUIRED = 'private engine or sys.admin'
 
 
 # =============================================================================
@@ -106,52 +122,131 @@ class CProfileCommands(DAPConn):
         """Build the owner identifier for this connection."""
         return f'task:{self._connection_id}'
 
-    async def _proxy_to_task(self, request: Dict[str, Any], target: str) -> Dict[str, Any]:
+    def _check_profile_access(self, key: Optional[str], shared: bool) -> None:
+        """
+        Refuse to profile an engine whose profile would expose other holders' work.
+
+        An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
+        ``internal`` may profile any control on any engine. Anyone else may
+        profile only a private engine whose key names them (``hash...:userId``,
+        not shared): their isolated run's, or the engine of a self-driven
+        source they own. An engine keyed by a team or an org serves more than
+        one person and is refused.
+
+        Args:
+            key: The engine key of the engine the request runs on (None when there is none).
+            shared: True when that engine is shared.
+
+        Raises:
+            PermissionError: The engine is shared, or its key names someone
+                else; ``required`` names what was needed.
+        """
+        # Step 1: operators may profile any engine
+        sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
+        if 'sys.admin' in sys_perms or 'internal' in sys_perms:
+            return
+
+        # Step 2: anyone else, only a private engine whose key names them
+        requester = str(getattr(self._account_info, 'userId', '') or '')
+        if key and not shared and requester:
+            if key_owner(key) == requester:
+                return
+
+        # Step 3: refused, with what it needed (the permission_denied body)
+        error = PermissionError('Profiling requires a private engine or sys.admin')
+        error.required = PROFILE_REQUIRED
+        raise error
+
+    async def _proxy_to_task(
+        self, request: Dict[str, Any], target: str, *, starts: bool = False, stops: bool = False
+    ) -> Dict[str, Any]:
         """
         Forward a cProfile command to a pipeline's engine subprocess.
 
-        Looks up the task by its token, waits for it to be running, then
-        sends the request via Task._send_data().  The subprocess response
-        body is re-wrapped with the original inbound request's seq so the
-        client can correlate it.
+        Looks up the control by its id, checks the profiler gate (a private
+        engine or sys.admin) on the engine the request would run on, starts
+        the engine again if it stopped on its inactivity timer, checks the
+        gate again on the engine that start returned, waits for it to be
+        running, then sends the request via Task._send_data().  The subprocess response body is re-wrapped
+        with the original inbound request's seq so the client can correlate it.
+
+        The engine records who profiles it (``TaskEngine.profiling``): a start
+        the engine answered ``started`` records the requesting user, and a
+        stop through any connection, answered or not, clears the record, since
+        the engine holds one session and any stop ends it. The connection's
+        close leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
-            target: The task token identifying which pipeline to profile.
+            target: The control id naming which pipeline to profile.
+            starts: The request opens a profile session.
+            stops: The request ends the engine's profile session.
 
         Returns:
             DAP response with the subprocess result body.
         """
-        # Look up the task control entry by token, requiring task.control on
-        # the TASK'S team. Without this, any dev-team task.control holder
-        # could drive the profiler inside another team's engine subprocess.
-        control = self._server.get_task_control(target, self._account_info, require='task.control')
-        task = control.task
+        # The control by its id, re-checked against the caller (plan section
+        # 1): task.control on the TASK'S run. Without this, any dev-team
+        # task.control holder could drive the profiler inside another team's
+        # engine subprocess.
+        control = self._server.control_by_id(target, self._account_info, 'task.control')
 
-        # Wait for the task to reach running state
-        await task.wait_for_running()
+        # A profile is engine-level signal: a private engine or sys.admin only.
+        # Judged first on the engine the request would run on: the one a
+        # restart moved the spec to, else the one the control holds
+        moved, held = control.moved_to, control.task
+        if moved is not None:
+            self._check_profile_access(moved.key, moved.shared)
+        else:
+            self._check_profile_access(held.engine_key if held is not None else None, held is None or held.shared)
 
-        # Forward the command — _send_data builds a fresh DAP envelope
-        # with its own seq for the eaas→subprocess hop
-        subprocess_response = await task._send_data(request)
+        # The engine to profile: one that stopped on its inactivity timer
+        # starts again under the same key (plan 7.2), after the caller's team
+        # access is re-checked for the restart
+        task = await engine_for(self, control, 'task.control')
+
+        # Judged again on the engine the request is actually forwarded to: a
+        # restart during the waits may have moved the control onto another
+        self._check_profile_access(task.engine_key, task.shared)
+
+        # A request into the engine is activity of this control only, and in
+        # flight through it until the answer comes back
+        control.begin_request()
+        try:
+            # Wait for the task to reach running state (engine_start_failed if it never does)
+            await wait_running(task)
+
+            # Forward the command — _send_data builds a fresh DAP envelope
+            # with its own seq for the eaas→subprocess hop
+            subprocess_response = await task._send_data(request)
+        finally:
+            control.end_request()
+
+            # A stop ends the engine's one session, whoever opened it (the
+            # engine's profiler belongs to its data channel): nobody profiles
+            # it any more, also when the stop failed on the way
+            if stops:
+                task.profiling = None
+
+        # A session the engine opened is its user's until a stop, from any connection
+        body = subprocess_response.get('body')
+        if starts and isinstance(body, dict) and body.get('status') == 'started':
+            task.profiling = str(getattr(self._account_info, 'userId', '') or '')
 
         # Re-wrap with the original client request seq
-        return self.build_response(
-            request,
-            body=subprocess_response.get('body'),
-        )
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_start(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_cprofile_start' command to begin profiling.
 
         If target is None, profiles the local eaas server process.
-        If target is a task token, proxies the command to that pipeline's
+        If target is a control id, proxies the command to that pipeline's
         engine subprocess.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
                 - arguments.session (str, optional): Human-readable session name
 
         Returns:
@@ -159,7 +254,7 @@ class CProfileCommands(DAPConn):
 
         Usage Examples:
         - Local: { "command": "rrext_cprofile_start", "arguments": { "session": "test" } }
-        - Proxy: { "command": "rrext_cprofile_start", "arguments": { "target": "tk_abc", "session": "test" } }
+        - Proxy: { "command": "rrext_cprofile_start", "arguments": { "target": "<control id>", "session": "test" } }
         """
         self.verify_permission('task.control')
         args = request.get('arguments', {})
@@ -167,7 +262,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode — forward to engine subprocess
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy_to_task(request, target, starts=True)
 
         # Direct mode — profile the local process
         session = args.get('session', None)
@@ -179,12 +274,12 @@ class CProfileCommands(DAPConn):
         Handle DAP 'rrext_cprofile_stop' command to end profiling.
 
         If target is None, stops profiling on the local process.
-        If target is a task token, proxies to the engine subprocess.
+        If target is a control id, proxies to the engine subprocess.
         Only the connection that started the session can stop it.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
 
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
@@ -198,7 +293,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            return await self._proxy_to_task(request, target, stops=True)
 
         # Direct mode
         result = profiler.stop(self._owner_id())
@@ -213,7 +308,7 @@ class CProfileCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
 
         Returns:
             Dict[str, Any]: DAP response with active, owner, session, runtime
@@ -242,7 +337,7 @@ class CProfileCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
 
         Returns:
             Dict[str, Any]: DAP response with report text
@@ -272,7 +367,7 @@ class CProfileCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
                 - arguments.max_depth (int, optional): Max tree depth (default 50)
                 - arguments.min_pct (float, optional): Min cumtime % threshold (default 0.1)
                 - arguments.thread (int, optional): Thread id from rrext_cprofile_threads;
@@ -314,7 +409,7 @@ class CProfileCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): DAP request containing:
-                - arguments.target (str, optional): Task token, or None for local
+                - arguments.target (str, optional): Control id, or None for local
 
         Returns:
             Dict[str, Any]: DAP response with threads
@@ -336,10 +431,11 @@ class CProfileCommands(DAPConn):
 
     def release_profiler(self) -> None:
         """
-        Release profiler ownership for this connection.
+        Release the server process's own profiling session when this connection owns it.
 
-        Called on disconnect to auto-stop any abandoned profiling session
-        owned by this connection.  Safe to call even if this connection
-        does not own the session (silent no-op).
+        Called on disconnect to stop an abandoned session of the server
+        process; a silent no-op when this connection does not own it. A
+        session on an engine is not touched: it outlives the connection that
+        opened it, and any stop ends it.
         """
         profiler.release(self._owner_id())

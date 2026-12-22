@@ -32,7 +32,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 from rocketlib import AVI_ACTION
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
@@ -43,6 +43,8 @@ while str(NODES_SRC) in sys.path:
 sys.path.insert(0, str(NODES_SRC))
 
 from image_orient.IInstance import IInstance  # noqa: E402
+
+from ..framework.controls import control_config  # noqa: E402
 
 _MIME = 'image/jpeg'
 
@@ -66,27 +68,27 @@ class _Capture:
 
 
 class _FakeGlobal:
-    """Returns a canned decision, so nothing here needs an imaging library."""
+    """Returns a canned decision, so nothing here needs an imaging library.
+
+    Holds a control's resolved config, so the instance's settings (which it hands to
+    ``orient``) resolve as on a running engine.
+    """
 
     def __init__(self, result):
         self._result = result
         self.seen = []
+        self.settings_seen = []
+        self.config = control_config('rocketride.image_orient')
 
-    def orient(self, image_bytes, mime, want_image):
+    def orient(self, image_bytes, mime, want_image, settings):
         self.seen.append((image_bytes, mime, want_image))
+        self.settings_seen.append(settings)
         return self._result
 
 
 def _descriptor(width=800, height=600, name='holiday.jpg'):
-    """An image stream descriptor for the BEGIN slot, as the engine would deliver it."""
-    return build_stream_descriptor(
-        None,
-        'image',
-        objectId='o1',
-        parent='/inbox/holiday.jpg',
-        permissionId=0,
-        signature='s',
-        nodeId='n',
+    """One description for the BEGIN slot, as a producer would send it."""
+    return description_to_payload(
         origin='ingested',
         name=name,
         width=width,
@@ -104,7 +106,7 @@ def _run(result, listeners=('image', 'text'), source=b'original-bytes'):
     node.preventDefault = lambda: 'prevented'
 
     node.open(None)
-    node.writeImage(AVI_ACTION.BEGIN, _MIME, descriptor_to_payload(_descriptor()))
+    node.writeImage(AVI_ACTION.BEGIN, _MIME, _descriptor())
     node.writeImage(AVI_ACTION.WRITE, _MIME, source)
     node.writeImage(AVI_ACTION.END, _MIME, b'')
     return node, capture, fake
@@ -133,6 +135,7 @@ class TestRotated(unittest.TestCase):
         rec = _record(rotation=90, width=600, height=800)
         _, capture, _ = _run((b'rotated-bytes', rec))
 
+        # the dimensions sit in the descriptor's metadata, which this node builds whole
         payload = json.loads(capture.calls[0][2])
         self.assertEqual(payload.get('width'), 600)
         self.assertEqual(payload.get('height'), 800)
@@ -221,7 +224,7 @@ class TestPreventDefault(unittest.TestCase):
         node.open(None)
 
         for action, payload in (
-            (AVI_ACTION.BEGIN, descriptor_to_payload(_descriptor(10, 10, 'a.jpg'))),
+            (AVI_ACTION.BEGIN, _descriptor(10, 10, 'a.jpg')),
             (AVI_ACTION.WRITE, b'x'),
             (AVI_ACTION.END, b''),
         ):
@@ -235,7 +238,7 @@ class TestPreventDefault(unittest.TestCase):
         node.preventDefault = lambda: 'prevented'
         node.open(None)
 
-        node.writeImage(AVI_ACTION.BEGIN, _MIME, descriptor_to_payload(_descriptor(10, 10, 'a.jpg')))
+        node.writeImage(AVI_ACTION.BEGIN, _MIME, _descriptor(10, 10, 'a.jpg'))
         self.assertEqual(node.writeImage(AVI_ACTION.END, _MIME, b''), 'prevented')
 
 

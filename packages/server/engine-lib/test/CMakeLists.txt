@@ -7,6 +7,10 @@ set_property(TARGET engtest PROPERTY FOLDER "tests")
 # Link to engLib
 target_link_libraries(engtest PRIVATE engLib)
 
+# libcurl: the egress stand-in's own client (egress/standin.cpp) sends with it
+find_package(CURL CONFIG REQUIRED)
+target_link_libraries(engtest PRIVATE CURL::libcurl)
+
 # Header only unit testing framework
 find_package(Catch2 CONFIG REQUIRED)
 target_link_libraries(engtest PRIVATE Catch2::Catch2)

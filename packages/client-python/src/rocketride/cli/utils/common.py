@@ -32,12 +32,43 @@ This module is the behavioral twin of the TypeScript CLI's
 ``src/cli/common.ts`` — changes here must be mirrored there.
 """
 
+import argparse
 import getpass
 import re
+import ssl
 import sys
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, Iterable, List, Optional
 
 from .output import Output
+
+
+# Option grammar, identical in both CLIs
+_COUNT = re.compile(r'[0-9]+')
+
+# Number.MAX_SAFE_INTEGER: the largest count the TypeScript CLI holds exactly
+_MAX_EXACT_COUNT = 2**53 - 1
+
+
+def parse_count(text: Optional[str]) -> Optional[int]:
+    """
+    Parse a non-negative integer exactly as typed, or None when it is not an exact one.
+
+    Python counts as high as you like, but past 2^53 a JavaScript number no
+    longer holds the digits it was given; the same range is refused here so
+    both CLIs answer a given count alike.
+    """
+    if text is None or not _COUNT.fullmatch(text):
+        return None
+    value = int(text)
+    return value if value <= _MAX_EXACT_COUNT else None
+
+
+def positive_count(text: str) -> int:
+    """An argparse ``type`` for a count option such as ``--threads``: :func:`parse_count`, and at least 1."""
+    value = parse_count(text)
+    if value is None or value < 1:
+        raise argparse.ArgumentTypeError('not a positive whole number')
+    return value
 
 
 # Clients opened by the running command, disconnected on exit/signal
@@ -102,7 +133,15 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
         re.IGNORECASE,
     ):
         return f"credentials for {uri or 'the server'} were rejected — run 'rocketride login' to re-authenticate"
-    if re.search(
+    # The SDK re-raises a failed connect as ConnectionError(str(e)) inside its except block, so the OS
+    # error underneath is its __context__: a refused or unreachable address, asyncio's "Multiple
+    # exceptions" for a host with several addresses (localhost), or a failed name lookup. A TLS error
+    # is an OSError too, but it does not mean the server is down.
+    cause = err.__cause__ or err.__context__
+    socket_failed = (
+        isinstance(err, ConnectionError) and isinstance(cause, OSError) and not isinstance(cause, ssl.SSLError)
+    )
+    if socket_failed or re.search(
         r'refused|unreachable|timed? ?out|cannot reach|connection (failed|refused|closed)|getaddrinfo',
         message,
         re.IGNORECASE,
@@ -111,26 +150,63 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     return ''
 
 
-async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]]) -> int:
+def missing_lines(err: Exception) -> List[str]:
+    """
+    The lines that say which node of a refused run needs which connection.
+
+    One per ``missing`` entry of a ``TASK_AUTH_REQUIRED`` refusal: its node
+    and its sentence (``  db_1: Sales DB (yours) is disabled``).
+
+    Args:
+        err: What the command raised.
+
+    Returns:
+        The lines, in the server's order; none for any other failure.
+    """
+    from rocketride.core.exceptions import DAPException
+
+    if not isinstance(err, DAPException):
+        return []
+    return [f'  {entry["node"]}: {entry["text"]}' for entry in err.missing]
+
+
+async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: Iterable[Optional[str]] = ()) -> int:
     """
     Run one CLI command action with uniform lifecycle handling.
 
     Owns the Output construction and flush, error conversion, and client
-    cleanup.
+    cleanup. A ``--json=FILE`` that names one of the local files the
+    command reads (``inputs``) is refused before the command runs: the
+    result would replace it.
 
     Args:
         args: Parsed argparse namespace (carries ``json`` and ``uri``).
         fn: The command body; returns its exit code.
+        inputs: The local files the command reads, as the command line
+            named them (a ``.pipe`` to validate or start, a file to
+            upload). A remote path, such as a store path, is never one; an
+            argument not given is None and is skipped.
 
     Returns:
         The command's exit code.
     """
-    out = Output(getattr(args, 'json', None))
+    # Only the local files the command reads are inputs the JSON file must not overwrite
+    out = Output(getattr(args, 'json', None), [path for path in inputs if path])
     code = 0
     try:
-        code = await fn(out)
+        if out.input_clash:
+            # Refused before anything runs: nothing is sent, and the input keeps its content
+            code = out.fail(
+                f'--json={out.input_clash} names a file this command reads',
+                'write the JSON result to another file',
+            )
+        else:
+            code = await fn(out)
     except Exception as err:  # noqa: BLE001
         code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        # A refused run: which node needs which connection, beneath the error, on stderr with it
+        for line in missing_lines(err):
+            print(line, file=sys.stderr)
     finally:
         await disconnect_all()
         out.finish()

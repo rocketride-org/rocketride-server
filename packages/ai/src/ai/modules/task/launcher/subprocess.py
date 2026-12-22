@@ -23,9 +23,10 @@
 """
 The subprocess runtime: the task is a child process of the engine.
 
-This is the launch block ``Task.start_task`` used to hold: the task file in a
+This is the launch block ``TaskEngine.start_task`` used to hold: the task file in a
 ``mkstemp`` 0600 file, a data port from the server's pool, and the python shim
-for VS Code subprocess debugging.
+for VS Code subprocess debugging. The launch line, when the launch has one,
+goes to the child's stdin right after it starts.
 """
 
 from __future__ import annotations
@@ -38,10 +39,13 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from rocketlib import debug, nodesSourceDir
+
 from ai import CONST_AI_NODE_SCRIPT
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT, CONST_TASK_DATA_PATH
 
-from .base import Launch, Launcher, LaunchSpec, task_argv
+from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR, CONST_ENVS_DIR
+from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -93,10 +97,35 @@ async def write_task_file(task_id: str, data: bytes) -> str:
         # Part of the resolved secrets may already be in it, and no caller has the path
         try:
             os.remove(taskpath)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            debug(f'Could not remove the task file {taskpath}: {e}')
         raise
     return taskpath
+
+
+async def write_launch_line(process: asyncio.subprocess.Process, line: bytes) -> None:
+    """
+    Write the launch line to the task's stdin and wait until the pipe has taken it.
+
+    Run as a task of its own: a line longer than the pipe's buffer (64 KiB on
+    Linux, less on Windows) is taken only as fast as the engine reads it, and
+    the start must not wait on that. stdin stays open afterwards: the engine's
+    ``--autoterm`` ends it when stdin closes. An engine that ends before it
+    read the line fails the write; the error is logged by its type only (the
+    launch's own exit handling reports the engine's end), and the line is
+    never logged.
+
+    Args:
+        process: The task process; its stdin is a pipe.
+        line: The launch line, its newline included.
+    """
+    try:
+        process.stdin.write(line)
+        await process.stdin.drain()
+    except OSError as e:
+        debug(f'The launch line was not delivered to the engine: {type(e).__name__}')
 
 
 def _python_shim() -> str:
@@ -143,7 +172,14 @@ def _python_shim() -> str:
 class SubprocessLaunch(Launch):
     """A task running as a child process; the process is the task."""
 
-    def __init__(self, process: asyncio.subprocess.Process, port: int, taskpath: str, server: 'TaskServer') -> None:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        port: int,
+        taskpath: str,
+        server: 'TaskServer',
+        env_dir: Optional[str] = None,
+    ) -> None:
         """
         Keep what cleanup has to give back.
 
@@ -152,11 +188,24 @@ class SubprocessLaunch(Launch):
             port: The data port taken from the server's pool.
             taskpath: The task file on disk.
             server: The server whose pool the port came from.
+            env_dir: The launch's own folder (``LaunchSpec.env_dir``), or None for a launch without one.
         """
         super().__init__(process, f'127.0.0.1:{port}')
         self._port: Optional[int] = port
         self._taskpath: Optional[str] = taskpath
         self._server = server
+        self._env_dir: Optional[str] = env_dir
+        # The write of the launch line, while it runs (a reference keeps the task alive)
+        self._delivery: Optional[asyncio.Task] = None
+
+    def deliver(self, line: bytes) -> None:
+        """
+        Start writing the launch line to the process's stdin, without waiting for it.
+
+        Args:
+            line: The launch line, its newline included.
+        """
+        self._delivery = asyncio.create_task(write_launch_line(self.process, line))
 
     @property
     def returncode(self) -> Optional[int]:
@@ -180,15 +229,74 @@ class SubprocessLaunch(Launch):
         return {'pid': self.process.pid}
 
     async def cleanup(self) -> None:
-        """Remove the task file and give the port back."""
+        """
+        Stop a launch line write still waiting on the pipe, remove the task file and give the port back.
+
+        The launch's own folder goes too, once the process has ended: a process still alive reads its
+        packages and nodes from it, so its folder is left for the next server start to remove
+        (``SubprocessLauncher.prepare``).
+        """
+        if self._delivery is not None and not self._delivery.done():
+            self._delivery.cancel()
+        self._delivery = None
         _release(self._server, self._taskpath, self._port)
         self._taskpath = None
         self._port = None
+        if self._env_dir and self.process.returncode is not None:
+            # Off the event loop: a run may have installed a whole set of packages there
+            await asyncio.to_thread(shutil.rmtree, self._env_dir, True)
+            if os.path.exists(self._env_dir):
+                # Kept, so a later cleanup tries again; the next server start removes what is left
+                debug(f'The launch folder {self._env_dir} could not be removed completely')
+            else:
+                self._env_dir = None
+
+
+def envs_root() -> str:
+    """
+    The folder that holds one folder per launch of this server: ``<engine dir>/envs/<server pid>``.
+
+    Named by this server's process id: several servers can run from one engine folder (the test suites
+    do), each numbers its launches from one, and none may remove another's folders.
+
+    Returns:
+        The path, under the folder of the engine executable.
+    """
+    return os.path.join(_all_envs_root(), str(os.getpid()))
+
+
+def _all_envs_root() -> str:
+    """The folder that holds one folder per server started from this engine folder: ``<engine dir>/envs``."""
+    return os.path.join(os.path.dirname(sys.executable), CONST_ENVS_DIR)
+
+
+def _sweep_envs() -> None:
+    """
+    Remove the launch folders no live server owns, and this server's own from an earlier use of its id.
+
+    A folder under ``<engine dir>/envs`` is named by the process id of the server that made it. One whose
+    process is gone was left by a server that was killed; one under this server's own id was left by an
+    earlier process the system gave the same id. A folder of a server that is still running is not touched.
+    """
+    import psutil
+
+    root = _all_envs_root()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    own = str(os.getpid())
+    for name in names:
+        if name != own and name.isdigit() and psutil.pid_exists(int(name)):
+            continue
+        shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
 def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int]) -> None:
     """
     Remove a task file and give a port back, ignoring what is already gone.
+
+    A task file that stays holds the run's resolved secrets: it is named in the log.
 
     Args:
         server: The server whose pool the port came from.
@@ -198,8 +306,10 @@ def _release(server: 'TaskServer', taskpath: Optional[str], port: Optional[int])
     if taskpath:
         try:
             os.remove(taskpath)
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            debug(f'Could not remove the task file {taskpath}: {e}')
     if port:
         server.release_port(port)
 
@@ -208,6 +318,9 @@ class SubprocessLauncher(Launcher):
     """Starts each task as a child process of the engine."""
 
     name = 'spawn'
+
+    # The child's stdin is a pipe the server owns: the launch line goes there
+    delivers_launch_line = True
 
     def __init__(self, server: 'TaskServer') -> None:
         """
@@ -218,6 +331,17 @@ class SubprocessLauncher(Launcher):
         """
         self._server = server
 
+    async def prepare(self) -> None:
+        """
+        Remove the folders earlier launches left under ``<engine dir>/envs/`` (``_sweep_envs``).
+
+        Run once, when the server starts: no engine of this server is alive then, so every folder under
+        its own id, and every folder of a server that is gone, is one a launch could not remove (a server
+        that was killed, a process that outlived its stop). Done in this thread, without an await: a
+        start that follows makes its own folder only after it.
+        """
+        _sweep_envs()
+
     @property
     def task_data_path(self) -> str:
         """The engine's own data directory."""
@@ -225,7 +349,11 @@ class SubprocessLauncher(Launcher):
 
     async def start(self, spec: LaunchSpec) -> SubprocessLaunch:
         """
-        Write the task file, take a port and start the child.
+        Write the task file, take a port, start the child and write its launch line.
+
+        The launch line is checked before anything is taken (``check_launch_line``)
+        and written after the child starts, by a task of its own
+        (``write_launch_line``): the start never waits on the pipe.
 
         Args:
             spec: What to launch.
@@ -235,27 +363,45 @@ class SubprocessLauncher(Launcher):
 
         Raises:
             OSError: If the file cannot be written or the process cannot start.
-            RuntimeError: If the debug shim cannot be created.
+            RuntimeError: If the debug shim cannot be created, or the launch
+                line is over its cap.
         """
+        check_launch_line(self, spec.launch_line)
         os.makedirs(self.task_data_path, exist_ok=True)
 
         taskpath: Optional[str] = None
         port: Optional[int] = None
+        # A task on this host sees the server's folders, so it is given the server's node sources
+        nodes_source = nodesSourceDir()
+        env = spec.env
         try:
+            if spec.env_dir:
+                # The launch's own folder, with the nodes folder its task unpacks into. A server started
+                # with no node sources has its task look for its nodes there
+                nodes_dir = os.path.join(spec.env_dir, CONST_ENV_NODES_DIR)
+                os.makedirs(nodes_dir, exist_ok=True)
+                nodes_source = nodes_source or nodes_dir
+                env = {**spec.env, CONST_ENV_DIR_ENV: spec.env_dir}
             taskpath = await write_task_file(spec.task_id, spec.task_file)
             exec_path = _python_shim() if spec.debug_attach else sys.executable
             port = self._server.assign_port()
             process = await asyncio.create_subprocess_exec(
                 exec_path,
-                *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver),
+                *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver, nodes_source),
                 cwd=os.path.dirname(exec_path),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=CONST_SUBPROCESS_BUFFER_LIMIT,
-                env=spec.env,
+                env=env,
             )
         except BaseException:
             _release(self._server, taskpath, port)
+            # No process was started in it
+            if spec.env_dir:
+                shutil.rmtree(spec.env_dir, ignore_errors=True)
             raise
-        return SubprocessLaunch(process, port, taskpath, self._server)
+        launch = SubprocessLaunch(process, port, taskpath, self._server, spec.env_dir)
+        if spec.launch_line is not None:
+            launch.deliver(spec.launch_line)
+        return launch

@@ -16,7 +16,16 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from ._fake_github import RATE, RATE_HEADERS, FakeGitHub, app_config, dispatch, real_node, response
+from ._fake_github import (
+    FakeGitHub,
+    RATE,
+    RATE_HEADERS,
+    app_config,
+    dispatch,
+    install,
+    real_node,
+    response,
+)
 
 TOKEN = 'ghp_sentinel_writes_2592pr3'
 PR = {
@@ -39,14 +48,14 @@ WRITES = {
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     monkeypatch.setattr('time.sleep', Mock(side_effect=AssertionError('slept for real')))
     return fake
 
 
 def test_request_reviewers_posts_the_logins_and_teams(github):
     github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = response(PR, 201)
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         result = dispatch(
             inst,
             'pr_request_reviewers',
@@ -59,6 +68,7 @@ def test_request_reviewers_posts_the_logins_and_teams(github):
         'next_page': None,
     }
     [call] = github.calls
+    # The node writes with its connection's token
     assert (call.method, call.path, call.bearer) == ('POST', '/repos/acme/api/pulls/7/requested_reviewers', TOKEN)
     assert call.body == {'reviewers': ['octocat', 'hubot'], 'team_reviewers': ['core']}
 
@@ -66,7 +76,7 @@ def test_request_reviewers_posts_the_logins_and_teams(github):
 def test_remove_requested_reviewers_sends_delete_and_returns_the_requests_left(github):
     left = {**PR, 'requested_reviewers': [{'login': 'hubot'}], 'requested_teams': []}
     github.routes[('DELETE', '/repos/acme/api/pulls/7/requested_reviewers')] = response(left)
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         result = dispatch(
             inst, 'pr_remove_requested_reviewers', {'repo': 'acme/api', 'pr_number': 7, 'reviewers': ['octocat']}
         )
@@ -79,7 +89,7 @@ def test_remove_requested_reviewers_sends_delete_and_returns_the_requests_left(g
 
 def test_issue_add_labels_appends_with_post_and_keeps_existing_labels(github):
     github.routes[('POST', '/repos/acme/api/issues/7/labels')] = response(LABELS)
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         result = dispatch(inst, 'issue_add_labels', {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']})
     [call] = github.calls
     # POST to the labels endpoint appends; issue_edit's PATCH of the issue would replace the set.
@@ -94,7 +104,7 @@ def test_issue_add_labels_appends_with_post_and_keeps_existing_labels(github):
 
 def test_issue_edit_still_replaces_the_whole_label_set(github):
     github.routes[('PATCH', '/repos/acme/api/issues/7')] = response({'number': 7, 'labels': [{'name': 'bug'}]})
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         dispatch(inst, 'issue_edit', {'repo': 'acme/api', 'issue_number': 7, 'labels': ['bug']})
     [call] = github.calls
     assert (call.method, call.path, call.body) == ('PATCH', '/repos/acme/api/issues/7', {'labels': ['bug']})
@@ -128,7 +138,7 @@ def test_writes_succeed_with_read_only_off(github, tool):
         else '/repos/acme/api/pulls/7/requested_reviewers'
     )
     github.routes[(method, path)] = response(LABELS if tool == 'issue_add_labels' else PR)
-    with real_node({'token': TOKEN, 'readOnly': False}) as inst:
+    with real_node({'pat': TOKEN, 'readOnly': False}) as inst:
         result = dispatch(inst, tool, WRITES[tool])
     assert result['status'] == 200
     assert 'data' in result
@@ -161,7 +171,7 @@ def test_writes_succeed_with_read_only_off(github, tool):
     ],
 )
 def test_write_inputs_are_checked_before_any_request(github, tool, args, expected):
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         with pytest.raises(ValueError, match=expected):
             dispatch(inst, tool, args)
     assert github.calls == []
@@ -172,7 +182,7 @@ def test_write_errors_are_results(github, status):
     github.routes[('POST', '/repos/acme/api/issues/7/labels')] = response(
         {'message': 'Validation Failed', 'documentation_url': 'https://docs.github.com/rest'}, status
     )
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         result = dispatch(inst, 'issue_add_labels', WRITES['issue_add_labels'])
     assert result == {
         'status': status,
@@ -193,7 +203,7 @@ def _injected_sleep(inst):
     from tool_github.github_client import RetryPolicy
 
     slept = []
-    inst.IGlobal.retry_policy = RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
+    inst._options().retry_policy = RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
     return slept
 
 
@@ -203,7 +213,7 @@ def test_a_write_is_retried_after_a_secondary_rate_limit(github):
     )
     answers = iter([limited, response(PR, 201)])
     github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = lambda call: next(answers)
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'pr_request_reviewers', WRITES['pr_request_reviewers'])
     assert result['status'] == 201
@@ -215,7 +225,7 @@ def test_a_write_is_retried_after_a_primary_rate_limit(github):
     headers = {**RATE_HEADERS, 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': str(1_800_000_000 + 5)}
     answers = iter([response({'message': 'API rate limit exceeded'}, 403, headers), response(LABELS)])
     github.routes[('POST', '/repos/acme/api/issues/7/labels')] = lambda call: next(answers)
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'issue_add_labels', WRITES['issue_add_labels'])
     assert result['status'] == 200
@@ -225,8 +235,8 @@ def test_a_write_is_retried_after_a_primary_rate_limit(github):
 @pytest.mark.parametrize('error', [requests.Timeout, requests.ConnectionError])
 def test_a_write_is_never_retried_after_a_timeout_or_a_dropped_connection(monkeypatch, github, error):
     request = Mock(side_effect=error(f'read timed out {TOKEN}'))
-    monkeypatch.setattr(requests, 'request', request)
-    with real_node({'token': TOKEN}) as inst:
+    install(monkeypatch, request)
+    with real_node({'pat': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'issue_add_labels', WRITES['issue_add_labels'])
     assert request.call_count == 1
@@ -244,7 +254,7 @@ def test_a_write_is_never_retried_after_a_server_error(github, status):
     github.routes[('DELETE', '/repos/acme/api/pulls/7/requested_reviewers')] = response(
         {'message': 'Server Error'}, status
     )
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'pr_remove_requested_reviewers', WRITES['pr_remove_requested_reviewers'])
     assert result['status'] == status
@@ -256,7 +266,7 @@ def test_a_write_is_not_retried_after_a_permission_403(github):
     github.routes[('POST', '/repos/acme/api/pulls/7/requested_reviewers')] = response(
         {'message': 'Resource not accessible by integration'}, 403
     )
-    with real_node({'token': TOKEN}) as inst:
+    with real_node({'pat': TOKEN}) as inst:
         slept = _injected_sleep(inst)
         result = dispatch(inst, 'pr_request_reviewers', WRITES['pr_request_reviewers'])
     assert result['status'] == 403
@@ -272,8 +282,8 @@ def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, gith
     else:
         error = requests.Timeout if failure == 'timeout' else requests.ConnectionError
         request.side_effect = error(TOKEN)
-    monkeypatch.setattr(requests, 'request', request)
-    with real_node({'token': TOKEN}) as inst:
+    install(monkeypatch, request)
+    with real_node({'pat': TOKEN}) as inst:
         with pytest.raises(ValueError) as error:
             dispatch(inst, 'issue_comment', {'repo': 'acme/api', 'issue_number': 7, 'body': 'test'})
     assert 'write may or may not have been applied' in str(error.value)
@@ -284,7 +294,7 @@ def test_legacy_write_reports_unknown_outcome_without_retrying(monkeypatch, gith
 
 
 def test_a_read_keeps_its_transport_message(monkeypatch, github):
-    monkeypatch.setattr(requests, 'request', Mock(side_effect=requests.Timeout('slow')))
-    with real_node({'token': TOKEN}) as inst:
+    install(monkeypatch, Mock(side_effect=requests.Timeout('slow')))
+    with real_node({'pat': TOKEN}) as inst:
         result = dispatch(inst, 'label_list', {'repo': 'acme/api'})
     assert result['message'] == 'GitHub request failed or returned invalid JSON. Check connectivity and retry.'

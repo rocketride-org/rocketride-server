@@ -170,8 +170,10 @@ export interface AppManifestEntry {
 	id: string;
 	/** Module Federation container name (derived from id). */
 	moduleId: string;
-	/** Publisher name shown in the app store. */
+	/** The publisher's developer id, derived by the server from the id's namespace. */
 	publisher?: string;
+	/** The publishing organization's display name, shown in the app store; absent when unknown (show `publisher` then). */
+	publisherName?: string;
 	/** Display name shown in the app switcher. */
 	name: string;
 	/** Short description shown in the app store. */
@@ -192,16 +194,8 @@ export interface AppManifestEntry {
 	version?: string;
 	/** Registry version number the entry resolves to (the scope-walk winner). */
 	registryVersion?: number;
-	/** True when the entry is a dev-overlay override (live watch build). */
+	/** True on a local dev app the shell registers itself (a live watch build); the server never sends it. */
 	dev?: boolean;
-	/**
-	 * Every live dev-server registration for this app — one per editor
-	 * session, newest first; `entry` already carries the newest. Pages
-	 * launched from a specific editor carry that editor's session nonce
-	 * and prefer its registration, so several editors can dev-serve the
-	 * same app concurrently.
-	 */
-	devEntries?: Array<{ url: string; session?: string; registeredAt?: number }>;
 	/** When false, the app runs without authentication. Default: true. */
 	authenticated?: boolean;
 	/** When false, the status bar is hidden for this app. Default: true. */
@@ -542,7 +536,13 @@ export interface ShellEventMap {
 	 */
 	'shell:telemetry': TelemetryFact;
 	'shell:logoutRequest': Record<string, never>;
-	'shell:switchApp': { appId: string };
+	/**
+	 * Optional `params` are query parameters the app reads from its location
+	 * at mount: the shell writes them into the URL before it mounts the app.
+	 * Keys a previous switch wrote are dropped. An app already on screen is
+	 * not remounted: the URL changes, the app does not.
+	 */
+	'shell:switchApp': { appId: string; params?: Record<string, string> };
 	'shell:subscribe': { app: AppManifestEntry; plan?: CheckoutPlan };
 	'shell:myApps': Record<string, never>;
 	'shell:accountUpdate': ConnectResult;

@@ -2,10 +2,10 @@
 Unit tests for tool_gohighlevel.
 
 Covers the ``Version`` header (the header GoHighLevel requires on every request and
-values per operation), auth and credential hygiene, rate-limit retries, error-body
-parsing, the tool-group publication filter, read-only enforcement, pagination and the
-published tool descriptors. No credentials and no network access are needed: this is
-what runs in CI. See test_tools.py for the env-gated live suite.
+values per operation), the connection (no token in the node, and the failures that name it),
+rate-limit retries, error-body parsing, the tool-group publication filter, read-only
+enforcement, pagination and the published tool descriptors. No credentials and no network
+access are needed: this is what runs in CI. See test_tools.py for the env-gated live suite.
 
 The framework is stubbed rather than imported, so the node loads without the engine.
 ``rocketlib`` and ``ai.common.config`` are hand-written stand-ins because the real ones
@@ -37,18 +37,21 @@ from test.zone_audit import audit_time_fields
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
 
 
-_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+_STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 
 #: The real argument validators, loaded from source in _install_stubs.
 _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 
-# Obviously fake. A real Private Integration Token is "pit-" plus a UUID, but a literal
-# one here trips secret scanners, so use a placeholder of the same shape class: the
-# "pit-" prefix IGlobal.validateConfig looks for, and long enough that _redact fires
-# (it ignores anything under 8 characters).
-GHL_TEST_TOKEN = 'pit-gohighlevel-test-not-a-real-token'
+#: GoHighLevel's API: the node addresses every path under this.
+GHL_API = 'https://services.leadconnectorhq.com'
+
+#: The Private Integration Token of the node's connection, as the stand-in server serves it
+TOKEN = 'pit-test-connection-token'  # gitleaks:allow
+
+#: Where every converted node's sentence sends a person: the connection, never a field of the node's.
+CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
 
 # The sub-account and agency ids from the live probe. They are public-looking opaque
 # ids, not credentials.
@@ -94,25 +97,19 @@ def _install_stubs() -> None:
                     methods[name] = getattr(self, name)
             return methods
 
-    class IGlobalBase:
-        pass
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_gohighlevel (rocketlib.filters is never stubbed).
+    from rocketlib.filters import IGlobalBase
 
     mod_rl.IInstanceBase = IInstanceBase
     mod_rl.IGlobalBase = IGlobalBase
-    mod_rl.OPEN_MODE = Mock()
+    mod_rl.engine = importlib.import_module('rocketlib.engine')
+    mod_rl.config = importlib.import_module('rocketlib.config')
     mod_rl.warning = Mock()
     sys.modules['rocketlib'] = mod_rl
 
     sys.modules['ai'] = types.ModuleType('ai')
     sys.modules['ai.common'] = types.ModuleType('ai.common')
-
-    mod_config = types.ModuleType('ai.common.config')
-
-    class Config:
-        pass
-
-    mod_config.Config = Config
-    sys.modules['ai.common.config'] = mod_config
 
     # The real validators, loaded from their source file rather than re-implemented: a
     # hand-written copy stops tracking the helper the moment it changes, and six tests
@@ -143,7 +140,7 @@ with _scoped_stubs():
     from ai.common.utils import normalize_tool_input as real_normalize_tool_input
     from ai.common.utils import require_int as real_require_int
     from tool_gohighlevel.gohighlevel_client import (
-        BASE_URL,
+        KEY_REFUSED,
         DEFAULT_VERSION,
         PATH_VERSIONS,
         VERSION_2021_04_15,
@@ -154,7 +151,7 @@ with _scoped_stubs():
         paginated,
         version_for,
     )
-    from tool_gohighlevel.IInstance import IInstance
+    from tool_gohighlevel.IInstance import PATH_REFUSED, IInstance
     from tool_gohighlevel.tool_groups import (
         ALL_GROUPS,
         DEFAULT_GROUPS,
@@ -164,7 +161,9 @@ with _scoped_stubs():
     )
     from tool_gohighlevel.tools import ALL_MIXINS
 
-_CLIENT = 'tool_gohighlevel.gohighlevel_client.requests.request'
+#: The session's send: the class attribute, so every session the node holds (a plain one here,
+#: a subclass) answers through the patch.
+_CLIENT = 'requests.Session.request'
 
 
 # ---------------------------------------------------------------------------
@@ -193,17 +192,19 @@ def _ok(payload=None):
 
 
 def _instance(**overrides):
-    """Build an IInstance without running the engine lifecycle."""
+    """Build an IInstance without running the engine lifecycle, on a control whose session is a plain one."""
     inst = IInstance.__new__(IInstance)
     glob = Mock()
-    glob.token = GHL_TEST_TOKEN
+    # A real session, so the class-level patch (_CLIENT) answers its sends
+    glob.session = requests.Session()
+    glob.base_url = GHL_API
     glob.location_id = LOCATION_ID
-    glob.read_only = False
-    glob.tool_groups = DEFAULT_GROUPS
-    glob.allow_raw_request = True
-    for key, value in overrides.items():
-        setattr(glob, key, value)
     inst.IGlobal = glob
+    # The write gate and the tool surface are the control's, read once at its start
+    options = {'read_only': False, 'tool_groups': DEFAULT_GROUPS, 'allow_raw_request': True}
+    options.update(overrides)
+    for key, value in options.items():
+        setattr(glob, key, value)
     return inst
 
 
@@ -260,7 +261,7 @@ def _descriptions(value):
 
 
 def _sent(mock_request, index=-1):
-    """The (args, kwargs) of one call to requests.request."""
+    """The (args, kwargs) of one call to the session's request."""
     call = mock_request.call_args_list[index]
     return call[0], call[1]
 
@@ -482,19 +483,19 @@ class TestVersionHeader:
 
 
 # ---------------------------------------------------------------------------
-# Auth and credential hygiene
+# The connection: the token on the session, and the failures that name it
 # ---------------------------------------------------------------------------
 
 
 class TestAuth:
     @patch(_CLIENT)
-    def test_get_sends_exactly_three_headers(self, mock_request):
+    def test_get_sends_exactly_two_headers_of_its_own(self, mock_request):
+        """The session carries the connection's token; each request adds only Accept and Version."""
         mock_request.return_value = _ok({'contacts': []})
         _instance().contact_list({})
 
         headers = mock_request.call_args[1]['headers']
-        assert set(headers) == {'Accept', 'Authorization', 'Version'}
-        assert headers['Authorization'] == f'Bearer {GHL_TEST_TOKEN}'
+        assert set(headers) == {'Accept', 'Version'}
         assert headers['Accept'] == 'application/json'
 
     @patch(_CLIENT)
@@ -503,7 +504,7 @@ class TestAuth:
         _instance().contact_create({'firstName': 'Ada'})
 
         _args, kwargs = _sent(mock_request)
-        assert set(kwargs['headers']) == {'Accept', 'Authorization', 'Version', 'Content-Type'}
+        assert set(kwargs['headers']) == {'Accept', 'Version', 'Content-Type'}
         assert kwargs['headers']['Content-Type'] == 'application/json'
         assert kwargs['json'] == {'firstName': 'Ada', 'locationId': LOCATION_ID}
 
@@ -517,52 +518,236 @@ class TestAuth:
         assert kwargs['json'] is None
 
     @patch(_CLIENT)
-    def test_the_token_never_reaches_the_url_or_the_query_string(self, mock_request):
+    def test_every_request_goes_under_the_connections_url(self, mock_request):
         mock_request.return_value = _ok({'contacts': []})
         _instance().contact_list({'query': 'ada'})
 
         args, kwargs = _sent(mock_request)
-        assert args == ('GET', f'{BASE_URL}/contacts/')
-        assert GHL_TEST_TOKEN not in args[1]
-        assert GHL_TEST_TOKEN not in str(kwargs['params'])
+        assert args == ('GET', f'{GHL_API}/contacts/')
+        assert kwargs['timeout'] == 30
 
     @patch(_CLIENT)
-    def test_an_echoed_token_is_redacted_out_of_the_error_message(self, mock_request):
+    def test_a_credential_401_names_the_connection_and_not_gohighlevels_words(self, mock_request):
+        """A body may echo the token, so GoHighLevel's words are not shown for a credential 401."""
         mock_request.return_value = _resp(
             401,
-            json_data={'message': f'Invalid token {GHL_TEST_TOKEN}', 'statusCode': 401},
-            text=f'Invalid token {GHL_TEST_TOKEN}',
+            json_data={'message': 'Invalid token pit-echoed-back-by-the-api', 'statusCode': 401},
+            text='Invalid token pit-echoed-back-by-the-api',
         )
         with pytest.raises(GoHighLevelAPIError) as exc:
             _instance().contact_list({})
 
-        assert GHL_TEST_TOKEN not in str(exc.value)
-        assert GHL_TEST_TOKEN not in exc.value.message
-        assert '[redacted]' in exc.value.message
+        assert exc.value.status_code == 401
+        assert str(exc.value).startswith(f'GoHighLevel: GoHighLevel refused the key: {CONNECTION_FIX} (')
+        assert str(exc.value) == exc.value.message
+        assert 'pit-echoed-back-by-the-api' not in str(exc.value)
+        assert KEY_REFUSED == f'GoHighLevel: GoHighLevel refused the key: {CONNECTION_FIX}'
 
     @patch(_CLIENT)
-    def test_a_transport_failure_message_carries_no_token(self, mock_request):
-        mock_request.side_effect = requests.ConnectionError(f'dns failure while sending {GHL_TEST_TOKEN}')
-        with pytest.raises(ValueError, match='GoHighLevel request failed') as exc:
+    def test_a_transport_failure_names_no_address(self, mock_request):
+        mock_request.side_effect = requests.ConnectionError(
+            "HTTPConnectionPool(host='127.0.0.1', port=7480): Max retries exceeded"
+        )
+        with pytest.raises(ValueError) as exc:
             _instance().contact_list({})
 
-        assert GHL_TEST_TOKEN not in str(exc.value)
+        assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (unreachable): {CONNECTION_FIX}'
+        assert isinstance(exc.value.__cause__, requests.ConnectionError)
 
     @patch(_CLIENT)
-    def test_a_non_json_body_message_carries_no_token(self, mock_request):
-        mock_request.return_value = _resp(200, json_data=None, text=f'<html>{GHL_TEST_TOKEN}</html>', content=b'<html>')
+    def test_a_timeout_is_named_a_timeout(self, mock_request):
+        mock_request.side_effect = requests.ReadTimeout('read timed out')
+        with pytest.raises(ValueError) as exc:
+            _instance().contact_list({})
+
+        assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (timed out): {CONNECTION_FIX}'
+
+    @patch(_CLIENT)
+    def test_a_tls_failure_is_named_tls_refused(self, mock_request):
+        mock_request.side_effect = requests.exceptions.SSLError('certificate verify failed')
+        with pytest.raises(ValueError) as exc:
+            _instance().contact_list({})
+
+        assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (TLS refused): {CONNECTION_FIX}'
+
+    @patch(_CLIENT)
+    def test_a_non_json_body_is_reported(self, mock_request):
+        mock_request.return_value = _resp(200, json_data=None, text='<html>gateway</html>', content=b'<html>')
         with pytest.raises(GoHighLevelAPIError) as exc:
             _instance().contact_list({})
 
         assert 'response was not JSON' in exc.value.message
-        assert GHL_TEST_TOKEN not in exc.value.message
 
     @patch(_CLIENT)
-    def test_the_raw_request_tool_redacts_the_token_out_of_a_success_payload(self, mock_request):
-        """The only tool that returns an unprojected body, so the only one that can echo it back."""
-        mock_request.return_value = _ok({'echo': {'authorization': f'Bearer {GHL_TEST_TOKEN}'}})
+    def test_the_raw_request_tool_returns_the_body_as_sent(self, mock_request):
+        mock_request.return_value = _ok({'anything': {'nested': [1, 2]}})
         result = _instance().request({'method': 'GET', 'path': '/contacts/'})
-        assert GHL_TEST_TOKEN not in json.dumps(result)
+        assert result == {'anything': {'nested': [1, 2]}}
+
+
+# ---------------------------------------------------------------------------
+# GoHighLevel's words are sanitized: the node holds no token to mask, so an echoed one
+# is caught by shape (ai.common.egress_chat.sanitize_provider_message)
+# ---------------------------------------------------------------------------
+
+#: A Private Integration Token's shape: "pit-" and a UUID. Its 36-character body is a run of
+#: 24+ key characters, which the sanitizer's long-run rule removes whether or not "pit-" is
+#: one of its known key prefixes.
+_ECHOED_PIT = 'pit-0a1b2c3d-4e5f-6789-abcd-ef0123456789'
+_PIT_BODY = _ECHOED_PIT[len('pit-') :]
+
+
+class TestProviderText:
+    @patch(_CLIENT)
+    def test_an_echoed_token_in_an_error_message_is_removed(self, mock_request):
+        mock_request.return_value = _resp(400, json_data={'message': f'Bad value {_ECHOED_PIT} for header'})
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert _PIT_BODY not in str(exc.value)
+        assert _PIT_BODY not in exc.value.message
+        assert 'Bad value' in exc.value.message and '<redacted>' in exc.value.message
+
+    @patch(_CLIENT)
+    def test_the_raw_request_tools_error_is_sanitized_too(self, mock_request):
+        mock_request.return_value = _resp(422, json_data={'message': [f'token {_ECHOED_PIT} is not allowed here']})
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().request({'method': 'GET', 'path': '/contacts/?query=ada'})
+
+        assert _PIT_BODY not in str(exc.value)
+
+    @patch(_CLIENT)
+    def test_an_echoed_token_in_an_id_field_is_removed_and_a_real_id_kept(self, mock_request):
+        object_id = '5f8d0d55b54764421b7156c9'  # 24 characters: a record id the long-run rule alone would erase
+        mock_request.return_value = _resp(
+            409,
+            json_data={
+                'message': 'already exists',
+                'contactId': object_id,
+                'tokenId': _ECHOED_PIT,
+                'canonicalCode': 'CONVERSATIONS_CONVERSATION_ALREADY_EXISTS',
+            },
+        )
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert f'contactId: {object_id}' in exc.value.message
+        assert 'canonicalCode: CONVERSATIONS_CONVERSATION_ALREADY_EXISTS' in exc.value.message
+        assert _PIT_BODY not in exc.value.message
+        assert exc.value.details['contactId'] == object_id
+        assert _PIT_BODY not in exc.value.details['tokenId']
+
+    @patch(_CLIENT)
+    def test_a_url_in_an_error_message_is_not_shown(self, mock_request):
+        mock_request.return_value = _resp(
+            400, json_data={'message': 'see https://internal.leadconnectorhq.com/debug/trace for details'}
+        )
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert 'internal.leadconnectorhq.com' not in exc.value.message
+        assert '<url>' in exc.value.message
+
+    @patch(_CLIENT)
+    def test_an_unstructured_body_is_sanitized_before_it_is_cut(self, mock_request):
+        page = f'<html>{"x " * 95}{_ECHOED_PIT}</html>'  # the token straddles the 200-character cap
+        mock_request.return_value = _resp(502, json_data=None, text=page, content=page.encode())
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert _PIT_BODY[:12] not in exc.value.message
+        assert len(exc.value.message) <= 200
+
+    @patch(_CLIENT)
+    def test_a_key_the_scan_limit_splits_is_dropped_whole(self, mock_request):
+        """The sanitizer gets the whole text and cuts it itself, dropping a split word (CR #3753).
+
+        Cut to 4000 characters before it, the key below would arrive as a 20-character word
+        that ends the text, too short for the long-run rule, and be shown.
+        """
+        message = 'Bad ' + ' ' * 3976 + _PIT_BODY  # the key starts at 3980: a 4000 cut leaves 20 of it
+        mock_request.return_value = _resp(400, json_data={'message': message})
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert _PIT_BODY[:12] not in exc.value.message
+        assert 'Bad' in exc.value.message
+
+    @patch(_CLIENT)
+    def test_a_success_body_that_is_not_json_is_sanitized(self, mock_request):
+        mock_request.return_value = _resp(200, json_data=None, text=f'<html>{_ECHOED_PIT}</html>', content=b'<html>')
+        with pytest.raises(GoHighLevelAPIError) as exc:
+            _instance().contact_list({})
+
+        assert 'response was not JSON' in exc.value.message
+        assert _PIT_BODY not in exc.value.message
+
+
+# ---------------------------------------------------------------------------
+# The raw request tool's path: on GoHighLevel's API, or refused before anything is sent
+# ---------------------------------------------------------------------------
+
+
+class TestRawRequestPath:
+    @pytest.mark.parametrize(
+        'path',
+        [
+            'https://evil.example/contacts/',  # a scheme
+            'http://127.0.0.1:7480/h/other/',  # another host
+            '//evil.example/contacts/',  # a "//host" prefix
+            '///evil.example/contacts/',
+            'contacts/',  # no leading slash
+            '/contacts\\..\\users',  # a backslash
+            '\\\\evil.example\\contacts',
+            '/@evil.example/contacts/',  # userinfo before the query
+            '/contacts@evil.example/',
+            '/contacts/../../users/',  # a dot-dot segment
+            '/..',
+            '/contacts/%2f%2fevil.example',  # an encoded slash
+            '/contacts/%2F..%2Fusers',
+            '/contacts/%5cusers',  # an encoded backslash
+            '/contacts/%5C',
+            '/contacts/?next=https://evil.example/',  # a scheme anywhere, as before
+            '/contacts/#evil.example',  # a fragment: never sent, so the path checked is not the path sent
+            '/contacts/?query=a#evil.example',
+        ],
+    )
+    @patch(_CLIENT)
+    def test_a_path_that_could_leave_the_api_is_refused_with_one_sentence(self, mock_request, path):
+        with pytest.raises(ValueError) as exc:
+            _instance().request({'method': 'GET', 'path': path})
+
+        assert str(exc.value) == PATH_REFUSED
+        # The sentence names the rule and never the path's host
+        assert 'evil.example' not in str(exc.value)
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            '/contacts/',
+            '/contacts/ocQHyuzHvysMo5N5VsXc',
+            '/opportunities/search?location_id=9oPHGsovxk0Pvi1zmlOy&limit=20',
+            '/contacts/?query=a@b.example',  # an "@" after the "?" is a query value
+            '/contacts/?query=..',  # so is ".."
+            '/contacts/?query=a%2Fb',  # and an encoded slash
+            '/locations/9oPHGsovxk0Pvi1zmlOy/customValues',
+            '/conversations/./search',
+            '/payments/orders',  # any v2 family: the connection reaches every path on the API
+        ],
+    )
+    @patch(_CLIENT)
+    def test_a_path_on_the_api_is_sent_under_the_connections_url(self, mock_request, path):
+        mock_request.return_value = _ok({'ok': True})
+        assert _instance().request({'method': 'GET', 'path': path}) == {'ok': True}
+        assert mock_request.call_args[0][1] == GHL_API + path
+
+    @patch(_CLIENT)
+    def test_the_path_is_checked_before_the_write_gate(self, mock_request):
+        with pytest.raises(ValueError) as exc:
+            _instance(read_only=True).request({'method': 'POST', 'path': '//evil.example/contacts/'})
+        assert 'read-only' not in str(exc.value)
+        mock_request.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -977,6 +1162,9 @@ class TestErrors:
 
         assert 'may be invalid, expired or revoked' in exc.value.message
         assert 'exactly 7 days' in exc.value.message
+        # The sentence leads and names the connection; GoHighLevel's words are not shown for a refused key
+        assert exc.value.message.startswith(KEY_REFUSED)
+        assert 'Invalid JWT' not in exc.value.message
 
     @patch(_CLIENT)
     def test_a_401_with_an_empty_body_is_still_treated_as_the_credential(self, mock_request):
@@ -1125,9 +1313,9 @@ class TestGroupGating:
         assert all(base_position[mixin] < base_position[engine_base] for mixin in ALL_MIXINS)
 
     def test_a_partially_unknown_value_narrows_to_the_names_that_matched(self):
-        # The dropped name is warned about at runtime by IGlobal.beginGlobal and in the
-        # editor by validateConfig; the selection itself is what the operator asked for
-        # minus the typo, which never publishes more than they intended.
+        # The dropped name is warned about in the editor by validateConfig; the selection
+        # itself is what the operator asked for minus the typo, which never publishes more
+        # than they intended.
         assert normalize_groups(['contacts', 'nope']) == frozenset({'contacts'})
         assert normalize_groups('contacts, nope') == frozenset({'contacts'})
 
@@ -1191,7 +1379,7 @@ class TestGroupGating:
         # Slash runs and casing are normalized before the prefix check, so creative
         # spellings of the same route are refused too.
         with pytest.raises(ValueError, match='message_sending'):
-            inst.request({'method': 'POST', 'path': '//conversations//Messages', 'body': {'type': 'SMS'}})
+            inst.request({'method': 'POST', 'path': '/conversations//Messages', 'body': {'type': 'SMS'}})
         mock_request.assert_not_called()
 
     @patch(_CLIENT)
@@ -1201,25 +1389,108 @@ class TestGroupGating:
         ``requests`` collapses dot segments before the request leaves the process, so
         every path below arrives at GoHighLevel as ``/conversations/messages`` — the
         real send endpoint — while matching no literal prefix. Comparing the given
-        spelling alone let all four through and originated a message the opt-in group
-        exists to hold back.
+        spelling alone let them through and originated a message the opt-in group
+        exists to hold back. A path without its leading slash, or with a ``..`` segment,
+        is now refused by the path rule before the gate is reached; either way nothing
+        is sent.
         """
         inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        for path in ('/conversations/./messages', '/./conversations/messages', '/conversations/.//messages'):
+            with pytest.raises(ValueError, match='message_sending'):
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
         for path in (
             'conversations/./messages',
             './conversations/messages',
-            'x/../conversations/messages',
-            '../../conversations/messages',
+            '/x/../conversations/messages',
+            '/../../conversations/messages',
+        ):
+            with pytest.raises(ValueError) as exc:
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+            assert str(exc.value) == PATH_REFUSED
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_the_raw_request_tool_refuses_a_percent_encoded_route_to_the_send_endpoint(self, mock_request):
+        """GoHighLevel decodes ``%6d`` to ``m``: the gate compares the decoded path."""
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        for path in ('/conversations/%6dessages', '/%63onversations/messages', '/conversations/%4D%45ssages'):
+            with pytest.raises(ValueError, match='message_sending'):
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_the_raw_request_tool_refuses_a_send_whose_query_or_fragment_walks_the_gate_off(self, mock_request):
+        """The gate compares the URL's path alone, never a decoded query or fragment (CR #3753).
+
+        Decoding the whole string and resolving it turned ``?x=%2f..%2fcontacts`` into
+        ``conversations/contacts``, which the gate let through, while requests sent
+        ``POST /conversations/messages`` with the query (or dropped the fragment): the send
+        endpoint, without the opt-in group.
+        """
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        # A fragment never leaves the process: the path rule refuses any "#" before the gate is reached
+        for path in (
+            '/conversations/messages?#x=%2f..%2fcontacts',  # the thread's exact string
+            '/conversations/messages#x=%2f..%2fcontacts',
+            '/conversations/messages#/../contacts',
+        ):
+            with pytest.raises(ValueError) as exc:
+                inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
+            assert str(exc.value) == PATH_REFUSED
+        # A query string is sent, so it passes the path rule; the gate must read the path before it
+        for path in (
+            '/conversations/messages?x=%2f..%2fcontacts',
+            '/conversations/messages?x=/../contacts',
+            '/conversations/%6dessages?x=%2f..%2f..%2fcontacts',
         ):
             with pytest.raises(ValueError, match='message_sending'):
                 inst.request({'method': 'POST', 'path': path, 'body': {'type': 'SMS'}})
         mock_request.assert_not_called()
 
     @patch(_CLIENT)
+    def test_an_encoded_hash_is_a_path_character_not_a_fragment(self, mock_request):
+        """``%23`` is not decoded by requests, so it reaches GoHighLevel inside a path segment.
+
+        - ``/conversations/messages%23x/../contacts``: requests resolves the dots and sends
+          ``/conversations/contacts`` (harmless, not the send endpoint), but the ``..`` is
+          refused by the path rule before anything is sent.
+        - ``/conversations/%6dessages%23``: requests sends ``/conversations/messages%23``, a
+          segment ``messages#`` that is not the send endpoint; the gate still refuses it,
+          because its decoded path starts with ``conversations/messages`` (it errs closed).
+        """
+        inst = _instance()  # DEFAULT_GROUPS: message_sending is absent
+        with pytest.raises(ValueError) as exc:
+            inst.request({'method': 'POST', 'path': '/conversations/messages%23x/../contacts', 'body': {}})
+        assert str(exc.value) == PATH_REFUSED
+        with pytest.raises(ValueError, match='message_sending'):
+            inst.request({'method': 'POST', 'path': '/conversations/%6dessages%23', 'body': {}})
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_query_string_is_sent_as_given_when_the_group_is_on(self, mock_request):
+        """Reading the path alone is the gate's only: the query still goes out as the agent spelled it."""
+        mock_request.return_value = _ok({'messageId': RECORD_ID})
+        inst = _instance(tool_groups=normalize_groups(['messages', 'message_sending']))
+        inst.request({'method': 'POST', 'path': '/conversations/messages?x=%2f..%2fcontacts', 'body': {'type': 'SMS'}})
+
+        args, _kwargs = _sent(mock_request)
+        assert args == ('POST', f'{GHL_API}/conversations/messages?x=%2f..%2fcontacts')
+
+    @patch(_CLIENT)
+    def test_a_percent_encoded_path_is_sent_as_given(self, mock_request):
+        """The decoding is the gate's only: what is sent stays as the agent spelled it."""
+        mock_request.return_value = _ok({'messageId': RECORD_ID})
+        inst = _instance(tool_groups=normalize_groups(['messages', 'message_sending']))
+        inst.request({'method': 'POST', 'path': '/conversations/%6dessages', 'body': {'type': 'SMS'}})
+
+        args, _kwargs = _sent(mock_request)
+        assert args == ('POST', f'{GHL_API}/conversations/%6dessages')
+
+    @patch(_CLIENT)
     def test_dot_segments_elsewhere_are_still_allowed(self, mock_request):
-        """Only the send prefix is gated — normalizing must not refuse other routes."""
+        """Only the send prefix is gated: normalizing must not refuse other routes."""
         mock_request.return_value = _ok({'contacts': []})
-        assert _instance().request({'method': 'GET', 'path': 'conversations/./search'}) == {'contacts': []}
+        assert _instance().request({'method': 'GET', 'path': '/conversations/./search'}) == {'contacts': []}
 
     @patch(_CLIENT)
     def test_the_raw_request_tool_sends_messages_with_the_group_enabled(self, mock_request):
@@ -1503,7 +1774,7 @@ class TestArgNormalisation:
         result = _instance().contact_get({'input': {'contactId': RECORD_ID}, 'security_context': {'user': 'x'}})
 
         assert result['id'] == RECORD_ID
-        assert mock_request.call_args[0][1] == f'{BASE_URL}/contacts/{RECORD_ID}'
+        assert mock_request.call_args[0][1] == f'{GHL_API}/contacts/{RECORD_ID}'
 
     def test_a_top_level_key_beside_the_envelope_wins(self):
         assert real_normalize_tool_input({'input': {'a': 1}, 'a': 2}) == {'a': 2}
@@ -1553,7 +1824,10 @@ _SERVICES_JSON = _NODE_SRC / 'services.json'
 
 
 def _tool_groups_field() -> dict:
-    return json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['fields']['gohighlevel.toolGroups']
+    # The service file carries comments (JSONC): read it as the test framework does
+    from test.framework.discovery import _parse_service_json
+
+    return _parse_service_json(str(_SERVICES_JSON))['propertyDefinitions']['gohighlevel.toolGroups']
 
 
 def _group_counts() -> dict[str, int]:
@@ -1661,43 +1935,45 @@ class TestToolNameLiterals:
 
 
 # ---------------------------------------------------------------------------
-# IGlobal config handling
+# IGlobal config handling and the connection
 #
 # The runtime half of the group-typo story lives in IGlobal, not tool_groups: a
-# partial typo has to reach the job log, and a wholly unknown value has to stop
-# startup. Without these tests, deleting the warning call would pass silently.
+# wholly unknown value has to stop startup. IGlobal also builds the control's
+# session on the token of the node's connection.
 # ---------------------------------------------------------------------------
 
 
 @contextmanager
-def _iglobal_harness(config: dict) -> Iterator[tuple]:
-    """A begin-able IGlobal with the engine seams stubbed and warnings captured."""
+def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> Iterator:
+    """A begin-able IGlobal with the engine seams stubbed; ``connected``: ``self.server`` serves its connection."""
     # Through sys.modules: the package __init__ re-exports the IGlobal class under the
     # same name, so an ordinary "import tool_gohighlevel.IGlobal" hands back the class.
     # Under the same scoped stubs the module-level import block uses: test_tools.py
     # evicts every tool_gohighlevel module from sys.modules at its own import time, so
     # in a shared session this import can execute IGlobal.py for real rather than hit
-    # the cache, and IGlobal.py needs rocketlib and ai.common.config to exist.
+    # the cache, and IGlobal.py needs rocketlib to exist.
     with _scoped_stubs():
         import tool_gohighlevel.IGlobal  # noqa: F401
 
     iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
 
-    warning_mock = Mock()
+    # The stand-in server: the node's connection with its token, or none (a refused fetch)
+    from rocketlib.testing.credentials import StandInServer
+
+    if server is None:
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}} if connected else {})
+
     depends_mod = types.ModuleType('depends')
     depends_mod.load_depends = lambda _file: None
     original_depends = sys.modules.get('depends')
     sys.modules['depends'] = depends_mod
     try:
-        with (
-            patch.object(iglobal_mod, 'warning', warning_mock),
-            patch.object(iglobal_mod.Config, 'getNodeConfig', staticmethod(lambda *_a: dict(config)), create=True),
-        ):
-            glob = iglobal_mod.IGlobal.__new__(iglobal_mod.IGlobal)
-            glob.glb = Mock()
-            glob.IEndpoint = Mock()
-            glob.IEndpoint.endpoint.openMode = object()  # anything but OPEN_MODE.CONFIG
-            yield glob, warning_mock
+        glob = iglobal_mod.IGlobal.__new__(iglobal_mod.IGlobal)
+        # The stored config; self.config resolves it through the engine's schema.
+        glob.glb = types.SimpleNamespace(logicalType='rocketride.tool_gohighlevel', connConfig=dict(config))
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
+            yield glob
     finally:
         if original_depends is None:
             sys.modules.pop('depends', None)
@@ -1705,43 +1981,119 @@ def _iglobal_harness(config: dict) -> Iterator[tuple]:
             sys.modules['depends'] = original_depends
 
 
-class TestIGlobalGroupWarnings:
+class TestIGlobalGroups:
     @staticmethod
     def _config(**overrides) -> dict:
-        cfg = {'privateIntegrationToken': GHL_TEST_TOKEN, 'locationId': LOCATION_ID}
+        cfg = {'locationId': LOCATION_ID}
         cfg.update(overrides)
         return cfg
 
+    def test_a_typo_is_a_schema_error_naming_the_entry(self):
+        """The schema pins every entry to the groups this node implements, so a typo never narrows silently."""
+        from rocketlib.config import ConfigError
+
+        with _iglobal_harness(self._config(toolGroups=['contacts', 'nope'])) as glob:
+            with pytest.raises(ConfigError, match='"toolGroups\\[1\\]" must be one of') as raised:
+                glob.beginGlobal()
+        # The entry is named by path, never by its value (rocketlib's rule)
+        assert 'nope' not in str(raised.value)
+
     @staticmethod
-    def _logged(warning_mock: Mock) -> str:
-        return ' '.join(str(arg) for call in warning_mock.call_args_list for arg in call.args)
+    def _call_groups(glob) -> frozenset:
+        """The tool groups one call publishes: the control's, read once at its start."""
+        inst = IInstance.__new__(IInstance)
+        inst.IGlobal = glob
+        return inst.IGlobal.tool_groups
 
-    def test_a_partial_typo_narrows_and_warns_in_the_job_log(self):
-        with _iglobal_harness(self._config(toolGroups=['contacts', 'nope'])) as (glob, warning_mock):
+    def test_a_clean_config_publishes_its_groups(self):
+        with _iglobal_harness(self._config(toolGroups=['contacts'])) as glob:
             glob.beginGlobal()
-            assert glob.tool_groups == frozenset({'contacts'})
-            logged = self._logged(warning_mock)
-            assert 'nope' in logged
-            assert 'contacts' in logged
+            try:
+                assert self._call_groups(glob) == frozenset({'contacts'})
+            finally:
+                glob.endGlobal()
 
-    def test_a_clean_config_warns_nothing(self):
-        with _iglobal_harness(self._config(toolGroups=['contacts'])) as (glob, warning_mock):
+    def test_an_empty_list_publishes_the_default_set(self):
+        with _iglobal_harness(self._config()) as glob:
             glob.beginGlobal()
-            assert glob.tool_groups == frozenset({'contacts'})
-            warning_mock.assert_not_called()
+            try:
+                from tool_gohighlevel.tool_groups import DEFAULT_GROUPS
 
-    def test_a_wholly_unknown_config_stops_startup(self):
-        with _iglobal_harness(self._config(toolGroups=['contatcs'])) as (glob, _warning_mock):
-            with pytest.raises(ValueError, match='matched no known tool group'):
+                assert self._call_groups(glob) == DEFAULT_GROUPS
+            finally:
+                glob.endGlobal()
+
+    def test_a_stored_token_is_a_schema_error(self):
+        """The token is the connection's: the node's config has no field for it any more."""
+        from rocketlib.config import ConfigError
+
+        with _iglobal_harness(self._config(privateIntegrationToken='pit-stored-in-the-pipe')) as glob:
+            with pytest.raises(ConfigError, match='privateIntegrationToken') as raised:
+                glob.beginGlobal()
+        assert 'pit-stored-in-the-pipe' not in str(raised.value)
+
+    def test_a_missing_location_is_a_schema_error(self):
+        from rocketlib.config import ConfigError
+
+        with _iglobal_harness({}) as glob:
+            with pytest.raises(ConfigError, match='"locationId" is required'):
                 glob.beginGlobal()
 
-    def test_validate_config_flags_a_value_that_would_fail_startup(self):
-        """The editor sees both halves: the unknown names and the startup consequence."""
-        with _iglobal_harness(self._config(toolGroups=['contatcs'])) as (glob, warning_mock):
-            glob.validateConfig()
-            logged = self._logged(warning_mock)
-            assert 'unknown tool group' in logged
-            assert 'fail to start' in logged
+    def test_the_session_is_built_on_the_connection_and_closed_at_the_end(self):
+        from rocketlib.testing.credentials import StandInServer
+
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}})
+        with _iglobal_harness(self._config(), server=server) as glob:
+            glob.beginGlobal()
+            session = glob.session
+            assert server.fetches == ['gohighlevel'], 'one fetch, in beginGlobal'
+            assert glob.base_url == GHL_API
+            assert glob.location_id == LOCATION_ID
+            assert isinstance(session, requests.Session)
+            prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+            assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
+            glob.endGlobal()
+
+        assert glob.session is None and glob.base_url == '' and glob.location_id == ''
+
+    def test_a_netrc_entry_never_replaces_the_connections_token(self, tmp_path, monkeypatch):
+        """A .netrc entry, which requests reads for a session that trusts the environment, never replaces the token."""
+        netrc = tmp_path / 'netrc'
+        netrc.write_text('default login engine-user password engine-password\n', encoding='utf-8')
+        monkeypatch.setenv('NETRC', str(netrc))
+        with _iglobal_harness(self._config()) as glob:
+            glob.beginGlobal()
+            session = glob.session
+            try:
+                # The first request
+                prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+                assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
+
+                # A redirect on GoHighLevel keeps the token; one off it carries no credential at all
+                response = types.SimpleNamespace(request=prepared)
+                same = prepared.copy()
+                same.prepare_url(f'{GHL_API}/contacts/?page=2', None)
+                session.rebuild_auth(same, response)
+                assert same.headers['Authorization'] == f'Bearer {TOKEN}'
+                away = prepared.copy()
+                away.prepare_url('https://elsewhere.example/x', None)
+                session.rebuild_auth(away, response)
+                assert 'Authorization' not in away.headers
+            finally:
+                glob.endGlobal()
+
+    def test_a_refused_fetch_fails_begin_global(self):
+        from rocketlib.testing.credentials import CredentialRefused
+
+        with _iglobal_harness(self._config(), connected=False) as glob:
+            with pytest.raises(CredentialRefused):
+                glob.beginGlobal()
+        assert glob.session is None
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gohighlevel'
+        for path in node.rglob('*.py'):
+            assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ---------------------------------------------------------------------------
@@ -1759,3 +2111,198 @@ class TestEveryTimeFieldNamesItsZone:
 
     def test_no_published_parameter_describes_a_time_without_saying_which_zone(self):
         assert audit_time_fields(IInstance, self.ALLOWED) == []
+
+
+# ---------------------------------------------------------------------------
+# The write gate, the tool groups and the raw-request switch are the node's settings
+#
+# A call of a published pipeline must not be able to turn writes, message sending
+# or the raw request tool back on with the builder's token, so all three are read
+# once from the control's config at its start and never from a call's settings.
+# ---------------------------------------------------------------------------
+
+#: The three settings that decide what a call may do with the connection's token.
+_SURFACE_KEYS = ('readOnly', 'toolGroups', 'allowRawRequest')
+
+
+class _ConfigScope(dict):
+    """A stand-in for the control's resolved config serving exactly these values, by ``get`` and as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+@contextmanager
+def _iglobal_on_view(view) -> Iterator:
+    """A begin-able IGlobal whose ``self.config`` is ``view``, as a config the schema never filled would be."""
+    with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+        iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
+        with patch.object(iglobal_mod.IGlobal, 'config', property(lambda self: view)):
+            yield glob
+
+
+def _call_on(glob, **settings):
+    """One call of the control ``glob`` whose own settings say ``settings`` (the old parameters)."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glob
+    inst.settings = types.SimpleNamespace(**settings)
+    return inst
+
+
+class TestTheSurfaceIsTheNodesSetting:
+    def test_the_settings_come_from_the_configuration(self):
+        narrow = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(narrow) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (
+                    True,
+                    frozenset({'contacts'}),
+                    False,
+                )
+            finally:
+                glob.endGlobal()
+
+        wide = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        with _iglobal_harness(wide) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, ALL_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    @pytest.mark.parametrize(
+        ('stored', 'expected'),
+        [
+            # Absent and None take the schema's defaults: writes on, the raw tool published
+            ({}, (False, True)),
+            ({'readOnly': None, 'allowRawRequest': None}, (False, True)),
+            ({'readOnly': False, 'allowRawRequest': False}, (False, False)),
+            ({'readOnly': True, 'allowRawRequest': True}, (True, True)),
+        ],
+        ids=['absent', 'none', 'false', 'true'],
+    )
+    def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
+        """``(read_only, allow_raw_request)`` as a control starts with them, from its stored config."""
+        with _iglobal_harness({'locationId': LOCATION_ID, **stored}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.allow_raw_request) == expected
+            finally:
+                glob.endGlobal()
+
+    def test_a_stored_config_without_them_keeps_the_schemas_defaults(self):
+        """The schema fills an unset field: writes allowed, the default groups, the request tool published."""
+        with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, DEFAULT_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    def test_they_are_no_longer_parameters_a_call_may_send(self):
+        """The definition flags none of them as a parameter, so a call's params naming one are refused."""
+        from rocketlib.config import ConfigError
+        from test.framework.controls import resolved_config
+        from test.framework.discovery import _parse_service_json
+
+        definitions = _parse_service_json(str(_SERVICES_JSON))['propertyDefinitions']
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            assert 'param' not in definitions[f'gohighlevel.{key}']
+            with pytest.raises(ConfigError):
+                resolved_config('rocketride.tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
+
+    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
+        """
+        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
+
+        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
+        ``task_control.resolve_params`` runs for every submitted call).
+        """
+        from ai.common.parameters import resolve_call_params
+
+        pipeline = {
+            'schema': 2,
+            'components': [
+                {'id': 'ghl_1', 'provider': 'rocketride.tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}
+            ],
+        }
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            per_node, errors = resolve_call_params(pipeline, {'widen': f'ghl_1.{key}'}, {'widen': sent[key]})
+            assert per_node == {}, key
+            assert [error['name'] for error in errors] == ['widen'], key
+            assert 'is not a parameter of this node' in errors[0]['reason'], key
+
+    @patch(_CLIENT)
+    def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
+        stored = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, readOnly=False, toolGroups=['all'], allowRawRequest=True)
+                published = set(call._collect_tool_methods())
+                assert 'contact_get' in published
+                assert RAW_REQUEST_TOOL not in published
+                assert 'business_list' not in published and 'message_send' not in published
+                assert 'contact_create' not in published
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call._require_write()
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call.request({'method': 'POST', 'path': '/contacts/', 'body': {}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_call_cannot_turn_message_sending_on(self, mock_request):
+        """A writing node without the message_sending group: a call naming every group still sends nothing."""
+        stored = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['messages'], 'allowRawRequest': True}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, toolGroups=['all', 'message_sending'])
+                published = set(call._collect_tool_methods())
+                assert 'message_list' in published
+                assert not {'message_send', 'message_schedule_cancel', 'message_email_schedule_cancel'} & published
+                with pytest.raises(ValueError, match='message_sending'):
+                    call.request({'method': 'POST', 'path': '/conversations/messages', 'body': {'type': 'SMS'}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'view',
+        [
+            _ConfigScope(locationId=LOCATION_ID),
+            _ConfigScope(locationId=LOCATION_ID, readOnly=None, toolGroups=None, allowRawRequest=None),
+        ],
+        ids=['absent', 'none'],
+    )
+    def test_absent_or_none_keeps_the_narrower_choice(self, view):
+        """Only an explicit false allows writes and only an explicit true publishes the request tool."""
+        with _iglobal_on_view(view) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (True, DEFAULT_GROUPS, False)
+                assert RAW_REQUEST_TOOL not in _call_on(glob)._collect_tool_methods()
+            finally:
+                glob.endGlobal()
+
+    @pytest.mark.parametrize(
+        'groups',
+        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope'], [''], ['contacts', '  ']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
+    )
+    def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
+        """The start fails with a sentence naming the setting, never its value, before any session is built."""
+        with _iglobal_on_view(_ConfigScope(locationId=LOCATION_ID, toolGroups=groups)) as glob:
+            with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
+                glob.beginGlobal()
+        assert 'nope' not in str(raised.value)
+        assert glob.session is None

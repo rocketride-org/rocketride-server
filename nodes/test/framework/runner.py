@@ -22,12 +22,56 @@
 # =============================================================================
 
 import json
+import os
+import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .discovery import NodeTestConfig, TestCase
+from .discovery import NodeTestConfig, TestCase, get_node_test_config
 from .pipeline import PipelineBuilder
 from .expectations import ExpectationValidator, ExpectationError
+
+#: A field value naming an environment variable: ``${NAME}``, the whole value.
+_ENV_VALUE = re.compile(r'^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$')
+
+
+def _from_env(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Read a connection's fields, a ``${NAME}`` value from the environment.
+
+    A live test's key is the tester's own, so ``test.connection`` names its
+    variable; the test group's ``requires`` skips the group when it is unset.
+
+    Args:
+        fields: The fields as ``test.connection`` writes them.
+
+    Returns:
+        The fields, each ``${NAME}`` replaced by the variable's value ('' when unset).
+    """
+    resolved = {}
+    for name, value in fields.items():
+        match = _ENV_VALUE.match(value) if isinstance(value, str) else None
+        resolved[name] = os.environ.get(match.group(1), '') if match else value
+    return resolved
+
+
+def connection_group(config: NodeTestConfig) -> Optional[str]:
+    """
+    The xdist group of a node's tests: one per connection type, so no two of them run at once.
+
+    The runner adds a connection of the type for the test's person, under a
+    name of its run's own; the tests of one type still run one at a time, so
+    the person never holds two of their connections at once.
+
+    Args:
+        config: The node's test configuration.
+
+    Returns:
+        ``connection-<type>`` for a node whose service declares a credential; None for one that declares none.
+    """
+    block = config.credentials
+    return f'connection-{block["type"]}' if block and block.get('type') else None
 
 
 class NodeTestRunner:
@@ -60,6 +104,8 @@ class NodeTestRunner:
         self.pipeline = None
         self.token = None
         self._is_started = False
+        # The keyring connections this run added, deleted again at teardown
+        self._connections: List[str] = []
 
     def _default_testdata_dir(self) -> Path:
         """Get default testdata directory (project root/testdata)."""
@@ -90,6 +136,7 @@ class NodeTestRunner:
         print(f'[SETUP] Pipeline:\n{json.dumps(self.pipeline, indent=2)}')
         print(f'{"=" * 60}\n')
 
+        await self._connect_nodes(pipeline_for_use)
         result = await self.client.use(pipeline=pipeline_for_use)
         self.token = result.get('token')
         self._is_started = True
@@ -98,8 +145,72 @@ class NodeTestRunner:
 
         return self.pipeline
 
+    async def _connect_nodes(self, pipeline: Dict[str, Any]) -> None:
+        """
+        Give each node that takes a connection one, named in its config.
+
+        A node that takes a connection names it as the first key of its
+        config (``connection``), and a run looks the name up for its person.
+        Which nodes take one is the server's answer: a validation lists one
+        entry per node whose ``credentials`` declaration applies to its
+        config. For each type among them the test adds one connection of the
+        person's own, under the type's standard name (``types``; its id for a
+        type with none) and a suffix of this run's own
+        (`` test <6 hex digits>``), its fields,
+        secret fields and what it allows (``scopes``, a map by setting) from
+        the ``test.connection`` of the first node of that type (a ``${NAME}``
+        value read from the environment), and each such node names it. The
+        pipeline's components are changed in place.
+
+        Args:
+            pipeline: The pipeline about to start (``components``).
+        """
+        # Step 1: the nodes that take a connection, by id
+        checked = await self.client.validate(pipeline=pipeline)
+        needs = {entry['node']: entry['type'] for entry in checked.get('credentials') or []}
+        if not needs:
+            return
+
+        # Step 2: one connection of each type, under its standard name and this run's own suffix, so a connection
+        # the test account already holds under the standard name is never met (a name is at most 64 characters)
+        suffix = f' test {uuid.uuid4().hex[:6]}'
+        wanted = set(needs.values())
+        names: Dict[str, str] = {}
+        for kind in await self.client.credentials.types():
+            if kind['type'] in wanted:
+                # A type whose label makes no valid name has no standard name: its id is one
+                base = kind.get('standardName') or kind['type']
+                names[kind['type']] = base[: 64 - len(suffix)].rstrip() + suffix
+        added: Dict[str, str] = {}
+        for component in pipeline.get('components', []):
+            kind = needs.get(component.get('id'))
+            if kind is None:
+                continue
+            if kind not in added:
+                provider = component.get('provider')
+                node = self.config if provider == self.config.provider else get_node_test_config(provider)
+                connection = (node.connection if node else None) or {}
+                # What the connection allows, as the test block's map names it (a model node's test allows every
+                # model); a setting the map leaves out, every one when the block names none, allows everything
+                allowed = {'scopes': connection['scopes']} if 'scopes' in connection else {}
+                created = await self.client.credentials.create(
+                    type=kind,
+                    scope='user',
+                    name=names[kind],
+                    fields=_from_env(connection.get('fields') or {}),
+                    secret_fields=_from_env(connection.get('secretFields') or {}),
+                    **allowed,
+                )
+                self._connections.append(created['id'])
+                added[kind] = created['name']
+                print(f'[SETUP] Connection {created["name"]} ({kind}) added')
+
+            # Step 3: the node names it, as the first key of its config
+            component['config'] = {'connection': added[kind], **(component.get('config') or {})}
+            print(f'[SETUP] {component["id"]} names connection {added[kind]}')
+
     async def teardown(self):
-        """Tear down the test pipeline."""
+        """Tear down the test pipeline, and the connections it added."""
         if self._is_started and self.token:
             try:
                 await self.client.terminate(self.token)
@@ -107,6 +218,12 @@ class NodeTestRunner:
                 pass  # Ignore errors during teardown
             self._is_started = False
             self.token = None
+        connections, self._connections = self._connections, []
+        for connection_id in connections:
+            try:
+                await self.client.credentials.delete(connection_id)
+            except Exception:
+                pass  # Ignore errors during teardown
 
     def _load_input_data(self, input_data: Any, input_lane: str) -> bytes:
         """

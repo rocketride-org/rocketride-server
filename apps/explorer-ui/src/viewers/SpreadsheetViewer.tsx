@@ -27,7 +27,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import * as XLSX from 'xlsx';
-import DOMPurify from 'dompurify';
+import { sanitizeSheetHtml } from './sheetHtml';
 import { viewerStyles } from './styles';
 
 const styles = {
@@ -70,7 +70,8 @@ export const SpreadsheetViewer: React.FC<Props> = ({ content, loadError }) => {
 				// it is a valid runtime option but absent from the bundled xlsx type defs, hence the cast.
 				const htmlOpts = { id: 'rr-sheet', sanitizeLinks: true } as XLSX.Sheet2HTMLOpts;
 				const rawHtml = XLSX.utils.sheet_to_html(sheet, htmlOpts);
-				setHtml(DOMPurify.sanitize(rawHtml));
+				// Table markup only: nothing in a stored workbook may fetch (sheetHtml.ts)
+				setHtml(sanitizeSheetHtml(rawHtml));
 			} catch {
 				if (!cancelled) setError('Failed to render spreadsheet.');
 			}

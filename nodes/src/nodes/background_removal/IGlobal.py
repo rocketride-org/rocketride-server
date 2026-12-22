@@ -1,6 +1,5 @@
 # =============================================================================
 # MIT License
-#
 # Copyright (c) 2026 Aparavi Software AG
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -22,50 +21,38 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import IGlobalBase, OPEN_MODE, warning
-from ai.common.config import Config
+"""
+Global handler for the Background Removal node.
 
-# Bounds for the source long-edge cap (composite resolution).
-DEFAULT_MAX_EDGE = 1024
-MIN_MAX_EDGE = 256
-MAX_MAX_EDGE = 4096
+The control's profile pins the model and its revision, which are the weights
+loaded here once per control. The inference edge is a per-call parameter: the
+instance reads it from its settings and caps each source image before the
+remover sees it.
+"""
+
+from rocketlib import IGlobalBase
+from ai.common.models.vision.background import BackgroundRemover
 
 
 class IGlobal(IGlobalBase):
+    """One control's background remover: the loaded model and the lock that serializes local inference."""
+
     remover = None
     device_lock = None
-    max_edge = DEFAULT_MAX_EDGE
 
     def beginGlobal(self):
-        """Build the shared BackgroundRemover facade and parse the clamped maxEdge config."""
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Build the shared BackgroundRemover facade for the control's profile.
 
-        from ai.common.models.vision.background import BackgroundRemover, DEFAULT_MODEL
-
-        node_cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        model_name = (node_cfg.get('model') or '').strip()
-        if not model_name:
-            warning(f'background_removal: no model configured, using default {DEFAULT_MODEL}')
-            model_name = DEFAULT_MODEL
-
-        # max_edge: bound composite/source resolution so memory stays predictable.
-        try:
-            self.max_edge = int(node_cfg.get('maxEdge', DEFAULT_MAX_EDGE))
-        except (TypeError, ValueError):
-            self.max_edge = DEFAULT_MAX_EDGE
-        self.max_edge = min(MAX_MAX_EDGE, max(MIN_MAX_EDGE, self.max_edge))
-
-        revision = (node_cfg.get('revision') or '').strip() or None
+        The selected profile pins the model and its revision.
+        """
+        config = self.config
 
         # device=None -> model server when --modelserver is set, else local.
-        self.remover = BackgroundRemover(model_name=model_name, device=None, revision=revision)
+        self.remover = BackgroundRemover(model_name=config.model, device=None, revision=config.revision)
 
-        # Local inference must serialize GPU access
-        from ai.common.models.base import make_device_lock
-
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op
+        self.device_lock = self.remover.lock
 
     def endGlobal(self):
         """Disconnect the facade and release shared state on teardown."""

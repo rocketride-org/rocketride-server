@@ -23,54 +23,32 @@
  * handles the confirmation separately.
  */
 
-import React, { useState, useMemo, type CSSProperties } from 'react';
-import { commonStyles } from '../../../themes/styles';
+import React, { useState, useMemo } from 'react';
 import { Modal } from '../../../components/modal/Modal';
+import { Banner } from '../../../components/banner/Banner';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const S = {
-	/**
-	 * Scrollable body region. The hand-rolled dialog capped the whole box at
-	 * 80vh and scrolled it; the stock Modal owns the box chrome, so the cap
-	 * moves onto the body content instead (header and footer stay in view).
-	 */
-	body: {
-		maxHeight: '60vh',
-		overflowY: 'auto' as const,
-		scrollbarWidth: 'thin' as const,
-		// The REAL token is --rr-bg-scrollbar-thumb (the old --rr-scrollbar-thumb
-		// name never existed, so this always fell back to the hardcoded grey).
-		scrollbarColor: 'var(--rr-bg-scrollbar-thumb, rgba(121, 121, 121, 0.4)) transparent',
-	} as CSSProperties,
-
-	/** Success message. */
-	success: {
-		padding: 16,
-		textAlign: 'center' as const,
-		color: 'var(--rr-color-success)',
-		fontSize: 14,
-		fontWeight: 600,
-	} as CSSProperties,
-
-	/** Error message. */
-	error: {
-		marginTop: 8,
-		padding: 10,
-		background: 'var(--rr-bg-error, #ffe5e5)',
-		color: 'var(--rr-color-error, #c62828)',
-		borderRadius: 8,
-		fontSize: 13,
-	} as CSSProperties,
-};
+import { owedNotice } from '../../account/components/billingReads';
+import { useShellLook } from '../../../components/workspace/WorkspaceContext';
+import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
 
 // =============================================================================
 // PROPS
 // =============================================================================
+
+/**
+ * The purchase status of a pack paid on Stripe's Checkout page instead of with
+ * a card on file: the page has been opened, and the tokens arrive when Stripe
+ * confirms the payment.
+ */
+export const TOPUP_OPENED_CHECKOUT = 'opened_checkout';
+
+/**
+ * How the server's refusal of a card-on-file purchase begins when the org has
+ * no card on file (the SaaS extension's own sentence). The purchase then goes
+ * to Stripe's Checkout page.
+ */
+export const NO_CARD_ON_FILE = 'No payment method on file';
 
 /** Props for the TopUpModal component. */
 export interface TopUpModalProps {
@@ -80,6 +58,25 @@ export interface TopUpModalProps {
 	onPurchase: (plan: CheckoutPlan) => Promise<{ status: string; clientSecret?: string }>;
 	/** Called when the modal is dismissed. */
 	onClose: () => void;
+	/** Tokens already used past the balance; the purchase pays for them first. Absent or 0 = none. */
+	owedTokens?: number;
+}
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+/**
+ * The tokens a top-up pack grants, read from its plan metadata
+ * (`credits.initial.tokens`), or null when the pack does not say.
+ *
+ * @param plan - The selected pack.
+ * @returns The token count, or null.
+ */
+function packTokens(plan: CheckoutPlan | null): number | null {
+	const credits = (plan?.metadata as { credits?: { initial?: Record<string, unknown> } } | null | undefined)?.credits;
+	const tokens = credits?.initial?.tokens;
+	return typeof tokens === 'number' ? tokens : null;
 }
 
 // =============================================================================
@@ -87,7 +84,7 @@ export interface TopUpModalProps {
 // =============================================================================
 
 /** Modal dialog for purchasing token top-up packs. */
-export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose }) => {
+export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClose, owedTokens = 0 }) => {
 	const [selectedPlan, setSelectedPlan] = useState<CheckoutPlan | null>(null);
 	const [purchasing, setPurchasing] = useState(false);
 	const [success, setSuccess] = useState(false);
@@ -98,6 +95,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 		() => plans.filter((p) => p.metadata?.kind === 'topup' && p.isActive !== false),
 		[plans],
 	);
+
+	// Tokens the selected pack grants (null when it does not say).
+	const granted = packTokens(selectedPlan);
 
 	/** Handle purchase confirmation. */
 	const handleConfirm = async () => {
@@ -110,6 +110,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 				setSuccess(true);
 				// Auto-close after a brief success display
 				setTimeout(() => onClose(), 1500);
+			} else if (result.status === TOPUP_OPENED_CHECKOUT) {
+				// Paid on Stripe's page: nothing more to do here.
+				onClose();
 			} else if (result.status === 'requires_action') {
 				// 3DS required -- for now show a message; full inline handling is future work
 				setError('Your card requires additional verification. Please try using the Stripe billing portal.');
@@ -121,12 +124,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 		}
 	};
 
-	// Confirm button style: primary, dimmed and non-interactive unless a pack
-	// is selected and no purchase is in flight.
-	const confirmStyle: CSSProperties = {
-		...commonStyles.buttonPrimary,
-		...(selectedPlan && !purchasing ? null : { opacity: 0.5, cursor: 'default' }),
-	};
+	// The active app picks the look, as it does for Settings (checkoutStyles)
+	const desk = useShellLook() === 'desktop';
+	injectCheckoutStyles();
 
 	return (
 		/* Stock Modal: inert backdrop (clicking outside never closes), Escape
@@ -140,13 +140,14 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 			onClose={onClose}
 			width={600}
 			showClose={false}
+			className={lookClass(desk, 'rr-co-dlg')}
 			closeOnEscape={!purchasing}
 			footer={success ? undefined : (
 				<>
 					{/* Cancel — the dialog's explicit dismiss control. */}
 					<button
 						type="button"
-						style={commonStyles.buttonSecondary}
+						className="rr-co-btn"
 						onClick={onClose}
 						disabled={purchasing}
 					>
@@ -155,7 +156,7 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 					{/* Confirm — label reflects selection and in-flight state. */}
 					<button
 						type="button"
-						style={confirmStyle}
+						className={selectedPlan && !purchasing ? 'rr-co-btn is-primary' : 'rr-co-btn is-primary is-wait'}
 						onClick={handleConfirm}
 						disabled={!selectedPlan || purchasing}
 					>
@@ -167,9 +168,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 			{success ? (
 				/* Success confirmation — shown briefly until the auto-close timer
 				   dismisses the dialog (the footer is dropped in this state). */
-				<div style={S.success}>Purchase successful! Your tokens have been added.</div>
+				<div className="rr-co-tu-ok">Purchase successful! Your tokens have been added.</div>
 			) : (
-				<div style={S.body}>
+				<div className="rr-co-tu-body">
 					{/* Plan picker -- reuses the same card grid */}
 					<PlanPicker
 						plans={topupPlans}
@@ -177,8 +178,15 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 						onSelectPlan={setSelectedPlan}
 					/>
 
+					{/* Tokens already used past the balance come off this purchase first. */}
+					{owedTokens > 0 && (
+						<div className="rr-co-tu-owed">
+							<Banner variant="info">{owedNotice(owedTokens, granted)}</Banner>
+						</div>
+					)}
+
 					{/* Error banner */}
-					{error && <div style={S.error}>{error}</div>}
+					{error && <div className="rr-co-tu-error">{error}</div>}
 				</div>
 			)}
 		</Modal>

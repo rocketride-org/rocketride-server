@@ -92,7 +92,7 @@ ConnectionManager.getInstance().emit('shell:switchApp', { appId: 'monitor' });`,
 			label: 'UI coordination',
 			rows: [
 				{ name: 'shell:switchApp', type: '{ appId }', dir: 'in', note: 'Switch the active app.' },
-				{ name: 'shell:openOverlay', type: "{ id: 'account' | 'settings' | 'environment' }", dir: 'in', note: 'Open a shell overlay (guarded allowlist).' },
+				{ name: 'shell:openOverlay', type: "{ id: 'account' | 'settings' }", dir: 'in', note: "Open a shell overlay (guarded allowlist; 'environment' is still in the type and opens nothing)." },
 				{ name: 'shell:subscribe / shell:unsubscribe', type: '{ app, plan?, promo? } / { appId }', dir: 'in', note: 'Open checkout for a paid app / subscription cancelled.' },
 				{ name: 'shell:myApps', type: 'void', dir: 'in', note: 'Navigate to the My Apps launcher.' },
 				{ name: 'shell:themeChange', type: '{ tokens: Record<string, string> }', dir: 'out', note: 'Theme tokens changed - canvases repaint from these.' },

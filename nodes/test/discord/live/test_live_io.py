@@ -22,13 +22,13 @@ from unittest import mock
 
 import pytest
 
-# The live suite drives real Discord; an offline run without discord.py must
-# skip this directory instead of breaking collection for the unit tests.
-pytest.importorskip('discord')
+# discord.py, imported past the node package of the same name; skips the
+# module without it, fails when DISCORD_LIVE=1 (see live_support.import_discord_py)
+from .live_support import import_discord_py
 
-import discord  # noqa: E402
+discord = import_discord_py()
 
-from .live_support import (
+from .live_support import (  # noqa: E402
     StubTarget,
     SynthUser,
     live_only,
@@ -94,7 +94,7 @@ def test_d01_login_intents_permissions(live_bot):
     # The intents the *node* would request. _bot_runner is stubbed so _startup
     # builds the bot without opening a second Gateway session.
     async def _intents(**overrides):
-        endpoint = make_endpoint(live_bot.bot, botToken='intent-probe-only', **overrides)
+        endpoint = make_endpoint(live_bot.bot, token='intent-probe-only', **overrides)
         endpoint._bot_runner = mock.AsyncMock()
         await endpoint._startup()
         intents = endpoint._bot.intents
@@ -486,10 +486,10 @@ def test_d08_object_identity_and_metadata(live_bot):
     assert len(target.pipes) == 3
     assert target.names == [str(message.id), f'{message.id}:0', f'{message.id}:1']
     channel_id = message.channel.id
-    assert target.pipes[0].url == f'discord://{channel_id}/{message.id}'
+    assert target.pipes[0].url == f'rocketride.discord://{channel_id}/{message.id}'
     assert [pipe.url for pipe in target.pipes[1:]] == [
-        f'discord://{channel_id}/{message.id}/{attachments[0].id}',
-        f'discord://{channel_id}/{message.id}/{attachments[1].id}',
+        f'rocketride.discord://{channel_id}/{message.id}/{attachments[0].id}',
+        f'rocketride.discord://{channel_id}/{message.id}/{attachments[1].id}',
     ]
     assert [pipe.meta['groupIndex'] for pipe in target.pipes] == [0, 1, 2]
     assert {pipe.meta['groupSize'] for pipe in target.pipes} == {3}
@@ -615,6 +615,7 @@ def test_d10a_emit_reactions(live_bot):
         assert pipe.meta['messageId'] == str(message.id)
 
 
+@pytest.mark.full
 def test_d10b_emit_no_reply(live_bot):
     """An empty answer and a failing pipeline each emit one no_reply event."""
     empty = StubTarget(answer='')
@@ -667,6 +668,7 @@ def test_d10c_emit_outbound(live_bot):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_d12_silence_on_empty_answer(live_bot):
     """An empty answer posts nothing and, with emitNoReply off, emits nothing."""
     target = StubTarget(answer='')
@@ -762,12 +764,12 @@ def test_d14_typing_indicator(live_bot):
 
 def test_d15_fatal_startup_paths(live_bot):
     """Missing token, invalid token, and a missing privileged intent all fail fast."""
-    missing = make_endpoint(live_bot.bot, botToken='')
+    missing = make_endpoint(live_bot.bot, token='')
     with pytest.raises(RuntimeError, match='missing bot token'):
         live_bot.run(missing._startup())
     print('\nD15 missing token: RuntimeError raised by _startup')
 
-    invalid = make_endpoint(live_bot.bot, botToken='live-harness-deliberately-invalid-token')
+    invalid = make_endpoint(live_bot.bot, token='live-harness-deliberately-invalid-token')
     live_bot.run(invalid._startup())
     assert invalid._shutdown_event.wait(timeout=60), '_bot_runner never reported a terminal failure'
     assert invalid._fatal_error == 'Discord Bot: login failed (invalid token)'
@@ -779,7 +781,7 @@ def test_d15_fatal_startup_paths(live_bot):
         return
     from .live_support import load_token
 
-    intent = make_endpoint(live_bot.bot, botToken=load_token(), includeMemberMetadata=True)
+    intent = make_endpoint(live_bot.bot, token=load_token(), includeMemberMetadata=True)
     live_bot.run(intent._startup())
     assert intent._shutdown_event.wait(timeout=60), 'missing privileged intent did not fail the source'
     assert intent._fatal_error is not None
@@ -837,6 +839,7 @@ def test_d16_thread_history_context(live_bot):
     assert [m.content for m in live_bot.wait_for_bot_message(thread, after_id=follow_up.id)] == ['D16 stub answer']
 
 
+@pytest.mark.full
 def test_d17_escalation_pause(live_bot):
     """An escalated thread goes quiet until the bot is @mentioned again."""
     marker = '<@&900000000000000017>'  # a role that does not exist: it can never ping
@@ -890,6 +893,7 @@ def test_d17_escalation_pause(live_bot):
     assert str(thread.id) not in endpoint._paused_threads
 
 
+@pytest.mark.full
 def test_d18_aimed_at_someone_else(live_bot):
     """A message aimed at another member is acknowledged with a reaction only."""
     try:

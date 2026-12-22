@@ -28,7 +28,7 @@ the transfer.
 
 ## Files: `send_files()`
 
-Uploads a list of files concurrently (all at once via `asyncio.gather`) and returns
+Uploads a list of files concurrently (at most `max_concurrent` at once, default 5) and returns
 one `UPLOAD_RESULT` per file. Each entry is a path `str`, a `(path, objinfo)` tuple,
 or a `(path, objinfo, mimetype)` tuple:
 
@@ -78,6 +78,38 @@ result = await pipe.close()
 async with await client.pipe(token, mime_type='application/json') as pipe:
     await pipe.write(b'{"key": "value1"}')
     await pipe.write(b'{"key": "value2"}')
+```
+
+A large buffer you already hold goes faster as a stream of frames:
+`await pipe.write_streamed(buffer)` cuts it into frames and waits for an
+acknowledgement per window of frames instead of one per chunk. One call is one write
+to the pipeline, in its place among the pipe's other writes. It needs a server that
+names `stream` in `serverFeatures`; `send()` checks that and streams by itself, so
+call it only on a pipe of your own. See
+[Streamed writes](/connect/websocket#streamed-writes-rrext_write_stream) for the protocol.
+
+`close()` takes its turn among the pipe's writes: called while a write is still out (on
+another task, or not awaited), it is sent once that write has ended, so it never reaches
+the server ahead of the write's data. If that write failed, `close()` still releases the
+pipe and answers as the server left the object: after a streamed write that did not
+finish it raises `PipeException` code `TASK_CANCELLED`, never a result.
+
+A request has no timeout of its own: a write returns when the pipeline has processed
+it, however long that takes (a `request_timeout` configured on the client still
+applies). To stop one, call `cancel()` from another task. Cancellation is cooperative
+and takes effect at the next node boundary: the pending write fails with a
+`PipeException` whose `code` is `TASK_CANCELLED` once the node running its current step
+finishes, and a cancel during the last node lets that write complete. `close()` still
+runs and releases the pipe.
+
+A pipe's trace level is part of its transaction, like its object and MIME type: pass
+`pipeline_trace_level` (a `PipelineTraceLevel`: `'none'`, `'metadata'`, `'summary'` or
+`'full'`) to `pipe()` and the engine binds that pipe at it, from `open()` to `close()`, so
+its FLOW events follow it even on an engine every caller of a published pipeline shares.
+Without one the control's own level applies, which is `none` on a published pipeline.
+
+```python
+pipe = await client.pipe('acme.docBrain', mime_type='text/plain', on_sse=on_sse, pipeline_trace_level='full')
 ```
 
 Properties: `is_opened` and `pipe_id` (server-assigned after `open()`). `pipe()` and

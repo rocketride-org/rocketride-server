@@ -109,20 +109,44 @@ export function isDevLiveEvent(event: unknown, projectId: string): boolean {
  * Membership test for a TEAM deployment's live-event feed.
  *
  * The deploy-scope twin of {@link isDevLiveEvent}: true when the event is a
- * stamped task event, belongs to the given project, and is THIS team's
- * deploy run (the stamped body carries the OWNER team for deploy runs).
+ * stamped task event, belongs to the given project, and is THIS deployment's
+ * run (the stamped body carries the audience of the publication the run
+ * serves through, the same string as the deployment row's `teamId`).
  * Hosts feed the deploy record panels from this filter.
  *
  * @param event - Raw event object from the server WebSocket.
  * @param projectId - The deployed project.
- * @param teamId - The deployment's owning team.
+ * @param teamId - The deployment row's `teamId` (its audience).
  * @returns True when the event belongs in the team's deploy live feed.
  */
 export function isTeamLiveEvent(event: unknown, projectId: string, teamId: string): boolean {
 	const msg = event as Record<string, any>;
 	const body = msg?.body;
 	if (!body) return false;
-	if (body.runKind !== 'deploy' || body.teamId !== teamId) return false;
+	if (body.runKind !== 'deploy' || body.audience !== teamId) return false;
 	if (!Number.isFinite(body.eventTime) || !Number.isFinite(body.logSeq)) return false;
 	return body.project_id === projectId;
+}
+
+/** The registry's own changes, which belong to no team: a version of the pipe was added or deleted. */
+const REGISTRY_ACTIONS: ReadonlySet<unknown> = new Set(['add', 'delete']);
+
+/**
+ * Whether a server event makes an open deployment record stale.
+ *
+ * True for an `apaevt_deploy` invalidation of the record's own publication,
+ * and for a version of its pipe added to or deleted from the registry (the
+ * record lists the versions to pick from). An app or pipe review reply also
+ * arrives with no team, and changes nothing the record shows.
+ *
+ * @param event - Raw event object from the server WebSocket.
+ * @param registryId - The pipe's registry name (`registryIdOf`).
+ * @param teamId - The open record's `teamId` (its audience).
+ * @returns True when the open record should be fetched again.
+ */
+export function changesDeploymentRecord(event: unknown, registryId: string, teamId: string): boolean {
+	const msg = event as Record<string, any>;
+	const body = msg?.body;
+	if (msg?.event !== 'apaevt_deploy' || !body || body.projectId !== registryId) return false;
+	return body.teamId === teamId || (!body.teamId && REGISTRY_ACTIONS.has(body.action));
 }

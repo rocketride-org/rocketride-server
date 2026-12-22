@@ -25,7 +25,7 @@ Unit tests for the run-log writer (per-task JSONL event continuum).
 
 Covers the L2 contract from the run-logging plan: seq seeding + floor lift,
 size + backstop + run-end sealing at line boundaries, the continuum across
-multiple runs (chapters, chapterStart flags, seq continuity), ring + age retention
+multiple runs (chapters, chapterStart flags, seq continuity), size + age retention
 deleting BOTH locations and advancing the horizon, control-file state
 transitions with the flip-before-delete ordering, payload truncation that
 preserves metadata, store-side-only recovery (spooled entries dropped,
@@ -34,6 +34,7 @@ segment read leases with deferred deletes, and spool startup hygiene.
 """
 
 import os
+import asyncio
 import json
 import time
 import shutil
@@ -42,6 +43,7 @@ import tempfile
 import pytest
 
 import ai.modules.task.run_log as run_log
+from ai.constants import CONST_LOG_HISTORY_SECONDS
 from ai.modules.task.run_log import (
     LEASES,
     RunLogWriter,
@@ -53,11 +55,14 @@ from ai.modules.task.run_log import (
     truncate_event,
 )
 from ai.account.file_store import FileStore
-from ai.account.store import Store, StorageError
+from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.models import RequestContext
 from ai.account.store_providers.filesystem import FilesystemStore
 
 CLIENT = 'user-1'
+# The owner every writer here writes for, and its spool / registry scope id (scope_paths)
+OWNER = f'=user/{CLIENT}'
+SCOPE_ID = f'user-{CLIENT}'
 PROJECT = 'proj-1'
 SOURCE = 'chat_1'
 KIND = 'dev'
@@ -82,7 +87,7 @@ def make_stamp(start: int = SEED):
     state = {'next': start, 'floor_calls': []}
 
     def stamp(message, *, event_time=None):
-        # Mirror Task.stamp_log_event: the stamps ride in the BODY (the DAP
+        # Mirror TaskEngine.stamp_log_event: the stamps ride in the BODY (the DAP
         # envelope is pure protocol); eventTime once; logSeq assigned once.
         body = message.get('body')
         if not isinstance(body, dict):
@@ -96,7 +101,7 @@ def make_stamp(start: int = SEED):
         return message
 
     def raise_floor(floor):
-        # Mirror Task.raise_log_seq_floor: only ever move forward.
+        # Mirror TaskEngine.raise_log_seq_floor: only ever move forward.
         state['floor_calls'].append(floor)
         if floor > state['next']:
             state['next'] = floor
@@ -119,8 +124,8 @@ def flow_event(data=None):
 
 
 def flow_op(op, pid=1, component='x', data=None, pipes=None):
-    """A flow event with an explicit op/component/data (unstamped)."""
-    body = {'id': pid, 'op': op, 'component': component, 'pipes': pipes or ['base', component]}
+    """A flow event with an explicit op/component/data (unstamped); its request tree is derived from the slot."""
+    body = {'id': pid, 'op': op, 'component': component, 'pipes': pipes or ['base', component], 'traceId': f'1.1.{pid}'}
     if op in ('enter', 'leave'):
         body['trace'] = {'lane': 'open', 'data': data}
     else:
@@ -150,7 +155,7 @@ async def open_writer(istore, spool_root, stamp=None, raise_floor=None, kind=KIN
         stamp, raise_floor, _ = make_stamp()
     writer = RunLogWriter(
         make_file_store(istore),
-        CLIENT,
+        OWNER,
         PROJECT,
         SOURCE,
         kind,
@@ -170,7 +175,7 @@ def read_spool_lines(spool_root, stream=STREAM, *, decode=True, keep_keyframes=F
     full events through a per-segment SegmentDecoder and keyframe preambles
     are dropped (pass decode=False / keep_keyframes=True for the raw form).
     """
-    prefix = f'{CLIENT}.{stream}.'
+    prefix = f'{SCOPE_ID}.{stream}.'
     lines = []
     for name in sorted(os.listdir(spool_root)):
         if not (name.startswith(prefix) and name.endswith('.jsonl')):
@@ -366,8 +371,9 @@ class TestSegmentCodec:
         decoded_by_seq = {
             m['body']['logSeq']: m for m in decoded if isinstance(m.get('body'), dict) and 'logSeq' in m['body']
         }
+        # ... with the seal stamp every record a writer of this version stores carries
         for original in appended:
-            assert decoded_by_seq[original['body']['logSeq']] == original
+            assert decoded_by_seq[original['body']['logSeq']] == {**original, run_log.SEAL_STAMP: run_log.SEAL_VERSION}
 
     @pytest.mark.asyncio
     async def test_cross_segment_leave_stored_full(self, istore, spool_root, monkeypatch):
@@ -429,7 +435,7 @@ class TestSegmentCodec:
         # must be marked incomplete (pre-existing open state is unknown).
         writer2 = RunLogWriter(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -473,7 +479,7 @@ class TestSealing:
         assert first['chapterStart'] is True
 
         # Sealed spool file parses line-by-line (line-boundary cut).
-        path = spool_path(spool_root, CLIENT, STREAM, 0)
+        path = spool_path(spool_root, SCOPE_ID, STREAM, 0)
         with open(path, encoding='utf-8') as f:
             for line in f:
                 json.loads(line)
@@ -523,7 +529,7 @@ class TestUpload:
         for line in data.splitlines():
             json.loads(line)
         # Spool copy deleted (no lease held).
-        assert not os.path.exists(spool_path(spool_root, CLIENT, STREAM, seg['id']))
+        assert not os.path.exists(spool_path(spool_root, SCOPE_ID, STREAM, seg['id']))
         await writer.end_run('ok')
 
     @pytest.mark.asyncio
@@ -535,21 +541,22 @@ class TestUpload:
             writer.append(stamp(output_event('z' * 64)))
 
         # First drain fails: state stays 'spooled', file stays, queue keeps
-        # it. FileStore.write rides IStore.open_write — fail it there.
-        original = istore.open_write
+        # it. The upload is one request (FileStore.put_bytes rides
+        # IStore.write_object) — fail it there.
+        original = istore.write_object
 
         async def boom(*args, **kwargs):
             raise RuntimeError('s3 down')
 
-        monkeypatch.setattr(istore, 'open_write', boom)
+        monkeypatch.setattr(istore, 'write_object', boom)
         await writer._drain_uploads()
         seg = writer._control['segments'][0]
         assert seg['state'] == 'spooled'
-        seg_spool = spool_path(spool_root, CLIENT, STREAM, seg['id'])
+        seg_spool = spool_path(spool_root, SCOPE_ID, STREAM, seg['id'])
         assert os.path.exists(seg_spool)
 
         # Store recovers: retry succeeds and completes the transition.
-        monkeypatch.setattr(istore, 'open_write', original)
+        monkeypatch.setattr(istore, 'write_object', original)
         await writer._drain_uploads()
         assert writer._control['segments'][0]['state'] == 'uploaded'
         assert not os.path.exists(seg_spool)
@@ -576,7 +583,7 @@ class TestContinuum:
         stamp2, raise_floor2, state2 = make_stamp()
         writer2 = RunLogWriter(
             make_file_store(istore),
-            CLIENT,
+            OWNER,
             PROJECT,
             SOURCE,
             KIND,
@@ -603,25 +610,9 @@ class TestContinuum:
         assert state2['floor_calls'] and state2['floor_calls'][0] == run1_last + 1
         assert int(control['lastSeq']) > run1_last
 
-    @pytest.mark.asyncio
-    async def test_restart_marker_does_not_open_new_chapter(self, istore, spool_root):
-        stamp, raise_floor, _ = make_stamp()
-        writer = await open_writer(istore, spool_root, stamp, raise_floor)
-        writer.note_restart()
-        await writer.end_run('ok')
-
-        control = writer._control
-        assert len(control['chapters']) == 1
-        actions = [
-            ln['body']['action']
-            for ln in await read_stream_lines(istore, spool_root)
-            if ln['event'] == 'apaevt_log_lifecycle'
-        ]
-        assert actions == ['run-begin', 'restart', 'run-end']
-
 
 # =============================================================================
-# RETENTION (RING + AGE) AND HORIZON
+# RETENTION (SIZE + AGE + CATALOG LENGTH) AND HORIZON
 # =============================================================================
 
 
@@ -665,7 +656,7 @@ class TestRetention:
             writer.append(stamp(output_event('a' * 64)))
 
         # Backdate everything past the dev history age, then retent.
-        cutoff_shift = run_log.history_seconds(KIND) + 1000
+        cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
         for seg in writer._control['segments']:
             seg['startTime'] -= cutoff_shift
             seg['endTime'] -= cutoff_shift
@@ -686,7 +677,7 @@ class TestRetention:
         for i in range(5):
             writer = RunLogWriter(
                 make_file_store(istore),
-                CLIENT,
+                OWNER,
                 PROJECT,
                 SOURCE,
                 KIND,
@@ -734,7 +725,7 @@ class TestRecovery:
             stamp2, raise_floor2, state2 = make_stamp()
             writer2 = RunLogWriter(
                 make_file_store(istore),
-                CLIENT,
+                OWNER,
                 PROJECT,
                 SOURCE,
                 KIND,
@@ -794,6 +785,25 @@ class TestTruncation:
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
 
+    def test_a_token_after_a_literal_escape_is_never_cut_through(self):
+        # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
+        # token's start, so the 1024-character cut kept part of the token, which a reader shows as text
+        from ai.modules.task.run_log_seal import ESCAPE, TOKEN_END, TOKEN_START
+
+        token = TOKEN_START + 'x' * 100 + TOKEN_END
+        msg = {**output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000), 'seal': 1}
+        output = truncate_event(msg, max_bytes=4096)['body']['output']
+        assert TOKEN_START not in output and output.startswith('a' * 970 + ESCAPE * 2)
+
+    def test_an_unsealed_output_keeps_its_first_1024_characters_whatever_they_hold(self):
+        # Failing first: the cut that keeps a sealed token whole ran on records not yet sealed too (they are escaped
+        # after the cut), so a literal U+E000 in console output (an icon font's glyph) dropped everything after it
+        from ai.modules.task.run_log_seal import TOKEN_START
+
+        text = 'ab' + TOKEN_START + 'x' * 5000
+        output = truncate_event(output_event(text), max_bytes=4096)['body']['output']
+        assert output == text[:1024] + '…[truncated]'
+
 
 # =============================================================================
 # LEASES + STARTUP HYGIENE
@@ -822,10 +832,13 @@ class TestLeasesAndSweep:
     def test_sweep_spool_root_deletes_stale_files_only(self):
         root = tempfile.mkdtemp()
         try:
-            # Our pattern: deleted. Foreign files in the shared temp: kept.
+            # Our pattern, untouched for longer than a running server leaves a
+            # spool file: deleted. Foreign files in the shared temp: kept.
             stale = os.path.join(root, 'user-x.proj.src.dev.000003.jsonl')
             with open(stale, 'w') as f:
                 f.write('{}\n')
+            long_ago = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 60
+            os.utime(stale, (long_ago, long_ago))
             foreign = os.path.join(root, 'unrelated.txt')
             with open(foreign, 'w') as f:
                 f.write('keep me')
@@ -854,3 +867,1239 @@ class TestWriterControlLoad:
         monkeypatch.setattr(FileStore, 'read', failing_read)
         with pytest.raises(StorageError, match='boom'):
             await open_writer(istore, spool_root)
+
+
+# =============================================================================
+# ONE LIVE WRITER PER STREAM
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_older_writer_closing_leaves_the_newer_one_registered(istore, spool_root):
+    """Two writers opened on one stream (the engine a dormant control held still closing while the one started
+    again for it serves): the registry names the newer one, and the older one's end_run deregisters only itself.
+    """
+    older = await open_writer(istore, spool_root)
+    newer = await open_writer(istore, spool_root)
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is newer
+    await older.end_run('ok', '', reason='ttl')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is newer
+    await newer.end_run('ok', '', reason='user')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+# =============================================================================
+# THE GRAMMAR: projectId.source.runKind, never the control id (plan 15 item 20)
+# =============================================================================
+
+
+def test_the_continuum_is_named_by_the_stable_identity_never_the_control_id():
+    """C.22 changes no run-log grammar: the stream, control and segment paths are built from the project,
+    the source and the run kind alone; the transient control id (32 hex) never enters a stored name.
+    """
+    from ai.modules.task.task_control import CONTROL_ID, mint_control_id
+
+    control_id = mint_control_id()
+    assert CONTROL_ID.match(control_id)
+    assert stream_name(PROJECT, SOURCE, KIND) == 'proj-1.chat_1.dev'
+    assert control_store_path(PROJECT, SOURCE, KIND) == '.logs/proj-1/chat_1.dev.json'
+    assert segment_store_path(PROJECT, SOURCE, KIND, 7) == '.logs/proj-1/chat_1.dev.000007.jsonl'
+    assert spool_path('/spool', CLIENT, STREAM, 7) == os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    # Nothing in the writer's signature takes a control id: the identity is (owner, project, source, kind)
+    import inspect
+
+    assert 'control_id' not in inspect.signature(RunLogWriter.__init__).parameters
+    assert all(
+        control_id not in name
+        for name in (stream_name(PROJECT, SOURCE, KIND), control_store_path(PROJECT, SOURCE, KIND))
+    )
+
+
+# =============================================================================
+# THE SHARED CONTINUUM (two engines of one control, one closing while the next starts)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_delta_encoded_status_advances_the_continuums_last_seq(istore, spool_root):
+    """The codec may store a status body as a delta; the sequence bookkeeping reads the event as stamped."""
+    stamp, raise_floor, _ = make_stamp(start=10)
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(status_event(completedCount=1), event_time=1000.0))
+    writer.append(stamp(status_event(completedCount=2), event_time=2000.0))
+    assert writer.last_seq == 12
+    await writer.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_writer_announces_its_open_before_its_first_storage_read(istore, spool_root):
+    """A second engine joining the continuum finds the opening writer and waits for it, never opening a twin."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    # The storage read is held, as a slow store would hold it
+    gate = asyncio.Event()
+    real_load = writer._load_control
+
+    async def held_load():
+        await gate.wait()
+        return await real_load()
+
+    writer._load_control = held_load
+    opening = asyncio.create_task(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    found = run_log.live_writer(OWNER, PROJECT, SOURCE, KIND)
+    assert found is writer and writer.is_opening and not writer.is_live
+    gate.set()
+    assert await writer.wait_opened() is True and writer.is_live
+    await opening
+    await writer.end_run('ok', '')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+@pytest.mark.asyncio
+async def test_the_run_end_is_numbered_above_everything_the_continuum_recorded(istore, spool_root):
+    """Another engine appended through this writer: the owner's synthetic run-end lifts its floor first."""
+    stamp, raise_floor, state = make_stamp(start=10)
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append({'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0, 'logSeq': 500, 'output': 'x'}})
+    await writer.end_run('ok', '')
+    assert state['floor_calls'][-1] == 501
+    # The run-end itself carried 501: it is the last sequence the continuum recorded
+    assert writer.last_seq == 501
+
+
+@pytest.mark.asyncio
+async def test_a_reader_never_takes_an_opening_writers_empty_catalog(istore, spool_root):
+    """While a writer's open awaits storage, a reader of the stream reads the persisted history, not the
+    writer's not-yet-loaded catalog.
+    """
+    first = await open_writer(istore, spool_root)
+    first.append(first._stamp({'type': 'event', 'event': 'output', 'body': {'output': 'x'}}))
+    await first.end_run('ok', '')
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    gate = asyncio.Event()
+    real_load = writer._load_control
+
+    async def held_load():
+        await gate.wait()
+        return await real_load()
+
+    writer._load_control = held_load
+    opening = asyncio.create_task(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    catalog = await reader._load_control()
+    assert catalog.get('chapters'), "the persisted history, not the opening writer's empty catalog"
+    gate.set()
+    await opening
+    await writer.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_leaves_no_writer_behind(istore, spool_root):
+    """An open that fails after marking the writer open reports not open, deregisters, and closes what it opened."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    real_write = writer._write_control
+    calls = {'n': 0}
+
+    async def failing_write():
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise RuntimeError('storage refused the control record')
+        return await real_write()
+
+    writer._write_control = failing_write
+    with pytest.raises(RuntimeError):
+        await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    assert writer.is_live is False and await writer.wait_opened() is False
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+    assert writer._active_file is None and writer._worker is None
+
+
+# =============================================================================
+# A GRACEFUL STOP COMPLETES THE LIVE RUNS' RECORDINGS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_graceful_stop_ends_every_live_run_and_uploads_its_tail(istore, spool_root, monkeypatch):
+    """A server stopped with a run in flight keeps that run's recording: its tail is sealed and in the store."""
+    # Only this test's writers are live
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('before the stop')))
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is writer
+
+    assert await run_log.end_live_runs() == 1
+
+    # The run is completed as interrupted by the stop, with the time it happened
+    chapter = writer._control['chapters'][-1]
+    assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
+    assert chapter['endTime'] is not None and writer._control['completed'] is True
+    assert writer.is_live is False and run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+    # Nothing is left for the start-up sweep to delete: the whole run is in the store
+    assert read_spool_lines(spool_root) == []
+    lines = await read_stream_lines(istore, spool_root)
+    assert [line['body']['output'] for line in lines if line.get('event') == 'output'] == ['before the stop']
+    assert lines[-1]['body']['action'] == 'run-end'
+
+    # The engine's own end of the run, when it comes, changes nothing
+    await writer.end_run('cancelled', '', reason='user')
+    assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(istore, spool_root, monkeypatch):
+    """A store that does not answer costs the stop its bound; the writer is cut off closed, and its stream's next open closes the chapter."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stuck = await open_writer(istore, spool_root)
+
+    async def hangs(path, data):
+        """A store write that never answers (the REAL end_run reaches it)."""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
+    started = time.monotonic()
+    assert await run_log.end_live_runs(bound_seconds=0.2) == 0
+    # The bound, not the store, decides (generous for a loaded machine)
+    assert time.monotonic() - started < 10.0
+
+    # Cut off closed: not live, deregistered, its worker stopped. Nothing of it
+    # lingers to take appends or a second end
+    assert stuck.is_live is False and stuck._worker is None
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+    # The store still holds the control as the open wrote it, so the stream's
+    # next open closes that chapter as interrupted, as after a kill. The next
+    # open is a restart's: a start removes the spool folder of the server
+    # that is gone (the sealed but unuploaded tail is not salvaged: the spool
+    # is ephemeral), which here is the folder's content
+    for name in os.listdir(spool_root):
+        os.remove(os.path.join(spool_root, name))
+    reopened = await open_writer(istore, spool_root)
+    assert reopened._control['chapters'][0]['outcome'] == 'interrupted'
+    await reopened.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_for(istore, spool_root, monkeypatch):
+    """A connection that closed ended its run as the stop began: the stop waits for that end's upload, in its bound."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('before the stop')))
+
+    # The engine's own end, whose segment upload is slow
+    release = asyncio.Event()
+    real_put = writer._store.put_bytes
+    calls = {'n': 0}
+
+    started = asyncio.Event()
+
+    async def slow_put(path, data):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            started.set()
+            await release.wait()
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', slow_put)
+    engines_end = asyncio.ensure_future(writer.end_run('ok', ''))
+    try:
+        # Bounded: an end that returned or raised before its upload fails here, not by hanging
+        await asyncio.wait_for(asyncio.shield(started.wait()), 10)
+    except asyncio.TimeoutError:
+        release.set()
+        pytest.fail(f'the end never began its upload (done: {engines_end.done()})')
+    assert not engines_end.done()
+    assert writer.is_live is False
+
+    # The stop begins while that upload is out: it waits for it
+    stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
+    await asyncio.sleep(0.05)
+    assert not stopping.done()
+    release.set()
+    assert await stopping == 1
+    await engines_end
+
+    # The run's end is the engine's (the stop wrote none of its own), and the whole run is in the store
+    assert writer._control['chapters'][-1]['outcome'] == 'ok'
+    assert read_spool_lines(spool_root) == []
+    lines = await read_stream_lines(istore, spool_root)
+    assert [line['body']['output'] for line in lines if line.get('event') == 'output'] == ['before the stop']
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(istore, spool_root, monkeypatch):
+    """A writer the stop finds opening is not passed over: it is ended once it is open."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+    release = asyncio.Event()
+    real_open_stream = writer._open_stream
+
+    async def slow_open(*args, **kwargs):
+        await release.wait()
+        return await real_open_stream(*args, **kwargs)
+
+    monkeypatch.setattr(writer, '_open_stream', slow_open)
+    opening = asyncio.ensure_future(
+        writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc', trace_level='summary')
+    )
+    await asyncio.sleep(0)
+    assert writer.is_opening is True
+
+    stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
+    await asyncio.sleep(0.05)
+    release.set()
+    await opening
+    assert await stopping == 1
+    chapter = writer._control['chapters'][-1]
+    assert (chapter['outcome'], chapter['reason']) == ('interrupted', 'shutdown')
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+
+
+@pytest.mark.asyncio
+async def test_a_status_sampled_away_still_counts_as_offered(istore, spool_root):
+    """A status the writer did not record was still delivered under its seq: a second engine numbers above it."""
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    first = stamp(status_event())
+    writer.append(first)
+    # The next status inside the sampling interval is not recorded
+    second = stamp(status_event())
+    writer.append(second)
+    assert writer.last_seq == first['body']['logSeq']
+    assert writer.last_offered_seq == second['body']['logSeq'] > writer.last_seq
+    await writer.end_run('ok', '')
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore, spool_root, monkeypatch):
+    """A clean exit still sending its final events is not closed as interrupted in front of them."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    # The engine has begun its teardown: its final status and end are on their way
+    writer.mark_ending()
+    stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
+    await asyncio.sleep(0.05)
+    assert not stopping.done()
+    writer.append(stamp(output_event('the final line')))
+    await writer.end_run('ok', '')
+    assert await stopping == 1
+    assert writer._control['chapters'][-1]['outcome'] == 'ok'
+
+
+@pytest.mark.asyncio
+async def test_a_tail_the_store_refused_is_not_counted_and_its_spool_copy_stays(istore, spool_root, monkeypatch):
+    """A seal is counted only when the tail and the final catalog are both in the store."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+
+    async def refused(path, data):
+        raise StorageError('the store refused the segment')
+
+    monkeypatch.setattr(writer._store, 'put_bytes', refused)
+    assert await run_log.end_live_runs(bound_seconds=30) == 0
+    assert read_spool_lines(spool_root) != []
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_the_store_refused_keeps_the_spool_copy_of_a_segment_it_never_listed(
+    istore, spool_root, monkeypatch
+):
+    """The segment reached the store, the catalog saying so did not: the spool copy stays, and the seal is not counted."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+    real_put = writer._store.put_bytes
+
+    async def catalog_refused(path, data):
+        if path == writer._control_path():
+            raise StorageError('the store refused the catalog')
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', catalog_refused)
+    assert await run_log.end_live_runs(bound_seconds=30) == 0
+    assert read_spool_lines(spool_root) != []
+    # In memory the segment is flagged as stored, so the next catalog written lists it
+    assert writer._control['segments'] and all(seg['state'] == 'uploaded' for seg in writer._control['segments'])
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_refused_once_still_ends_with_the_segment_listed_uploaded(istore, spool_root, monkeypatch):
+    """The catalog after an upload is refused once: the final catalog lists the segment uploaded, the spool copy goes, the seal counts, the object is put once."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+    real_put = writer._store.put_bytes
+    puts = []
+    refusals = {'left': 1}
+
+    async def catalog_refused_once(path, data):
+        puts.append(path)
+        if path == writer._control_path() and refusals['left']:
+            refusals['left'] -= 1
+            raise StorageError('the store refused the catalog, once')
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', catalog_refused_once)
+    assert await run_log.end_live_runs(bound_seconds=30) == 1
+    assert refusals['left'] == 0
+
+    # The stored catalog lists every segment as uploaded, and the spool holds none of it
+    control = json.loads(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert control['segments'] and all(seg['state'] == 'uploaded' for seg in control['segments'])
+    assert read_spool_lines(spool_root) == []
+    # Each segment went to the store once: the retry wrote only the catalog
+    segment_puts = [path for path in puts if path != writer._control_path()]
+    assert len(segment_puts) == len(set(segment_puts)) == len(control['segments'])
+
+
+@pytest.mark.asyncio
+async def test_the_run_end_is_numbered_above_what_was_offered(istore, spool_root):
+    """A second engine's status the writer sampled away was still sent under its seq: the run-end goes above it."""
+    stamp, raise_floor, state = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(status_event()))
+    # Another engine on this continuum offers a status ten seqs on, inside the sampling interval
+    other, _, _ = make_stamp(start=state['next'] + 10)
+    offered = other(status_event())
+    writer.append(offered)
+    assert writer.last_seq < offered['body']['logSeq'] == writer.last_offered_seq
+    await writer.end_run('ok', '')
+    lines = await read_stream_lines(istore, spool_root)
+    assert lines[-1]['body']['action'] == 'run-end'
+    assert lines[-1]['body']['logSeq'] == offered['body']['logSeq'] + 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_failed_still_closes_the_writer_before_it_is_deregistered(istore, spool_root, monkeypatch):
+    """Writing the run-end raised: the writer takes no more appends, leaves the registry, and its spool file stays on disk."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('before the failure')))
+    spool_file = writer._active_path
+
+    def disk_full(message):
+        raise OSError('no space left on the spool disk')
+
+    monkeypatch.setattr(writer, '_append_event', disk_full)
+    with pytest.raises(OSError):
+        await writer.end_run('ok', '')
+    assert writer.is_live is False and writer._active_file is None and writer._worker is None
+    assert run_log.live_writer(OWNER, PROJECT, SOURCE, KIND) is None
+    assert os.path.exists(spool_file)
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatch):
+    """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stuck = await open_writer(istore, spool_root)
+
+    async def hangs(path, data):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.3
+    started = time.monotonic()
+    assert await run_log.end_live_runs(deadline=deadline) == 0
+    assert time.monotonic() - started < 2.0
+
+    # A run started between the seals, stuck too: the second seal of the same
+    # stop finds the deadline passed and spends only the floor, never a fresh bound
+    late = await open_writer(istore, spool_root)
+    monkeypatch.setattr(late._store, 'put_bytes', hangs)
+    second = time.monotonic()
+    assert await run_log.end_live_runs(deadline=deadline) == 0
+    assert time.monotonic() - second < run_log._STOP_SEAL_FLOOR_SECONDS + 1.5
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_run_started_after_the_deadline_still_gets_its_end(istore, spool_root, monkeypatch):
+    """A later seal of the stop finds the deadline passed: a healthy run started between the seals still gets the floor, and its end."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    late = await open_writer(istore, spool_root)
+    deadline = asyncio.get_running_loop().time() - 1.0
+    assert await run_log.end_live_runs(deadline=deadline) == 1
+    assert late._control['chapters'][-1]['outcome'] == 'interrupted'
+    assert read_spool_lines(spool_root) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the_bound(istore, spool_root, monkeypatch):
+    """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted.
+
+    The bound guards the stop's total time: half of it waits for the hung
+    engine's own end, and the seal and upload of the run's tail must fit in
+    the rest (less the cancel grace). At 1 s that left 0.4 s for the seal,
+    which a busy machine (two test workers) missed; at 5 s the seal has 2 s.
+    The floor stays half the bound, less a margin: the stop must not seal
+    before it has waited for the engine.
+    """
+    bound = 5.0
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    writer = await open_writer(istore, spool_root)
+    writer.mark_ending()
+    started = time.monotonic()
+    assert await run_log.end_live_runs(bound_seconds=bound) == 1
+    assert time.monotonic() - started >= 0.45 * bound
+    assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
+    assert writer.is_live is False
+
+
+@pytest.mark.asyncio
+async def test_a_segment_retention_evicts_leaves_the_upload_queue(istore, spool_root, monkeypatch):
+    """A queued upload whose segment retention evicted is dropped from the queue: it never blocks the uploads behind it."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    original = istore.write_object
+
+    async def down(*args, **kwargs):
+        raise RuntimeError('the store is down')
+
+    # The uploads queue up behind a store that is down
+    monkeypatch.setattr(istore, 'write_object', down)
+    for _ in range(10):
+        writer.append(stamp(output_event('q' * 64)))
+    await writer._drain_uploads()
+    queued = list(writer._upload_queue)
+    assert queued
+
+    # Retention evicts every one of them (all past the history age)
+    cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
+    for seg in writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    writer._apply_retention()
+    assert not any(seg_id in writer._upload_queue for seg_id in queued)
+
+    # The store is back: the drain is not stuck on an evicted head
+    monkeypatch.setattr(istore, 'write_object', original)
+    assert await writer._drain_uploads() is True
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('run_kind', ['dev', 'deploy'])
+async def test_every_runs_log_is_kept_30_days(istore, spool_root, monkeypatch, run_kind):
+    """A sent run's stream and a publication's keep their segments 30 days, and evict them after."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor, kind=run_kind)
+    for _ in range(6):
+        writer.append(stamp(output_event('h' * 64)))
+    await writer._drain_uploads()
+    sealed = [seg['id'] for seg in writer._control['segments'] if seg.get('endTime')]
+    assert sealed
+
+    def _age(days: float) -> None:
+        """Move every sealed segment ``days`` further into the past."""
+        for seg in writer._control['segments']:
+            if seg['id'] in sealed:
+                seg['startTime'] -= days * 24 * 60 * 60
+                seg['endTime'] -= days * 24 * 60 * 60
+
+    # 29 days old: kept, whatever the run kind
+    _age(29)
+    writer._apply_retention()
+    assert all(seg_id in [seg['id'] for seg in writer._control['segments']] for seg_id in sealed)
+
+    # 31 days old: evicted
+    _age(2)
+    writer._apply_retention()
+    assert not any(seg_id in [seg['id'] for seg in writer._control['segments']] for seg_id in sealed)
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_head_evicted_while_its_upload_is_awaited_never_costs_the_next_segment(istore, spool_root, monkeypatch):
+    """Retention runs on append while the drain awaits the head's upload: the next segment is still uploaded and listed."""
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    original = istore.write_object
+
+    async def down(*args, **kwargs):
+        raise RuntimeError('the store is down')
+
+    # Two or more sealed segments queue up behind a store that is down
+    monkeypatch.setattr(istore, 'write_object', down)
+    for _ in range(10):
+        writer.append(stamp(output_event('r' * 64)))
+    await writer._drain_uploads()
+    queued = list(writer._upload_queue)
+    assert len(queued) >= 2
+    head = queued[0]
+
+    # The store is back; while the head's upload is in flight, retention evicts the head
+    monkeypatch.setattr(istore, 'write_object', original)
+    real_put = writer._store.put_bytes
+    evicted = []
+
+    async def put_while_retention_runs(path, data):
+        if path == writer._segment_path(head) and not evicted:
+            cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
+            entry = next(seg for seg in writer._control['segments'] if seg['id'] == head)
+            entry['startTime'] -= cutoff_shift
+            entry['endTime'] -= cutoff_shift
+            writer._apply_retention()
+            evicted.append(head)
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', put_while_retention_runs)
+    assert await writer._drain_uploads() is True
+    assert evicted == [head]
+    assert head not in [seg['id'] for seg in writer._control['segments']]
+
+    # Every segment the queue held besides the evicted head is in the store and listed so
+    states = {seg['id']: seg['state'] for seg in writer._control['segments']}
+    for seg_id in queued[1:]:
+        assert states[seg_id] == 'uploaded', seg_id
+    assert writer._upload_queue == []
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_graceful_stop_with_no_live_run_does_nothing(monkeypatch):
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    assert await run_log.end_live_runs() == 0
+
+
+# =============================================================================
+# ONE WRITER PER STREAM: the next open waits on the stream lock
+# =============================================================================
+
+
+def narration_event(text: str):
+    """An event the writer keeps no keyframe state for, so a segment's size is its events' (unstamped)."""
+    return {'type': 'event', 'event': 'apaevt_sse', 'body': {'pipeId': 7, 'data': text}}
+
+
+def stored_control(raw) -> dict:
+    """The catalog a store read returned, parsed."""
+    return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+
+
+async def stored_segment_text(istore, seg_id: int) -> str:
+    """One stored segment object's text."""
+    raw = await istore.read_file(STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, seg_id))
+    return raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+
+
+@pytest.mark.asyncio
+async def test_a_run_opened_while_the_one_before_it_is_sealing_loses_nothing_of_either(istore, spool_root, monkeypatch):
+    """The second run of a stream opens while the first one's last segment is still uploading.
+
+    The first run's catalog is not stored yet, so a writer that opened now
+    would read the catalog from before the seal, write into the first run's
+    segment and store a catalog without it. The open waits on the stream's
+    lock, which the first writer holds until its final catalog is stored:
+    both chapters end as they ended, each run has its own segment, and the
+    store holds both.
+    """
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    first = await open_writer(istore, spool_root, stamp, raise_floor)
+    first.append(stamp(output_event('run-one')))
+
+    # The first run's segment upload is held in flight
+    real_put = first._store.put_bytes
+    uploading = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_put(path, data):
+        """The segment's upload waits for the test; the catalog's goes through."""
+        if path.endswith('.jsonl'):
+            uploading.set()
+            await release.wait()
+        return await real_put(path, data)
+
+    monkeypatch.setattr(first._store, 'put_bytes', held_put)
+    ending = asyncio.ensure_future(first.end_run('ok'))
+    await asyncio.wait_for(uploading.wait(), 10)
+    assert first.is_live is False
+
+    # The second run opens meanwhile, on its own engine's numbering
+    stamp2, raise_floor2, _ = make_stamp()
+    opening = asyncio.ensure_future(open_writer(istore, spool_root, stamp2, raise_floor2))
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+    release.set()
+    assert await asyncio.wait_for(ending, 10) is True
+    second = await asyncio.wait_for(opening, 10)
+    second.append(stamp2(output_event('run-two')))
+    assert await second.end_run('ok') is True
+
+    control = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert [chapter['outcome'] for chapter in control['chapters']] == ['ok', 'ok']
+    assert [(seg['id'], seg['state']) for seg in control['segments']] == [(0, 'uploaded'), (1, 'uploaded')]
+    one, two = await stored_segment_text(istore, 0), await stored_segment_text(istore, 1)
+    assert 'run-one' in one and 'run-two' not in one
+    assert 'run-two' in two and 'run-one' not in two
+
+
+@pytest.mark.asyncio
+async def test_every_writer_of_one_stream_holds_one_lock_and_another_streams_writer_another(istore, spool_root):
+    """The lock that orders a writer's close before the next one's open is the stream's, not the writer's."""
+
+    def writer(owner=OWNER, kind=KIND) -> RunLogWriter:
+        """A writer of the stream named by ``owner`` and ``kind``, not opened."""
+        stamp, raise_floor, _ = make_stamp()
+        return RunLogWriter(
+            make_file_store(istore), owner, PROJECT, SOURCE, kind, stamp, raise_floor, spool_root=spool_root
+        )
+
+    # Two writers of one stream: one lock, the one a reader's delete takes too
+    first, second = writer(), writer()
+    assert first._lock is second._lock
+    assert run_log.stream_lock(first.key) is first._lock
+
+    # Another run kind, and another owner's stream of the same name: locks of their own
+    assert writer(kind='deploy')._lock is not first._lock
+    assert writer(owner='=user/user-2')._lock is not first._lock
+
+
+def test_a_writer_made_outside_any_loop_holds_the_lock_a_delete_on_its_loop_takes(istore, spool_root):
+    """The stream's lock is the one of the loop the writer runs on, whatever was running where it was made."""
+    stamp, raise_floor, _ = make_stamp()
+    # Made with no event loop running
+    writer = RunLogWriter(
+        make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor, spool_root=spool_root
+    )
+
+    async def on_its_loop() -> bool:
+        """Whether the writer's lock is the one a reader's delete of the stream takes on this loop."""
+        return writer._lock is run_log.stream_lock(writer.key)
+
+    assert asyncio.run(on_its_loop()) is True
+
+
+@pytest.mark.asyncio
+async def test_a_segment_evicted_while_its_upload_is_in_flight_leaves_no_object_in_the_store(
+    istore, spool_root, monkeypatch
+):
+    """Retention evicts a segment whose upload is awaited: the object that lands after it is deleted, as no catalog lists it."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('evicted in flight')))
+    writer._seal_active()
+    seg_id = writer._upload_queue[0]
+    real_put = writer._store.put_bytes
+
+    async def put_while_retention_runs(path, data):
+        """The segment's upload: retention evicts the segment (still spooled) before the store answers."""
+        if path == writer._segment_path(seg_id):
+            entry = next(seg for seg in writer._control['segments'] if seg['id'] == seg_id)
+            entry['endTime'] -= CONST_LOG_HISTORY_SECONDS + 1000
+            writer._apply_retention()
+        return await real_put(path, data)
+
+    monkeypatch.setattr(writer._store, 'put_bytes', put_while_retention_runs)
+    assert await writer._drain_uploads() is True
+
+    # No catalog lists it, and the store holds nothing of it
+    assert seg_id not in [seg['id'] for seg in writer._control['segments']]
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file(STORE_PREFIX + segment_store_path(PROJECT, SOURCE, KIND, seg_id))
+    await writer.end_run('ok')
+
+
+# =============================================================================
+# RETENTION BY BYTES AND AGE
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_two_hundred_small_runs_keep_every_one_of_their_segments(istore, spool_root, monkeypatch):
+    """Every run end seals a segment: a stream of many small runs is far under the byte budget and keeps them all."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = None
+    for index in range(200):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event(f'run-{index}')))
+        assert await writer.end_run('ok') is True
+
+    assert [seg['id'] for seg in writer._control['segments']] == list(range(200))
+    assert int(writer._control['horizonSeq']) == 0
+    assert 'run-0' in await stored_segment_text(istore, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_stream_over_its_byte_budget_evicts_its_oldest_segments_first(istore, spool_root, monkeypatch):
+    """The budget is the stored size of the sealed segments: the oldest go until the rest fit, the newest stay."""
+    budget = 8192
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1024)
+    monkeypatch.setattr(run_log, 'CONST_LOG_RETAINED_BYTES', budget, raising=False)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    for _ in range(200):
+        writer.append(stamp(narration_event('b' * 64)))
+        await writer._drain_uploads()
+    await asyncio.sleep(0.05)
+    sealed = int(writer._control['nextSegmentId'])
+    assert sealed > 16
+
+    # The retained ones are the newest, a contiguous run of ids up to the last sealed one
+    retained = [seg['id'] for seg in writer._control['segments']]
+    assert retained and retained == list(range(sealed - len(retained), sealed))
+    assert retained[0] > 0
+
+    # What the store holds for them fits the budget, and one more segment would not
+    sizes = {seg_id: len((await stored_segment_text(istore, seg_id)).encode('utf-8')) for seg_id in retained}
+    assert sum(sizes.values()) <= budget
+    assert sum(sizes.values()) + sizes[retained[0]] > budget
+    assert [seg.get('bytes') for seg in writer._control['segments']] == [sizes[seg_id] for seg_id in retained]
+
+    # The evicted ones are gone from the store
+    files = [path.rsplit('/', 1)[-1] for path in await istore.list_files(f'{STORE_PREFIX}.logs/{PROJECT}')]
+    assert segment_store_path(PROJECT, SOURCE, KIND, 0).rsplit('/', 1)[-1] not in files
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_segment_listed_without_its_size_is_measured_at_the_next_open(istore, spool_root, monkeypatch):
+    """A catalog entry written before sizes were recorded gets its stored object's size, never a guess."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(3):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('s' * (100 * (index + 1)))))
+        assert await writer.end_run('ok') is True
+
+    # The catalog as an earlier server wrote it: no entry carries a size
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    control = stored_control(await istore.read_file(control_path))
+    for seg in control['segments']:
+        seg.pop('bytes', None)
+    await istore.write_file(control_path, json.dumps(control))
+
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    measured = {seg['id']: seg.get('bytes') for seg in writer._control['segments']}
+    for seg_id in range(3):
+        assert measured[seg_id] == len((await stored_segment_text(istore, seg_id)).encode('utf-8'))
+    await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_one_run_over_the_byte_budget_keeps_its_newest_segments_and_stays_readable(
+    istore, spool_root, monkeypatch
+):
+    """A run larger than the budget loses its oldest segments only: its chapter, its newest events and each kept segment's keyframe stay."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1024)
+    monkeypatch.setattr(run_log, 'CONST_LOG_RETAINED_BYTES', 8192, raising=False)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    begin_seq = writer.chapter_begin_seq
+    for index in range(200):
+        writer.append(stamp(narration_event(f'line-{index:03d} ' + 'k' * 64)))
+        await writer._drain_uploads()
+    assert await writer.end_run('ok') is True
+    await asyncio.sleep(0.05)
+
+    # The run's chapter is still listed, though its first segments are gone
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    listing = await reader.chapters()
+    assert [chapter['beginSeq'] for chapter in listing['chapters']] == [begin_seq]
+    first_kept = listing['segments'][0]
+    assert first_kept['id'] > 0 and first_kept['chapterStart'] is False
+
+    # The first kept segment opens with a keyframe that names the run it belongs to
+    keyframe = json.loads((await stored_segment_text(istore, first_kept['id'])).splitlines()[0])
+    assert keyframe['type'] == 'keyframe' and keyframe['chapter']['beginSeq'] == begin_seq
+
+    # A read from the run's begin says where the kept events start, and returns them through the run's end
+    page = await reader.read(from_seq=begin_seq)
+    assert page['truncatedAtSeq'] == first_kept['seq'] == listing['horizonSeq']
+    assert page['events'][0]['body']['logSeq'] == first_kept['seq']
+    assert 'line-199' in json.dumps(page['events'])
+    assert page['events'][-1]['body']['action'] == 'run-end'
+
+
+# =============================================================================
+# A SERVER'S SPOOL IS ITS OWN
+# =============================================================================
+
+
+def dead_pid() -> int:
+    """The pid of a process that has ended."""
+    import subprocess
+    import sys
+
+    process = subprocess.Popen([sys.executable, '-c', 'pass'])
+    process.wait()
+    return process.pid
+
+
+def test_a_starting_server_sweeps_only_the_spool_of_a_server_that_is_gone(tmp_path):
+    """Another server on the machine keeps what it spooled: only a folder whose server process is gone is removed."""
+    root = str(tmp_path)
+    segment = f'{SCOPE_ID}.{STREAM}.000003.jsonl'
+
+    # A server that is gone, one that runs (another live process: this one's parent), and a file another server's
+    # flat spool may hold open
+    gone = os.path.join(root, f'rocketride-log-spool-{dead_pid()}-abcd1234')
+    running = os.path.join(root, f'rocketride-log-spool-{os.getppid()}-abcd1234')
+    for folder in (gone, running):
+        os.makedirs(folder)
+        with open(os.path.join(folder, segment), 'w', encoding='utf-8') as f:
+            f.write('{}\n')
+    flat = os.path.join(root, segment)
+    with open(flat, 'w', encoding='utf-8') as f:
+        f.write('{}\n')
+
+    sweep_spool_root(root)
+    assert os.path.exists(os.path.join(running, segment)), 'a running server lost its spooled segment'
+    assert os.path.exists(flat), 'a flat spool file written a moment ago may belong to a running server'
+    assert not os.path.exists(gone)
+
+
+@pytest.mark.asyncio
+async def test_a_server_spools_under_a_folder_of_its_own_that_its_reader_reads(istore, tmp_path, monkeypatch):
+    """Writer and reader of one process resolve one folder under the spool root, named with the process's pid."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setenv('RR_LOG_SPOOL_ROOT', str(tmp_path))
+    stamp, raise_floor, _ = make_stamp()
+    writer = RunLogWriter(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, stamp, raise_floor)
+    await writer.open(trigger='manual', user=CLIENT, pipeline_hash='abc123', trace_level='summary')
+    writer.append(stamp(output_event('spooled')))
+
+    # The active segment is in this server's folder, not beside other servers' files in the root
+    folder = os.path.dirname(writer._spool_path(0))
+    assert os.path.dirname(folder) == str(tmp_path)
+    assert os.path.basename(folder).startswith(f'rocketride-log-spool-{os.getpid()}-')
+    assert os.listdir(folder) == [f'{SCOPE_ID}.{STREAM}.000000.jsonl']
+
+    # A sweep by a server starting now leaves it, and the reader of this process reads it
+    sweep_spool_root(str(tmp_path))
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND)
+    assert reader._spool_path(0) == writer._spool_path(0)
+    assert 'spooled' in json.dumps((await reader.read())['events'])
+    await writer.end_run('ok')
+
+
+def test_a_restarted_server_that_got_its_predecessors_pid_sweeps_the_predecessors_spool(tmp_path, monkeypatch):
+    """A restarted container usually gets the same pid and keeps its temp dir: the folder of the process before it goes, its own stays."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    root = str(tmp_path)
+    segment = f'{SCOPE_ID}.{STREAM}.000003.jsonl'
+
+    # The incarnation before this one spooled under this same pid; this process has a folder of its own
+    predecessor = os.path.join(root, f'rocketride-log-spool-{os.getpid()}-before01')
+    own = run_log.process_spool_dir(root)
+    for folder in (predecessor, own):
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, segment), 'w', encoding='utf-8') as f:
+            f.write('{}\n')
+
+    sweep_spool_root(root)
+    assert not os.path.exists(predecessor), "a dead predecessor's spool with this process's pid was kept"
+    assert os.path.exists(os.path.join(own, segment)), 'this process lost its own spooled segment'
+
+
+class _Stub:
+    """A stand-in for the module's long-lived services at a stop: each step it is asked to take does nothing."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def read_outbound_setting(self) -> None:
+        pass
+
+    def stop_listener_restarts(self) -> None:
+        pass
+
+    async def listen(self, *args, **kwargs) -> None:
+        pass
+
+    async def shutdown(self, *args, **kwargs) -> None:
+        pass
+
+
+def _task_module_stop(tmp_path, monkeypatch):
+    """The task module initialized on a stand-in server, its spool root ``tmp_path``; returns the server's stop hook."""
+    import types
+
+    import ai.account.app_build as app_build
+    import ai.modules.task as task_module
+
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setenv('RR_LOG_SPOOL_ROOT', str(tmp_path))
+    for name in ('TaskServer', 'TaskScheduler'):
+        monkeypatch.setattr(task_module, name, _Stub)
+    monkeypatch.setattr(task_module, 'start_task_home_sweep', lambda: None)
+    monkeypatch.setattr(app_build, 'init_worker', lambda server: _Stub())
+    server = types.SimpleNamespace(
+        app=types.SimpleNamespace(state=types.SimpleNamespace()),
+        add_socket=lambda *args, **kwargs: None,
+        add_route=lambda *args, **kwargs: None,
+    )
+    task_module.initModule(server, {})
+    return server._user_shutdown
+
+
+@pytest.mark.asyncio
+async def test_a_clean_stop_removes_the_servers_spool_folder_when_nothing_in_it_is_unsent(tmp_path, monkeypatch):
+    """Every run's tail went to the store: the folder this process spooled in is not left behind for the next start."""
+    stop = _task_module_stop(tmp_path, monkeypatch)
+    own = run_log.process_spool_dir(str(tmp_path))
+    await stop()
+    assert not os.path.exists(own), 'a clean stop left its empty spool folder behind'
+
+
+@pytest.mark.asyncio
+async def test_a_clean_stop_keeps_the_servers_spool_folder_when_a_segment_in_it_is_unsent(tmp_path, monkeypatch):
+    """A tail the store refused stays where it is: the next start's sweep, not the stop, decides about it."""
+    stop = _task_module_stop(tmp_path, monkeypatch)
+    own = run_log.process_spool_dir(str(tmp_path))
+    unsent = os.path.join(own, f'{SCOPE_ID}.{STREAM}.000007.jsonl')
+    with open(unsent, 'w', encoding='utf-8') as f:
+        f.write('{}\n')
+    await stop()
+    assert os.path.exists(unsent)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_before_a_time_moves_the_horizon_to_the_first_seq_still_held(istore, spool_root, monkeypatch):
+    """A read that starts inside the dropped range is told where the kept events begin, as after retention."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(3):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for line in range(3):
+            writer.append(stamp(output_event(f'run-{index}-{line}')))
+        assert await writer.end_run('ok') is True
+
+    # The first two runs' segments ended long ago, the third's just now
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    control = stored_control(await istore.read_file(control_path))
+    assert [seg['id'] for seg in control['segments']] == [0, 1, 2]
+    control['segments'][0]['endTime'], control['segments'][1]['endTime'] = 100.0, 200.0
+    await istore.write_file(control_path, json.dumps(control))
+    dropped_last, kept_first = control['segments'][1], control['segments'][2]
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    assert (await reader.delete(before_time=250.0))['deletedSegments'] == 2
+
+    # From inside the last dropped segment: answered from the first kept seq, and told so
+    page = await reader.read(from_seq=int(dropped_last['seq']) + 1)
+    assert page.get('truncatedAtSeq') == int(kept_first['seq'])
+    assert (await reader.chapters())['horizonSeq'] == int(kept_first['seq'])
+
+
+# =============================================================================
+# EVERY STORED LINE IS BOUNDED, WHATEVER CARRIES ITS SIZE
+# =============================================================================
+
+_BIG = 'x' * 900_000
+
+# Events whose size sits in a field no named carrier covers: a trace already replaced by its capped marker (a preview,
+# no data), a trace with no data key, node narration and user notes
+_UNNAMED_CARRIERS = {
+    'trace capped marker': {
+        'event': 'apaevt_trace',
+        'body': {'op': 'enter', 'pipeId': 3, 'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': _BIG}},
+    },
+    'trace without data': {'event': 'apaevt_trace', 'body': {'op': 'enter', 'pipeId': 3, 'trace': {'text': _BIG}}},
+    'flow capped marker': {
+        'event': 'apaevt_flow',
+        'body': {
+            'id': 3,
+            'op': 'enter',
+            'component': 'parse',
+            'pipes': ['base', 'parse'],
+            'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': _BIG},
+        },
+    },
+    'sse': {'event': 'apaevt_sse', 'body': {'pipeId': 3, 'type': 'x', 'data': {'blob': _BIG}}},
+    'status_user notes': {'event': 'apaevt_status_user', 'body': {'notes': [_BIG]}},
+}
+
+
+@pytest.mark.parametrize('carrier', sorted(_UNNAMED_CARRIERS))
+def test_an_event_whose_size_is_in_no_named_carrier_is_cut_to_its_identity_within_the_cap(carrier):
+    """The fallback keeps what a reader orders and pairs events by, and says the body was cut and how large it was."""
+    import copy
+
+    msg = copy.deepcopy(_UNNAMED_CARRIERS[carrier])
+    msg['type'] = 'event'
+    msg['body'].update(eventTime=123.5, logSeq=SEED)
+
+    clipped = truncate_event(msg)
+    assert len(json.dumps(clipped, separators=(',', ':'))) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    body = clipped['body']
+    assert clipped['__truncated'] is True and body['__truncated'] is True and body['__originalBytes'] > 900_000
+    assert (body['eventTime'], body['logSeq']) == (123.5, SEED)
+    for name in ('op', 'pipeId', 'id', 'component', 'pipes'):
+        assert body.get(name) == msg['body'].get(name)
+    # The original is never changed
+    assert len(json.dumps(msg)) > 900_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('carrier', sorted(_UNNAMED_CARRIERS))
+async def test_no_stored_line_exceeds_the_event_cap_whatever_carries_its_size(istore, spool_root, monkeypatch, carrier):
+    """Through the writer: the line in the segment is bounded, and the run around it is still recorded and readable."""
+    import copy
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    msg = copy.deepcopy(_UNNAMED_CARRIERS[carrier])
+    msg['type'] = 'event'
+    writer.append(stamp(msg))
+    writer.append(stamp(output_event('after it')))
+
+    # A line is the capped event plus its codec and seal fields
+    ceiling = run_log.CONST_LOG_EVENT_PAYLOAD_BYTES + 1024
+    lines = []
+    for name in os.listdir(spool_root):
+        with open(os.path.join(spool_root, name), encoding='utf-8') as f:
+            lines.extend(f)
+    assert lines and max(len(line) for line in lines) <= ceiling
+    assert await writer.end_run('ok') is True
+    events = [line['event'] for line in await read_stream_lines(istore, spool_root)]
+    assert msg['event'] in events and 'output' in events
+
+
+# =============================================================================
+# A STATUS LINE IS BOUNDED
+# =============================================================================
+
+
+def test_a_status_with_long_errors_is_cut_to_the_event_cap_and_says_so():
+    """A status carries every error of the run: its line is bounded, the newest messages kept, each cut marked."""
+    errors = [f'error {index}: ' + 'e' * 20_000 for index in range(1000)]
+    warnings = [f'warning {index}: ' + 'w' * 300 for index in range(1000)]
+    msg = status_event(errors=errors, warnings=warnings, status='s' * 500_000, state=3)
+    msg['body']['eventTime'] = 123.456
+    msg['body']['logSeq'] = SEED
+
+    clipped = truncate_event(msg)
+    assert len(json.dumps(clipped, separators=(',', ':'))) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    assert clipped['__truncated'] is True
+    body = clipped['body']
+    assert (body['eventTime'], body['logSeq'], body['state']) == (123.456, SEED, 3)
+
+    # The newest messages are the ones kept, every entry a real message; a cut message ends with the marker, and the
+    # body counts the dropped ones beside the lists, so a consumer counting errors counts no marker
+    assert body['errors'][-1].startswith('error 999: ') and body['errors'][-1].endswith('…[truncated]')
+    assert body['errors'][0].startswith('error ')
+    assert body['warnings'][-1] == warnings[-1]
+    assert body['warnings'][0].startswith('warning ')
+    dropped = {'errors': 1000 - len(body['errors']), 'warnings': 1000 - len(body['warnings'])}
+    assert body.get('__truncatedCount') == dropped
+    assert body['status'].endswith('…[truncated]') and len(body['status']) < 2000
+    # The original is never changed
+    assert len(msg['body']['errors']) == 1000 and len(msg['body']['errors'][0]) > 20_000
+
+
+@pytest.mark.asyncio
+async def test_no_stored_line_of_a_run_with_long_errors_exceeds_the_event_cap(istore, spool_root, monkeypatch):
+    """Status lines and the keyframes that carry the last status stay under the cap, whatever the run's errors hold."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0.0)
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256 * 1024)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    errors = []
+    for index in range(40):
+        errors.append(f'error {index}: ' + 'e' * 50_000)
+        writer.append(stamp(status_event(errors=list(errors), state=3)))
+    assert int(writer._control['nextSegmentId']) >= 2
+
+    # A line is the capped event plus its codec and seal fields
+    ceiling = run_log.CONST_LOG_EVENT_PAYLOAD_BYTES + 1024
+    longest = 0
+    for name in os.listdir(spool_root):
+        with open(os.path.join(spool_root, name), encoding='utf-8') as f:
+            longest = max([longest, *(len(line) for line in f)])
+    assert 0 < longest <= ceiling
+    await writer.end_run('ok')
+
+
+def _oversized_status(**fields):
+    """A status update whose size is in its notes, a list no named carrier bounds, with its counts and one error."""
+    msg = status_event(
+        notes=[_BIG],
+        errors=['the one real error'],
+        completedCount=7,
+        failedCount=2,
+        totalCount=10,
+        status='Running',
+        state=3,
+        tokens={'cpu': 1.5},
+        **fields,
+    )
+    msg['type'] = 'event'
+    return msg
+
+
+def test_a_status_too_large_after_its_messages_are_cut_keeps_its_counts_and_drops_only_lists():
+    """A reader takes the last status for the whole snapshot: a cut one never loses its counts or its state."""
+    msg = _oversized_status()
+    msg['body'].update(eventTime=123.5, logSeq=SEED)
+
+    clipped = truncate_event(msg)
+    assert len(json.dumps(clipped, separators=(',', ':'))) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    body = clipped['body']
+    assert clipped['__truncated'] is True
+
+    # Every scalar of the snapshot is kept, its small map too; only the list that held the size is emptied and counted
+    for name in ('completedCount', 'failedCount', 'totalCount', 'status', 'state', 'eventTime', 'logSeq'):
+        assert body.get(name) == msg['body'][name], name
+    assert body.get('tokens') == {'cpu': 1.5}
+    assert body.get('errors') == ['the one real error']
+    assert body.get('notes') == [] and body.get('__truncatedCount') == {'notes': 1}
+
+
+@pytest.mark.asyncio
+async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(istore, spool_root, monkeypatch):
+    """The next segment's keyframe seeds a reader's status: it holds the cut status with its counts, never a stub."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0.0)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(_oversized_status()))
+
+    # A new segment opens with the keyframe of the state so far
+    writer._seal_active()
+    writer.append(stamp(output_event('next segment')))
+
+    keyframes = [line for line in read_spool_lines(spool_root, keep_keyframes=True) if line.get('type') == 'keyframe']
+    status = keyframes[-1]['status']
+    assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
+    assert status.get('errors') == ['the one real error']
+    await writer.end_run('ok')

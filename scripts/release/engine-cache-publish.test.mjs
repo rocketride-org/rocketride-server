@@ -28,11 +28,11 @@ import {
 const HASH = 'a'.repeat(16) + 'b'.repeat(48);
 const REPO = 'owner/repo';
 
-/** A directory laid out like the downloaded server-artifacts-* of one build. */
-async function artifactsDir({ hash = HASH, platforms = ['linux-x64', 'win64', 'darwin-arm64'] } = {}) {
+/** A directory laid out like the downloaded engine-bundle-* of one build. */
+async function artifactsDir({ hash = HASH, named = HASH, platforms = ['linux-x64', 'win64', 'darwin-arm64'] } = {}) {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rr-engine-cache-'));
 	for (const platform of platforms) {
-		const base = path.join(dir, `rocketride-server-v3.6.0-${platform}`);
+		const base = path.join(dir, `rocketride-engine-${named.slice(0, 16)}-${platform}`);
 		await fs.writeFile(
 			`${base}.manifest.json`,
 			JSON.stringify({ server: { buildHash: hash }, vcpkg: { version: '2026.07.29' } })
@@ -150,13 +150,24 @@ describe('collectArtifacts', () => {
 
 	it('refuses a manifest without its archive', async () => {
 		const dir = await artifactsDir({ platforms: ['linux-x64'] });
-		await fs.rm(path.join(dir, 'rocketride-server-v3.6.0-linux-x64.tar.gz'));
+		await fs.rm(path.join(dir, `rocketride-engine-${HASH.slice(0, 16)}-linux-x64.tar.gz`));
 		await assert.rejects(collectArtifacts(dir), /no .*\.tar\.gz or \.zip beside it/);
 	});
 
 	it('refuses a directory with no engines', async () => {
 		const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rr-engine-cache-'));
-		await assert.rejects(collectArtifacts(dir), /No rocketride-server-v\*/);
+		await assert.rejects(collectArtifacts(dir), /No rocketride-engine-<hash>/);
+	});
+
+	it('refuses a bundle named for another signature than its manifest holds', async () => {
+		const dir = await artifactsDir({ hash: 'c'.repeat(64), platforms: ['linux-x64'] });
+		await assert.rejects(collectArtifacts(dir), /named for a{16}, but its server\.buildHash is c{64}/);
+	});
+
+	it('leaves a server release archive beside the bundles alone', async () => {
+		const dir = await artifactsDir({ platforms: ['linux-x64'] });
+		await fs.writeFile(path.join(dir, 'rocketride-server-v3.6.0-linux-x64.manifest.json'), '{}');
+		assert.equal((await collectArtifacts(dir)).length, 1);
 	});
 });
 
@@ -322,6 +333,7 @@ describe('publish', () => {
 			repo: REPO,
 			gh: fake.gh,
 			dryRun: true,
+			keep: 16,
 			log: (l) => lines.push(l),
 			wait: noWait,
 		});

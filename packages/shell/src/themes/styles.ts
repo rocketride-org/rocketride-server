@@ -52,9 +52,9 @@ import type { CSSProperties } from 'react';
  * Set overflow:hidden so rounded corners clip child backgrounds correctly.
  */
 const card: CSSProperties = {
-	background: 'var(--rr-bg-paper)',
-	border: '1px solid var(--rr-border)',
-	borderRadius: 8,
+	background: 'var(--rr-ui-card-bg, var(--rr-bg-paper))',
+	border: '1px solid var(--rr-ui-card-border, var(--rr-border))',
+	borderRadius: 'var(--rr-ui-radius, 8px)',
 	overflow: 'hidden',
 };
 
@@ -69,7 +69,7 @@ const cardHeader: CSSProperties = {
 	alignItems: 'center',
 	justifyContent: 'space-between',
 	padding: '12px 16px',
-	background: 'var(--rr-bg-titleBar-inactive)',
+	background: 'var(--rr-ui-head-bg, var(--rr-bg-titleBar-inactive))',
 	fontSize: 13,
 	fontWeight: 600,
 	color: 'var(--rr-text-primary)',
@@ -174,13 +174,14 @@ const sectionHeaderLabel: CSSProperties = {
  */
 const buttonPrimary: CSSProperties = {
 	padding: '6px 16px',
+	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontSize: 'var(--rr-font-size-widget)',
 	fontWeight: 500,
-	borderRadius: 6,
+	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
 	border: 'none',
 	cursor: 'pointer',
-	backgroundColor: 'var(--rr-brand)',
-	color: 'var(--rr-fg-button)',
+	backgroundColor: 'var(--rr-ui-primary-bg, var(--rr-brand))',
+	color: 'var(--rr-ui-primary-fg, var(--rr-fg-button))',
 	transition: 'opacity 0.15s',
 };
 
@@ -203,8 +204,9 @@ const buttonDanger: CSSProperties = {
 const buttonDangerOutline: CSSProperties = {
 	padding: '6px 16px',
 	fontSize: 'var(--rr-font-size-widget)',
+	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontWeight: 500,
-	borderRadius: 6,
+	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
 	border: '1px solid var(--rr-color-error)',
 	cursor: 'pointer',
 	backgroundColor: 'transparent',
@@ -220,8 +222,9 @@ const buttonDangerOutline: CSSProperties = {
 const buttonSecondary: CSSProperties = {
 	padding: '6px 16px',
 	fontSize: 'var(--rr-font-size-widget)',
+	minHeight: 'var(--rr-ui-btn-h, auto)',
 	fontWeight: 500,
-	borderRadius: 6,
+	borderRadius: 'var(--rr-ui-radius-sm, 6px)',
 	border: '1px solid var(--rr-border)',
 	cursor: 'pointer',
 	backgroundColor: 'var(--rr-bg-paper)',
@@ -236,6 +239,7 @@ const buttonSecondary: CSSProperties = {
  */
 const buttonSmall: CSSProperties = {
 	padding: '3px 9px',
+	minHeight: 'auto',
 	fontSize: 11,
 	lineHeight: 1.4,
 };
@@ -777,7 +781,7 @@ const inputField: CSSProperties = {
 	padding: '7px 10px',
 	fontSize: 13,
 	border: '1px solid var(--rr-border-input)',
-	borderRadius: 5,
+	borderRadius: 'var(--rr-ui-radius-sm, 5px)',
 	background: 'var(--rr-bg-input)',
 	color: 'var(--rr-text-primary)',
 	outline: 'none',
@@ -888,6 +892,22 @@ const badge: CSSProperties = {
 // EXPORT
 // =============================================================================
 
+// Visually hidden: text assistive technology reads that the layout does not
+// show (an icon-only control's name, a status line for screen readers).
+// The standard clip rectangle; never `display: none`, which hides it from
+// readers too.
+const srOnly: CSSProperties = {
+	position: 'absolute',
+	width: 1,
+	height: 1,
+	padding: 0,
+	margin: -1,
+	overflow: 'hidden',
+	clip: 'rect(0 0 0 0)',
+	whiteSpace: 'nowrap',
+	border: 0,
+};
+
 export const commonStyles = {
 	// Cards — use together: card → cardHeader + cardBody, or cardFlat standalone
 	card,
@@ -971,4 +991,7 @@ export const commonStyles = {
 	indicatorWarning,
 	indicatorError,
 	indicatorMuted,
+
+	// Accessibility — text for assistive technology only
+	srOnly,
 };

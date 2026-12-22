@@ -42,7 +42,7 @@
  * discard confirm before reverting to the baseline.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Banner } from 'shell';
 import { Button } from 'shell';
 import { Card } from 'shell';
@@ -51,6 +51,9 @@ import { EmptyState } from 'shell';
 import { StatusBadge } from 'shell';
 import { commonStyles } from 'shell';
 import { PlanPanel } from './PlanPanel';
+import { RevenueShareBlock } from './RevenueShareBlock';
+import { changedListingFields, rebaseListingDraft } from '../../../../listing';
+import type { ListingField } from '../../../../listing';
 import type { AppBuilderStage, AppSummary, BillingPlan, IAppBuilderHost, ListingDraft, PreflightCheck } from '../../../../types';
 
 // =============================================================================
@@ -67,6 +70,18 @@ export interface IStoreViewProps {
 	readOnly?: boolean;
 	/** Switch the builder to another stage — the "Ready to deploy" handoff. */
 	onNavigate?: (stage: AppBuilderStage) => void;
+	/**
+	 * Rendered as the PACKAGE › Store side tab (the only place since
+	 * 2026-11-16): no view header of its own, the PACKAGE page carries it.
+	 */
+	embedded?: boolean;
+	/**
+	 * This view is on screen. PACKAGE keeps the Store side tab mounted
+	 * (hidden) once shown; while inactive its plan drawer and confirmation are
+	 * closed, and on becoming active again it re-reads the listing. Default
+	 * true.
+	 */
+	active?: boolean;
 }
 
 // =============================================================================
@@ -157,6 +172,14 @@ const styles: Record<string, React.CSSProperties> = {
 	planRow: {
 		...commonStyles.listRow(false),
 		padding: '3px 8px 3px 16px',
+	},
+	// An editable row is a native button (focusable, Enter/Space open it) drawn as the row.
+	planRowButton: {
+		width: '100%',
+		border: 'none',
+		background: 'transparent',
+		font: 'inherit',
+		textAlign: 'left' as const,
 	},
 	planRowStatic: {
 		cursor: 'default',
@@ -278,23 +301,15 @@ function planOrder(plan: BillingPlan): number {
 }
 
 // =============================================================================
-// DIRTY COMPARE
+// FORM FIELDS
 // =============================================================================
 
 /**
- * Canonical compare form of the fields THIS view edits, defaults applied —
- * mode and the pricing plans only; package-tab fields (name, description,
- * assets, include) never dirty the store form.
- *
- * @param d - The draft to canonicalize.
- * @returns A stable JSON string for equality comparison.
+ * The fields THIS form edits and saves: mode and the pricing plans only;
+ * package-tab fields (name, description, assets, include) never dirty the
+ * store form and are never sent by it.
  */
-function storeFields(d: ListingDraft): string {
-	return JSON.stringify({
-		mode: d.mode ?? 'free',
-		plans: d.plans ?? [],
-	});
-}
+const STORE_FIELDS: readonly ListingField[] = ['mode', 'plans'];
 
 // =============================================================================
 // COMPONENT
@@ -306,7 +321,7 @@ function storeFields(d: ListingDraft): string {
  *
  * @param props - See {@link IStoreViewProps}.
  */
-export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNavigate }) => {
+export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNavigate, embedded = false, active = true }) => {
 	// ── Data — loaded through the host adapter ───────────────────────────
 	const [draft, setDraft] = useState<ListingDraft | null>(null);
 	// The saved manifest the draft was seeded from — the dirty compare's
@@ -319,25 +334,36 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 	const [error, setError] = useState('');
 	// Footer-Cancel discard confirm (the standard's guard before reverting).
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
+	// The draft and its baseline as last rendered, for a load that resolves
+	// later: it carries the edits made meanwhile onto what it read.
+	const formRef = useRef({ draft, saved });
+	formRef.current = { draft, saved };
 
-	/** Initial load: listing draft + pre-flight results. Seeds BOTH the
-	 *  draft and the dirty baseline from the saved manifest.
+	/** Load: listing draft + pre-flight results. Seeds the dirty baseline
+	 *  from the saved manifest. `keepEdits` carries the fields the user
+	 *  changed (mode, plans) onto the read and takes every other field from
+	 *  disk (a clean form shows the read exactly); without it the draft IS
+	 *  the read (after a save).
 	 *
 	 *  The two halves fail INDEPENDENTLY — a preflight error must not
 	 *  destroy a perfectly good listing load (and vice versa). And a failed
-	 *  load still seeds the fallback draft WITH the error on screen: a null
-	 *  draft turns every control into a silent no-op, which reads as
-	 *  "mysteriously locked to Free" instead of as the failure it is. */
-	const refresh = useCallback(async (): Promise<void> => {
+	 *  FIRST load still seeds the fallback draft WITH the error on screen: a
+	 *  null draft turns every control into a silent no-op, which reads as
+	 *  "mysteriously locked to Free" instead of as the failure it is. A
+	 *  failed reload keeps the draft and baseline it has. */
+	const refresh = useCallback(async (keepEdits: boolean): Promise<void> => {
 		const [dRes, cRes] = await Promise.allSettled([
 			host.loadListing?.() ?? Promise.resolve(null),
 			host.runPreflight?.() ?? Promise.resolve([]),
 		]);
-		const d = dRes.status === 'fulfilled' ? dRes.value : null;
-		// Seed an empty draft from the app facts when no record exists yet
-		const loaded = d ?? { appId: app.id, mode: 'free' as const, name: app.name, description: app.description ?? '', plans: [] };
-		setDraft(loaded);
-		setSaved(loaded);
+		const prev = formRef.current;
+		if (dRes.status === 'fulfilled' || !prev.draft) {
+			const d = dRes.status === 'fulfilled' ? dRes.value : null;
+			// Seed an empty draft from the app facts when no record exists yet
+			const loaded = d ?? { appId: app.id, mode: 'free' as const, name: app.name, description: app.description ?? '', plans: [] };
+			setDraft(keepEdits ? rebaseListingDraft(prev.saved, prev.draft, loaded, STORE_FIELDS) : loaded);
+			setSaved(loaded);
+		}
 		if (cRes.status === 'fulfilled') setChecks(cRes.value);
 		const failure = dRes.status === 'rejected' ? dRes.reason : cRes.status === 'rejected' ? cRes.reason : null;
 		if (failure) {
@@ -346,26 +372,36 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 		}
 	}, [host, app.id, app.name, app.description]);
 
+	// Load while on screen: at mount, when the app facts change, and each
+	// time the tab is shown again, since a hidden view sees no edit made to
+	// package.json meanwhile.
 	useEffect(() => {
-		void refresh();
-	}, [refresh]);
+		if (active) void refresh(true);
+	}, [refresh, active]);
 
-	/** Persist the WHOLE form (mode + plans) through the host, then reload —
-	 *  the refresh re-seeds the baseline (the footer dematerializes) and
-	 *  reruns pre-flight so the plan-count check tracks the save. */
+	/** Persist the Store-owned fields (mode + plans) through the host, then
+	 *  reload — the refresh re-seeds the baseline (the footer dematerializes)
+	 *  and reruns pre-flight so the plan-count check tracks the save.
+	 *
+	 *  ONLY the fields this draft changed are sent: the writer leaves every
+	 *  field the patch omits as it is on disk, so a Package save or a
+	 *  package.json edit made since this pane loaded (name, description,
+	 *  assets, an untouched mode or plan list) is never written back stale,
+	 *  and no read-modify-write of the whole listing happens here at all. */
 	const onSave = useCallback(async (): Promise<void> => {
-		if (!draft || !host.saveListing || readOnly) return;
+		if (!draft || !saved || !host.saveListing || readOnly) return;
 		setSaving(true);
 		setError('');
 		try {
-			await host.saveListing(draft);
-			await refresh();
+			const patch = changedListingFields(saved, draft, STORE_FIELDS);
+			if (Object.keys(patch).length > 0) await host.saveListing(patch);
+			await refresh(false);
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setSaving(false);
 		}
-	}, [draft, host, readOnly, refresh]);
+	}, [draft, saved, host, readOnly, refresh]);
 
 	/** Confirmed discard: revert the draft to the saved baseline. */
 	const onDiscard = useCallback((): void => {
@@ -377,6 +413,15 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 	// ── Plan record panel — a row click opens the record; "Add plan" opens
 	// the same panel empty (interaction standard). idx null = Create mode.
 	const [planPanel, setPlanPanel] = useState<{ idx: number | null } | null>(null);
+
+	// A hidden view holds no drawer or dialog: its Modal would keep the
+	// keyboard (Tab, Escape) away from what is on screen. The form draft,
+	// plans staged into it included, stays.
+	useEffect(() => {
+		if (active) return;
+		setPlanPanel(null);
+		setConfirmDiscard(false);
+	}, [active]);
 
 	/** Stage a new plan list into the draft — persisted (with the rest of
 	 *  the form) by the footer Save, reverted by the footer Cancel. Async
@@ -390,10 +435,12 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 		return (
 			<div style={styles.wrap}>
 				<div style={styles.scroll}>
-					<div style={styles.head}>
-						<div style={styles.h1}>{app.name}</div>
-						<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this.</div>
-					</div>
+					{!embedded && (
+						<div style={styles.head}>
+							<div style={styles.h1}>{app.name}</div>
+							<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this.</div>
+						</div>
+					)}
 					<div style={styles.emptyWrap}>
 						<EmptyState title="Store publishing is not wired up yet" description="Once the marketplace flows land, the listing form, pre-flight checks, and the per-version review timeline appear here." />
 					</div>
@@ -410,7 +457,7 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 
 	// Dirty flag: mode or plans differ from the saved baseline. Drives the
 	// materializing footer bar and gates the discard confirm.
-	const dirty = draft !== null && saved !== null && storeFields(draft) !== storeFields(saved);
+	const dirty = draft !== null && saved !== null && Object.keys(changedListingFields(saved, draft, STORE_FIELDS)).length > 0;
 
 	return (
 		<div style={styles.wrap}>
@@ -418,10 +465,12 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 			    footer bar below stays anchored. */}
 			<div style={styles.scroll}>
 				{/* View header — title + one-line purpose */}
-				<div style={styles.head}>
-					<div style={styles.h1}>{app.name}</div>
-					<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this. Every public version is reviewed; submission happens on the Deploy tab.</div>
-				</div>
+				{!embedded && (
+					<div style={styles.head}>
+						<div style={styles.h1}>{app.name}</div>
+						<div style={styles.sub}>Store: the commerce posture and the public rung (pricing mode, plans, and the requirements every public version must pass). Only needed to distribute on the App Store; @me and @team deploys skip all of this. Every public version is reviewed; submission happens on the Deploy tab.</div>
+					</div>
+				)}
 
 				{/* Save failure — the footer stays dirty, so the reason has to
 				    be on screen or the retry looks like a no-op. */}
@@ -471,12 +520,19 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 										return (
 											<div key={key}>
 												<div style={styles.planGroup}>{label}</div>
-												{rows.map(({ plan, idx }) => (
-													<div key={idx} style={readOnly ? { ...styles.planRow, ...styles.planRowStatic } : styles.planRow} onClick={readOnly ? undefined : () => setPlanPanel({ idx })}>
-														<span style={styles.planName}>{plan.nickname}</span>
-														<span style={styles.planPrice}>{priceLabel(plan)}</span>
-													</div>
-												))}
+												{rows.map(({ plan, idx }) =>
+													readOnly ? (
+														<div key={idx} style={{ ...styles.planRow, ...styles.planRowStatic }}>
+															<span style={styles.planName}>{plan.nickname}</span>
+															<span style={styles.planPrice}>{priceLabel(plan)}</span>
+														</div>
+													) : (
+														<button key={idx} type="button" style={{ ...styles.planRow, ...styles.planRowButton }} aria-label={`Edit plan ${plan.nickname}`} onClick={() => setPlanPanel({ idx })}>
+															<span style={styles.planName}>{plan.nickname}</span>
+															<span style={styles.planPrice}>{priceLabel(plan)}</span>
+														</button>
+													)
+												)}
 											</div>
 										);
 									});
@@ -490,6 +546,8 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 								)}
 							</div>
 						)}
+						{/* What the publisher receives: read-only, set by RocketRide. */}
+						<RevenueShareBlock appId={draft?.appId ?? app.id} noun="app" />
 					</Card>
 
 					{/* ── Right: store requirements + the deploy handoff ─────── */}

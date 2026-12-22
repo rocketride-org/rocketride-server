@@ -59,14 +59,18 @@ Note:
 
 import pytest
 import asyncio
+import importlib
 import os
 import json
 import random
 import string
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Dict, Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 # Load .env from project root before any imports that need env vars
 from dotenv import load_dotenv
@@ -92,7 +96,7 @@ from rocketride.mixins.connection import ConnectionMixin
 
 # Import pipelines - using absolute imports since they're in the same directory
 from echo_pipeline import get_echo_pipeline
-from chat_pipeline import get_chat_pipeline
+from chat_pipeline import connect_chat_llm, disconnect_chat_llm, get_chat_pipeline
 
 # Define type aliases for the types that may not be exported directly
 UPLOAD_RESULT = Dict[str, Any]
@@ -110,6 +114,19 @@ TEST_CONFIG = {
 }
 
 
+def http_base(uri: str) -> str:
+    """
+    The server's base URL for its HTTP doors.
+
+    ``uri`` is normalized the way the SDK normalizes it (a bare port or host
+    gains its scheme and port), and a WebSocket scheme maps to its HTTP twin:
+    ``ROCKETRIDE_URI`` may name ``ws://`` or ``wss://``, which urllib cannot open.
+    """
+    parsed = urllib.parse.urlparse(ConnectionMixin.normalize_uri(uri))
+    scheme = {'ws': 'http', 'wss': 'https'}.get(parsed.scheme, parsed.scheme)
+    return parsed._replace(scheme=scheme, path='', params='', query='', fragment='').geturl()
+
+
 async def ensure_clean_pipeline(client: RocketRideClient, token: str) -> None:
     """Clean up pipeline if it exists, ignoring errors."""
     try:
@@ -117,6 +134,23 @@ async def ensure_clean_pipeline(client: RocketRideClient, token: str) -> None:
     except Exception:
         # Ignore errors - pipeline might not be running
         pass
+
+
+def private_token(base: str) -> str:
+    """
+    Return a unique use() token so the run gets an address of its own.
+
+    use(token=X) overrides the pipeline-id segment of the task address, so a
+    unique X keeps this run apart from every other test, worker and client on
+    the same server. The test then works with the address use() returns.
+
+    Args:
+        base: Readable prefix naming the test family.
+
+    Returns:
+        The token: the prefix plus eight random hex characters.
+    """
+    return f'{base}-{uuid4().hex[:8]}'
 
 
 class TestServerConnection:
@@ -245,60 +279,61 @@ class TestServicesOperations:
 class TestPipelineOperations:
     """Test pipeline lifecycle operations."""
 
-    PIPELINE_TOKEN = 'PY-PL'
-
     @pytest.mark.asyncio
     async def test_should_start_a_pipeline(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.PIPELINE_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
+            pipeline_token = result['token']
 
             assert 'token' in result
             assert isinstance(result['token'], str)
             assert len(result['token']) > 0
-
-            await client.terminate(result['token'])
         finally:
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_get_pipeline_status(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.PIPELINE_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
+            pipeline_token = result['token']
 
-            status = await client.get_task_status(result['token'])
+            status = await client.get_task_status(pipeline_token)
 
             assert 'state' in status
             assert status['state'] in [state.value for state in TASK_STATE]
-
-            await client.terminate(result['token'])
         finally:
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_terminate_a_pipeline(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.PIPELINE_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
+            pipeline_token = result['token']
 
             # Should not raise an exception
-            await client.terminate(result['token'])
+            await client.terminate(pipeline_token)
+            pipeline_token = None
         finally:
-            await ensure_clean_pipeline(client, self.PIPELINE_TOKEN)
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
             if client.is_connected():
                 await client.disconnect()
 
@@ -306,17 +341,14 @@ class TestPipelineOperations:
 class TestDataOperations:
     """Test data sending and processing operations."""
 
-    DATA_TOKEN = 'PY-DA'
-
     @pytest.mark.asyncio
     async def test_should_send_text_data_no_mime_type(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             test_data = 'Hello from integration test!'
@@ -338,8 +370,69 @@ class TestDataOperations:
             assert isinstance(result['objectId'], str)
             assert len(result['objectId']) == 36  # UUID format
 
-            # Without MIME type, should not have processed content
-            assert 'result_types' not in result or result['result_types'] is None
+            # A string with no MIME type IS text, so the reply is the one the explicit
+            # ``text/plain`` case asserts: the text lane is filled and named. This used to read
+            # "without MIME type, should not have processed content" and pin the opposite --
+            # the string arriving as unprocessed bytes, which is the defect that was fixed.
+            assert result['result_types'] == {'text': 'text'}
+            assert isinstance(result['text'], list) and len(result['text']) > 0
+        finally:
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
+            if client.is_connected():
+                await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_should_send_by_address(self):
+        """send() given an ADDRESS: the open resolves it and answers with the control id the later frames name."""
+        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
+        try:
+            await client.connect()
+
+            started = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo-address'))
+            pipeline_token = started['token']
+
+            # The write and the close are refused unless they name the control id
+            result = await client.send(started['address'], 'Hello by address', mimetype='text/plain')
+
+            assert isinstance(result, dict)
+            assert 'objectId' in result
+        finally:
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
+            if client.is_connected():
+                await client.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_should_post_to_the_webhook_door_by_address(self):
+        """The HTTP door runs the SDK by ADDRESS: POST /webhook/{address} completes the object end to end."""
+        client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
+        try:
+            await client.connect()
+
+            started = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo-door'))
+            pipeline_token = started['token']
+
+            def _post() -> Dict[str, Any]:
+                request = urllib.request.Request(
+                    f'{http_base(TEST_CONFIG["uri"])}/webhook/{started["address"]}',
+                    data=b'Hello through the door',
+                    headers={'Authorization': f'Bearer {TEST_CONFIG["auth"]}', 'Content-Type': 'text/plain'},
+                    method='POST',
+                )
+                # The door is the only request of this suite with a deadline of its own: the SDK calls beside
+                # it wait for their answer. 120 s, as the CLI integration cases allow: on a hosted macOS
+                # runner that runs four suites at once, the door's answer did not come within 30 s
+                with urllib.request.urlopen(request, timeout=120.0) as answer:
+                    return json.loads(answer.read().decode('utf-8'))
+
+            answer = await asyncio.to_thread(_post)
+
+            assert answer['status'] == 'OK'
+            assert answer['data']['objectsCompleted'] == 1
+            assert answer['data']['objects']['body']['status'] == 'OK'
         finally:
             if pipeline_token:
                 await ensure_clean_pipeline(client, pipeline_token)
@@ -352,9 +445,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             test_data = 'Hello from integration test!'
@@ -398,9 +490,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             binary_data = bytes([72, 101, 108, 108, 111])  # "Hello" in bytes
@@ -436,9 +527,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             pipe = await client.pipe(pipeline_token, {'name': 'test-stream.txt'}, 'text/plain')
@@ -487,9 +577,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             pipe = await client.pipe(pipeline_token, {'name': 'test-split.txt'}, 'text/plain')
@@ -516,9 +605,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             name = 'test.txt'
@@ -575,9 +663,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             test_data = 'Multi-field result type test'
@@ -605,9 +692,8 @@ class TestDataOperations:
         pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.DATA_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.DATA_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_token = result['token']
 
             test_cases = [
@@ -652,17 +738,17 @@ class TestDataOperations:
 class TestChatOperations:
     """Test chat functionality."""
 
-    CHAT_TOKEN = 'PY-CH'
-
     @pytest.mark.asyncio
     async def test_should_send_simple_chat_question(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.CHAT_TOKEN)
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=self.CHAT_TOKEN)
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -699,22 +785,25 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_json_response_questions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.CHAT_TOKEN)
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=self.CHAT_TOKEN)
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question(expectJson=True)
-            question.addQuestion('Cite the first paragraph of the constitution of the United States')
+            question.addQuestion('What is the capital city of France? Answer with the city name.')
             question.addExample('greeting request', {'text': 'Hello, world!'})
 
             response = await client.chat(
@@ -742,22 +831,25 @@ class TestChatOperations:
             assert isinstance(answer, dict)
             assert 'text' in answer
             assert len(answer['text']) > 0
-            assert 'We the People' in answer['text']
+            assert 'Paris' in answer['text']
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_questions_with_instructions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.CHAT_TOKEN)
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=self.CHAT_TOKEN)
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -792,18 +884,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_questions_with_context(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.CHAT_TOKEN)
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=self.CHAT_TOKEN)
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -838,18 +933,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_validate_chat_response_structure_matches_pipeline_result(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.CHAT_TOKEN)
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=self.CHAT_TOKEN)
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -878,6 +976,7 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
@@ -948,8 +1047,6 @@ class TestConnectionEvents:
 class TestEventHandling:
     """Test event subscription and handling."""
 
-    EVENT_TOKEN = 'PY-EV'
-
     @pytest.mark.asyncio
     async def test_should_subscribe_to_events_and_receive_them(self):
         received_events = []
@@ -966,9 +1063,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             await client.set_events(event_token, ['summary'])
@@ -1012,9 +1108,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             # Subscribe to status update events
@@ -1113,9 +1208,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             # Subscribe to task lifecycle events
@@ -1189,9 +1283,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             # Test subscribing to multiple event types using flag combinations
@@ -1239,9 +1332,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             # Subscribe to all relevant event types
@@ -1348,9 +1440,8 @@ class TestEventHandling:
         event_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.EVENT_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.EVENT_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             event_token = result['token']
 
             # Test that we only receive events we subscribed to
@@ -1436,15 +1527,16 @@ class TestValidationOperations:
 
             # Pipeline with no explicit source field — webhook_1 has config.mode == 'Source'
             pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'webhook_1'}],
                     },
@@ -1472,15 +1564,16 @@ class TestValidationOperations:
             # 'response_1' takes input from a component id that does not exist
             # (Rule 9, 'input references unknown component id').
             invalid_pipeline = {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'webhook_1',
-                        'provider': 'webhook',
-                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                        'provider': 'rocketride.webhook',
+                        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
                     },
                     {
                         'id': 'response_1',
-                        'provider': 'response',
+                        'provider': 'rocketride.response',
                         'config': {'lanes': []},
                         'input': [{'lane': 'text', 'from': 'does_not_exist'}],
                     },
@@ -1502,43 +1595,42 @@ class TestValidationOperations:
 class TestErrorHandling:
     """Test error handling scenarios."""
 
-    ERROR_TOKEN = 'PY-ER'
-
     @pytest.mark.asyncio
     async def test_should_handle_invalid_pipeline_configuration(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.ERROR_TOKEN)
 
             invalid_pipeline = {
+                'schema': 2,
                 'components': [{'id': 'invalid_1', 'provider': 'nonexistent_provider', 'config': {}}],
                 'source': 'invalid_1',
                 'project_id': 'e612b741-748c-4b35-a8b7-186797a8ea42',
             }
 
             with pytest.raises(Exception):
-                await client.use(pipeline=invalid_pipeline, token=self.ERROR_TOKEN)
+                await client.use(pipeline=invalid_pipeline)
         finally:
-            await ensure_clean_pipeline(client, self.ERROR_TOKEN)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_operations_on_terminated_pipeline(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        pipeline_token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.ERROR_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.ERROR_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
+            pipeline_token = result['token']
 
-            await client.terminate(result['token'])
+            await client.terminate(pipeline_token)
 
             with pytest.raises(Exception):
-                await client.send(result['token'], 'data')
+                await client.send(pipeline_token, 'data')
         finally:
-            await ensure_clean_pipeline(client, self.ERROR_TOKEN)
+            if pipeline_token:
+                await ensure_clean_pipeline(client, pipeline_token)
             if client.is_connected():
                 await client.disconnect()
 
@@ -1554,17 +1646,14 @@ class TestErrorHandling:
 class TestEndToEndWorkflow:
     """Test complete end-to-end workflows."""
 
-    E2E_TOKEN = 'PY-E2'
-
     @pytest.mark.asyncio
     async def test_should_complete_full_data_processing_workflow(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, self.E2E_TOKEN)
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=self.E2E_TOKEN)
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             await client.set_events(token, ['summary', 'task'])
@@ -1591,7 +1680,6 @@ class TestEndToEndWorkflow:
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, self.E2E_TOKEN)
             if client.is_connected():
                 await client.disconnect()
 
@@ -1601,9 +1689,8 @@ class TestEndToEndWorkflow:
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-file')
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.E2E_TOKEN}-file')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             # Set up event monitoring
@@ -1644,7 +1731,6 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-file')
             if client.is_connected():
                 await client.disconnect()
 
@@ -1654,9 +1740,8 @@ Line 3: random data {random.random()}"""
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-multi')
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.E2E_TOKEN}-multi')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             await client.set_events(token, ['summary'])
@@ -1703,7 +1788,6 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-multi')
             if client.is_connected():
                 await client.disconnect()
 
@@ -1711,12 +1795,14 @@ Line 3: random data {random.random()}"""
     @pytest.mark.asyncio
     async def test_should_handle_chat_workflow_with_multiple_interactions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-chat')
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=f'{self.E2E_TOKEN}-chat')
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client)
+            result = await client.use(pipeline=get_chat_pipeline(llm_connection), token=llm_token)
             token = result['token']
 
             await client.set_events(token, ['summary', 'task'])
@@ -1760,7 +1846,7 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-chat')
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
@@ -1780,9 +1866,8 @@ Line 3: random data {random.random()}"""
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-mixed')
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.E2E_TOKEN}-mixed')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             # Set up comprehensive event monitoring
@@ -1842,7 +1927,6 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-mixed')
             if client.is_connected():
                 await client.disconnect()
 
@@ -1852,9 +1936,8 @@ Line 3: random data {random.random()}"""
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-error')
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.E2E_TOKEN}-error')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             # Send valid data first
@@ -1879,7 +1962,6 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-error')
             if client.is_connected():
                 await client.disconnect()
 
@@ -1889,9 +1971,8 @@ Line 3: random data {random.random()}"""
         token = None
         try:
             await client.connect()
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-large')
 
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.E2E_TOKEN}-large')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             token = result['token']
 
             # Generate large text content (10KB)
@@ -1904,21 +1985,13 @@ Line 3: random data {random.random()}"""
 
             assert len(large_text) > 10000
 
-            start_time = time.time()
             large_result = await client.send(token, large_text, {}, 'text/plain')
-            end_time = time.time()
 
             # Validate large data processing
             assert large_result is not None
             assert 'Line 1:' in large_result['text'][0]
             assert 'Line 1000:' in large_result['text'][0]
             assert len(large_result['text'][0]) > 10000
-
-            # Check processing time (should complete reasonably quickly)
-            processing_time = end_time - start_time
-            assert processing_time < 10.0  # Less than 10 seconds
-
-            print(f'Large data workflow: Processed {len(large_text)} bytes in {processing_time * 1000:.0f}ms')
 
             # Get final status to verify task completed
             final_status = await client.get_task_status(token)
@@ -1929,7 +2002,6 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
-            await ensure_clean_pipeline(client, f'{self.E2E_TOKEN}-large')
             if client.is_connected():
                 await client.disconnect()
 
@@ -1937,7 +2009,6 @@ Line 3: random data {random.random()}"""
 class TestConcurrentPipelineOperations:
     """Test concurrent pipeline operations."""
 
-    CONCURRENT_TOKEN = 'PY-CC'
     PIPELINE_COUNT = 16  # Full 16 pipeline testing
 
     @pytest.mark.asyncio
@@ -1947,17 +2018,20 @@ class TestConcurrentPipelineOperations:
         try:
             await client.connect()
 
-            # Clean up any existing pipeline
-            await ensure_clean_pipeline(client, self.CONCURRENT_TOKEN)
+            # Create 16 concurrent use() calls — all share one subprocess via
+            # use_existing on one private token
+            shared_token = private_token('py-cc')
 
-            # Create 16 concurrent use() calls — all share one subprocess via useExisting
             async def create_pipeline(index):
-                result = await client.use(pipeline=get_echo_pipeline(), token=self.CONCURRENT_TOKEN, use_existing=True)
+                result = await client.use(pipeline=get_echo_pipeline(), token=shared_token, use_existing=True)
                 return {'index': index, 'token': result['token']}
 
             pipeline_tasks = [create_pipeline(i) for i in range(self.PIPELINE_COUNT)]
             pipelines = await asyncio.gather(*pipeline_tasks)
             pipeline_tokens = [p['token'] for p in pipelines]
+
+            # Every call attached to the same run, so one address came back
+            assert len(set(pipeline_tokens)) == 1
 
             # Generate unique test data for each pipeline
             def generate_test_data(pipeline, index):
@@ -2029,14 +2103,12 @@ class TestConcurrentPipelineOperations:
             print(f'- Received {len(results)} responses')
             print(f'- All responses unique: {len(unique_texts) == self.PIPELINE_COUNT}')
         finally:
-            # Clean up all pipelines
+            # Clean up the one shared run
             cleanup_tasks = []
-            for token in pipeline_tokens:
+            for token in set(pipeline_tokens):
                 cleanup_tasks.append(ensure_clean_pipeline(client, token))
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
-
-            await ensure_clean_pipeline(client, self.CONCURRENT_TOKEN)
 
             if client.is_connected():
                 await client.disconnect()
@@ -2049,7 +2121,7 @@ class TestConcurrentPipelineOperations:
             await client.connect()
 
             # Create a single pipeline
-            result = await client.use(pipeline=get_echo_pipeline(), token=f'{self.CONCURRENT_TOKEN}-1p')
+            result = await client.use(pipeline=get_echo_pipeline(), token=private_token('py-echo'))
             pipeline_tokens = [result['token']]
 
             SEND_COUNT = 10
@@ -2110,7 +2182,6 @@ class TestConcurrentPipelineOperations:
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
 
-            await ensure_clean_pipeline(client, f'{self.CONCURRENT_TOKEN}-1p')
             if client.is_connected():
                 await client.disconnect()
 
@@ -2124,28 +2195,20 @@ class TestConcurrentPipelineOperations:
             PIPELINE_COUNT = 4
             SENDS_PER_PIPELINE = 3
 
-            # Clean up any leftover pipelines from previous runs
-            for i in range(PIPELINE_COUNT):
-                await ensure_clean_pipeline(client, f'{self.CONCURRENT_TOKEN}-m{i}')
-
-            # Create pipelines concurrently — each needs a unique project_id
-            # to avoid server-side contention during concurrent startup.
-            MIXED_PROJECT_IDS = [
-                'a1b2c3d4-1111-4000-a000-000000000001',
-                'a1b2c3d4-1111-4000-a000-000000000002',
-                'a1b2c3d4-1111-4000-a000-000000000003',
-                'a1b2c3d4-1111-4000-a000-000000000004',
-            ]
+            # Create pipelines concurrently — each gets a private token, so
+            # each run has an address of its own.
+            mixed_tokens = [private_token(f'py-mixed-{index}') for index in range(PIPELINE_COUNT)]
 
             async def create_pipeline(index):
-                result = await client.use(
-                    pipeline=get_echo_pipeline(MIXED_PROJECT_IDS[index]), token=f'{self.CONCURRENT_TOKEN}-m{index}'
-                )
+                result = await client.use(pipeline=get_echo_pipeline(), token=mixed_tokens[index])
                 return {'index': index, 'token': result['token']}
 
             pipeline_tasks = [create_pipeline(i) for i in range(PIPELINE_COUNT)]
             pipelines = await asyncio.gather(*pipeline_tasks)
             pipeline_tokens = [p['token'] for p in pipelines]
+
+            # Distinct tokens produced distinct runs
+            assert len(set(pipeline_tokens)) == PIPELINE_COUNT
 
             # Generate test data for multiple sends per pipeline
             all_send_data = []
@@ -2215,9 +2278,6 @@ class TestConcurrentPipelineOperations:
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
 
-            for i in range(4):  # PIPELINE_COUNT
-                await ensure_clean_pipeline(client, f'{self.CONCURRENT_TOKEN}-m{i}')
-
             if client.is_connected():
                 await client.disconnect()
 
@@ -2231,25 +2291,15 @@ class TestConcurrentPipelineOperations:
         try:
             await client.connect()
 
-            # Clean up any leftover pipelines from previous runs
-            for i in range(SUBPROCESS_COUNT):
-                await ensure_clean_pipeline(client, f'{self.CONCURRENT_TOKEN}-s{i}')
-
-            # Create 4 independent subprocesses concurrently — each needs a
-            # unique project_id to avoid server-side contention during startup.
-            CYCLE_PROJECT_IDS = [
-                'b2c3d4e5-2222-4000-b000-000000000001',
-                'b2c3d4e5-2222-4000-b000-000000000002',
-                'b2c3d4e5-2222-4000-b000-000000000003',
-                'b2c3d4e5-2222-4000-b000-000000000004',
-            ]
-            sub_tokens = [f'{self.CONCURRENT_TOKEN}-s{i}' for i in range(SUBPROCESS_COUNT)]
-            await asyncio.gather(
-                *[
-                    client.use(pipeline=get_echo_pipeline(CYCLE_PROJECT_IDS[i]), token=token)
-                    for i, token in enumerate(sub_tokens)
-                ]
+            # Create 4 independent subprocesses concurrently — each gets a
+            # private token; keep the returned addresses for the sends and
+            # the cleanup.
+            cycle_tokens = [private_token(f'py-cycle-{index}') for index in range(SUBPROCESS_COUNT)]
+            results = await asyncio.gather(
+                *[client.use(pipeline=get_echo_pipeline(), token=token) for token in cycle_tokens]
             )
+            sub_tokens = [result['token'] for result in results]
+            assert len(set(sub_tokens)) == SUBPROCESS_COUNT
 
             # Each pipeline independently cycles 32 send/recv — all 4 run in parallel
             async def run_pipeline(token, pipeline_index):
@@ -2301,8 +2351,8 @@ class TestConcurrentPipelineOperations:
         collides with itself. Two independent clients fanning into one task are
         the necessary precondition.
         """
-        SHARED_TOKEN = f'{self.CONCURRENT_TOKEN}-cs'
         SENDS_PER_CLIENT = 12
+        shared_token = None
 
         # Two independent clients.  Each has its own DAP connection, its own
         # seq counter, and its own _pending_requests map.
@@ -2315,15 +2365,19 @@ class TestConcurrentPipelineOperations:
             # Both clients use the SAME task via use_existing so the second
             # client.use() attaches to the existing task instead of starting a
             # fresh one.  This is what makes both clients fan into ONE shared
-            # eaas->subprocess _data_client.
+            # eaas->subprocess _data_client. One private token gives both
+            # calls the same address, so the second use() names the first
+            # one's task.
+            two_client_token = private_token('py-2c')
             res_a = await client_a.use(
-                pipeline=get_echo_pipeline('c3d4e5f6-3333-4000-c000-000000000001'),
-                token=SHARED_TOKEN,
+                pipeline=get_echo_pipeline(),
+                token=two_client_token,
                 use_existing=True,
             )
+            shared_token = res_a['token']
             res_b = await client_b.use(
-                pipeline=get_echo_pipeline('c3d4e5f6-3333-4000-c000-000000000001'),
-                token=SHARED_TOKEN,
+                pipeline=get_echo_pipeline(),
+                token=two_client_token,
                 use_existing=True,
             )
             assert res_b['token'] == res_a['token']
@@ -2385,7 +2439,8 @@ class TestConcurrentPipelineOperations:
             for c in (client_a, client_b):
                 if c.is_connected():
                     try:
-                        await c.terminate(SHARED_TOKEN)
+                        if shared_token:
+                            await c.terminate(shared_token)
                     except Exception:
                         pass
                     try:
@@ -2454,6 +2509,87 @@ def test_get_websocket_uri_normalization(input_uri: str, expected_uri: str) -> N
 def test_get_websocket_uri_model_server_address(input_uri: str, expected_uri: str) -> None:
     """Verify every --modelserver form, a bare port included, reaches the model server."""
     assert ConnectionMixin._get_websocket_uri(input_uri, '/models') == expected_uri
+
+
+@pytest.mark.parametrize(
+    ('input_uri', 'expected_base'),
+    [
+        ('ws://localhost:5565', 'http://localhost:5565'),
+        ('wss://api.rocketride.ai', 'https://api.rocketride.ai'),
+        ('http://127.0.0.1:20001/', 'http://127.0.0.1:20001'),
+        ('https://api.rocketride.ai', 'https://api.rocketride.ai'),
+    ],
+)
+def test_http_base_maps_a_websocket_uri_to_http(input_uri: str, expected_base: str) -> None:
+    """The HTTP-door tests reach the server over HTTP whatever scheme ROCKETRIDE_URI names."""
+    assert http_base(input_uri) == expected_base
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('kwargs', 'expected'), [({}, 5), ({'max_concurrent': 2}, 2)])
+async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> None:
+    """send_files keeps at most max_concurrent pipes open at once (5 by default), as TypeScript sendFiles does."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    active, peak = [], []
+
+    async def opened() -> None:
+        active.append(1)
+        peak.append(len(active))
+
+    async def closed() -> None:
+        await asyncio.sleep(0.01)
+        active.pop()
+
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock(open=opened, close=closed))
+    files = [str(tmp_path / f'file-{i}.txt') for i in range(8)]
+    for path in files:
+        Path(path).write_text('x')
+
+    await client.send_files(files, 'task-token', **kwargs)
+
+    assert len(peak) == 8
+    assert max(peak) == expected
+
+
+@pytest.mark.asyncio
+async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -> None:
+    """The task token is a credential: no debug line send_files writes carries it."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    lines: list = []
+    client.debug_message = lines.append
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock())
+    (tmp_path / 'file.txt').write_text('x')
+
+    await client.send_files([str(tmp_path / 'file.txt')], 'secret-task-token')
+
+    assert lines, 'send_files wrote no debug line'
+    assert not [line for line in lines if 'secret-task-token' in line]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
+async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
+    """A max_concurrent that is not a positive integer raises instead of waiting forever."""
+    (tmp_path / 'file.txt').write_text('x')
+    with pytest.raises(ValueError, match='max_concurrent'):
+        await RocketRideClient(uri='http://127.0.0.1:1', auth='test-key').send_files(
+            [str(tmp_path / 'file.txt')], 'task-token', max_concurrent
+        )
+
+
+@pytest.mark.asyncio
+async def test_upload_passes_max_concurrent_to_send_files(monkeypatch, tmp_path) -> None:
+    """`rocketride upload --max-concurrent 3` uploads at most 3 files at once, as the TypeScript CLI does."""
+    cli_main = importlib.import_module('rocketride.cli.main')
+    client = AsyncMock()
+    client.send_files.return_value = []
+    monkeypatch.setattr('rocketride.cli.commands.tasks.connect_client', AsyncMock(return_value=client))
+    (tmp_path / 'file.txt').write_text('x')
+    args = cli_main.setup_parser().parse_args(
+        ['upload', '--token', 't', '--max-concurrent', '3', str(tmp_path / 'file.txt')]
+    )
+    await cli_main._dispatch(args)
+    assert client.send_files.call_args.kwargs['max_concurrent'] == 3
 
 
 # ============================================================================

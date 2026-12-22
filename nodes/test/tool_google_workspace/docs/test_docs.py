@@ -21,7 +21,6 @@ import json
 import sys
 import types
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -31,6 +30,12 @@ if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
 
 _SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.docs.json'
+
+
+def _services_json() -> dict:
+    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
+    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
+    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
 
 
 def _require_str(args, key, *, tool_name=''):
@@ -44,6 +49,7 @@ def _build_import_stubs():
     rocketlib = MagicMock()
     rocketlib.IInstanceBase = object
     rocketlib.IGlobalBase = object
+    rocketlib.IValidatorBase = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
@@ -107,8 +113,10 @@ for _name, _stub in _build_import_stubs().items():
 docs_iinstance = importlib.import_module('nodes.tool_google_workspace.docs.IInstance')
 docs_client = importlib.import_module('nodes.tool_google_workspace.docs.client')
 docs_iglobal = importlib.import_module('nodes.tool_google_workspace.docs.IGlobal')
+docs_ivalidator = importlib.import_module('nodes.tool_google_workspace.docs.IValidator')
 workspace_client = importlib.import_module('nodes.tool_google_workspace.google_client')
 workspace_iglobal = importlib.import_module('nodes.tool_google_workspace.IGlobal')
+workspace_ivalidator = importlib.import_module('nodes.tool_google_workspace.IValidator')
 workspace_iinstance = importlib.import_module('nodes.tool_google_workspace.IInstance')
 ga = importlib.import_module('nodes.core.google_access')
 
@@ -170,8 +178,13 @@ class FakeDocs:
 def _make(tier='write', results=None):
     """Build an IInstance wired to a FakeDocs and a real resolved GoogleAccess."""
     inst = docs_iinstance.IInstance()
-    access = ga.resolve_google_access({'access': tier}, ga.DOCS)
-    inst.IGlobal = types.SimpleNamespace(service=FakeDocs(results or {}), access=access)
+    access = ga.resolve_google_access({'docsAccess': tier}, ga.DOCS)
+    service = FakeDocs(results or {})
+    # The control serves the service of a tier; the binding resolved its access once
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
+    inst.__dict__['_google_access'] = access
     return inst
 
 
@@ -220,7 +233,7 @@ def test_document_get_works_at_readonly():
     inst = _make(tier='readonly', results={'get': _doc_with_text(['ok'])})
     out = inst.document_get({'documentId': 'd1'})
     assert out['body_text'] == 'ok'
-    assert inst.IGlobal.access.can_write is False
+    assert inst._access().can_write is False
 
 
 def test_document_get_truncation_flag():
@@ -302,16 +315,9 @@ def test_check_connection_reports_probe_failure():
     assert out['errorReason'] == 'accessNotConfigured'
 
 
-def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
+def test_check_connection_reports_scopes_the_sign_in_does_not_grant():
     inst = _make()
-    inst.IGlobal.glb = SimpleNamespace(logicalType='tool_docs', connConfig='conn1')
-    config = SimpleNamespace(
-        getNodeConfig=lambda logical_type, conn_config: {
-            'authType': 'user',
-            'userToken': json.dumps({'scope': 'https://www.googleapis.com/auth/drive.file'}),
-        }
-    )
-    monkeypatch.setattr(workspace_iinstance, 'Config', config)
+    inst.IGlobal.credential = types.SimpleNamespace(scopes=frozenset({'https://www.googleapis.com/auth/drive.file'}))
 
     out = inst.check_connection({})
 
@@ -320,29 +326,29 @@ def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
 
 
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     assert data['title'] == 'Google Docs'
-    assert data['protocol'] == 'tool_docs://'
+    assert data['protocol'] == 'rocketride.tool_docs://'
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['prefix'] == 'docs'
     assert data['path'] == 'nodes.tool_google_workspace.docs'
     assert data['icon'] == 'docs.svg'
-    assert 'docs.access' in data['fields']
-    assert data['fields']['docs.access']['default'] == 'write'
-    assert [row[0] for row in data['fields']['docs.access']['enum']] == ['readonly', 'write']
-    assert data['shape'][0]['properties'] == ['type', 'google.authType', 'docs.access']
-    # OAuth node: the framework can't drive it without live creds, so no dynamic test block.
+    assert data['propertyDefinitions']['docsAccess']['default'] == 'write'
+    assert [row[0] for row in data['propertyDefinitions']['docsAccess']['enum']] == ['readonly', 'write']
+    assert data['properties'] == ['type', 'docsAccess']
+    assert data['credentials']['type'] == 'google'
+    # Sign-in node: the framework can't drive it without live creds, so no dynamic test block.
     assert 'test' not in data
 
 
 def test_services_json_no_secret_defaults():
     """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
-    for prof in data['preconfig']['profiles'].values():
-        assert prof.get('serviceKey', '') == ''
-        assert prof.get('userToken', '') == ''
+    data = _services_json()
+    # Credentials come from the shared google.* definitions; the node declares none of its own.
+    assert 'preconfig' not in data
+    for name, prop in data['propertyDefinitions'].items():
+        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
 
 
 # ---------------------------------------------------------------------------
@@ -643,17 +649,15 @@ def test_all_eight_tools_present():
 # ---------------------------------------------------------------------------
 
 
-def test_token_scope_report_covered_missing_absent_and_malformed():
+def test_scope_report_covered_missing_and_absent():
     required = ['https://www.googleapis.com/auth/documents']
-    assert workspace_client.token_scope_report(docs_client.SERVICE, {}, required) == (set(), True, [])
-    covered_cfg = {'userToken': '{"scope": "https://www.googleapis.com/auth/documents"}'}
-    granted, covered, missing = workspace_client.token_scope_report(docs_client.SERVICE, covered_cfg, required)
-    assert covered is True and missing == []
-    other_cfg = {'userToken': '{"scope": "https://www.googleapis.com/auth/unrelated"}'}
-    granted, covered, missing = workspace_client.token_scope_report(docs_client.SERVICE, other_cfg, required)
-    assert covered is False and missing == required
-    with pytest.raises(ValueError):
-        workspace_client.token_scope_report(docs_client.SERVICE, {'userToken': '{bad'}, required)
+    assert workspace_client.scope_report(docs_client.SERVICE, set(), required) == (True, [])
+    assert workspace_client.scope_report(
+        docs_client.SERVICE, {'https://www.googleapis.com/auth/documents'}, required
+    ) == (True, [])
+    assert workspace_client.scope_report(
+        docs_client.SERVICE, {'https://www.googleapis.com/auth/unrelated'}, required
+    ) == (False, required)
 
 
 def test_document_create_seed_failure_returns_id_with_warning():
@@ -708,29 +712,3 @@ def test_text_replace_preserves_replacement_whitespace():
     inst.text_replace({'documentId': 'd1', 'containsText': 'x', 'text': 'x '})
     body = inst.IGlobal.service.call_for('batchUpdate')['body']
     assert body['requests'][0]['replaceAllText']['replaceText'] == 'x '
-
-
-def test_check_connection_reports_malformed_token(monkeypatch):
-    class _Cfg:
-        @staticmethod
-        def getNodeConfig(*_a, **_k):
-            return {'authType': 'user', 'userToken': '{bad json'}
-
-    monkeypatch.setattr(workspace_iinstance, 'Config', _Cfg)
-    inst = _make()
-    inst.IGlobal.glb = types.SimpleNamespace(logicalType='tool_docs', connConfig={})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert 'invalid user token' in out['scopeError']
-
-
-def test_validate_config_warns_for_malformed_user_token(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(
-        workspace_iglobal.Config, 'getNodeConfig', lambda *a, **k: {'authType': 'user', 'userToken': '{bad json'}
-    )
-    monkeypatch.setattr(workspace_iglobal, 'warning', warnings.append)
-    glb = docs_iglobal.IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='docs', connConfig={})
-    glb.validateConfig()
-    assert any('invalid' in message.lower() for message in warnings)

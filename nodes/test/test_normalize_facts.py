@@ -503,7 +503,6 @@ def _build_instance_stubs():
 
 _PKG_MODULES = (
     'nodes.normalize_facts.IInstance',
-    'nodes.normalize_facts.IGlobal',
     'nodes.normalize_facts.normalize',
     'nodes.normalize_facts',
 )
@@ -533,7 +532,14 @@ finally:
 def _make_instance():
     """Build an IInstance wired to capture stubs; returns (inst, emitted, prevented)."""
     inst = _II.IInstance()
-    inst.IGlobal = types.SimpleNamespace(config=dict(CFG))
+    # The rules are built from the call's settings (the node has no IGlobal)
+    inst.settings = types.SimpleNamespace(
+        label_field='label',
+        value_field='value',
+        default_currency='',
+        decimal_format='auto',
+        label_to_metric={'Turnover': 'revenue'},
+    )
     emitted = []
     prevented = []
     inst.instance = types.SimpleNamespace(writeAnswers=emitted.append)
@@ -552,7 +558,7 @@ def test_instance_single_fact_keeps_dict_shape():
     inst, emitted, prevented = _make_instance()
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
     assert prevented  # the default forward must be suppressed
-    inst.closing()
+    inst.flush()
     assert len(emitted) == 1
     out = emitted[0]
     assert out.expectJson is True
@@ -565,7 +571,7 @@ def test_instance_multiple_answers_collapse_to_one_list():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
     inst.writeAnswers(_answer({'label': 'Inventory', 'value': '7'}))
-    inst.closing()
+    inst.flush()
     assert len(emitted) == 1
     payload = emitted[0].getJson()
     assert isinstance(payload, list) and len(payload) == 2
@@ -577,7 +583,7 @@ def test_instance_distinct_line_items_not_merged():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '1,234'}))
     inst.writeAnswers(_answer({'label': 'Deferred revenue', 'value': '1,234'}))
-    inst.closing()
+    inst.flush()
     payload = emitted[0].getJson()
     assert len(payload) == 2
 
@@ -586,7 +592,7 @@ def test_instance_exact_duplicates_merge_to_bare_dict():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
-    inst.closing()
+    inst.flush()
     assert len(emitted) == 1
     assert isinstance(emitted[0].getJson(), dict)  # deduped to one -> dict shape
 
@@ -595,7 +601,7 @@ def test_instance_extras_emitted_after_facts_as_text():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer('a plain note'))
     inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
-    inst.closing()
+    inst.flush()
     assert len(emitted) == 2
     # Facts first (as a list, because extras exist), then the text verbatim.
     assert isinstance(emitted[0].getJson(), list)
@@ -606,8 +612,37 @@ def test_instance_extras_emitted_after_facts_as_text():
 def test_instance_scalar_in_list_emitted_as_text():
     inst, emitted, _ = _make_instance()
     inst.writeAnswers(_answer([{'label': 'Revenue', 'value': '100'}, 42]))
-    inst.closing()
+    inst.flush()
     assert len(emitted) == 2
     assert isinstance(emitted[0].getJson(), list)  # saw_list -> list shape kept
     assert emitted[1].expectJson is False
     assert emitted[1].getText() == '42'  # bare scalar rendered as text
+
+
+def test_instance_each_batch_goes_out_once_however_often_the_node_is_flushed():
+    """Two flushes in a row emit the queued facts once; a third emits only what arrived after them."""
+    inst, emitted, _ = _make_instance()
+
+    # The first flush emits the fact; the second has nothing queued and emits nothing
+    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
+    inst.flush()
+    inst.flush()
+    assert len(emitted) == 1
+
+    # The node is ready for more: a later fact goes out alone, deduped within its own batch
+    assert inst.pending == []
+    inst.writeAnswers(_answer({'label': 'Inventory', 'value': '7'}))
+    inst.flush()
+    assert len(emitted) == 2
+    assert emitted[1].getJson()['label'] == 'Inventory'
+
+
+def test_instance_close_drops_what_no_flush_emitted():
+    """A cancelled request skips the flush: close still drops the queue, and nothing goes out."""
+    inst, emitted, _ = _make_instance()
+    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
+
+    # No flush ran; close releases the queue
+    inst.close()
+    assert inst.pending is None
+    assert emitted == []

@@ -10,7 +10,7 @@ is off unless `DISCORD_LIVE=1` is set; a normal run collects and skips them.
 | Layer | File | What is real | What is stubbed |
 |---|---|---|---|
 | L1 live I/O | `test_live_io.py` (D01..D19; backfill is in F35) | Discord, the node | engine and pipeline |
-| L2 replay | `test_replay.py` (R01..R10) | Discord, the node | engine and pipeline |
+| L2 replay | `test_replay.py` | Discord, the node | engine and pipeline |
 | L3 engine e2e | `test_engine_e2e.py` (E01..E04) | Discord, the node, the engine, a real model | nothing |
 | L4 full engine suite | `test_engine_full.py` | Discord, the node, the engine | the model (`fake_llm.py`) or none (`echo` pipe) |
 
@@ -43,13 +43,17 @@ is off unless `DISCORD_LIVE=1` is set; a normal run collects and skips them.
   | F46 | one realistic AI run on a saved pipe (needs `DISCORD_E2E_AI_PIPE`) |
 
   F32..F34 cover event capture into a disposable PostgreSQL database and run
-  only when the `DISCORD_E2E_PG_*` variables are set:
+  only when the `DISCORD_E2E_PG_*` variables and `ROCKETRIDE_DISCORD_PG_PASSWORD`
+  are set in the harness's environment. The capture node holds no login of its
+  own: each case adds a `postgres` connection with those values to the keyring,
+  names it in the node's config, and deletes it after:
   - F32: with no capture table yet, the check before the first insert creates
     `discord_events`, and the question and answer land with the configured
     `captureSource`.
   - F32b: a database user granted only `INSERT` on the existing table still
-    gets the question and answer rows (it needs `ROCKETRIDE_DISCORD_PG_PASSWORD`
-    in the test environment as well, for the role it creates).
+    gets the question and answer rows (the role it creates gets
+    `ROCKETRIDE_DISCORD_PG_PASSWORD` as its password, and its connection logs
+    in as the role).
   - F33: text plus a `.md` attachment keeps two `message` rows (`text`,
     `text:1`), and inserting the same rows again adds nothing.
   - F34: the database container is stopped mid-run; the bot still answers,
@@ -69,12 +73,14 @@ python3 -m pytest nodes/test/discord -q
 DISCORD_LIVE=1 DISCORD_LIVE_TOKEN_FILE=<token file> DISCORD_LIVE_IDS_FILE=<ids file> \
   python3 -m pytest nodes/test/discord/live -v -s -p no:cacheprovider
 
-# L3, against an engine that has the node and the ROCKETRIDE_DISCORD_* variables
+# L3, against an engine that has the node
 DISCORD_LIVE=1 DISCORD_LIVE_IDS_FILE=<ids file> ROCKETRIDE_URI=<engine uri> \
+  ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN=<token of the bot under test> \
   python3 -m pytest nodes/test/discord/live/test_engine_e2e.py -v -s -p no:cacheprovider
 
 # L4 (long; restarts the task many times)
 DISCORD_LIVE=1 DISCORD_E2E_FULL=1 DISCORD_LIVE_IDS_FILE=<ids file> ROCKETRIDE_URI=<engine uri> \
+  ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN=<token of the bot under test> \
   python3 -m pytest nodes/test/discord/live/test_engine_full.py \
   --confcutdir=nodes/test/discord/live -v -s -p no:cacheprovider
 ```
@@ -95,6 +101,7 @@ path, id or token is stored in the repo.
 | `DISCORD_LIVE_IDS_FILE` | all | JSON file with the id map below |
 | `DISCORD_LIVE_<KEY>` | L1, L2 | overrides one top-level key of the id map, e.g. `DISCORD_LIVE_GUILDID` |
 | `ROCKETRIDE_URI` | L3, L4 | engine to run the pipes on |
+| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test, held in the Discord connection the harness adds and each pipe it starts names |
 | `DISCORD_E2E_<KEY>` | L3, L4 | overrides one key of the id map's `engine` block, e.g. `DISCORD_E2E_SUPPORTCHANNELID` |
 | `DISCORD_E2E_FULL` | L4 | `1` to run the full suite |
 | `DISCORD_E2E_ENGINE_LOG` | L4, optional; required for F34 | engine log file, grepped for evidence |
@@ -102,10 +109,11 @@ path, id or token is stored in the repo.
 | `DISCORD_E2E_AI_PIPE` | L4, optional | a saved AI pipe with a discord source, for F46; Slack tool and database components are removed before it runs |
 | `DISCORD_E2E_RESULTS_DIR` | L4, optional | where result rows are written (default: system temp directory) |
 | `DISCORD_E2E_PG_CONTAINER` | L4, optional | Docker container running a disposable PostgreSQL for F32..F34; F34 stops and starts it |
-| `DISCORD_E2E_PG_HOST` | L4, optional | `host:port` the engine's `db_postgres` node connects to |
-| `DISCORD_E2E_PG_USER` | L4, optional | database user, for the engine and for `psql` inside the container |
-| `DISCORD_E2E_PG_DATABASE` | L4, optional | database the capture cases drop and create `discord_events` in |
+| `DISCORD_E2E_PG_HOST` | L4, optional | `host[:port]` (port 5432 when none) of the capture node's keyring connection |
+| `DISCORD_E2E_PG_USER` | L4, optional | database user, for the capture connection and for `psql` inside the container |
+| `DISCORD_E2E_PG_DATABASE` | L4, optional | database the capture cases drop and create `discord_events` in; the capture connection allows it |
 | `DISCORD_E2E_PG_DISPOSABLE` | L4, required with the PG variables | Must be exactly `<container>/<database>` to confirm F32 may drop `discord_events` and F34 may stop the container; the cases also refuse a database holding any other table |
+| `ROCKETRIDE_DISCORD_PG_PASSWORD` | L4, required with the PG variables | password of `DISCORD_E2E_PG_USER`, put in the capture connection's secret field |
 | `DISCORD_LIVE_RESULTS_DIR` | L2, optional | where replay verdicts are written (default: system temp directory) |
 
 Id map (empty strings mean "not provided"; the harness discovers what it can and
@@ -134,25 +142,21 @@ skips the rest with a reason):
 }
 ```
 
-In L3 and L4 the harness never holds the token of the bot under test: the engine
-resolves `${ROCKETRIDE_*}` in the pipes from its own environment.
+In L3 and L4 the harness adds a `discord` connection of the signed-in person's
+own, under a fresh name, holding the token of the bot under test
+(`ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` in the harness's environment); every
+pipe it starts names that connection in the discord node's config, and the
+connection is deleted when the engine session closes. The guild and support
+channel ids (and, in L3, `teamRoleId` as the role the answers may
+mention) come from the id map's `engine` block. Nothing is set on the engine
+for them. L3's OpenAI node (`llm_openai_1` in `engine_min.pipe`) names the
+connection `OpenAI`: the person the harness signs in as needs an OpenAI
+connection of that name (their own, their home team's or the organization's)
+in Settings > Agent Connections.
 
-### Engine variables
-
-L3 and L4 need these variables set on the engine (not in the harness's
-environment):
-
-| Variable | Used by | What it is |
-|---|---|---|
-| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test |
-| `ROCKETRIDE_DISCORD_GUILD_ID` | L3, L4 | the test server's id (the id map's `engine.guildId`) |
-| `ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID` | L3, L4 | the channel the driver posts in (the id map's `engine.supportChannelId`) |
-| `ROCKETRIDE_DISCORD_TEAM_ROLE_ID` | L3 | a role the answers may mention (`allowedMentionRoleIds` in `engine_min.pipe`) |
-| `ROCKETRIDE_OPENAI_KEY` | L3 | OpenAI key for the model in `engine_min.pipe` |
-| `ROCKETRIDE_DISCORD_PG_PASSWORD` | L4, F32..F34 only | password of `DISCORD_E2E_PG_USER`, for the capture pipe's `db_postgres` node |
-
-`ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN` must stay unset: L4 uses it to check
-that an unset variable in the token fails the start with a message naming it.
+`ROCKETRIDE_DISCORD_PG_PASSWORD` (the password of `DISCORD_E2E_PG_USER`) is
+read from the harness's environment too: F32..F34 put it in the capture node's
+keyring connection.
 
 Point the `DISCORD_E2E_PG_*` variables only at a database you can throw away.
 

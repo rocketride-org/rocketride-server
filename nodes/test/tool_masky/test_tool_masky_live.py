@@ -48,7 +48,7 @@ class FreeOnlyClient(MaskyClient):
         return super()._send(method, path, body, auth)
 
     def get_video_pricing(self, *, timeout=5):  # noqa: ANN001, ANN201
-        # This method bypasses _send (plain requests.get, no auth); record it and pin the path.
+        # This method bypasses _send (a plain session GET, no auth); record it and pin the path.
         self.sent.append(('GET', '/videos/pricing'))
         return super().get_video_pricing(timeout=timeout)
 

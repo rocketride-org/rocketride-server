@@ -21,29 +21,67 @@
 # SOFTWARE.
 # =============================================================================
 
+from typing import Any, Dict
+
 from rocketlib import Entry, IInstanceBase
 from ai.common.schema import Answer
 
-from .IGlobal import IGlobal
 from .validate import validate_payload
 
 
 class IInstance(IInstanceBase):
-    IGlobal: IGlobal  # Reference to the global context holding the resolved config
+    """Validate fact answers by this call's rules; the control holds nothing (no IGlobal)."""
 
-    # Validated payloads collected during the object, emitted at closing.
-    # Each entry is (expectJson: bool, payload) — see writeAnswers/closing.
+    # Validated payloads collected since the last flush, emitted by flush.
+    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
     pending: list = None
+
+    # This call's validation rules, built from its settings in beginInstance
+    validation: Dict[str, Any] = None
+
+    def beginInstance(self):
+        """Read this call's settings and lower-case the metric keywords, which match against lower-cased labels.
+
+        The schema supplies the defaults, the field-name lengths and the
+        severity enums. What it cannot express is checked here and fails the
+        call: a field name that is blank once stripped, and a keyword map
+        whose values are not lists.
+
+        Raises:
+            ValueError: A field name is blank, or a category's keywords are not a list.
+        """
+        settings = self.settings
+        fields = {}
+        for key in ('amount_field', 'currency_field', 'metric_field', 'category_field'):
+            fields[key] = settings[key].strip()
+            if not fields[key]:
+                raise ValueError(f'schema_validate: {key} must name a fact field; it is blank')
+        for category, keywords in settings.category_metric_map.items():
+            if not isinstance(keywords, list):
+                raise ValueError(f'schema_validate: category_metric_map[{category!r}] must be a list of keywords')
+        self.validation = {
+            **fields,
+            'category_metric_map': {
+                str(category): [str(keyword).strip().lower() for keyword in keywords]
+                for category, keywords in settings.category_metric_map.items()
+            },
+            'sign': settings.sign,
+            'require_provenance': settings.require_provenance,
+        }
+
+    def endInstance(self):
+        """Drop this call's rules."""
+        self.validation = None
 
     def open(self, obj: Entry):
         self.pending = []
 
     def writeAnswers(self, answer: Answer):
-        """Collect and validate an incoming answer; emit happens in ``closing``.
+        """Collect and validate an incoming answer; emit happens in ``flush``.
 
         We take ownership of the ``answers`` lane by calling ``preventDefault``
         (mirrors the ``anonymize`` node): the engine's default pass-through is
-        suppressed and this node re-emits every record itself in ``closing``, so
+        suppressed and this node re-emits every record itself in ``flush``, so
         each answer appears exactly once. Fact records (dicts, or lists of them)
         are annotated with a ``validation`` block plus an appended provenance
         entry; everything else (plain text, non-fact JSON) is forwarded
@@ -67,16 +105,26 @@ class IInstance(IInstanceBase):
                 payload = None
 
         if isinstance(payload, (dict, list)):
-            self.pending.append((True, validate_payload(payload, self.IGlobal.config)))
+            self.pending.append((True, validate_payload(payload, self.validation)))
         else:
             # Plain text, empty, or non-fact JSON scalar — pass through verbatim.
             self.pending.append((False, answer.getText() if answer is not None else ''))
 
-        # Suppress the engine's default forward; we emit in closing().
+        # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
 
-    def closing(self):
-        for expect_json, data in self.pending:
+    def flush(self):
+        """Emit the answers validated since the last flush, each once, and start a new batch.
+
+        A flush may run more than once per object: a second one in a row has
+        nothing collected and emits nothing.
+        """
+        # Take the batch and start the next one empty before writing, so each
+        # answer goes out exactly once whatever a later flush does
+        pending, self.pending = self.pending, []
+
+        # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
+        for expect_json, data in pending:
             out = Answer(expectJson=expect_json)
             out.setAnswer(data)
             self.instance.writeAnswers(out)

@@ -2,16 +2,18 @@
 Unit tests for ai.common.store.store_global_base.StoreGlobalBase and
 ai.common.store.store_instance_base.StoreInstanceBase.
 
-The base classes are ABCs with three abstract driver hooks (``_open_store``,
-``_sub_key``, ``_probe_connection``). Tests use a concrete ``_TestableGlobal``
-that supplies a fake store, then drive the shared lifecycle with a stubbed
-``IEndpoint``/``glb`` and monkeypatched ``Config``/embedding so no engine or
-real driver is needed.
+The base is an ABC with one abstract driver hook (``_open_store``). Tests use a
+concrete ``_TestableGlobal`` that supplies a fake store and drive the shared
+lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolver's view with the call's
+params overlaid, as ``IInstance.settings`` builds them. The config is the real
+resolver's view of a converted definition registered with the engine: the
+chroma node (its server and key a connection's, its tenant and database
+configuration, no tool switches) and the RocketRide vector node (both tool
+switches declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
-silently break across all eight store nodes at once — including the two
-review-driven fixes (the lane ``store is None`` guards and ``endGlobal``
-clearing the transform key), which otherwise have no test.
+silently break across all nine store nodes at once, including the lane
+``store is None`` guards, which otherwise have no test.
 """
 
 from __future__ import annotations
@@ -19,11 +21,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from rocketlib import OPEN_MODE
+from rocketlib.config import ConfigError
 
-import ai.common.store.store_global_base as sgb
 from ai.common.schema import Doc, DocMetadata
 from ai.common.store.store_global_base import StoreGlobalBase
+from rocketlib.credentials import CredentialRefused
 from ai.common.store.store_instance_base import NO_STORE_MESSAGE, StoreInstanceBase
 
 
@@ -33,7 +35,7 @@ from ai.common.store.store_instance_base import NO_STORE_MESSAGE, StoreInstanceB
 
 
 class _FakeStore:
-    """Minimal stand-in for a DocumentStoreBase with the attrs _sub_key reads."""
+    """Minimal stand-in for a DocumentStoreBase."""
 
     def __init__(self):
         self.host = 'Host'
@@ -52,28 +54,20 @@ class _FakeStore:
 
 
 class _TestableGlobal(StoreGlobalBase):
-    """Concrete StoreGlobalBase: fake store, deterministic sub-key, no-op probe."""
+    """Concrete StoreGlobalBase: fake store, records what the hook received."""
 
     serverName = 'defaultname'
 
     def __init__(self, store):
         self._store_to_return = store
-        self._conn_config = {}
         self.opened = False
+        self.opened_with = None
 
-    def getConnConfig(self):
-        # Bypass the filter/endpoint config plumbing; tests inject directly.
-        return self._conn_config
-
-    def _open_store(self, logical_type, conn_config, bag):
+    def _open_store(self, logical_type, config, bag, client=None):
         self.opened = True
+        self.opened_with = (logical_type, config, bag)
+        self.opened_on = client
         return self._store_to_return
-
-    def _sub_key(self) -> str:
-        return f'{self.store.host}/{self.store.port}/{self.store.collection}'
-
-    def _probe_connection(self, config) -> None:
-        return
 
 
 class _TestableInstance(StoreInstanceBase):
@@ -85,135 +79,195 @@ class _TestableInstance(StoreInstanceBase):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def warnings(monkeypatch):
-    """Capture rocketlib.warning calls made from the base module."""
-    captured = []
-    monkeypatch.setattr(sgb, 'warning', lambda msg: captured.append(msg))
-    return captured
+def _make(conn_config=None, logical_type='rocketride.chroma', cls=_TestableGlobal, store=None):
+    """
+    A global on the stored config ``conn_config`` of the converted node ``logical_type``.
 
-
-def _make(open_mode=OPEN_MODE.SOURCE, store=None):
-    g = _TestableGlobal(store=store if store is not None else _FakeStore())
-    g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=open_mode, bag={}))
-    g.glb = SimpleNamespace(logicalType='teststore', connConfig={})
+    Chroma is the reference: a store whose collection is a per-call
+    parameter and whose tenant and database are configuration (its server
+    and key are its keyring connection's, as qdrant's and milvus's are).
+    """
+    g = cls(store=store if store is not None else _FakeStore())
+    g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
+    g.glb = SimpleNamespace(logicalType=logical_type, connConfig=dict(conn_config or {}))
     return g
 
 
-def _patch_config(monkeypatch, node_config, embedding=(None, None)):
-    """Stub Config.getNodeConfig (serverName source) and getMultiProviderConfig."""
-    monkeypatch.setattr(sgb.Config, 'getNodeConfig', staticmethod(lambda lt, cc: node_config))
-    monkeypatch.setattr(sgb.Config, 'getMultiProviderConfig', staticmethod(lambda kind, cc: embedding))
-
-
 # ---------------------------------------------------------------------------
-# 1. CONFIG mode short-circuits before the driver is loaded
+# 1. beginGlobal opens nothing; store_for opens the driver on the call's settings
 # ---------------------------------------------------------------------------
 
 
-def test_config_mode_returns_before_open_store(monkeypatch):
-    """CONFIG open mode returns before _open_store; store stays None (driver never imported)."""
-    _patch_config(monkeypatch, {})
-    g = _make(open_mode=OPEN_MODE.CONFIG)
+def _call(g, **params):
+    """The settings of one call: the control's config with the call's params over it."""
+    return g._resolved().overlay(params)
+
+
+def test_begin_global_opens_no_store():
+    """The collection is a parameter: nothing is opened before a call names one."""
+    g = _make({})
     g.beginGlobal()
     assert g.opened is False
-    assert g.store is None
+    assert len(g._stores) == 0
+
+
+def test_store_for_hands_the_calls_settings_to_the_driver():
+    """The hook receives the logical type, the call's settings (defaults applied, active branch flat) and the bag."""
+    g = _make({'tenant': 't1', 'database': 'db1', 'collection': 'docs'})
+    g.beginGlobal()
+
+    store = g.store_for(_call(g))
+
+    logical_type, config, bag = g.opened_with
+    assert logical_type == 'rocketride.chroma'
+    assert (config['tenant'], config['database'], config['collection']) == ('t1', 'db1', 'docs')
+    assert 'apikey' not in config and 'host' not in config
+    assert bag == {'bag': 1}
+    assert store is g._store_to_return
+
+
+class _CountingGlobal(_TestableGlobal):
+    """Opens a new fake store per call of the hook, and counts them."""
+
+    def _open_store(self, logical_type, config, bag, client=None):
+        super()._open_store(logical_type, config, bag, client)
+        store = _FakeStore()
+        store.collection = config['collection']
+        self.opened_count = getattr(self, 'opened_count', 0) + 1
+        return store
+
+
+def test_two_collections_on_one_control_without_rebuilding_the_global():
+    """One control serves two calls that name two collections; a third call reuses the first store."""
+    g = _make({}, cls=_CountingGlobal)
+    g.beginGlobal()
+
+    first = g.store_for(_call(g, collection='alpha'))
+    second = g.store_for(_call(g, collection='beta'))
+    again = g.store_for(_call(g, collection='alpha'))
+
+    assert (first.collection, second.collection) == ('alpha', 'beta')
+    assert again is first
+    assert g.opened_count == 2
+
+
+def test_the_tool_surface_settings_do_not_open_another_store():
+    """The serverName setting only labels the tools: two calls that differ in it share one store."""
+    g = _make({}, cls=_CountingGlobal)
+    g.beginGlobal()
+
+    first = g.store_for(_call(g, serverName='one'))
+    second = g.store_for(_call(g, serverName='two'))
+
+    assert first is second
+    assert g.opened_count == 1
+
+
+def test_the_store_cache_is_bounded():
+    """Past STORE_CACHE_MAX collections the least recently used store is dropped and reopened on its next use."""
+    from ai.common.store.store_global_base import STORE_CACHE_MAX
+
+    g = _make({}, cls=_CountingGlobal)
+    g.beginGlobal()
+    for i in range(STORE_CACHE_MAX + 1):
+        g.store_for(_call(g, collection=f'c{i}'))
+
+    assert len(g._stores) == STORE_CACHE_MAX
+    g.store_for(_call(g, collection='c0'))
+    assert g.opened_count == STORE_CACHE_MAX + 2
+
+
+@pytest.mark.parametrize('key', ['collection', 'score', 'serverName'])
+def test_a_param_read_through_the_global_config_raises(key):
+    """The IGlobal's view refuses a param: it is per call and lives in the instance's settings."""
+    g = _make({})
+    with pytest.raises(ConfigError):
+        g.config[key]
+
+
+def test_a_key_the_schema_does_not_declare_stops_the_start():
+    """Resolving is validating: an unknown key is named and the driver never opens."""
+    g = _make({'bogus': 1})
+    with pytest.raises(ConfigError, match='bogus'):
+        g.beginGlobal()
+    assert g.opened is False
 
 
 # ---------------------------------------------------------------------------
-# 2. serverName resolution from merged config
+# 2. serverName is the call's: read by the tool mixin, not resolved at start
 # ---------------------------------------------------------------------------
 
 
-def test_server_name_taken_from_config_when_present(monkeypatch):
-    """A non-blank string serverName in the merged config overrides the class default."""
-    _patch_config(monkeypatch, {'serverName': 'custom'})
-    g = _make()
-    g.beginGlobal()
-    assert g.serverName == 'custom'
+def _instance_on(g, **params):
+    """An instance of one call on the control ``g``."""
+    inst = _TestableInstance.__new__(_TestableInstance)
+    inst.IGlobal = g
+    inst._settings = _call(g, **params)
+    return inst
 
 
-@pytest.mark.parametrize('node_config', [{}, {'serverName': ''}, {'serverName': '   '}, {'serverName': 123}])
-def test_server_name_default_survives_when_absent_blank_or_non_string(monkeypatch, node_config):
-    """The class default survives when serverName is missing, blank, or not a string."""
-    _patch_config(monkeypatch, node_config)
-    g = _make()
+def test_server_name_taken_from_the_call_when_present():
+    """A non-blank serverName in the call's settings overrides the class default."""
+    g = _make({})
     g.beginGlobal()
+    assert _instance_on(g, serverName='custom')._vectordb_server_name() == 'custom'
     assert g.serverName == 'defaultname'
 
 
-# ---------------------------------------------------------------------------
-# 3. _wire_embedding
-# ---------------------------------------------------------------------------
-
-
-def test_wire_embedding_leaves_query_none_without_embedding_block(monkeypatch):
-    """With no embedding provider, embed_query stays None (tools fall back to keyword)."""
-    _patch_config(monkeypatch, {}, embedding=(None, None))
-    g = _make()
+def test_a_blank_server_name_is_a_config_error():
+    """The schema asks for a name (minLength 1) and has one to default to: a blank is refused, a null is the default."""
+    with pytest.raises(ConfigError, match='"serverName" must be at least 1 characters'):
+        _make({'serverName': ''}).beginGlobal()
+    g = _make({'serverName': None})
     g.beginGlobal()
-    assert g.embed_query is None
-    assert g.embed_model_name is None
+    assert _instance_on(g)._vectordb_server_name() == 'chroma'
 
 
-def test_wire_embedding_warns_instead_of_raising_when_getembedding_throws(monkeypatch, warnings):
-    """If getEmbedding raises, beginGlobal warns and leaves embed_query None rather than failing."""
-    _patch_config(monkeypatch, {}, embedding=('provider', {'k': 'v'}))
-
-    import ai.common.embedding as emb
-
-    def _boom(provider, config, bag):
-        raise RuntimeError('no model here')
-
-    monkeypatch.setattr(emb, 'getEmbedding', _boom)
-
-    g = _make()
-    g.beginGlobal()  # must not raise
-    assert g.embed_query is None
-    assert any('tool path embedder unavailable' in w for w in warnings)
+def test_a_non_string_server_name_is_a_config_error():
+    """The schema types serverName (string, minLength 1); the base no longer papers over a bad value."""
+    g = _make({'serverName': 123})
+    with pytest.raises(ConfigError, match='serverName'):
+        g.beginGlobal()
 
 
 # ---------------------------------------------------------------------------
-# 4. transform key format
+# 3. endGlobal drops every store
 # ---------------------------------------------------------------------------
 
 
-def test_transform_key_format(monkeypatch):
-    """TRANFORM_KEY_TAG_NAME is f'{logicalType}://{sub_key.lower()}/status'."""
-    _patch_config(monkeypatch, {})
-    g = _make()
+def test_end_global_drops_the_stores():
+    """The endGlobal teardown drops the cache; a lane after it says the store is not open."""
+    g = _make({})
     g.beginGlobal()
-    # sub_key = 'Host/5555/Coll' -> lowercased in the key
-    assert g.TRANFORM_KEY_TAG_NAME == 'teststore://host/5555/coll/status'
-
-
-# ---------------------------------------------------------------------------
-# 5. endGlobal clears store, embedder AND the transform key
-# ---------------------------------------------------------------------------
-
-
-def test_end_global_clears_state_and_transform_key(monkeypatch):
-    """The endGlobal teardown drops store/embed_query/embed_model_name and clears the transform key."""
-    _patch_config(monkeypatch, {})
-    g = _make()
-    g.beginGlobal()
-    assert g.TRANFORM_KEY_TAG_NAME  # set by beginGlobal
+    g.store_for(_call(g))
+    assert len(g._stores) == 1
 
     g.endGlobal()
-    assert g.store is None
-    assert g.embed_query is None
-    assert g.embed_model_name is None
-    assert g.TRANFORM_KEY_TAG_NAME == ''
+    assert g._stores is None
 
 
 # ---------------------------------------------------------------------------
-# 6. lane handlers guard a missing store
+# 4. lane handlers guard a missing store
 # ---------------------------------------------------------------------------
+
+
+class _OneStoreGlobal:
+    """A stand-in IGlobal on a connection that may write: one store for every call, or no cache when ``store`` is None."""
+
+    may_write = True
+
+    def __init__(self, store):
+        self.store = store
+        self._stores = None if store is None else {}
+
+    def store_for(self, settings):
+        return self.store
 
 
 def _instance_with_store(store):
     inst = _TestableInstance.__new__(_TestableInstance)
-    inst.IGlobal = SimpleNamespace(store=store)
+    inst.IGlobal = _OneStoreGlobal(store)
+    inst._settings = {}
     return inst
 
 
@@ -247,6 +301,20 @@ def test_render_object_raises_when_store_missing():
     _assert_says_the_store_is_not_open(str(excinfo.value))
 
 
+def test_render_object_opens_no_store_for_an_object_that_was_not_vectorized():
+    """An object without a vector batch goes on to the next renderer; the call's store is never opened."""
+
+    class _NoOpenGlobal(_OneStoreGlobal):
+        def store_for(self, settings):
+            raise AssertionError('renderObject opened a store for an object it does not render')
+
+    inst = _TestableInstance.__new__(_TestableInstance)
+    inst.IGlobal = _NoOpenGlobal(_FakeStore())
+    inst._settings = {}
+    inst.renderObject(SimpleNamespace(hasVectorBatchId=False, vectorBatchId=None, objectId='o'))
+    inst.renderObject(SimpleNamespace(hasVectorBatchId=True, vectorBatchId='', objectId='o'))
+
+
 def test_lane_handlers_delegate_to_store_when_present():
     """With a store present, the three lanes delegate to it."""
     store = _FakeStore()
@@ -264,163 +332,431 @@ def test_lane_handlers_delegate_to_store_when_present():
 
 
 # ---------------------------------------------------------------------------
-# 5. allow_write resolution from merged config (#2587)
+# 5. The two tool switches: the config's setting where declared, else the class default
 # ---------------------------------------------------------------------------
 
 
 class _ManagedGlobal(_TestableGlobal):
-    """A driver whose store is shared or managed: writes through tools are off unless configured."""
+    """A driver whose store is shared or managed: tools and writes are off unless a call opens them."""
 
+    expose_tools = False
     allow_write = False
 
 
-@pytest.mark.parametrize(
-    'value, expected', [(True, True), ('true', True), ('on', True), (False, False), ('false', False), ('0', False)]
-)
-def test_allow_write_taken_from_config_when_present(monkeypatch, value, expected):
-    """A configured allow_write wins over the class default, with config-style string parsing."""
-    _patch_config(monkeypatch, {'allow_write': value})
-    g = _make()
-    g.beginGlobal()
-    assert g.allow_write is expected
-
-
-@pytest.mark.parametrize('node_config', [{}, {'allow_write': None}, {'allow_write': 'maybe'}])
-def test_allow_write_class_default_survives_when_absent_or_unrecognised(monkeypatch, node_config):
-    """An absent or garbage value falls back to the driver's class default.
-
-    True for an ordinary store, False for a managed one, so no existing driver changes behaviour.
-    """
-    _patch_config(monkeypatch, node_config)
-    g = _make()
-    g.beginGlobal()
-    assert g.allow_write is True
-
-    managed = _ManagedGlobal(store=_FakeStore())
-    managed.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
-    managed.glb = SimpleNamespace(logicalType='managedstore', connConfig={})
+def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
+    """The RocketRide vector definition declares both switches off; chroma declares none, so the class defaults stand."""
+    managed = _make({}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
-    assert managed.allow_write is False
+    inst = _instance_on(managed)
+    assert (inst._vectordb_expose_tools(), inst._vectordb_allow_write()) == (False, False)
+
+    g = _make({})
+    g.beginGlobal()
+    inst = _instance_on(g)
+    assert (inst._vectordb_expose_tools(), inst._vectordb_allow_write()) == (True, True)
 
 
-def test_managed_driver_can_be_opened_up_through_config(monkeypatch):
-    """The node owner opts in with allow_write=true on a driver that defaults to off."""
-    _patch_config(monkeypatch, {'allow_write': 'true'})
-    managed = _ManagedGlobal(store=_FakeStore())
-    managed.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
-    managed.glb = SimpleNamespace(logicalType='managedstore', connConfig={})
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+def test_a_managed_driver_is_opened_by_its_config_never_by_a_call(switch):
+    """The config opts in with the switch set to true on a driver that defaults to off; a call cannot send it."""
+    managed = _make({switch: True}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
-    assert managed.allow_write is True
+    other = 'allow_write' if switch == 'expose_tools' else 'expose_tools'
+
+    opened = _instance_on(managed)
+    assert getattr(opened, f'_vectordb_{switch}')() is True
+    assert getattr(opened, f'_vectordb_{other}')() is False
+    with pytest.raises(ConfigError):
+        _instance_on(_make({}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal), **{switch: True})
+
+
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+def test_an_empty_switch_keeps_the_class_default(switch):
+    """An empty value names no choice: a managed driver stays off, a driver whose class default is on stays on."""
+    managed = _make({switch: ''}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
+    managed.beginGlobal()
+    assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
+
+    # The same definition (it declares both switches) on a driver whose class default is on
+    g = _make({switch: ''}, logical_type='rocketride.rocketride_vector')
+    g.beginGlobal()
+    assert getattr(_instance_on(g), f'_vectordb_{switch}')() is True
+
+
+@pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
+@pytest.mark.parametrize('value', ['true', 'maybe', 1])
+def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
+    """The schema types the switches: a string or a number is refused, never parsed."""
+    managed = _make({switch: value}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
+    with pytest.raises(ConfigError, match=switch):
+        managed.beginGlobal()
+
+
+def test_a_switch_the_definition_does_not_declare_is_a_config_error():
+    """The chroma definition declares no tool switches, so writing one is an unknown key."""
+    g = _make({'allow_write': True})
+    with pytest.raises(ConfigError, match='allow_write'):
+        g.beginGlobal()
 
 
 # ---------------------------------------------------------------------------
-# 6. expose_tools resolution from merged config (#2631 review)
+# 5. One client per caller: fetched and built in beginGlobal, closed in endGlobal
 # ---------------------------------------------------------------------------
 
 
-class _ManagedToolsGlobal(_TestableGlobal):
-    """A driver whose store is shared or managed: the tool surface is off unless configured."""
+class _FakeClient:
+    """A driver client that records its own close."""
 
-    expose_tools = False
+    def __init__(self, creds):
+        self.creds = creds
+        self.closed = False
 
-
-@pytest.mark.parametrize(
-    'value, expected', [(True, True), ('true', True), ('on', True), (False, False), ('false', False), ('0', False)]
-)
-def test_expose_tools_taken_from_config_when_present(monkeypatch, value, expected):
-    """A configured expose_tools wins over the class default, with config-style string parsing."""
-    _patch_config(monkeypatch, {'expose_tools': value})
-    g = _make()
-    g.beginGlobal()
-    assert g.expose_tools is expected
+    def close(self):
+        self.closed = True
 
 
-@pytest.mark.parametrize('node_config', [{}, {'expose_tools': None}, {'expose_tools': 'maybe'}])
-def test_expose_tools_class_default_survives_when_absent_or_unrecognised(monkeypatch, node_config):
-    """An absent or garbage value falls back to the driver's class default: on for an ordinary store, off for a managed one."""
-    _patch_config(monkeypatch, node_config)
-    g = _make()
-    g.beginGlobal()
-    assert g.expose_tools is True
+class _ClosingStore(_FakeStore):
+    """A store that records its own close, to pin the order endGlobal closes in."""
 
-    managed = _ManagedToolsGlobal(store=_FakeStore())
-    managed.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
-    managed.glb = SimpleNamespace(logicalType='managedstore', connConfig={})
-    managed.beginGlobal()
-    assert managed.expose_tools is False
+    def __init__(self, order):
+        super().__init__()
+        self._order = order
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self._order.append('store')
 
 
-def test_managed_driver_tools_can_be_exposed_through_config(monkeypatch):
-    """The node owner opts in with expose_tools=true on a driver that defaults to off."""
-    _patch_config(monkeypatch, {'expose_tools': 'true'})
-    managed = _ManagedToolsGlobal(store=_FakeStore())
-    managed.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
-    managed.glb = SimpleNamespace(logicalType='managedstore', connConfig={})
-    managed.beginGlobal()
-    assert managed.expose_tools is True
+class _ConnectedGlobal(StoreGlobalBase):
+    """A converted store node: one client per caller, built from the connection the server serves."""
+
+    serverName = 'qdrant'
+    CREDENTIAL_TYPE = 'qdrant'
+
+    # The engine's base makes ``server`` a read-only property built from the
+    # control's config; naming it here lets the test put its stand-in there
+    server = None
+
+    def __init__(self, store=None):
+        self.built = 0
+        self.closed_order = []
+        self.opened_on = []
+
+    def _build_client(self, creds):
+        self.built += 1
+        return _FakeClient(creds)
+
+    def _close_client(self, client):
+        self.closed_order.append('client')
+        client.close()
+
+    def _open_store(self, logical_type, config, bag, client=None):
+        self.opened_on.append(client)
+        self.opened_with = (logical_type, config, bag)
+        return _ClosingStore(self.closed_order)
 
 
-# ---------------------------------------------------------------------------
-# A credential still written as an unfilled ${ROCKETRIDE_...}
-# ---------------------------------------------------------------------------
+def _connected(**grant):
+    """A converted global whose server serves one qdrant connection."""
+    from rocketlib.testing.credentials import StandInServer
 
-
-class _KeyedGlobal(_TestableGlobal):
-    """A driver that sends ``apikey`` to its server."""
-
-    credential_fields = ('apikey',)
-
-    def __init__(self, store):
-        super().__init__(store)
-        self.probed = False
-
-    def _probe_connection(self, config) -> None:
-        self.probed = True
-
-
-def _keyed(conn_config):
-    g = _KeyedGlobal(store=_FakeStore())
-    g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=OPEN_MODE.SOURCE, bag={}))
-    g.glb = SimpleNamespace(logicalType='teststore', connConfig=conn_config)
-    g._conn_config = conn_config
+    g = _make({}, cls=_ConnectedGlobal)
+    g.server = StandInServer({'qdrant': grant or {'url': 'https://q.example:6333', 'apikey': 'k'}})
     return g
 
 
-def test_an_unfilled_key_stops_the_store_before_it_opens(monkeypatch):
-    config = {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}
-    _patch_config(monkeypatch, config)
-    g = _keyed(config)
+class _ScopedGlobal(_ConnectedGlobal):
+    """A node whose service scopes the collection its calls name."""
 
-    with pytest.raises(ValueError, match='no variable named ROCKETRIDE_QDRANT_KEY was found'):
+    SCOPED_SETTINGS = ('collection',)
+
+
+def _scoped(allowed):
+    """A global on a connection allowing ``allowed`` for ``collection``, past beginGlobal."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({}, cls=_ScopedGlobal)
+    g.server = StandInServer(
+        {'qdrant': {'url': 'https://q.example:6333'}},
+        scopes={'qdrant': {'collection': allowed}},
+        names={'qdrant': 'Docs'},
+    )
+    g.beginGlobal()
+    return g
+
+
+def test_the_credential_is_fetched_once_and_the_client_built_once_per_caller():
+    """The fetch and the build happen once in beginGlobal; every store of that caller is opened on the one client."""
+    g = _connected()
+    g.beginGlobal()
+
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+
+    assert g.server.fetches == ['qdrant']
+    assert g.built == 1
+    assert first is not second
+    assert g.opened_on[0] is g.client and g.opened_on[1] is g.client
+
+
+def test_the_client_is_built_from_the_connections_own_fields():
+    """What the connection says reaches the driver's client, and nothing else does."""
+    g = _connected(url='https://q.example:6333', apikey='the-key')
+    g.beginGlobal()
+
+    assert g.client.creds.fields['url'] == 'https://q.example:6333'
+    assert g.client.creds.fields['apikey'] == 'the-key'
+
+
+def test_a_refused_connection_fails_the_start_with_the_servers_own_reason():
+    """A refused fetch is the start's failure, with the server's code: no client, and no store is served."""
+    from rocketlib.testing.credentials import CredentialRefused
+
+    g = _connected()
+    g.server.refuse('qdrant', 'unavailable', 'the connection is gone, inactive or of another type now')
+
+    with pytest.raises(CredentialRefused) as refusal:
         g.beginGlobal()
-    assert not g.opened, 'the driver opened a connection with the placeholder as its key'
+
+    assert refusal.value.code == 'unavailable'
+    assert g.client is None and g.built == 0
 
 
-def test_an_unfilled_key_is_reported_at_save_time_without_a_probe(monkeypatch, warnings):
-    config = {'apikey': '${ROCKETRIDE_QDRANT_KEY}'}
-    _patch_config(monkeypatch, config)
-    g = _keyed(config)
+def test_end_global_closes_the_stores_and_then_the_client():
+    """Every store is closed first, then the client they shared: no store outlives its client."""
+    g = _connected()
+    g.beginGlobal()
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+    client = g.client
 
-    g.validateConfig()
+    g.endGlobal()
 
-    assert not g.probed, 'the probe sent the placeholder to the server'
-    assert any('no variable named ROCKETRIDE_QDRANT_KEY was found' in w for w in warnings)
+    assert first.closed and second.closed and client.closed
+    assert g.closed_order == ['store', 'store', 'client']
+    assert g.client is None and g._stores is None
 
 
-@pytest.mark.parametrize('config', [{'apikey': 'a-real-key'}, {'apikey': ''}, {}])
-def test_a_filled_empty_or_absent_key_opens_the_store(monkeypatch, config):
-    _patch_config(monkeypatch, config)
-    g = _keyed(config)
+def test_a_store_that_will_not_close_does_not_stop_the_rest():
+    """One store's failure to close is reported; the others and the client still close."""
+
+    class _Stubborn(_ClosingStore):
+        def close(self):
+            raise RuntimeError('this store will not close')
+
+    g = _connected()
+    g.beginGlobal()
+    g._stores['stubborn'] = _Stubborn(g.closed_order)
+    good = g.store_for(_call(g, collection='docs'))
+    client = g.client
+
+    g.endGlobal()
+
+    assert good.closed and client.closed
+
+
+def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
+    """A node whose secret is a configuration field is served as before: no fetch, and no client of the base's."""
+    g = _make({'tenant': 't1', 'collection': 'docs'})
+    g.beginGlobal()
+
+    g.store_for(_call(g))
+
+    # No client of the base's, and the store was opened on none: nothing was fetched,
+    # which is what a node whose secret is a configuration field expects
+    assert g.client is None
+    assert g.opened_on is None
+    assert g.opened is True
+
+
+# ---------------------------------------------------------------------------
+# 6. A call may only name what the caller's connection allows
+# ---------------------------------------------------------------------------
+
+
+def test_a_collection_the_connection_allows_is_served():
+    g = _scoped(['docs', 'notes'])
+
+    store = g.store_for(_call(g, collection='docs'))
+
+    assert store is not None and len(g.opened_on) == 1
+
+
+def test_a_pattern_the_connection_allows_covers_the_collections_under_it():
+    """The one rule for every type: a connection allowing logs-* allows logs-2026, and not logbook."""
+    g = _scoped(['logs-*'])
+
+    g.store_for(_call(g, collection='logs-2026'))
+
+    with pytest.raises(CredentialRefused):
+        g.store_for(_call(g, collection='logbook'))
+
+
+def test_a_connection_allowing_every_collection_admits_any():
+    g = _scoped('*')
+
+    g.store_for(_call(g, collection='anything-at-all'))
+
+    assert len(g.opened_on) == 1
+
+
+def test_a_collection_the_connection_does_not_allow_is_refused_before_anything_is_sent():
+    """No store is opened and nothing is sent: the refusal names the connection and the collection."""
+    g = _scoped(['docs'])
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.store_for(_call(g, collection='private'))
+
+    assert refusal.value.code == 'not_allowed'
+    assert str(refusal.value) == 'Docs (yours) does not allow private'
+    assert g.opened_on == [] and len(g._stores) == 0
+
+
+def test_a_collection_given_as_a_call_parameter_is_checked_on_that_call():
+    """The node's own collection is allowed; a call naming another as its parameter is refused, and only it."""
+    g = _scoped(['docs'])
+
+    g.store_for(_call(g, collection='docs'))
+    with pytest.raises(CredentialRefused):
+        g.store_for(_call(g, collection='other'))
+
+    assert len(g.opened_on) == 1
+
+
+def test_a_connection_allowing_nothing_admits_nothing():
+    """A connection that names no collection allows none, which is what a pipeline's start says of it too."""
+    g = _scoped([])
+
+    with pytest.raises(CredentialRefused):
+        g.store_for(_call(g, collection='docs'))
+
+    assert g.opened_on == []
+
+
+def test_a_call_naming_no_collection_uses_the_one_the_connection_allows():
+    g = _scoped(['docs'])
+
+    g.store_for(_call(g, collection=''))
+
+    logical_type, config, bag = g.opened_with
+    assert config['collection'] == 'docs'
+
+
+def test_a_node_whose_service_scopes_nothing_is_not_checked():
+    """A connection that allows nothing for a setting the node does not scope stops no call."""
+    g = _connected()
+    g.beginGlobal()
+
+    g.store_for(_call(g, collection='anything'))
+
+    assert len(g.opened_on) == 1
+
+
+# ---------------------------------------------------------------------------
+# 7. What the node itself names is checked when the control starts
+# ---------------------------------------------------------------------------
+
+
+class _ConfigScopedGlobal(_ConnectedGlobal):
+    """A node whose service scopes what the node itself names: a tenant and a database."""
+
+    SCOPED_SETTINGS = ('tenant', 'database')
+
+
+def _config_scoped(tenants, databases, **config):
+    """A global whose config names ``config`` (a tenant, a database), on a connection allowing the two lists."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({'collection': 'docs', **config}, cls=_ConfigScopedGlobal)
+    g.server = StandInServer(
+        {'qdrant': {'url': 'https://q.example:6333'}},
+        scopes={'qdrant': {'tenant': tenants, 'database': databases}},
+        names={'qdrant': 'Chroma prod'},
+    )
+    return g
+
+
+def test_the_tenant_and_database_the_node_names_must_both_be_allowed():
+    """Chroma's shape: the connection allows tenants and databases, and the node names one of each."""
+    g = _config_scoped(['t1'], ['db1'], tenant='t1', database='db1')
 
     g.beginGlobal()
 
-    assert g.opened
+    assert g.built == 1
 
 
-def test_a_driver_without_credential_fields_is_not_checked(monkeypatch):
-    _patch_config(monkeypatch, {'apikey': '${ROCKETRIDE_NOT_SENT}'})
-    g = _make()
+def test_a_tenant_the_connection_does_not_allow_fails_the_start():
+    """It is known before any call, so the pipeline does not start rather than failing every call."""
+    g = _config_scoped(['t1'], ['db1'], tenant='other', database='db1')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert str(refusal.value) == 'Chroma prod (yours) does not allow other'
+    assert g.built == 0 and g.client is None
+
+
+def test_a_database_the_connection_does_not_allow_fails_the_start():
+    g = _config_scoped(['t1'], ['db1'], tenant='t1', database='db2')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert 'does not allow db2' in str(refusal.value)
+    assert g.built == 0
+
+
+def test_a_pattern_the_connection_allows_covers_what_the_node_names():
+    """The same one rule as a call's: a connection allowing t* allows the tenant t1."""
+    g = _config_scoped(['t*'], ['db*'], tenant='t1', database='db1')
 
     g.beginGlobal()
 
-    assert g.opened
+    assert g.built == 1
+
+
+def test_a_node_naming_no_tenant_or_database_uses_the_ones_the_connection_allows():
+    """Neither is set: the connection's one tenant and one database are the node's, at start and in every store."""
+    g = _config_scoped(['acme'], ['sales'])
+
+    g.beginGlobal()
+    g.store_for(_call(g, collection='docs'))
+
+    assert getattr(g, 'scoped', None) == {'tenant': 'acme', 'database': 'sales'}
+    logical_type, config, bag = g.opened_with
+    assert (config['tenant'], config['database']) == ('acme', 'sales')
+
+
+def test_a_node_naming_no_database_on_a_connection_allowing_several_is_refused():
+    """With several databases allowed there is no one to take: the start is refused, naming the empty setting."""
+    g = _config_scoped(['acme'], ['sales', 'logs'], tenant='acme')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert 'allows more than one database: choose one' in str(refusal.value)
+    assert g.built == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. A caller whose connection may not write cannot write
+# ---------------------------------------------------------------------------
+
+
+def test_documents_are_not_written_when_the_connection_may_not_write():
+    """The data lane's write is refused before the store is touched, naming the connection."""
+    store = _FakeStore()
+    inst = _TestableInstance.__new__(_TestableInstance)
+    inst.IGlobal = SimpleNamespace(
+        may_write=False,
+        connection=SimpleNamespace(name='Read only'),
+        store_for=lambda settings: store,
+    )
+    inst._settings = {}
+
+    with pytest.raises(CredentialRefused) as refusal:
+        inst.writeDocuments([Doc(page_content='x', metadata=DocMetadata(objectId='o', chunkId=0))])
+
+    assert refusal.value.code == 'not_allowed' and 'Read only' in str(refusal.value)
+    assert store.calls == []

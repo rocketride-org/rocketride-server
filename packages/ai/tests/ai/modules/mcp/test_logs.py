@@ -4,6 +4,7 @@ import asyncio
 import pytest
 
 from ai.modules.mcp.engine import LogNotFound
+from ai.modules.mcp.errors import normalize_error
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import logs
 
@@ -181,8 +182,47 @@ async def test_log_traces_unrelated_keyerror_is_not_swallowed(fake_engine):
 
 
 @pytest.mark.asyncio
+async def test_log_traces_accepts_every_documented_n(fake_engine):
+    """Every n the tool documents reaches the SDK's trace window as a value it takes.
+
+    The fake seam hands n to the real ``LogEventStream.get_traces`` guard,
+    which refuses a window wider than the SDK serves; a stand-in stream that
+    stops right after the guard answers in its place.
+    """
+    from rocketride.log_stream import LogEventStream
+
+    class _PastTheGuard(Exception):
+        """Raised by the stand-in stream once the SDK's n check has passed."""
+
+    class _Stream:
+        """Open stream whose first read after the n check stops the call."""
+
+        def _assert_open(self) -> None:
+            return None
+
+        def position(self):
+            raise _PastTheGuard()
+
+    async def _log_traces(project_id, source, team_id='', *, n=20, chapter_begin_seq=None):
+        # The SDK's own guard decides whether n is a window it serves
+        try:
+            await LogEventStream.get_traces(_Stream(), n)
+        except _PastTheGuard:
+            return {'open': [], 'closed': []}
+
+    fake_engine.log_traces = _log_traces
+    for n in (logs.LOG_TRACES_MIN_N, logs.LOG_TRACES_DEFAULT_N, logs.LOG_TRACES_MAX_N, 100):
+        # An exception reaches the caller as the dispatch layer would answer it
+        try:
+            result = await logs._log_traces(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'n': n})
+        except Exception as exc:  # noqa: BLE001 - normalized as handlers.py does
+            result = normalize_error(exc)
+        assert result['ok'] is True, (n, result)
+
+
+@pytest.mark.asyncio
 async def test_log_traces_clamps_n_to_valid_range(fake_engine):
-    """Finding 5: n is clamped to 1..100 (default 20)."""
+    """The n argument is clamped to LOG_TRACES_MIN_N..LOG_TRACES_MAX_N (default LOG_TRACES_DEFAULT_N)."""
     fake_engine.log_traces_result = {'open': [], 'closed': []}
     await logs._log_traces(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'n': 5000})
     assert fake_engine.log_calls[0]['n'] == logs.LOG_TRACES_MAX_N
@@ -292,6 +332,30 @@ async def test_log_trace_echoes_keying_context_with_team(fake_engine):
         fake_engine, None, {'projectId': 'p1', 'source': 's1', 'teamId': 't1', 'beginSeq': 5}
     )
     assert result['context'] == {'projectId': 'p1', 'source': 's1', 'teamId': 't1'}
+
+
+def test_team_id_text_reserves_omission_for_sent_pipelines():
+    """Omitting teamId reads only the stream of pipelines sent as a body.
+
+    A personal (@me) publication's run writes the caller's deploy stream,
+    which the tools reach by the audience a deploy_list row carries
+    (``=user/<uid>``), so every log tool's teamId text says when to omit it
+    and how to name that stream.
+    """
+    tools = {t.name: t for t in _registry().tools()}
+    for name in ('log_chapters', 'log_read', 'log_traces', 'log_trace'):
+        text = tools[name].input_schema['properties']['teamId']['description']
+        assert 'sent as a body' in text, (name, text)
+        assert '=user/' in text and 'deploy_list' in text, (name, text)
+        assert 'ran yourself' not in text, (name, text)
+
+
+@pytest.mark.asyncio
+async def test_log_chapters_forwards_a_personal_audience_unchanged(fake_engine):
+    """A ``=user/<uid>`` teamId reaches the seam as given: the server reads it as the caller's deploy stream."""
+    fake_engine.log_chapters_result = {'chapters': [{'beginSeq': 1}], 'horizonSeq': 0}
+    await logs._log_chapters(fake_engine, None, {'projectId': 'p1', 'source': 's1', 'teamId': '=user/u1'})
+    assert fake_engine.log_calls[0]['team_id'] == '=user/u1'
 
 
 def test_trace_tools_link_the_trace_viewer_widget():

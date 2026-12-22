@@ -204,6 +204,9 @@ temp/
 *.key
 secrets/
 credentials/
+# The server's credentials package and its tests are source, not a folder of secrets
+!packages/ai/src/ai/credentials/
+!packages/ai/tests/ai/credentials/
 
 # -----------------------------------------------------------------------------
 # Docker
@@ -237,3 +240,10 @@ packages/ai/src/ai/modules/mcp/apps/dist/
 !packages/n8n-nodes/credentials/**
 **/node_modules/
 **/dist/
+
+# Local eval and verify run output
+.verify/
+
+# The credential masking test copies its test node here for the server it starts and removes it after
+# (packages/ai/tests/ai/modules/task/test_credential_masking_live.py); a crashed run must not leave it committable
+nodes/src/nodes/test_credentials/

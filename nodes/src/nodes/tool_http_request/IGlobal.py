@@ -1,43 +1,38 @@
 # =============================================================================
 # MIT License
-# Copyright (c) 2024 RocketRide Inc.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in
-# all copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
+# Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
 """
-HTTP Request tool node - global (shared) state.
+HTTP Request tool node - the guardrails of one call.
 
-Reads config and stores security guardrails (allowed methods + URL whitelist),
-the configured credential and default headers, and the rate limiter for
-IInstance tool methods.
+The control holds every setting that decides what a call may do: the URL
+whitelist, the authentication type (none, or the node's HTTP API connection,
+whose credential and origin the control holds), the allowed methods and the
+rate limits. They are the node's configuration, read once in ``beginGlobal``,
+so a call cannot widen the hosts it may reach, turn a credential on, enable a
+method or raise its limits. ``IGlobal.guardrails`` adds the one setting a call
+keeps, its default headers, and the instance counts the control's limits in
+``self.state`` so every replica serving the control shares them. The schema
+types and bounds every leaf; this module keeps the semantic checks the schema
+cannot express (header grammar, placeholder residue, the pinned-https
+whitelist default headers demand without a connection).
 """
 
 from __future__ import annotations
 
+import copy
+import os
 import re
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+import tempfile
+from collections.abc import Mapping
+from typing import NamedTuple, Optional
 
-from ai.common.utils import config_int
+from rocketlib import IGlobalBase
 
-from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimiter
+from ai.common.utils import ConnectionOrigin, ConnectionOriginError
+
+from .rate_limiter import DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_PER_SECOND, RateLimits
 
 
 _METHOD_FLAGS = {
@@ -50,44 +45,204 @@ _METHOD_FLAGS = {
     'OPTIONS': 'allowOPTIONS',
 }
 
-# Config fields that belong to each authType; the rest are reported as unused.
-_AUTH_FIELDS = {
-    'none': frozenset(),
-    'bearer': frozenset({'authToken'}),
-    'basic': frozenset({'authUsername', 'authPassword'}),
-    'api_key': frozenset({'authHeaderName', 'authHeaderValue'}),
-}
-_ALL_AUTH_FIELDS = frozenset().union(*_AUTH_FIELDS.values())
-
-# A ${...} left in a config value means the engine found no variable for it.
-_UNRESOLVED_PLACEHOLDER = re.compile(r'\$\{[^}]*\}')
+# Where a connection's value is written, for a message that refuses it
+_CONNECTION = 'the HTTP API connection (Settings > Agent Connections)'
 # RFC 9110 field-name token.
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-# Credential-bearing headers the agent must not set per call while config auth
-# is on, and must not place in defaultHeaders.
+# Credential-bearing headers the agent must not set per call while the connection's
+# credential is on, and must not place in defaultHeaders.
 _CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie', 'host'})
+# The other usual names a key or token travels under: a plain default header of one of them would hold a secret in
+# the pipeline's settings, so it is refused. The list catches the common carriers, not every one
+_KEY_HEADERS = frozenset({'x-api-key', 'api-key', 'x-auth-token'})
 # Body-derived headers: a default would win over multipart/json boundaries.
 _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
-_RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _BODY_HEADERS
+_RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _KEY_HEADERS | _BODY_HEADERS
+# The authentication types the schema offers; ``none`` sends no configured credential.
+_AUTH_TYPES = ('none', 'connection')
+
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'http'
+
+#: The ways an HTTP API connection sends its credential (its apiAuth field)
+_CONNECTION_AUTHS = ('bearer', 'basic', 'api_key')
+
+#: Headers a connection's API key may not travel in: Host (derived from the checked URL), the hop-by-hop headers
+#: (RFC 9110 7.6.1, and the Proxy-Connection some clients still send), and the body's framing. A connection names its
+#: header; none of these may be it
+_CONNECTION_REFUSED_HEADERS = frozenset(
+    {
+        'host',
+        'connection',
+        'keep-alive',
+        'proxy-connection',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+        'content-length',
+        'content-type',
+    }
+)
 
 
-def _config_text(cfg: dict, key: str) -> str:
+def _connection_auth(fields: Mapping) -> dict:
+    """
+    An HTTP API connection's credential, in the per-call ``auth`` shape the sender takes.
+
+    Args:
+        fields: The connection's fields as the server handed them (``apiAuth``, ``apiToken``, ``apiUsername``,
+            ``apiPassword``, ``apiHeaderName``).
+
+    Returns:
+        The credential: bearer, basic or an API key header.
+
+    Raises:
+        ValueError: A field the connection's credential type needs is empty, or the API key header is Host, a
+            hop-by-hop header or a body header. Never quotes a secret.
+    """
+    auth = _config_text(fields, 'apiAuth') or 'bearer'
+    if auth not in _CONNECTION_AUTHS:
+        raise ValueError(f"The HTTP API connection's credential type must be one of {', '.join(_CONNECTION_AUTHS)}")
+    if auth == 'bearer':
+        token = _config_text(fields, 'apiToken')
+        if not token:
+            raise ValueError('The HTTP API connection sends a bearer token, but its token is empty')
+        _check_wire_value("The connection's token", token, _CONNECTION)
+        return {'type': 'bearer', 'bearer': {'token': token}}
+    if auth == 'basic':
+        username = _config_text(fields, 'apiUsername')
+        # As typed: the connection keeps a password's spaces ("trim": false), and so does what is sent
+        raw = fields.get('apiPassword')
+        password = raw if isinstance(raw, str) else ''
+        if not username:
+            raise ValueError('The HTTP API connection sends a user name and password, but its user name is empty')
+        _check_wire_value("The connection's user name", username, _CONNECTION)
+        _check_wire_value("The connection's password", password, _CONNECTION)
+        return {'type': 'basic', 'basic': {'username': username, 'password': password}}
+    name = _config_text(fields, 'apiHeaderName')
+    value = _config_text(fields, 'apiToken')
+    if not name:
+        raise ValueError('The HTTP API connection sends an API key header, but names no header')
+    if not _HEADER_NAME.match(name):
+        raise ValueError("The HTTP API connection's API key header is not a valid HTTP header name")
+    if name.lower() in _CONNECTION_REFUSED_HEADERS:
+        raise ValueError(
+            f"The HTTP API connection's API key header cannot be {name}: Host comes from the checked URL, and a "
+            'connection-level or body header is not a credential'
+        )
+    if not value:
+        raise ValueError('The HTTP API connection sends an API key header, but its key is empty')
+    _check_wire_value("The connection's API key", value, _CONNECTION)
+    return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
+
+
+def _connection_headers(fields: Mapping, auth: dict) -> dict[str, str]:
+    """
+    An HTTP API connection's secret headers, one ``Name: value`` per line of its ``apiHeaders``.
+
+    Args:
+        fields: The connection's fields as the server handed them.
+        auth: The connection's credential (``_connection_auth``), whose header none of these may be.
+
+    Returns:
+        The headers by name; blank lines are skipped, and a value loses the spaces around it.
+
+    Raises:
+        ValueError: A line is not ``Name: value``, a name is given twice, or a name is Authorization, the API key
+            header, Host, a hop-by-hop header or a body header. Never quotes a value.
+    """
+    reserved = {'authorization'}
+    if auth.get('type') == 'api_key':
+        reserved.add(str(auth['api_key']['key']).lower())
+    headers: dict[str, str] = {}
+    raw = fields.get('apiHeaders')
+    for number, line in enumerate((raw if isinstance(raw, str) else '').splitlines(), 1):
+        if not line.strip():
+            continue
+        name, sep, value = line.partition(':')
+        name = name.strip()
+        if not sep or not _HEADER_NAME.match(name):
+            raise ValueError(f"The HTTP API connection's secret headers: line {number} is not written as Name: value")
+        if name.lower() in reserved:
+            raise ValueError(
+                f"The HTTP API connection's secret headers cannot name {name}: the connection's credential travels in it"
+            )
+        if name.lower() in _CONNECTION_REFUSED_HEADERS:
+            raise ValueError(
+                f"The HTTP API connection's secret headers cannot name {name}: Host comes from the checked URL, and a "
+                'connection-level or body header is not a credential'
+            )
+        if any(known.lower() == name.lower() for known in headers):
+            raise ValueError(f"The HTTP API connection's secret headers name {name} more than once")
+        value = value.strip(' \t')
+        _check_wire_value(f"The connection's secret header {name}", value, _CONNECTION)
+        headers[name] = value
+    return headers
+
+
+def _config_text(cfg: Mapping, key: str) -> str:
     value = cfg.get(key)
     return value.strip() if isinstance(value, str) else ''
 
 
-def _check_wire_value(label: str, value: str) -> None:
-    """Reject config values that must never be sent as-is."""
-    unresolved = _UNRESOLVED_PLACEHOLDER.search(value)
-    if unresolved:
-        raise ValueError(
-            f'{label} still contains the unresolved placeholder {unresolved.group(0)}; '
-            'set that variable in the org, team, or user environment'
-        )
+def _auth_type(value: object) -> str:
+    """The configured authentication type, normalized; absent, None or blank is the schema's default ``none``.
+
+    Args:
+        value: The control's ``authType`` as its configuration holds it.
+
+    Returns:
+        ``none`` or ``connection``.
+
+    Raises:
+        ValueError: The value is not a string or names no type the node offers.
+    """
+    if value is None:
+        return 'none'
+    if not isinstance(value, str):
+        raise ValueError(f'authType must be a string, got {type(value).__name__}')
+    auth_type = value.strip().lower() or 'none'
+    if auth_type not in _AUTH_TYPES:
+        raise ValueError(f'authType must be one of {", ".join(_AUTH_TYPES)}')
+    return auth_type
+
+
+def _limit(cfg: Mapping, key: str, default: int) -> int:
+    """One rate limit of the control's configuration; absent or None is its default.
+
+    Args:
+        cfg: The control's configuration.
+        key: The limit's setting name.
+        default: The limit's default.
+
+    Returns:
+        The configured limit, a whole number of zero or more.
+
+    Raises:
+        ValueError: The value is not a whole number of zero or more; the message names the setting, not the value.
+    """
+    value = cfg.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f'{key} must be a whole number of zero or more')
+    return value
+
+
+def _check_wire_value(label: str, value: str, setting: str) -> None:
+    """Reject config values that must never be sent as-is.
+
+    Args:
+        label: The value's name, first in every message.
+        value: The value to be sent.
+        setting: Where the value is written, as the form shows it: the Default headers setting, or the HTTP API
+            connection. Named when the value holds ``<REDACTED>`` where a value was taken out.
+    """
     if '<REDACTED>' in value:
-        raise ValueError(
-            f'{label} references a variable outside the ROCKETRIDE_* namespace; only ${{ROCKETRIDE_*}} resolves'
-        )
+        raise ValueError(f'{label} holds <REDACTED> in place of a value; write the value itself in {setting}')
     if '\r' in value or '\n' in value:
         raise ValueError(f'{label} must not contain line breaks')
 
@@ -119,102 +274,244 @@ def _pattern_pins_https_host(source: str) -> bool:
     return position > start and (position == len(source) or source[position] in ':/($\\')
 
 
-class IGlobal(IGlobalBase):
-    """Global state for http_request."""
+def _rows(cfg: Mapping, key: str) -> list:
+    """The stored rows of an array leaf; unset means none."""
+    raw_rows = cfg.get(key)
+    if raw_rows is None:
+        return []
+    if not isinstance(raw_rows, list):
+        raise ValueError(f'{key} must be a list of rows, got {type(raw_rows).__name__}')
+    return raw_rows
 
-    enabled_methods: set[str] | None = None
-    url_patterns: list[re.Pattern] | None = None
-    config_auth: dict | None = None
-    default_headers: dict[str, str] | None = None
-    rate_limiter: RateLimiter | None = None
+
+class Guardrails(NamedTuple):
+    """Everything one call is held to."""
+
+    enabled_methods: set
+    url_patterns: list
+    config_auth: Optional[dict]
+    default_headers: dict
+    limits: Optional[RateLimits]
+    #: The connection's origin in the connection mode: every call's final URL is held to it before the credential is
+    #: attached. None in every other mode
+    origin: Optional[ConnectionOrigin] = None
+    #: The file a connection that gives its own CA verifies against (that CA and the operator's only); None otherwise
+    ca_bundle: Optional[str] = None
+    #: That CA's text, for the sentence a public certificate meets; '' otherwise
+    ca_pem: str = ''
+    #: The connection's secret header names, lower-cased: a call may not set one. Their values are in default_headers
+    secret_header_names: frozenset = frozenset()
+
+
+class IGlobal(IGlobalBase):
+    """The control of http_request holds every guardrail but the default headers, which a call's settings add."""
+
+    #: The compiled URL whitelist every call of the control is held to (the node's setting); empty allows any public URL
+    url_patterns: tuple = ()
+    #: The authentication type of the control (the node's setting); ``none`` sends no configured credential
+    auth_type: str = 'none'
+    #: The connection's credential every call of the control sends, in the per-call ``auth`` shape (set on the
+    #: instance in the connection mode); None sends none
+    config_auth: Optional[dict] = None
+    #: The HTTP methods every call of the control may send (the node's setting); a switch that is not true is off
+    enabled_methods: frozenset = frozenset()
+    #: The rate limits every call of the control is counted against (the node's setting); None when limiting is off
+    limits: Optional[RateLimits] = RateLimits(DEFAULT_MAX_PER_SECOND, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_CONCURRENT)
+    #: The connection's origin, in the connection mode only (set on the instance then); None in every other mode
+    origin: Optional[ConnectionOrigin] = None
+    #: A connection's own CA, pinned: the file requests verifies against, and its text (set on the instance then)
+    ca_bundle: Optional[str] = None
+    ca_pem: str = ''
+    #: The connection's secret headers, sent beside its credential on its origin (set on the instance then); None
+    #: in every other mode
+    connection_headers: Optional[Mapping] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Read the whitelist, the authentication type, the allowed methods and the rate limits from the control's configuration.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        self.enabled_methods, self.url_patterns = self._build_guardrails(cfg)
-        if self.url_patterns:
-            warning(
-                'URL whitelist patterns now require a supported, explicit authority boundary; '
-                'review existing patterns before making requests'
-            )
-        self.config_auth = self._build_config_auth(cfg)
-        self.default_headers = self._build_default_headers(cfg)
-        self._require_pinned_whitelist(
-            self.url_patterns, self._whitelist_reason(self.config_auth, self.default_headers)
-        )
-        unused = self._unused_auth_fields(cfg)
-        if unused:
-            warning(f'authType is {_config_text(cfg, "authType") or "none"!r}; {", ".join(unused)} will not be sent')
-        self.rate_limiter = self._build_rate_limiter(cfg)
+        In the connection mode, fetch the HTTP API connection: its credential and origin are held on the instance.
 
-    @staticmethod
-    def _build_config_auth(cfg: dict) -> dict | None:
-        """Read the configured credential into the same shape as a per-call ``auth`` object.
-
-        Returns ``None`` when ``authType`` is ``none``. Every other type must be
-        complete and must not carry an unresolved ``${...}`` placeholder: a
-        credential that is configured but silently dropped is the failure this
-        node exists to avoid.
+        Raises:
+            ValueError: A whitelist row, the authentication type or a rate limit is malformed, or the connection
+                cannot be had or used.
         """
-        raw_type = cfg.get('authType')
-        if raw_type is not None and not isinstance(raw_type, str):
-            raise ValueError(f'authType must be a string; got {type(raw_type).__name__}')
-        auth_type = _config_text(cfg, 'authType').lower() or 'none'
-        if auth_type not in _AUTH_FIELDS:
-            raise ValueError(f'authType must be one of {sorted(_AUTH_FIELDS)}; got {auth_type!r}')
-        if auth_type == 'none':
-            return None
+        config = self.config
 
-        if auth_type == 'bearer':
-            token = _config_text(cfg, 'authToken')
-            if not token:
-                raise ValueError('authType is "bearer" but authToken is empty')
-            _check_wire_value('authToken', token)
-            return {'type': 'bearer', 'bearer': {'token': token}}
+        # The whitelist and the authentication type are the node's settings, not params: a call
+        # cannot widen the hosts it may reach or turn a credential on. Fail safe: an absent or
+        # None whitelist is the empty one, which allows every public URL; an absent or None type
+        # is the schema's default, none, which sends no configured credential
+        self.url_patterns = tuple(self._build_whitelist(config))
+        self.auth_type = _auth_type(config.get('authType'))
 
-        if auth_type == 'basic':
-            username = _config_text(cfg, 'authUsername')
-            password = _config_text(cfg, 'authPassword')
-            if not username:
-                raise ValueError('authType is "basic" but authUsername is empty')
-            _check_wire_value('authUsername', username)
-            _check_wire_value('authPassword', password)
-            return {'type': 'basic', 'basic': {'username': username, 'password': password}}
+        # The credential, the header an API key travels in included, is the connection's: a call cannot
+        # move the key into another header. So is the origin every call is held to
+        if self.auth_type == 'connection':
+            self.config_auth, self.origin, self.connection_headers = self._fetch_connection()
 
-        name = _config_text(cfg, 'authHeaderName')
-        value = _config_text(cfg, 'authHeaderValue')
-        if not name:
-            raise ValueError('authType is "api_key" but authHeaderName is empty')
-        if not _HEADER_NAME.match(name):
-            raise ValueError(f'authHeaderName {name!r} is not a valid HTTP header name')
-        if name.lower() == 'host':
-            raise ValueError('authHeaderName cannot be Host; it is derived from the validated URL')
-        if not value:
-            raise ValueError('authType is "api_key" but authHeaderValue is empty')
-        _check_wire_value('authHeaderValue', value)
-        return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
+        # A step below that fails ends the start: the engine then drops this global without calling endGlobal, so
+        # what the connection left on it (its credential, and the CA file a connection with a CA wrote) is let go
+        # here, or each failed start would leave another file behind
+        try:
+            # The allowed methods and the rate limits are the node's settings: a call cannot enable a
+            # method or raise, or turn off, the limits it is counted against. A switch the stored
+            # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
+            # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
+            self.enabled_methods = frozenset(self._build_methods(config))
+            self.limits = self._build_rate_limits(config)
+        except BaseException:
+            # The node's own part of endGlobal only: the base's teardown is for a start that finished
+            self._let_connection_go()
+            raise
+
+    def endGlobal(self) -> None:
+        """Let the connection's credential and origin go with the control (set on the instance in that mode only)."""
+        self._let_connection_go()
+        super().endGlobal()
+
+    def _let_connection_go(self) -> None:
+        """Drop the credential, the origin and the CA held on the instance, and remove the CA file a connection wrote."""
+        bundle = self.__dict__.get('ca_bundle')
+        for name in ('config_auth', 'origin', 'connection_headers', 'ca_pem', 'ca_bundle'):
+            self.__dict__.pop(name, None)
+        if bundle:
+            try:
+                os.remove(bundle)
+            except OSError:
+                pass
+
+    def _pin_connection_ca(self, ca_pem: str) -> None:
+        """
+        Hold a connection's own CA: its text for the refusal sentence, and the file requests verifies against.
+
+        The file holds that CA and the operator's certificates only (``connection_roots_pem(ca, pinned=True)``),
+        not the public roots: a connection that gives its server's CA trusts nothing else. Written once for this
+        control and removed in endGlobal. No CA: nothing is held, and calls verify as before. A file whose write or
+        close fails is removed here, since nothing else names it.
+
+        Raises:
+            OSError: The file could not be written or closed (it is gone by then).
+        """
+        if not ca_pem.strip():
+            return
+        # Deferred: an engine-path import (the unit suite stands in for ai.common.utils while the node loads)
+        from ai.common.utils.outbound import connection_roots_pem
+
+        # Built before the file exists, so a CA the helper refuses leaves nothing on disk
+        roots = connection_roots_pem(ca_pem, pinned=True)
+        out = tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii')
+        try:
+            with out:
+                out.write(roots)
+        except BaseException:
+            # ca_bundle is not set yet, so endGlobal cannot remove the file, and a failed start gets no endGlobal
+            try:
+                os.remove(out.name)
+            except FileNotFoundError:
+                pass
+            raise
+        self.ca_pem = ca_pem
+        self.ca_bundle = out.name
+
+    def _fetch_connection(self) -> tuple[dict, ConnectionOrigin, dict]:
+        """
+        The HTTP API connection's credential, origin and secret headers, fetched from the server for this control.
+
+        Returns:
+            The credential in the per-call ``auth`` shape, the origin every call is held to, and the secret headers
+            sent beside the credential.
+
+        Raises:
+            ValueError: The node has no connection (the server's refusal, in its words, with what to do), or the
+                connection's URL, credential or secret headers are unusable. Never quotes a secret.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'Authentication is an HTTP API connection, but none could be had ({e}); choose a connection for this '
+                'node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        try:
+            origin = ConnectionOrigin.of(_config_text(fields, 'apiUrl'))
+        except ConnectionOriginError as e:
+            raise ValueError(f'The HTTP API connection cannot be used: {e}') from None
+        auth = _connection_auth(fields)
+        headers = _connection_headers(fields, auth)
+        self._pin_connection_ca(str(fields.get('caCertificate') or ''))
+        return auth, origin, headers
+
+    def guardrails(self, cfg: Mapping) -> Guardrails:
+        """
+        One call's guardrails: the control's settings, and the call's default headers.
+
+        Args:
+            cfg: The call's settings. Only its ``defaultHeaders`` is read: the whitelist,
+                the credential, the allowed methods and the rate limits are the control's.
+
+        Returns:
+            The control's allowed methods, compiled whitelist and credential, the call's
+            default headers with the connection's secret headers over them, and the
+            control's rate limits (None when rate limiting is off).
+
+        Raises:
+            ValueError: A default header is malformed or names the connection's API key
+                header, or a default header would travel without a pinned https whitelist.
+        """
+        url_patterns = list(self.url_patterns)
+        config_auth = copy.deepcopy(self.config_auth)
+        default_headers = self._build_default_headers(cfg)
+        self._refuse_credential_default_header(default_headers, config_auth)
+        # The connection's origin pins where its credential and the default headers go; with no connection the
+        # default headers need the pinned whitelist
+        if self.origin is None and default_headers:
+            self._require_pinned_whitelist(url_patterns, 'defaultHeaders is set')
+        # The connection's secret headers go over the defaults: a name in both, in any case, takes the connection's
+        secret = dict(self.connection_headers or {})
+        names = frozenset(name.lower() for name in secret)
+        default_headers = {name: value for name, value in default_headers.items() if name.lower() not in names}
+        default_headers.update(secret)
+        return Guardrails(
+            set(self.enabled_methods),
+            url_patterns,
+            config_auth,
+            default_headers,
+            self.limits,
+            self.origin,
+            self.ca_bundle,
+            self.ca_pem,
+            names,
+        )
 
     @staticmethod
-    def _build_default_headers(cfg: dict) -> dict[str, str]:
+    def _refuse_credential_default_header(default_headers: dict[str, str], config_auth: dict | None) -> None:
+        """Refuse a default header that names the connection's API key header, in any letter case.
+
+        The credential headers every type sends are refused by ``_build_default_headers``;
+        this adds the header an ``api_key`` credential travels in, so a call's default
+        headers can neither carry a second value for it nor shadow it.
+
+        Args:
+            default_headers: The call's default headers, by name.
+            config_auth: The connection's credential, or None.
+
+        Raises:
+            ValueError: A default header names the connection's API key header.
+        """
+        if config_auth is None or config_auth.get('type') != 'api_key':
+            return
+        key = str(config_auth['api_key']['key']).lower()
+        if any(name.lower() == key for name in default_headers):
+            raise ValueError(
+                'defaultHeaders cannot name the API key header; the configured key is the only value it carries'
+            )
+
+    @staticmethod
+    def _build_default_headers(cfg: Mapping) -> dict[str, str]:
         """Read the default-header rows; blank rows are ignored, malformed ones fail closed."""
-        raw_rows = cfg.get('defaultHeaders')
-        if raw_rows is None or raw_rows == '':
-            raw_rows = []
-        if not isinstance(raw_rows, list):
-            import json
-
-            try:
-                raw_rows = json.loads(str(raw_rows))
-                if not isinstance(raw_rows, list):
-                    raise ValueError(f'defaultHeaders must be a JSON array, got {type(raw_rows).__name__}')
-            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                raise ValueError(f'defaultHeaders is malformed and cannot be parsed: {e}') from e
-
         headers: dict[str, str] = {}
         seen: set[str] = set()
-        for index, row in enumerate(raw_rows):
+        for index, row in enumerate(_rows(cfg, 'defaultHeaders')):
             if not hasattr(row, 'get'):
                 raise ValueError(f'defaultHeaders entry {index + 1} must be an object')
             raw_name = row.get('headerName')
@@ -231,32 +528,26 @@ class IGlobal(IGlobalBase):
                 raise ValueError(f'defaultHeaders entry {index + 1} has a value but no header name')
             if not _HEADER_NAME.match(name):
                 raise ValueError(f'defaultHeaders entry {index + 1}: {name!r} is not a valid HTTP header name')
+            if name.lower() in _KEY_HEADERS:
+                raise ValueError(
+                    f'defaultHeaders entry {index + 1}: {name} cannot be a default header: a default header is not '
+                    'secret, and a key or token belongs in the HTTP API connection (its credential or secret headers)'
+                )
             if name.lower() in _RESERVED_DEFAULT_HEADERS:
                 raise ValueError(
                     f'defaultHeaders entry {index + 1}: {name} cannot be a default header; '
-                    'use the Authentication fields for credentials'
+                    'credentials belong in the HTTP API connection'
                 )
             if name.lower() in seen:
                 raise ValueError(f'defaultHeaders entry {index + 1}: {name} is listed more than once')
-            _check_wire_value(f'defaultHeaders entry {index + 1} ({name})', value)
+            _check_wire_value(f'defaultHeaders entry {index + 1} ({name})', value, 'the Default headers setting')
             seen.add(name.lower())
             headers[name] = value
         return headers
 
     @staticmethod
-    def _whitelist_reason(config_auth: dict | None, default_headers: dict[str, str] | None) -> str | None:
-        """Why a pinned https whitelist is mandatory, or None when it is optional."""
-        if config_auth is not None:
-            return 'authType is set'
-        if default_headers:
-            return 'defaultHeaders is set'
-        return None
-
-    @staticmethod
-    def _require_pinned_whitelist(patterns: list[re.Pattern], reason: str | None) -> None:
-        """Configured credentials and default headers may only travel to exact https hosts."""
-        if not reason:
-            return
+    def _require_pinned_whitelist(patterns: list[re.Pattern], reason: str) -> None:
+        """Default headers, without a connection, may only travel to exact https hosts."""
         if not patterns:
             raise ValueError(
                 f'{reason} but the URL whitelist is empty; add at least one '
@@ -271,34 +562,29 @@ class IGlobal(IGlobalBase):
                 )
 
     @staticmethod
-    def _unused_auth_fields(cfg: dict) -> list[str]:
-        """Names of filled-in credential fields that the selected authType never sends."""
-        auth_type = _config_text(cfg, 'authType').lower() or 'none'
-        active = _AUTH_FIELDS.get(auth_type, frozenset())
-        return sorted(name for name in _ALL_AUTH_FIELDS - active if _config_text(cfg, name))
+    def _build_methods(cfg: Mapping) -> set[str]:
+        """Read the allowed-methods switches from the control's configuration.
+
+        A method is enabled when its switch reads exactly true. The control's
+        configuration is the resolved view, which gives a switch the stored
+        config leaves absent or None the schema's default: GET, POST, PUT,
+        PATCH and DELETE default to on, HEAD and OPTIONS to off. Reading
+        ``is True`` also keeps a non-boolean value off, and an absent or None
+        switch off for a direct caller that passes a plain mapping.
+
+        Args:
+            cfg: The control's configuration (the resolved view at start).
+
+        Returns:
+            The enabled HTTP methods.
+        """
+        return {method for method, flag in _METHOD_FLAGS.items() if cfg.get(flag) is True}
 
     @staticmethod
-    def _build_guardrails(cfg: dict) -> tuple[set[str], list[re.Pattern]]:
-        """Read allowed-methods checkboxes and URL whitelist from the config."""
-        enabled: set[str] = set()
-        for method, flag in _METHOD_FLAGS.items():
-            if cfg.get(flag, method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')):
-                enabled.add(method)
-
-        raw_whitelist = cfg.get('urlWhitelist')
-        if raw_whitelist is None or raw_whitelist == '':
-            raw_whitelist = []
-        if not isinstance(raw_whitelist, list):
-            import json
-
-            try:
-                raw_whitelist = json.loads(str(raw_whitelist))
-                if not isinstance(raw_whitelist, list):
-                    raise ValueError(f'urlWhitelist must be a JSON array, got {type(raw_whitelist).__name__}')
-            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                raise ValueError(f'urlWhitelist is malformed and cannot be parsed: {e}') from e
+    def _build_whitelist(cfg: Mapping) -> list[re.Pattern]:
+        """Compile the URL whitelist rows of the control's configuration; unset or blank rows mean none."""
         patterns: list[re.Pattern] = []
-        for index, row in enumerate(raw_whitelist):
+        for index, row in enumerate(_rows(cfg, 'urlWhitelist')):
             if not hasattr(row, 'get'):
                 raise ValueError(f'urlWhitelist entry {index + 1} must be an object')
             raw_pattern = row.get('whitelistPattern')
@@ -312,62 +598,35 @@ class IGlobal(IGlobalBase):
             except re.error as e:
                 raise ValueError(f'Invalid URL whitelist regex {pat_str!r}: {e}') from e
 
-        return enabled, patterns
+        return patterns
 
     @staticmethod
-    def _build_rate_limiter(cfg: dict) -> RateLimiter | None:
-        """Create a ``RateLimiter`` from the node configuration.
+    def _build_rate_limits(cfg: Mapping) -> RateLimits | None:
+        """Read the rate limits from the control's configuration.
 
-        Returns ``None`` when all three rate-limit knobs are explicitly set to
-        ``0`` (i.e. the user has opted out of rate limiting).
+        The schema delivers three non-negative integers. All three at ``0``
+        means the user opted out of rate limiting (``None``); a single ``0``
+        keeps that knob's default, as its description says. An absent or None
+        limit keeps its default too, so only explicit zeros turn limiting off.
+
+        Args:
+            cfg: The control's configuration.
+
+        Returns:
+            The limits, or None when all three are explicitly ``0``.
+
+        Raises:
+            ValueError: A limit is not a whole number of zero or more; the message names the setting.
         """
-        raw_ps = cfg.get('rateLimitPerSecond')
-        raw_pm = cfg.get('rateLimitPerMinute')
-        raw_mc = cfg.get('maxConcurrentRequests')
+        per_second = _limit(cfg, 'rateLimitPerSecond', DEFAULT_MAX_PER_SECOND)
+        per_minute = _limit(cfg, 'rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE)
+        concurrent = _limit(cfg, 'maxConcurrentRequests', DEFAULT_MAX_CONCURRENT)
 
-        # If all three are explicitly set to 0, disable rate limiting entirely.
-        def _is_zero(raw: object) -> bool:
-            if raw is None:
-                return False
-            try:
-                return int(raw) == 0
-            except (TypeError, ValueError):
-                return False
-
-        if _is_zero(raw_ps) and _is_zero(raw_pm) and _is_zero(raw_mc):
+        if per_second == 0 and per_minute == 0 and concurrent == 0:
             return None
 
-        return RateLimiter(
-            max_per_second=config_int(cfg, 'rateLimitPerSecond', DEFAULT_MAX_PER_SECOND, min_value=1),
-            max_per_minute=config_int(cfg, 'rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE, min_value=1),
-            max_concurrent=config_int(cfg, 'maxConcurrentRequests', DEFAULT_MAX_CONCURRENT, min_value=1),
+        return RateLimits(
+            per_second=per_second or DEFAULT_MAX_PER_SECOND,
+            per_minute=per_minute or DEFAULT_MAX_PER_MINUTE,
+            concurrent=concurrent or DEFAULT_MAX_CONCURRENT,
         )
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            server_name = str((cfg.get('serverName') or '')).strip()
-            if not server_name:
-                warning('serverName is required')
-
-            _, patterns = self._build_guardrails(cfg)
-            config_auth = self._build_config_auth(cfg)
-            default_headers = self._build_default_headers(cfg)
-            reason = self._whitelist_reason(config_auth, default_headers)
-            if not patterns and not reason:
-                warning('URL whitelist is empty — all public URLs will be allowed')
-            self._require_pinned_whitelist(patterns, reason)
-            unused = self._unused_auth_fields(cfg)
-            if unused:
-                warning(
-                    f'authType is {_config_text(cfg, "authType") or "none"!r}; {", ".join(unused)} will not be sent'
-                )
-        except Exception as e:
-            warning(str(e))
-
-    def endGlobal(self) -> None:
-        self.enabled_methods = set()
-        self.url_patterns = []
-        self.config_auth = None
-        self.default_headers = {}
-        self.rate_limiter = None

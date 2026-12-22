@@ -24,7 +24,7 @@
 """Tests for ``AccountBase.resolve_db_dsn`` — the env-gated DB broker call.
 
 The broker contract (locked 2026-07-23, shipped as saas #381):
-``POST {ROCKETRIDE_DB_BROKER_URL} {"tenant_id": ...}`` with a Bearer token ->
+``POST {RR_DB_BROKER_URL} {"tenant_id": ...}`` with a Bearer token ->
 ``{"database", "role", "dsn", "created"}`` (only ``dsn`` is read), idempotent.
 A real localhost HTTP server plays the broker so the actual urllib code path
 is exercised.
@@ -121,8 +121,8 @@ def broker(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{server.server_port}/provision'
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', url)
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', TEST_TOKEN)
+    monkeypatch.setenv('RR_DB_BROKER_URL', url)
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', TEST_TOKEN)
     yield _FakeBroker
     server.shutdown()
     server.server_close()
@@ -133,23 +133,35 @@ def _resolve(client_id: str) -> str:
 
 
 def test_unconfigured_env_raises_no_cloud_db_error(monkeypatch):
-    monkeypatch.delenv('ROCKETRIDE_DB_BROKER_URL', raising=False)
-    monkeypatch.delenv('ROCKETRIDE_DB_BROKER_TOKEN', raising=False)
+    monkeypatch.delenv('RR_DB_BROKER_URL', raising=False)
+    monkeypatch.delenv('RR_DB_BROKER_TOKEN', raising=False)
     with pytest.raises(NotImplementedError, match='no RocketRide cloud database is configured on this server'):
         _resolve('tenant-1')
+
+
+def test_the_open_source_account_raises_the_same_no_cloud_db_error(monkeypatch):
+    # The OSS edition keeps the base's broker call: an override there that answered without a configured
+    # broker would hand the doors a database no server set up
+    from ai.account.oss import Account as OssAccount
+
+    monkeypatch.delenv('RR_DB_BROKER_URL', raising=False)
+    monkeypatch.delenv('RR_DB_BROKER_TOKEN', raising=False)
+    account = OssAccount.__new__(OssAccount)
+    with pytest.raises(NotImplementedError, match='no RocketRide cloud database is configured on this server'):
+        asyncio.run(account.resolve_db_dsn('tenant-1'))
 
 
 @pytest.mark.parametrize(
     ('url', 'token', 'missing'),
     [
-        ('', TEST_TOKEN, 'ROCKETRIDE_DB_BROKER_URL'),
-        ('https://broker.example/provision', '   ', 'ROCKETRIDE_DB_BROKER_TOKEN'),
-        (' ', '', 'ROCKETRIDE_DB_BROKER_URL, ROCKETRIDE_DB_BROKER_TOKEN'),
+        ('', TEST_TOKEN, 'RR_DB_BROKER_URL'),
+        ('https://broker.example/provision', '   ', 'RR_DB_BROKER_TOKEN'),
+        (' ', '', 'RR_DB_BROKER_URL, RR_DB_BROKER_TOKEN'),
     ],
 )
 def test_missing_broker_variables_named_without_values(monkeypatch, url, token, missing):
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', url)
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', token)
+    monkeypatch.setenv('RR_DB_BROKER_URL', url)
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', token)
     with pytest.raises(NotImplementedError) as excinfo:
         _resolve('tenant-1')
     assert str(excinfo.value) == f'no RocketRide cloud database is configured on this server (missing: {missing})'
@@ -209,7 +221,7 @@ def test_broker_4xx_raises_runtime_error(broker):
 
 
 def test_bad_token_raises_runtime_error(broker, monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', 'wrong')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'wrong')
     with pytest.raises(RuntimeError, match='rejected provision.*401'):
         _resolve('tenant-1')
 
@@ -241,8 +253,8 @@ def test_missing_dsn_in_response_raises(broker):
 
 
 def test_unreachable_broker_raises(monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'http://127.0.0.1:9/provision')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', TEST_TOKEN)
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'http://127.0.0.1:9/provision')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', TEST_TOKEN)
     with pytest.raises(RuntimeError, match='unreachable'):
         _resolve('tenant-1')
 
@@ -261,8 +273,8 @@ def test_http_broker_url_rejected_for_non_localhost(monkeypatch):
     """The broker token can resolve any tenant's DSN — never send it over
     plain http to a remote host (a deployment typo must fail loudly).
     """
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'http://broker.internal/provision')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', TEST_TOKEN)
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'http://broker.internal/provision')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', TEST_TOKEN)
     with pytest.raises(RuntimeError, match='must use https'):
         _resolve('tenant-1')
 

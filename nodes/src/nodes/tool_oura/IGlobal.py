@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,64 +24,72 @@
 """
 Oura tool node - global (shared) state.
 
-Resolves the Oura API bearer token (an OAuth2 access token, or a legacy
-personal access token issued before their Dec 2025 deprecation) from node
-config, connection config, or the ROCKETRIDE_OURA_TOKEN environment variable.
+Reads the Oura API bearer token (an OAuth2 access token, or a legacy personal
+access token issued before their Dec 2025 deprecation) from the node's Oura
+connection (held on the instance), and opens the HTTP client every request goes
+through.
 """
 
 from __future__ import annotations
 
-import os
+import httpx
+from rocketlib import IGlobalBase
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from .oura_client import open_client
+
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'oura'
 
 
 class IGlobal(IGlobalBase):
     """Global state for tool_oura."""
 
     token: str = ''
-
-    @staticmethod
-    def _get_token(cfg: dict, conn_config: dict) -> str:
-        """Resolve the Oura token from node config, connection config, or env."""
-        token = str((cfg.get('token') or '')).strip()
-        if token:
-            return token
-        token = str((conn_config.get('token') or '')).strip()
-        if token:
-            return token
-        return str((os.environ.get('ROCKETRIDE_OURA_TOKEN') or '')).strip()
+    client: httpx.Client | None = None
 
     def beginGlobal(self) -> None:
-        """Validate credentials and install dependencies for execution mode.
+        """Install dependencies for execution mode, fetch the connection's token and open the HTTP client.
 
         Raises:
-            Exception: If no Oura token is available from any source, so the
-                pipeline fails early with a node-specific message.
+            Exception: No Oura connection could be had, or its token is empty,
+                so the pipeline fails early with a node-specific message.
         """
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
         from depends import load_depends
 
         load_depends(__file__)
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        self.token = self._get_token(cfg, self.glb.connConfig)
+        # The token is the Oura connection's, held on this instance; there is no process-env fallback
+        self.token = self._fetch_connection()
 
-        if not self.token:
-            raise Exception('tool_oura: token is required (set it in the node config or ROCKETRIDE_OURA_TOKEN)')
+        # The one client (base URL and bearer) every request of this configuration goes through
+        self.client = open_client(self.token)
 
-    def validateConfig(self) -> None:
-        """Surface a missing-token warning in the editor without starting the backend."""
+    def _fetch_connection(self) -> str:
+        """
+        The Oura connection's access token, fetched from the server for this control.
+
+        Returns:
+            The token; it goes only to the Oura API (``open_client``'s fixed base URL).
+
+        Raises:
+            Exception: No connection could be had (the server's words, and what to do), or its token is empty.
+                Never quotes the token.
+        """
         try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            if not self._get_token(cfg, self.glb.connConfig):
-                warning('token is required (or set ROCKETRIDE_OURA_TOKEN)')
+            fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
-            warning(str(e))
+            raise Exception(
+                f'tool_oura runs on an Oura connection, but none could be had ({e}); choose a connection for this '
+                'node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('token') or '').strip()
+        if not token:
+            raise Exception("tool_oura: the Oura connection's access token is empty")
+        return token
 
     def endGlobal(self) -> None:
-        """Release shared state."""
+        """Close the HTTP client and release shared state."""
+        if self.client is not None:
+            self.client.close()
+        self.client = None
         self.token = ''

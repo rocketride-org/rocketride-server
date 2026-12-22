@@ -20,13 +20,16 @@ The ``wave`` fixture in conftest.py loads the node's modules from source.
 
 from __future__ import annotations
 
-import json
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List
 
+import json5
 import pytest
+from rocketlib.config import ConfigError
 
+from ai.common.chat import ChatCall
 from ai.common.schema import Answer, AssistantMessage, QuestionHistory, ReasoningBlock, TextBlock, ToolCallBlock
 
 langchain_core = pytest.importorskip('langchain_core')
@@ -72,7 +75,13 @@ class ScriptedChatModel(BaseChatModel):
 class JsonChat:
     """An LLM driver without native tool calling. It answers JSON questions from a script."""
 
-    _model = 'json-only-model'
+    supports_tools = False
+
+    def resolve_call(self, settings):
+        return ChatCall(settings=settings, model='json-only-model', total_tokens=1, output_tokens=1, reasoning=False)
+
+    def calling(self, call):
+        return contextlib.nullcontext(call)
 
     def __init__(self, replies):
         self.replies = list(replies)
@@ -90,7 +99,12 @@ def _native_chat(replies):
 
     chat = ChatBase.__new__(ChatBase)
     chat.SUPPORTS_NATIVE_TOOLS = True
-    chat._model = 'native-model'
+    chat._control_call = ChatCall(
+        settings={}, model='native-model', total_tokens=16384, output_tokens=4096, reasoning=False
+    )
+    chat.usage_provider = 'scripted'
+    chat.connection = None
+    chat.resolve_call = lambda settings: chat._control_call
     chat._llm = ScriptedChatModel(replies=list(replies), requests=[], bound=[])
     return chat
 
@@ -101,8 +115,8 @@ class Host:
     def __init__(self, chat):
         from ai.common.llm_base import LLMBase
 
-        self.node = LLMBase.__new__(LLMBase)
-        self.node.IGlobal = SimpleNamespace(_chat=chat)
+        node = type('Node', (LLMBase,), {'IGlobal': SimpleNamespace(_chat=chat), 'settings': {}})
+        self.node = node.__new__(node)
         self.turns = self.texts = 0
 
     def invoke(self, param):
@@ -138,10 +152,22 @@ class Memory:
         return {'ok': True}
 
 
-def _driver(wave, **config):
-    """The driver, built from node config through the real Config merge, with its tools faked."""
-    glb = SimpleNamespace(logicalType='agent_rocketride', connConfig=config)
-    driver = wave.rocketride_agent.RocketRideDriver(SimpleNamespace(glb=glb))
+def _settings(**config):
+    """A call's settings for stored node config ``config``, through the real resolver (``IGlobalBase.config``)."""
+    from rocketlib import IGlobalBase
+
+    iglobal = IGlobalBase()
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig=config)
+    return iglobal.config.overlay(None)
+
+
+def _driver(wave):
+    """The driver, built as its IGlobal does, with its tools faked."""
+    from rocketlib import IGlobalBase
+
+    iglobal = IGlobalBase()
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.agent_rocketride', connConfig={})
+    driver = wave.rocketride_agent.RocketRideDriver(iglobal, process=iglobal.process)
     driver.sendSSE = lambda *a, **kw: None
     driver.tool_calls = []
 
@@ -153,9 +179,9 @@ def _driver(wave, **config):
     return driver
 
 
-def _context(wave, llm=None, tools=TOOLS):
+def _context(wave, llm=None, tools=TOOLS, **config):
     return wave.rocketride_agent.AgentContext(
-        invoker=None,
+        invoker=SimpleNamespace(settings=_settings(**config)),
         llm=llm,
         tools=SimpleNamespace(list=tools),
         memory=Memory(),
@@ -187,27 +213,17 @@ def _call(name, args, call_id='c1'):
 
 
 def test_native_tool_calling_is_off_unless_set(wave):
-    """The node default, the services.json default and a stored "false" all keep the JSON path."""
-    services = json.loads((Path(wave.planner.__file__).parent / 'services.json').read_text())
+    """The node default and the services.json default keep the JSON path; a stored string is refused."""
+    services = json5.loads((Path(wave.planner.__file__).parent / 'services.json').read_text())
 
-    assert services['preconfig']['profiles']['default']['native_tools'] is False
-    assert services['fields']['native_tools']['default'] is False
-    assert 'native_tools' in services['fields']['agent_rocketride.default']['properties']
-    assert _driver(wave)._native_tools is False
-    assert _driver(wave, native_tools='false')._native_tools is False
-    assert _driver(wave, native_tools=True)._native_tools is True
-
-
-def test_a_default_run_never_sends_a_turn(wave):
-    """Off by default: the planner asks for JSON replies, exactly as before."""
-    host = Host(JsonChat([{'done': True, 'answer': 'Twelve.'}]))
-    driver = _driver(wave)
-
-    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
-
-    assert answer == 'Twelve.'
-    assert (host.turns, host.texts) == (0, 1)
-    assert 'native_fallback' not in trace
+    assert services['propertyDefinitions']['native_tools']['default'] is False
+    assert 'native_tools' in services['properties']
+    settings = wave.rocketride_agent.WaveSettings.of
+    assert settings(_settings()).native_tools is False
+    assert settings(_settings(native_tools=False)).native_tools is False
+    assert settings(_settings(native_tools=True)).native_tools is True
+    with pytest.raises(ConfigError, match='expects boolean'):
+        _settings(native_tools='false')
 
 
 # ---------------------------------------------------------------------------
@@ -501,9 +517,9 @@ def test_a_native_run_calls_tools_feeds_results_back_and_answers(wave):
         ]
     )
     host = Host(chat)
-    driver = _driver(wave, native_tools=True)
+    driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
     assert answer == 'Twelve orders were placed today.'
     assert trace['stop_reason'] == 'done' and 'native_fallback' not in trace
@@ -533,9 +549,9 @@ def test_a_node_without_native_tools_falls_back_to_json_for_the_whole_run(wave, 
             ]
         )
     )
-    driver = _driver(wave, native_tools=True)
+    driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
     assert answer == 'Twelve.'
     assert driver.tool_calls == [('db.query', {'sql': 'select 1'})]
@@ -580,9 +596,9 @@ def test_a_provider_failure_on_the_native_path_is_not_hidden(wave):
     chat._llm = Down(replies=[], requests=[], bound=[])
     chat.map_exception = lambda e: e
     host = Host(chat)
-    driver = _driver(wave, native_tools=True)
+    driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
     assert answer.startswith('LLM error:') and 'invalid api key' in answer
     assert trace['stop_reason'] == 'error' and 'native_fallback' not in trace
@@ -593,9 +609,9 @@ def test_a_failed_json_retry_keeps_the_fallback_reason_for_the_trace(wave, monke
     """The refusal is logged and the run then fails: the error trace still says why it was on the JSON path."""
     monkeypatch.setattr(wave.planner, 'warning', lambda message: None)
     host = Host(JsonChat([]))  # the JSON question after the refusal has no reply to give
-    driver = _driver(wave, native_tools=True)
+    driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
     assert answer.startswith('LLM error:')
     assert trace['stop_reason'] == 'error'

@@ -6,14 +6,17 @@ transport, LLMBase writes the answer, and the response node's result is read bac
 ``Answer.fromResult``, as a client would.
 """
 
+import contextlib
 import importlib.util
 import json
 import sys
 from pathlib import Path
 
 import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
-from ai.common.config import Config
+from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
 from ai.common.schema import Answer, Question
 
@@ -38,15 +41,12 @@ class _Inst:
         self.currentObject = _Obj()
 
 
-class _Glob:
-    laneName = None
-    lanes = None
-
-
 def _response_node() -> IInstance:
     node = IInstance.__new__(IInstance)
     node.instance = _Inst()
-    node.IGlobal = _Glob()
+    # The result keys beginInstance reads from the call's settings: none configured
+    node._lane_name = None
+    node._lanes = {}
     return node
 
 
@@ -89,6 +89,61 @@ def test_text_answers_keep_their_tokens_beside_them():
     assert 'tokens' not in response['result_types']
 
 
+def test_a_count_that_is_not_a_number_does_not_fail_the_answer():
+    """An answer written from outside may carry anything as a count; its text is kept and the real counts are summed."""
+    node = _response_node()
+    good, odd = Answer(), Answer()
+    good.setAnswer('one')
+    good.tokens = {'input': 5, 'output': 2, 'cache_read': 0, 'cache_creation': 0}
+    odd.setAnswer('two')
+    odd.tokens = {'input': 'unknown', 'output': 3.0, 'cache_read': float('nan'), 'cache_creation': True}
+
+    for answer in (good, odd):
+        node.writeAnswers(answer)
+
+    response = node.instance.currentObject.response
+    assert response['answers'] == ['one', 'two']
+    assert response['tokens'] == {'input': 5, 'output': 5, 'cache_read': 0, 'cache_creation': 0}
+
+
+def test_a_count_too_large_to_be_one_does_not_fail_the_answer():
+    """The result object takes a whole number up to 2**31 - 1; a count beyond it is left out, not a failed write."""
+    node = _response_node()
+    answer = Answer()
+    answer.setAnswer('one')
+    answer.tokens = {'input': 10**400, 'output': 1, 'cache_read': 1e300, 'cache_creation': 2**31}
+
+    node.writeAnswers(answer)
+
+    response = node.instance.currentObject.response
+    assert response['answers'] == ['one']
+    assert response['tokens'] == {'input': 0, 'output': 1, 'cache_read': 0, 'cache_creation': 0}
+
+
+def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
+    """Each count may be as large as a count can be; their sum is held at that bound."""
+    node = _response_node()
+    for text in ('one', 'two', 'three'):
+        answer = Answer()
+        answer.setAnswer(text)
+        answer.tokens = {'input': 2**31 - 1, 'output': 1}
+        node.writeAnswers(answer)
+
+    response = node.instance.currentObject.response
+    assert response['answers'] == ['one', 'two', 'three']
+    assert response['tokens'] == {'input': 2**31 - 1, 'output': 3, 'cache_read': 0, 'cache_creation': 0}
+
+
+def test_the_bound_is_within_what_the_engines_result_object_takes():
+    """The node clamps every count at its own bound; the engine's result object holds that bound and more (64-bit)."""
+    from response.IInstance import _MAX_COUNT
+
+    result = rocketlib.IJson()
+    for value in (_MAX_COUNT, _MAX_COUNT + 1, 2**63 - 1):
+        result['tokens'] = {'input': value}
+        assert result['tokens']['input'] == value
+
+
 def _anthropic_chat(monkeypatch, bodies):
     pytest.importorskip('langchain_anthropic')
     import langchain_anthropic.chat_models as lca
@@ -116,22 +171,17 @@ def _anthropic_chat(monkeypatch, bodies):
         bodies.append(json.loads(request.content))
         return lib.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(reply).encode())
 
-    monkeypatch.setattr(
-        lca,
-        '_get_default_httpx_client',
-        lambda **kw: lib.Client(transport=lib.MockTransport(transport), base_url=kw['base_url']),
-    )
-    config = {
-        'model': 'claude-sonnet-4-6',
-        'apikey': 'sk-ant-test',
-        'modelTotalTokens': 200000,
-        'modelOutputTokens': 8192,
-    }
-    monkeypatch.setattr(Config, 'getNodeConfig', staticmethod(lambda *a, **k: dict(config)))
+    # The chat is built as the IGlobal builds it, from the control's view and the connection's
+    # key; the model and its windows are the call's, resolved from the node's settings (the same view here)
+    schema = rocketlib.getServiceSchema('rocketride.llm_anthropic')
+    assert schema is not None, 'llm_anthropic is not registered with the engine'
+    view = resolveConfig(schema, {'model': 'claude-sonnet-4-6'})
     spec = importlib.util.spec_from_file_location('_turn_llm_anthropic', NODES_SRC / 'llm_anthropic' / 'anthropic.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.Chat('llm_anthropic', {}, {})
+    # The chat builds its own HTTP client; the stand-in answers every request it sends
+    monkeypatch.setattr(mod, 'DefaultHttpxClient', lambda **kw: lib.Client(transport=lib.MockTransport(transport)))
+    return mod.Chat('llm_anthropic', view.restricted(refuse_params=True), {}, 'sk-ant-test'), view
 
 
 class _LLMInner:
@@ -144,10 +194,12 @@ class _LLMInner:
         pass
 
 
-def _run(chat, question_json: str) -> dict:
+def _run(chat, question_json: str, settings=None) -> dict:
     response = _response_node()
-    llm = LLMBase.__new__(LLMBase)
-    llm.IGlobal = type('G', (), {'_chat': chat})()
+    ig = type('G', (), {'_chat': chat})()
+    # A node of the real base: its settings resolve the call
+    cls = type('Node', (LLMBase,), {'IGlobal': ig, 'settings': settings if settings is not None else {}})
+    llm = cls.__new__(cls)
     llm.instance = _LLMInner(response)
     llm.writeQuestions(Question.model_validate_json(question_json))
     return response.instance.currentObject.response
@@ -155,7 +207,8 @@ def _run(chat, question_json: str) -> dict:
 
 def test_a_turn_from_client_json_to_result_and_back(monkeypatch):
     bodies = []
-    result = _run(_anthropic_chat(monkeypatch, bodies), json.dumps(FIXTURE['question']))
+    chat, view = _anthropic_chat(monkeypatch, bodies)
+    result = _run(chat, json.dumps(FIXTURE['question']), view)
 
     entry = result['answers'][0]
     assert set(entry) == {'message', 'stopReason', 'tokens'}
@@ -171,7 +224,12 @@ def test_a_turn_from_client_json_to_result_and_back(monkeypatch):
 
 def test_a_refused_turn_reaches_the_client_as_a_typed_error():
     class _NoTools:
-        _model = 'some-model'
+        def resolve_call(self, settings):
+            return ChatCall(settings=settings, model='some-model', total_tokens=1, output_tokens=1, reasoning=False)
+
+        @contextlib.contextmanager
+        def calling(self, call):
+            yield call
 
         def chat(self, question):
             raise AssertionError('the provider must not be called')

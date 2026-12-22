@@ -64,6 +64,8 @@ export interface ServerAppEntry {
 	public?: boolean;
 	/** Resolved app version (semver) — built-in package version, marketplace active version, or deployed pin. */
 	version?: string;
+	/** `'pipe'` on an agent entry (a published pipeline): a launcher of its host app, never a remote. */
+	kind?: string;
 	// (entry / dev / devEntries are RETIRED: the server carries no dev rows —
 	// dev previews are LOCAL-FIRST, registered client-side in the preview
 	// page. Published versions resolve by registryVersion alone.)
@@ -94,6 +96,49 @@ const serverAppModules = new Map<string, string>();
 // loaded container corrupts its shared getters), so the version selector
 // consults this to decide repoint-in-place vs full reload.
 const loadedModules = new Set<string>();
+
+// The entry each MF container COMMITTED to (moduleId -> entry URL): the one it
+// was registered at when its first successful load started. A loaded
+// container keeps running that code for the document's lifetime, whatever is
+// registered for it later (a refused repoint, a later manifest batch). Read
+// by loadedRegistryVersion: what the app's client stamps on a run of the
+// app's own pipe. The manifest entry's registryVersion is where the
+// NEXT load would resolve, which an override of an unloaded app or a refused
+// repoint leaves apart from the code actually running.
+const committedEntries = new Map<string, string>();
+
+// Apps whose current descriptor came from a local override (no registry version's code)
+const localDescriptors = new Set<string>();
+
+/** `/apps/<id>/v<N>/remoteEntry.js` -> N; anything else (a dev entry) has no registry version. */
+const VERSIONED_ENTRY = /\/v(\d+)\/remoteEntry\.js$/;
+
+/**
+ * The registry version an app's loaded code came from, or undefined when it
+ * came from no versioned entry (a local override, a dev remote) or has not
+ * loaded.
+ *
+ * @param appId - The app id (not the container name).
+ * @returns The version, or undefined.
+ */
+export function loadedRegistryVersion(appId: string): number | undefined {
+	if (localDescriptors.has(appId)) return undefined;
+	const moduleId = serverAppModules.get(appId);
+	const entry = moduleId === undefined ? undefined : committedEntries.get(moduleId);
+	const match = entry ? VERSIONED_ENTRY.exec(entry) : null;
+	return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Marks a container loaded, committing it to the entry its load ran against when this is its first successful load.
+ *
+ * @param moduleId - The MF container name.
+ * @param entry - The entry registered for it when the load started.
+ */
+function commitLoaded(moduleId: string, entry: string | undefined): void {
+	if (!loadedModules.has(moduleId) && entry !== undefined) committedEntries.set(moduleId, entry);
+	loadedModules.add(moduleId);
+}
 
 // MF containers with a load currently IN FLIGHT, counted per container. A
 // container is committed to its entry from the moment its load STARTS, not
@@ -680,9 +725,10 @@ export async function loadAppModule<T = unknown>(appId: string, modulePath: stri
 	const moduleId = serverAppModules.get(appId) ?? localAppMetas.get(appId)?.moduleId;
 	if (!moduleId) return null;
 	markPending(moduleId);
+	const entry = registeredEntries.get(moduleId);
 	try {
 		const mod = (await loadRemote(`${moduleId}/${modulePath}`)) as T;
-		loadedModules.add(moduleId);
+		commitLoaded(moduleId, entry);
 		return mod;
 	} catch {
 		return null; // an older build of the app without that entry, or the container failed to load
@@ -774,10 +820,16 @@ export function resetRemote(moduleId: string): void {
  * (push or URL convention) owns its container via devRemoteModules, which
  * this resolution path never touches.
  *
+ * An agent entry (`kind: 'pipe'`, plan 9.1) never resolves: it is a
+ * launcher of its host app, whose own entry carries the load URL, and its
+ * `moduleId` IS the host's — registering it would repoint the host's
+ * container at the pipe's address.
+ *
  * @param a - The server app entry.
- * @returns The load URL, or null when nothing resolves (no built UI yet).
+ * @returns The load URL, or null when nothing resolves (no built UI yet, or an agent).
  */
 export function resolveServerEntry(a: ServerAppEntry): string | null {
+	if (a.kind === 'pipe') return null;
 	const o = getAppVersionOverrides()[a.id];
 	if (o) return versionedEntryUrl(a.id, o.version);
 	return typeof a.registryVersion === 'number' ? versionedEntryUrl(a.id, a.registryVersion) : null;
@@ -861,10 +913,17 @@ export function registerAndMapApps(serverApps: ServerAppEntry[]): AppManifestEnt
 			// dev registration made after mapping still takes effect (and its
 			// removal restores the remote) without re-mapping the manifest.
 			const local = localOverrides.get(a.id);
-			if (local) return local();
+			if (local) {
+				// A local descriptor runs no registry version's code
+				localDescriptors.add(a.id);
+				return local();
+			}
+			localDescriptors.delete(a.id);
 			// Pending marks the container committed for the WHOLE load — the
 			// dev takeover must not force-register it mid-flight.
 			markPending(a.moduleId);
+			// The entry this load runs against: the version the descriptor is
+			const entry = registeredEntries.get(a.moduleId);
 			let loading: Promise<{ default: AppDescriptor }>;
 			try {
 				loading = loadRemote(`${a.moduleId}/AppDescriptor`) as Promise<{ default: AppDescriptor }>;
@@ -877,7 +936,7 @@ export function registerAndMapApps(serverApps: ServerAppEntry[]): AppManifestEnt
 				.then((m) => {
 					// A resolved remote commits this container to its version
 					// for the document's lifetime (see isRemoteLoaded).
-					loadedModules.add(a.moduleId);
+					commitLoaded(a.moduleId, entry);
 					return m.default;
 				})
 				.finally(() => releasePending(a.moduleId));

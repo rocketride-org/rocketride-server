@@ -25,7 +25,8 @@
 
 ``build_exception`` copies an exception's ``code`` onto the DAP error packet,
 and ``DAPException`` exposes ``code`` / ``hint`` so a caller classifies a
-failure without matching the English message.
+failure without matching the English message; a ``TASK_AUTH_REQUIRED``
+refusal's ``missing`` nodes and ``authUrl`` likewise.
 """
 
 import inspect
@@ -102,6 +103,16 @@ def test_exception_code_and_hint_default_to_none():
     assert e.hint is None
 
 
+def test_exception_reads_no_names_from_the_packet():
+    """A ``names`` list in a packet stays in ``dap_result`` only: the exception has no field for it."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException({'message': 'refused', 'code': 'TASK_STOPPED', 'names': ['ROCKETRIDE_A']})
+
+    assert not hasattr(e, 'names')
+    assert e.dap_result['names'] == ['ROCKETRIDE_A']
+
+
 async def test_a_refused_command_keeps_the_servers_code():
     """call() raises a CommandException carrying the code, still a RuntimeError."""
     from rocketride import RocketRideClient
@@ -141,7 +152,7 @@ async def test_a_refused_validation_keeps_the_code():
     from rocketride.core.exceptions import CommandException
 
     try:
-        await _refusing_client().validate({'components': []})
+        await _refusing_client().validate({'schema': 2, 'components': []})
     except CommandException as e:
         assert e.code == 'NODE_NOT_ENTITLED'
         assert str(e) == 'Pipeline validation failed: acme.echo is not published to you'
@@ -162,6 +173,19 @@ async def test_a_refused_restart_keeps_the_code():
     assert [m['command'] for m in client.sent] == ['restart']
 
 
+async def test_a_restart_without_the_control_id_is_refused_before_anything_is_sent():
+    """``token`` is optional in the signature (SDK 1.x code still calls) and required to run."""
+    for missing in ({}, {'token': None}, {'token': ''}):
+        client = _refusing_client()
+        try:
+            await client.restart(project_id='p', source='s', pipeline={}, **missing)
+        except ValueError as e:
+            assert 'get_task_token' in str(e)
+        else:
+            raise AssertionError(f'restart({missing}) did not raise')
+        assert client.sent == []
+
+
 def test_a_refusal_crosses_a_process_boundary():
     import pickle
 
@@ -173,3 +197,218 @@ def test_a_refusal_crosses_a_process_boundary():
     assert (
         type(e) is CommandException and e.code == 'NODE_NOT_ENTITLED' and str(e) == 'acme.echo is not published to you'
     )
+
+
+AUTH_URL = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents'
+MISSING = [
+    {
+        'node': 'qdrant_1',
+        'title': 'Product docs',
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'reason': 'no_connection_name',
+        'text': 'names no connection',
+    },
+    {
+        'node': 'qdrant_2',
+        'title': 'Qdrant',
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'name': 'Vectors',
+        'reason': 'not_allowed',
+        'level': 'user',
+        'scopes': [{'field': 'collection', 'value': 'docs'}],
+        'credentialId': 'row-1',
+        # The node's own sentence, carried through as the server sent it
+        'text': 'Vectors (yours) does not allow docs',
+    },
+]
+
+
+def _auth_refusal(**extra):
+    """A ``TASK_AUTH_REQUIRED`` packet as the server sends it."""
+    return {
+        'success': False,
+        'message': 'The pipeline cannot start',
+        'code': 'TASK_AUTH_REQUIRED',
+        'missing': MISSING,
+        **extra,
+    }
+
+
+def test_exception_exposes_the_credential_refusal():
+    """``missing`` and ``authUrl``: the names the TypeScript SDK reads."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException(_auth_refusal(authUrl=AUTH_URL))
+
+    assert e.missing == tuple(MISSING)
+    assert e.authUrl == AUTH_URL
+
+
+def test_each_refused_node_carries_the_title_a_person_gave_it():
+    """A screen names the node as its person does ("Product docs"), not by its id ("qdrant_1")."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException(_auth_refusal())
+
+    assert [(entry['node'], entry['title']) for entry in e.missing] == [
+        ('qdrant_1', 'Product docs'),
+        ('qdrant_2', 'Qdrant'),
+    ]
+
+
+def test_the_credential_refusal_fields_default_to_empty():
+    """Any other failure, or a server with no public origin: no nodes, no page."""
+    e = DAPException({'message': 'boom'})
+
+    assert e.missing == () and e.authUrl is None
+    assert DAPException({'message': 'boom', 'missing': 'qdrant_1', 'authUrl': 7}).missing == ()
+
+
+def test_a_refusal_no_node_is_to_blame_for_carries_its_reason_beside_an_empty_missing():
+    """A departed publisher's personal schedule: ``reason`` ``publisher_left``, no ``missing`` entry; none otherwise."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException({**_auth_refusal(), 'missing': [], 'reason': 'publisher_left'})
+
+    assert (getattr(e, 'reason', None), e.missing) == ('publisher_left', ())
+    assert getattr(CommandException(_auth_refusal()), 'reason', 'absent') is None
+    assert getattr(DAPException({'message': 'boom', 'reason': 7}), 'reason', 'absent') is None
+    assert getattr(DAPException({'message': 'boom', 'reason': ''}), 'reason', 'absent') is None
+
+
+def test_an_invalid_argument_names_its_field():
+    """R307: the argument a TASK_INVALID_ARGUMENT names, by its name; none for a packet without one, or not a string."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException({'message': 'taken', 'code': 'TASK_INVALID_ARGUMENT', 'field': 'name'})
+    assert e.code == 'TASK_INVALID_ARGUMENT' and e.field == 'name'
+    assert DAPException({'message': 'boom'}).field is None
+    assert DAPException({'message': 'boom', 'field': 7}).field is None
+    assert DAPException({'message': 'boom', 'field': ''}).field is None
+
+
+def test_an_invalid_argument_names_the_argument_that_answers_it():
+    """T1: requires names the argument a refusal is met by (secretFields); none when absent, empty or not a string."""
+    from rocketride.core.exceptions import CommandException
+
+    packet = {'message': 'moved', 'code': 'TASK_INVALID_ARGUMENT', 'field': 'fields.url', 'requires': 'secretFields'}
+    e = CommandException(packet)
+    assert (e.field, e.requires) == ('fields.url', 'secretFields')
+    assert DAPException({'message': 'boom'}).requires is None
+    assert DAPException({'message': 'boom', 'requires': 7}).requires is None
+    assert DAPException({'message': 'boom', 'requires': ''}).requires is None
+    moved = CommandException({**packet, 'fields': ['fields.url', 'fields.caCertificate', 7, '']})
+    assert moved.fields == ['fields.url', 'fields.caCertificate']
+    assert DAPException({'message': 'boom'}).fields is None
+    assert DAPException({'message': 'boom', 'fields': 'fields.url'}).fields is None
+
+
+def test_the_settings_section_an_auth_url_opens_is_the_servers():
+    """The landing, exactly as the server writes it (``CONNECTIONS_LANDING_SECTION``)."""
+    from rocketride.core import CONNECTIONS_LANDING_SECTION
+
+    assert CONNECTIONS_LANDING_SECTION == 'agent-connections:agents'
+
+
+def test_only_well_formed_missing_entries_are_kept_with_their_declared_fields():
+    e = DAPException(
+        {
+            'message': 'refused',
+            'missing': [
+                {'node': 'a', 'type': 'qdrant', 'label': 'Qdrant', 'reason': 'no_connection_name', 'text': 't', 'x': 1},
+                {'node': 'b', 'type': 'qdrant', 'label': 'Qdrant', 'reason': 'no_connection_name'},
+                None,
+                'c',
+                {
+                    'node': 'd',
+                    'type': 'qdrant',
+                    'label': 'Qdrant',
+                    'name': 'Vectors',
+                    'reason': 'not_allowed',
+                    'level': 'org',
+                    'scopes': [{'field': 'collection', 'value': 'x'}, 'x', 2],
+                    'credentialId': 5,
+                    'text': 'u',
+                },
+            ],
+        }
+    )
+
+    # An entry without its sentence (text) is dropped; a field that is not its type is left out
+    assert e.missing == (
+        {'node': 'a', 'type': 'qdrant', 'label': 'Qdrant', 'reason': 'no_connection_name', 'text': 't'},
+        {
+            'node': 'd',
+            'type': 'qdrant',
+            'label': 'Qdrant',
+            'name': 'Vectors',
+            'reason': 'not_allowed',
+            'level': 'org',
+            'scopes': [{'field': 'collection', 'value': 'x'}],
+            'text': 'u',
+        },
+    )
+
+
+async def test_a_use_refused_for_credentials_carries_the_nodes_and_the_page():
+    from rocketride import RocketRideClient
+    from rocketride.core.exceptions import CommandException
+
+    client = RocketRideClient(uri='http://localhost:1', auth='key')
+
+    async def request(message, timeout=None):
+        return _auth_refusal(authUrl=AUTH_URL)
+
+    client.request = request
+    try:
+        await client.use(pipeline={'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+    except CommandException as e:
+        assert e.code == 'TASK_AUTH_REQUIRED'
+        assert e.missing == tuple(MISSING)
+        assert e.authUrl == AUTH_URL
+    else:
+        raise AssertionError('use() did not raise')
+
+
+async def test_a_validation_refused_for_credentials_keeps_the_nodes():
+    from rocketride import RocketRideClient
+    from rocketride.core.exceptions import CommandException
+
+    client = RocketRideClient(uri='http://localhost:1', auth='key')
+
+    async def request(message, timeout=None):
+        return _auth_refusal()
+
+    client.request = request
+    try:
+        await client.validate({'schema': 2, 'components': []})
+    except CommandException as e:
+        assert e.missing == tuple(MISSING)
+        # A server with no public origin sends no page
+        assert e.authUrl is None
+    else:
+        raise AssertionError('validate() did not raise')
+
+
+def test_the_credential_refusal_crosses_a_process_boundary():
+    import pickle
+
+    from rocketride.core.exceptions import CommandException
+
+    e = pickle.loads(pickle.dumps(CommandException(_auth_refusal(authUrl=AUTH_URL))))
+    assert e.missing == tuple(MISSING) and e.authUrl == AUTH_URL
+    left = pickle.loads(pickle.dumps(CommandException({**_auth_refusal(), 'missing': [], 'reason': 'publisher_left'})))
+    assert getattr(left, 'reason', None) == 'publisher_left'
+
+
+def test_an_empty_or_null_message_keeps_the_default_text(monkeypatch):
+    """DAPException and get_web_response fall back to their default text when the message is empty or null."""
+    import sys
+
+    assert str(DAPException({'message': None, 'command': 'x'})) == 'Unknown DAP error'
+    assert str(DAPException({'message': '', 'command': 'x'})) == 'Unknown DAP error'
+
+    monkeypatch.setitem(sys.modules, 'ai.web', None)
+    assert _Base().get_web_response({'success': False, 'message': ''})['message'] == 'Unknown error'

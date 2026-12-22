@@ -43,6 +43,7 @@ def _build_import_stubs():
     rocketlib = MagicMock()
     rocketlib.IInstanceBase = object
     rocketlib.IGlobalBase = object
+    rocketlib.IValidatorBase = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
@@ -123,8 +124,10 @@ for _name, _stub in _build_import_stubs().items():
 sheets_iinstance = importlib.import_module('nodes.tool_google_workspace.sheets.IInstance')
 sheets_client = importlib.import_module('nodes.tool_google_workspace.sheets.client')
 sheets_iglobal = importlib.import_module('nodes.tool_google_workspace.sheets.IGlobal')
+sheets_ivalidator = importlib.import_module('nodes.tool_google_workspace.sheets.IValidator')
 workspace_iinstance = importlib.import_module('nodes.tool_google_workspace.IInstance')
 workspace_iglobal = importlib.import_module('nodes.tool_google_workspace.IGlobal')
+workspace_ivalidator = importlib.import_module('nodes.tool_google_workspace.IValidator')
 ga = importlib.import_module('nodes.core.google_access')
 
 for _name in _added:
@@ -181,8 +184,13 @@ class FakeSheets:
 def _make(tier='write', results=None):
     """Build an IInstance wired to a FakeSheets and a real resolved GoogleAccess."""
     inst = sheets_iinstance.IInstance()
-    access = ga.resolve_google_access({'access': tier}, ga.SHEETS)
-    inst.IGlobal = types.SimpleNamespace(service=FakeSheets(results or {}), access=access)
+    access = ga.resolve_google_access({'sheetsAccess': tier}, ga.SHEETS)
+    service = FakeSheets(results or {})
+    # The control serves the service of a tier; the binding resolved its access once
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
+    inst.__dict__['_google_access'] = access
     return inst
 
 
@@ -296,7 +304,7 @@ def test_readonly_tier_allows_reads():
     inst = _make(tier='readonly', results={'get': {'values': [['ok']]}})
     out = inst.values_get({'spreadsheetId': 'ss1', 'range': 'A1'})
     assert out['values'] == [['ok']]
-    assert inst.IGlobal.access.can_write is False
+    assert inst._access().can_write is False
 
 
 def test_default_tier_is_write():
@@ -382,20 +390,9 @@ def test_check_connection_falls_back_to_grpc_status_without_error_info():
     assert out['errorReason'] == 'PERMISSION_DENIED'
 
 
-def test_check_connection_reports_missing_user_oauth_scope(monkeypatch):
-    monkeypatch.setattr(
-        workspace_iinstance,
-        'Config',
-        types.SimpleNamespace(
-            getNodeConfig=lambda *_args: {
-                'authType': 'user',
-                'userToken': json.dumps({'scope': 'https://www.googleapis.com/auth/drive.file'}),
-            }
-        ),
-    )
-
+def test_check_connection_reports_a_scope_the_sign_in_does_not_grant():
     inst = _make(tier='write')
-    inst.IGlobal.glb = types.SimpleNamespace(logicalType='tool_sheets', connConfig={})
+    inst.IGlobal.credential = types.SimpleNamespace(scopes=frozenset({'https://www.googleapis.com/auth/drive.file'}))
     out = inst.check_connection({})
 
     assert out['connection_ok'] is False
@@ -407,26 +404,35 @@ def test_check_connection_reports_missing_user_oauth_scope(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _services_json() -> dict:
+    """The service's services.sheets.json: JSON with ``//`` comment lines."""
+    text = _SERVICES_JSON.read_text(encoding='utf-8')
+    lines = [line for line in text.splitlines() if not line.strip().startswith('//')]
+    return json.loads('\n'.join(lines))
+
+
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text())
+    data = _services_json()
     assert data['classType'] == ['tool']
     assert data['capabilities'] == ['invoke']
     assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['prefix'] == 'sheets'
     assert data['path'] == 'nodes.tool_google_workspace.sheets'
-    assert 'sheets.access' in data['fields']
-    assert data['fields']['sheets.access']['default'] == 'write'
-    assert [row[0] for row in data['fields']['sheets.access']['enum']] == ['readonly', 'write']
-    # OAuth node: the framework can't drive it without live creds, so no dynamic test block.
+    assert data['propertyDefinitions']['sheetsAccess']['default'] == 'write'
+    assert [row[0] for row in data['propertyDefinitions']['sheetsAccess']['enum']] == ['readonly', 'write']
+    # No credential in the node's settings: it signs in with its Google connection
+    assert data['properties'] == ['type', 'sheetsAccess']
+    assert data['credentials']['type'] == 'google'
+    # Sign-in node: the framework can't drive it without live creds, so no dynamic test block.
     assert 'test' not in data
 
 
 def test_services_json_no_secret_defaults():
     """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text())
-    for prof in data['preconfig']['profiles'].values():
-        assert prof.get('serviceKey', '') == ''
-        assert prof.get('userToken', '') == ''
+    data = _services_json()
+    # The connection's fields come from the shared google.* definitions: the service declares no secret of its own
+    assert 'preconfig' not in data
+    for name, prop in data['propertyDefinitions'].items():
+        assert prop.get('type') not in ('oauth2', 'upload') and not prop.get('secret'), name
 
 
 # ---------------------------------------------------------------------------
@@ -683,17 +689,11 @@ def test_all_thirteen_tools_plus_diagnostic_present():
 # ---------------------------------------------------------------------------
 
 
-def test_token_scope_report_covered_missing_absent_and_malformed():
+def test_scope_report_covered_missing_and_absent():
     required = ['https://www.googleapis.com/auth/spreadsheets']
-    assert sheets_client.token_scope_report({}, required) == (set(), True, [])
-    covered_cfg = {'userToken': '{"scope": "https://www.googleapis.com/auth/spreadsheets"}'}
-    granted, covered, missing = sheets_client.token_scope_report(covered_cfg, required)
-    assert covered is True and missing == []
-    other_cfg = {'userToken': '{"scope": "https://www.googleapis.com/auth/unrelated"}'}
-    granted, covered, missing = sheets_client.token_scope_report(other_cfg, required)
-    assert covered is False and missing == required
-    with pytest.raises(ValueError):
-        sheets_client.token_scope_report({'userToken': '{bad'}, required)
+    assert sheets_client.scope_report(set(), required) == (True, [])
+    assert sheets_client.scope_report({'https://www.googleapis.com/auth/spreadsheets'}, required) == (True, [])
+    assert sheets_client.scope_report({'https://www.googleapis.com/auth/unrelated'}, required) == (False, required)
 
 
 # ---------------------------------------------------------------------------
@@ -705,29 +705,3 @@ def test_values_update_rejects_empty_values():
     inst = _make()
     with pytest.raises(ValueError, match='non-empty 2-D'):
         inst.values_update({'spreadsheetId': 'ss1', 'range': 'A1', 'values': []})
-
-
-def test_check_connection_reports_malformed_token(monkeypatch):
-    class _Cfg:
-        @staticmethod
-        def getNodeConfig(*_a, **_k):
-            return {'authType': 'user', 'userToken': '{bad json'}
-
-    monkeypatch.setattr(workspace_iinstance, 'Config', _Cfg)
-    inst = _make()
-    inst.IGlobal.glb = types.SimpleNamespace(logicalType='tool_sheets', connConfig={})
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert 'invalid user token' in out['scopeError']
-
-
-def test_validate_config_warns_for_malformed_user_token(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(
-        workspace_iglobal.Config, 'getNodeConfig', lambda *a, **k: {'authType': 'user', 'userToken': '{bad json'}
-    )
-    monkeypatch.setattr(workspace_iglobal, 'warning', warnings.append)
-    glb = sheets_iglobal.IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='sheets', connConfig={})
-    glb.validateConfig()
-    assert any('invalid' in message.lower() for message in warnings)

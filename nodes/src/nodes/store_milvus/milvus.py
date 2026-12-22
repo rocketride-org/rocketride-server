@@ -23,9 +23,14 @@
 
 # ------------------------------------------------------------------------------
 # Interface implementation for the Milvus store
+#
+# The store holds no address and no key: it sends on the client the IGlobal
+# built from the caller's "milvus" connection, which reaches that connection's
+# Milvus or Zilliz Cloud with its token.
 # ------------------------------------------------------------------------------
 # We now have real requirements, so load them before we start
 # loading our driver
+import base64
 import os
 from depends import depends  # type: ignore
 
@@ -33,7 +38,7 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 # Load what we need
-from typing import List, Callable, Dict, Any, cast
+from typing import List, Callable, Dict, Any, Mapping, cast
 import numpy as np
 from pymilvus import MilvusClient, DataType
 
@@ -42,16 +47,15 @@ import json
 import uuid
 import random
 import engLib
-
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.config import Config
-from nodes.store_milvus.mode import is_local
 
 # Default batch size for bulk upsert operations
 DEFAULT_BULK_INSERT_BATCH_SIZE = 50
 
-# Default connection timeout in seconds
+# The client's timeout in seconds. pymilvus bounds the connection with it (the
+# Connect call, and a reconnect after the channel fails); a call that names no
+# timeout of its own (all but remove's delete) has no deadline.
 DEFAULT_TIMEOUT = 60
 
 # Plain reads (search, get, paths, count, render) see every write of this process at once, and
@@ -63,6 +67,55 @@ READ_CONSISTENCY = 'Session'
 # markActive change, a control row a Session read did not find, and all reads of a collection
 # configured as Strong. A Strong read waits for the server's next time tick (about 0.4 s).
 STRONG_CONSISTENCY = 'Strong'
+
+# What stands in a connect error's text where the connection's token was
+SCRUBBED = '<scrubbed>'
+
+
+def connect_failure(error: BaseException, token: str) -> str:
+    """
+    The words of a failed connect: its kind, its status and its text, the connection's token scrubbed.
+
+    pymilvus wraps a failed connect in its own ``MilvusException`` ("Fail
+    connecting to server ..."), with the gRPC error that says why in its
+    chain: that ``RpcError`` is preferred, its status code and details. With
+    none in the chain, pymilvus's own code and message are used. Either can
+    quote the connection settings, the token among them, so the token and the
+    base64 form pymilvus sends are both replaced before the text is shown.
+    What is left names the cause: Milvus's own answer.
+
+    Args:
+        error: What the connect raised.
+        token: The connection's token, to keep out of the text.
+
+    Returns:
+        ``Failed to connect to Milvus (<kind> <status>): <text>``.
+    """
+    # Step 1: the gRPC error in the chain (a status code and details), else pymilvus's own
+    status, text = None, ''
+    seen, depth = error, 0
+    while seen is not None and depth < 10:
+        code, details = getattr(seen, 'code', None), getattr(seen, 'details', None)
+        if callable(code) and callable(details):
+            try:
+                status, text = getattr(code(), 'name', None), details()
+            except Exception:
+                status, text = None, ''
+            break
+        seen, depth = seen.__cause__ or seen.__context__, depth + 1
+    if not status and not text:
+        code = getattr(error, 'code', None)
+        status = None if callable(code) else getattr(code, 'name', code)
+        text = getattr(error, 'message', None)
+    text = text if isinstance(text, str) and text else str(error)
+
+    # Step 3: the token out of it, in both the forms it could appear in, longest first
+    secrets = {token, base64.b64encode(token.encode('utf-8')).decode('ascii')} if token else set()
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, SCRUBBED)
+
+    kind = type(error).__name__ if status in (None, '') else f'{type(error).__name__} {status}'
+    return f'Failed to connect to Milvus ({kind}): {text.strip()}'
 
 
 def _escape_milvus_str(value: object) -> str:
@@ -100,11 +153,10 @@ def _like_contains(text: str) -> str:
 
 
 class Store(DocumentStoreBase):
-    apikey: str = ''
     collection: str = ''
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
-    similarity: str = 'Cosine'
+    similarity: str = 'COSINE'
     client: MilvusClient | None = None
     vectorSizePos: int = 1
     vectorIndexType: str = 'IVF_FLAT'
@@ -113,53 +165,35 @@ class Store(DocumentStoreBase):
     readConsistency: str = READ_CONSISTENCY
     levelChecked: bool = False
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
-        Initialize the milvus vector store.
+        Initialize the milvus vector store on the caller's client.
+
+        Args:
+            provider: The node's logical type.
+            config: The resolved node config (defaults applied).
+            bag: The endpoint's shared bag.
+            client: The caller's Milvus client, built by the IGlobal from the
+                caller's connection and shared by every store it opens.
         """
         # Init the base
-        super().__init__(provider, connConfig, bag)
-
-        # Get our configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        super().__init__(provider, config, bag)
 
         # Save our parameters
-        self.collection = config.get('collection')
+        self.collection = config['collection']
 
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', config.get('host').strip()).rstrip('/')
-        self.port = config.get('port')
+        self.threshold_search = config['score']
 
-        # Strip API key also
-        self.apikey = config.get('apikey', None)
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
+        # The metric is pinned: Milvus documents COSINE, L2 and IP, and the
+        # score rescaling in _convertToDocs assumes COSINE
+        self.similarity = 'COSINE'
 
-        self.renderChunkSize = config.get('renderChunkSize', self.renderChunkSize)
-        self.threshold_search = config.get('score', 0.5)
+        # Request timeout (seconds) and bulk insert batch size
+        self.timeout = DEFAULT_TIMEOUT
+        self.bulkInsertBatchSize = DEFAULT_BULK_INSERT_BATCH_SIZE
 
-        # Configurable timeout (seconds) and bulk insert batch size
-        self.timeout = max(int(config.get('timeout', DEFAULT_TIMEOUT)), 1)
-        self.bulkInsertBatchSize = max(int(config.get('bulkInsertBatchSize', DEFAULT_BULK_INSERT_BATCH_SIZE)), 1)
-
-        # check if the similarity matches milvus configuration options
-        similarity = config.get('similarity', 'COSINE')
-        if similarity in ['L2', 'IP', 'COSINE', 'JACCARD', 'HAMMING', 'BM25']:
-            self.similarity = similarity
-        else:
-            raise Exception('The metric you provided in the config.json does not match required milvus configurations')
-
-        # Establish a connection to the Milvus instance with configurable timeout
-        try:
-            # Read the same way as the key check (IGlobal._credentials).
-            if not is_local(config):
-                # Init the store (host was stripped of protocol at line 87, so always add https://)
-                self.client = MilvusClient(uri=f'https://{self.host}', token=self.apikey, timeout=self.timeout)
-            else:
-                self.client = MilvusClient(uri=f'http://{self.host}:{self.port}', timeout=self.timeout)
-        except Exception as e:
-            self.client = None
-            raise Exception(f'Failed to connect to Milvus at {self.host}: {e}') from e
+        # The caller's client, built once by the IGlobal and shared by every store it opens
+        self.client = client
 
         return
 
@@ -173,7 +207,6 @@ class Store(DocumentStoreBase):
         self.renderChunkSize = 0
         self.similarity = 'COSINE'
         self.client = None
-        self.apikey = None
 
     def _doesCollectionExist(self) -> bool:
         """

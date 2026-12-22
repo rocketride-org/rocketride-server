@@ -1,9 +1,10 @@
 {
+  "schema": 2,
   "source": "webhook_1",
   "components": [
     {
       "id": "response_1",
-      "provider": "response",
+      "provider": "rocketride.response",
       "config": {
         "lanes": []
       },
@@ -94,12 +95,11 @@
     },
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -119,7 +119,7 @@
     },
     {
       "id": "parse_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "ui": {
         "position": {

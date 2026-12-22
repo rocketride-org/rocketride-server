@@ -4,23 +4,38 @@
 # =============================================================================
 
 """
-xTrace Memory node — global (per-pipe) state.
+xTrace Memory node - global (per-pipe) state.
 
-Reads the xTrace credentials and default scope from the node config and
-holds them for the instance-level tool functions. Connection details are
-validated once here so every ``remember`` / ``recall`` call reuses them.
+Holds the control's HTTP client on the node's xTrace connection, and the
+shared part of the memory scope: the group ids and the agent and app ids are
+the node's settings, read here; a call does not set them. Whose memory a call
+stores and recalls is the call's caller, never a setting, and the ingest and
+recall options are each call's settings (both in ``IInstance._call_options``).
+
+The node fetches its key, org id and endpoint when the pipeline starts.
 """
 
 from __future__ import annotations
 
-import os
-from typing import List
+from typing import List, Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import ConfigError, IGlobalBase
+
+#: The refusal of a pipeline that still sets the retired User id
+USER_ID_RETIRED = (
+    "xTrace Memory no longer takes a User id: each caller's memory is kept under their own user; remove the setting"
+)
+
+#: xTrace's regions; a connection's custom endpoint is used in their place
+XTRACE_REGIONS = {
+    'production': 'https://api.production.xtrace.ai',
+    'staging': 'https://api.staging.xtrace.ai',
+}
 
 
-def _split_group_ids(raw: object) -> List[str]:
+def split_group_ids(raw: object) -> List[str]:
     """Accept a comma-separated string or a list and return a clean id list."""
     if isinstance(raw, list):
         return [str(g).strip() for g in raw if str(g).strip()]
@@ -29,77 +44,67 @@ def _split_group_ids(raw: object) -> List[str]:
     return []
 
 
-# Defaults / bounds (avoid magic constants scattered in the code).
-_DEFAULT_BASE_URL = 'https://api.production.xtrace.ai'
-_DEFAULT_INGEST_TIMEOUT = 30
-_MAX_INGEST_TIMEOUT = 120
-
-
 class IGlobal(IGlobalBase):
-    """Global state for xtrace_memory."""
+    """Global state for xtrace_memory: the connection's HTTP client and the node's shared memory scope."""
 
-    api_key: str = ''
-    org_id: str = ''
-    base_url: str = _DEFAULT_BASE_URL
-    user_id: str = ''
+    client: Optional[httpx.Client] = None
+    #: The shared groups every call stores into and recalls from: the node's setting
+    group_ids: tuple = ()
+    #: The agent scope stamped on what is stored and narrowing every recall: the node's setting
     agent_id: str = ''
+    #: The app scope stamped on what is stored and narrowing every recall: the node's setting
     app_id: str = ''
-    group_ids: List[str] = []
-    wait: bool = True
-    ingest_timeout: int = _DEFAULT_INGEST_TIMEOUT
-    extract_artifacts: bool = False
-    search_mode: str = 'compose'
-    search_limit: int = 10
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Read the node's memory scope, fetch its xTrace connection and build the HTTP client from its fields.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        A custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
 
-        api_key = str(cfg.get('api_key') or os.environ.get('XTRACE_API_KEY', '')).strip()
-        org_id = str(cfg.get('org_id') or os.environ.get('XTRACE_ORG_ID', '')).strip()
+        Raises:
+            ConfigError: The stored config does not fit the schema (an ingest
+                timeout or recall limit out of range, a recall mode not listed),
+                or it sets the retired User id.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
-        if not api_key:
-            error('xtrace_memory: api_key is required — set it in node config or the XTRACE_API_KEY env var')
-            raise ValueError('xtrace_memory: api_key is required')
-        if not org_id:
-            error('xtrace_memory: org_id is required — set it in node config or the XTRACE_ORG_ID env var')
-            raise ValueError('xtrace_memory: org_id is required')
+        # The resolved config, read first: a stored value off the schema stops the
+        # node at start, as it did before the connection
+        config = self.config
 
-        self.api_key = api_key
-        self.org_id = org_id
-        self.base_url = str(cfg.get('base_url') or _DEFAULT_BASE_URL).strip().rstrip('/')
-        self.user_id = str(cfg.get('user_id') or '').strip()
-        self.agent_id = str(cfg.get('agent_id') or '').strip()
-        self.app_id = str(cfg.get('app_id') or '').strip()
-        self.group_ids = _split_group_ids(cfg.get('group_ids'))
-        self.wait = bool(cfg.get('wait', True))
+        # The retired User id: the schema still declares it (hidden) so a pipeline saved with the old empty value
+        # starts; a value would mean the person expects one user's memory for every caller, which the node no longer
+        # keeps, so it is refused rather than ignored. The value is not quoted: it is that person's id
+        if str(config.get('user_id') or '').strip():
+            raise ConfigError(USER_ID_RETIRED)
 
-        raw_timeout = cfg.get('ingest_timeout', _DEFAULT_INGEST_TIMEOUT)
-        self.ingest_timeout = max(
-            1, min(_MAX_INGEST_TIMEOUT, int(raw_timeout if raw_timeout is not None else _DEFAULT_INGEST_TIMEOUT))
+        # The groups and the agent and app ids are the node's setting, not a param: a call does not set them.
+        # The user is not among them: it is each call's caller. An absent or None value is no scope on that axis
+        self.group_ids = tuple(split_group_ids(config.get('group_ids')))
+        self.agent_id = str(config.get('agent_id') or '').strip()
+        self.app_id = str(config.get('app_id') or '').strip()
+
+        # The key and org id go on every request; each request sends its own
+        # timeout (IInstance._REQUEST_TIMEOUT)
+        creds = self.server.credentials('xtrace')
+        fields = creds.fields
+        custom = str(fields.get('customEndpoint') or '').strip()
+        base_url = custom or XTRACE_REGIONS[fields.get('region') or 'production']
+        # A custom endpoint's own CA; xTrace's regions hold public certificates, so with none it is not used
+        ca = str(fields.get('caCertificate') or '').strip() if custom else ''
+        self.client = httpx.Client(
+            # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
+            # own beside them
+            **connection_httpx_kwargs(ca, base='certifi'),
+            cookies=no_cookies(),
+            base_url=base_url.rstrip('/'),
+            headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
         )
 
-        self.extract_artifacts = bool(cfg.get('extract_artifacts', False))
-
-        mode = str(cfg.get('search_mode') or 'compose').strip().lower()
-        self.search_mode = mode if mode in ('compose', 'retrieve') else 'compose'
-
-        raw_limit = cfg.get('search_limit', 10)
-        self.search_limit = max(1, min(100, int(raw_limit if raw_limit is not None else 10)))
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            api_key = str(cfg.get('api_key') or os.environ.get('XTRACE_API_KEY', '')).strip()
-            org_id = str(cfg.get('org_id') or os.environ.get('XTRACE_ORG_ID', '')).strip()
-            if not api_key:
-                warning('api_key is required')
-            if not org_id:
-                warning('org_id is required')
-        except Exception as e:
-            warning(str(e))
-
     def endGlobal(self) -> None:
-        self.api_key = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

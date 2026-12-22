@@ -114,13 +114,18 @@ public:
 
         // getaddrinfo returns a list of address structures.
         // Try each address until we successfully connect.
-        // If socket call fails, close the socket and try the
-        // next address.
+        // If the socket or connect call fails, keep its error, close the
+        // socket and try the next address. Success returns at once, so a
+        // kept error never outlives a later address that connects; if
+        // every address fails, the last attempt's error is returned
         Error ccode;
         for (rp = result; rp != NULL; rp = rp->ai_next) {
             auto sfd =
                 ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-            if (sfd == -1) continue;
+            if (sfd == -1) {
+                ccode = APERRT(errno, "socket", address, port);
+                continue;
+            }
 
             auto closeGuard = util::Guard{[&]() noexcept { ::close(sfd); }};
 
@@ -186,15 +191,16 @@ public:
                 continue;
             }
 
+            // Connected: keep this socket and drop any earlier attempt's
+            // error
             m_hSocket = sfd;
             closeGuard.cancel();
-            break;
+            return {};
         }
 
-        if (!ccode) {
-            ASSERT(m_hSocket != InvalidSocket);
-        }
-
+        // No address connected: return the last attempt's error (an empty
+        // list cannot keep one, so name the host as unreachable)
+        if (!ccode) ccode = APERRT(EHOSTUNREACH, "connect", address, port);
         return ccode;
     }
 

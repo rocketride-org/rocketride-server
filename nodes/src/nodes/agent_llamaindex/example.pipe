@@ -2,12 +2,11 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -24,13 +23,12 @@
     },
     {
       "id": "agent_llamaindex_1",
-      "provider": "agent_llamaindex",
+      "provider": "rocketride.agent_llamaindex",
       "config": {
         "agent_description": "General-purpose assistant that can call tools to answer questions.",
         "instructions": [
           "You are a helpful assistant. Use the available tools when they help, then give a clear final answer."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -53,14 +51,8 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "provider": "rocketride.llm_anthropic",
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",
@@ -82,9 +74,9 @@
     },
     {
       "id": "tool_http_request_1",
-      "provider": "tool_http_request",
+      "provider": "rocketride.tool_http_request",
       "config": {
-        "type": "tool_http_request"
+        "type": "rocketride.tool_http_request"
       },
       "control": [
         {
@@ -107,7 +99,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },
@@ -137,5 +129,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

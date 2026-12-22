@@ -31,9 +31,19 @@ page size and a client must not assume one. Each transport hands its
 ``_request`` method to ``fetch_all_tool_entries``, which follows the cursor
 until the server omits it, and returns the raw entries of every page in order.
 
-Cursors are opaque strings and are forwarded byte for byte. A missing, JSON
-``null`` or empty ``nextCursor`` ends the traversal: some servers end their list
-with ``nextCursor: ""``, and asking them for ``''`` returns page one again.
+Cursors are opaque strings and are forwarded byte for byte, the empty string
+included: the MCP pagination spec makes ``''`` a valid cursor that must not be
+taken as the end of results. Only a missing or JSON ``null`` ``nextCursor`` ends
+the traversal. Some servers end their list with ``nextCursor: ""`` and answer
+``''`` with page one again; a page asked for with ``''`` whose ``tools`` are
+exactly page one's ends the traversal there, and that repeat is not kept. An
+empty page one repeated ends it only when its ``nextCursor`` is missing, ``null``
+or already followed; a new cursor is followed as usual.
+
+That repeat is not a page of the list, so the request that finds it may be one past the
+page or time limit: a list of exactly ``MAX_TOOLS_LIST_PAGES`` pages that ends with ``''``
+is whole. Any other page it answers, a malformed one included, is refused with the limit's
+own message.
 
 The traversal is complete-or-raise: a malformed page, a non-string or repeated
 cursor, a tool name already listed on an earlier page, more than
@@ -50,13 +60,15 @@ JSON-RPC errors) propagate unchanged with their own diagnostics.
 
 from __future__ import annotations
 
+import itertools
 import time
 from typing import Any, Callable, Dict, List, Optional, Type
 
 MAX_TOOLS_LIST_PAGES = 100
 MAX_TOOLS_LIST_ENTRIES = 5000
-# Checked before each request after the first. A request already in flight is
-# not cut short: how long one request may take is up to the transport, as before.
+# Checked before each request after the first. The one that asks whether '' ended the list
+# is still sent, and its answer decides. A request already in flight is not cut short: how long one request may take
+# is up to the transport, as before.
 MAX_TOOLS_LIST_SECONDS = 60.0
 
 
@@ -77,8 +89,12 @@ def fetch_all_tool_entries(
 
     ``request(method, params)`` is the transport's JSON-RPC call. The first page is
     requested with ``{}`` exactly as before; later pages send ``{'cursor': <value>}``
-    with the cursor forwarded untouched. A missing, ``null`` or ``''``
-    ``nextCursor`` ends the traversal. A non-string cursor, a cursor seen before, a
+    with the cursor forwarded untouched, ``''`` included. A missing or ``null``
+    ``nextCursor`` ends the traversal, and so does a page asked for with ``''``
+    that repeats page one's ``tools`` exactly (a server that ends its list with
+    ``''`` and starts it again when asked for it); when those tools are none, only
+    if its own ``nextCursor`` is missing, ``null`` or one already followed. A
+    non-string cursor, a cursor seen before, a
     tool name listed on an earlier page, a malformed page or an exceeded limit raises
     ``error_cls`` with the page number in the message (cursor values are opaque and
     are not logged). Exceptions raised by ``request`` propagate unchanged.
@@ -86,20 +102,42 @@ def fetch_all_tool_entries(
     entries: List[Any] = []
     seen_cursors: set = set()
     seen_names: set = set()
+    first_tools: Optional[List[Any]] = None
     cursor: Optional[str] = None
     deadline = _monotonic() + max_seconds
-    for page in range(1, max_pages + 1):
-        if page > 1 and _monotonic() >= deadline:
-            raise error_cls(
-                f'tools/list ran past its {max_seconds:g} s budget before page {page}; refusing the catalog'
-            )
+    for page in itertools.count(1):
+        over = None
+        if page > max_pages:
+            over = f'tools/list did not finish within {max_pages} pages; refusing the catalog'
+        elif page > 1 and _monotonic() >= deadline:
+            over = f'tools/list ran past its {max_seconds:g} s budget before page {page}; refusing the catalog'
+        # Past a limit, only a list that may already have ended goes on: '' can be the server's
+        # end of the list, and one request tells. It is asked for once, since a cursor is never followed twice
+        if over and cursor != '':
+            raise error_cls(over)
         params: Dict[str, Any] = {} if cursor is None else {'cursor': cursor}
         result = request('tools/list', params)
         if not isinstance(result, dict):
-            raise error_cls(f'tools/list page {page} result expected object, got {type(result)}')
+            raise error_cls(over or f'tools/list page {page} result expected object, got {type(result)}')
         tools = result.get('tools', [])
         if not isinstance(tools, list):
-            raise error_cls(f'tools/list page {page} result.tools expected list, got {type(tools)}')
+            raise error_cls(over or f'tools/list page {page} result.tools expected list, got {type(tools)}')
+        # Asked for '' and handed page one again: the server ended its list with an
+        # empty cursor and restarted it, so the list is complete without the repeat.
+        # An empty page one repeated is a restart only when it leads nowhere new;
+        # behind a cursor not followed yet, more tools may still come
+        if cursor == '' and tools == first_tools:
+            restart_cursor = result.get('nextCursor')
+            if restart_cursor is not None and not isinstance(restart_cursor, str):
+                raise error_cls(
+                    over or f'tools/list page {page} nextCursor expected string, got {type(restart_cursor)}'
+                )
+            if tools or restart_cursor is None or restart_cursor in seen_cursors:
+                return entries
+        if over:
+            raise error_cls(over)
+        if first_tools is None:
+            first_tools = tools
         if len(entries) + len(tools) > max_entries:
             raise error_cls(
                 f'tools/list returned more than {max_entries} tool entries by page {page}; refusing the catalog'
@@ -114,7 +152,7 @@ def fetch_all_tool_entries(
         seen_names |= page_names
         entries.extend(tools)
         next_cursor = result.get('nextCursor')
-        if next_cursor is None or next_cursor == '':
+        if next_cursor is None:
             return entries
         if not isinstance(next_cursor, str):
             raise error_cls(f'tools/list page {page} nextCursor expected string, got {type(next_cursor)}')
@@ -122,4 +160,3 @@ def fetch_all_tool_entries(
             raise error_cls(f'tools/list page {page} repeated an earlier cursor; refusing the catalog')
         seen_cursors.add(next_cursor)
         cursor = next_cursor
-    raise error_cls(f'tools/list did not finish within {max_pages} pages; refusing the catalog')

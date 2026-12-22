@@ -282,6 +282,31 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+def _reply_shape(reply: Any) -> str:
+    """Describe a planning reply for the debug log by its shape alone.
+
+    The reply's answer, thought, scratch and call arguments can all repeat the
+    caller's question, documents or tool results, and the engine log is read by
+    people who may not see those. So the log gets the reply's key names, how many
+    calls it asked for and how long its answer is, never the text itself.
+    """
+    if not isinstance(reply, dict):
+        return f'a JSON {type(reply).__name__}'
+    # Only the reply schema's own key names: a key the schema does not have is the model's text (a
+    # credential it echoed, a sentence where a key belongs), so it is counted, never named
+    keys = sorted(k for k in reply if k in _REPLY_KEYS)
+    unknown = sum(1 for k in reply if k not in _REPLY_KEYS)
+    calls = reply.get('tool_calls')
+    count = len(calls) if isinstance(calls, list) else (1 if isinstance(calls, dict) else 0)
+    answer = len(safe_str(reply.get('answer')))
+    other = f' and {unknown} other' if unknown else ''
+    return f'keys=[{", ".join(keys)}]{other}, {count} calls, answer {answer:,} chars'
+
+
+#: The keys a planning reply's schema has (see the module docstring and the prompt's two reply forms)
+_REPLY_KEYS = frozenset({'thought', 'scratch', 'remove', 'tool_calls', 'done', 'answer'})
+
+
 # ---------------------------------------------------------------------------
 # Private helpers — Question builder
 # ---------------------------------------------------------------------------
@@ -823,7 +848,7 @@ def _ask_json(
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Ask for a JSON reply (the default path) and check it."""
     reply = agent_base.call_llm_json(context, q)
-    debug(f'plan: {label}={json.dumps(reply, ensure_ascii=False, default=str)[:500]}')
+    debug(f'plan: {label} {_reply_shape(reply)}')
     return normalize_plan(reply)
 
 
@@ -890,20 +915,6 @@ def _plan_with(
             raise
         if first_scratch and not safe_str(result.get('scratch', '')).strip():
             result['scratch'] = first_scratch
-
-    # Diagnostic trace file — append each REQUEST/RESULT pair for offline
-    # analysis.  Failures are silently swallowed so a missing/locked file
-    # never crashes the agent loop.
-    # try:
-    #     with open(r'C:\agents\agent.log', 'a', encoding='utf-8') as _f:
-    #         _ts = datetime.datetime.now().isoformat(timespec='seconds')
-    #         _f.write(f'\n{"=" * 80}\n[{_ts}] REQUEST\n{"=" * 80}\n')
-    #         _f.write(wave_prompt.getPrompt())
-    #         _f.write(f'\n{"=" * 80}\n[{_ts}] RESULT\n{"=" * 80}\n')
-    #         _f.write(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    #         _f.write('\n')
-    # except Exception as _e:
-    #     debug(f'plan: agent.txt write failed: {_e}')
 
     # Still neither done=true nor a usable call: return no plan (only the problems)
     # so the outer loop falls through to the synthesis fallback instead of stalling.
@@ -975,13 +986,22 @@ def plan(
         'verify_tool': verify_tool,
         'verify_args': verify_args,
     }
+
+    def log_request(wave_prompt: Question) -> None:
+        # Sizes only: the prompt holds the caller's question, documents, earlier tool
+        # results and the scratch notes, none of which belongs in the engine log.
+        shown = wave_prompt.getPrompt()
+        if wave_prompt.isTurn():
+            shown = wave_prompt.getSystemPrompt() + wave_prompt.getTurnMessages()[-1].model_dump_json()
+        debug(
+            f'plan: request {len(shown):,} chars, {len(context.tools.list)} tools, '
+            f'{len(question.documents or [])} documents, {len(waves)} prior waves'
+        )
+
     fallback = ''
     if native:
         wave_prompt = _build_wave_question(**build, native=True)
-        debug(
-            f'plan: native request tools={[t.name for t in wave_prompt.tools]} '
-            f'{wave_prompt.getSystemPrompt()}{wave_prompt.getTurnMessages()[-1].model_dump_json()}'
-        )
+        log_request(wave_prompt)
         try:
             return _plan_with(
                 wave_prompt,
@@ -993,7 +1013,7 @@ def plan(
             warning(f'rocketride wave: native tool calling is not available ({fallback}); using JSON tool calls')
 
     wave_prompt = _build_wave_question(**build)
-    debug(f'plan: request {wave_prompt.getPrompt()}')
+    log_request(wave_prompt)
 
     # Single LLM call routed through AgentBase.call_llm_json — like
     # call_llm but returns the parsed JSON dict instead of extracted

@@ -18,7 +18,7 @@ Connects a RocketRide pipeline to [n8n](https://n8n.io) workflow automation. It'
 - **Pipeline step** — lane input is POSTed to a workflow's webhook and the workflow's response flows out to the next node.
 - **Agent tool** — an agent can trigger workflows and inspect workflows/executions at runtime.
 
-n8n is self-hosted, so you configure your instance's **Base URL** and (for listing/polling) a **public API key**.
+n8n is self-hosted, so the node takes an **n8n connection**: your instance's URL and (for listing/polling) a **public API key**.
 
 ## Lanes
 
@@ -54,19 +54,19 @@ The accumulated input is sent to the configured **Workflow (webhook path)** as J
 
 ## As a tool
 
-Exposes these functions to an agent (namespaced under `n8n`):
+Exposes these functions to an agent. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_n8n_1.trigger_workflow` for a node with id `tool_n8n_1`).
 
 | Function                | Description                                                              |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `n8n.trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
-| `n8n.list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
-| `n8n.get_workflow`      | Get one workflow by id — needs API key                                   |
-| `n8n.list_executions`   | List recent executions (status, timestamps) — needs API key              |
-| `n8n.get_execution`     | Get one execution by id, with data — needs API key                       |
-| `n8n.activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
-| `n8n.deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
+| `trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
+| `list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
+| `get_workflow`      | Get one workflow by id — needs API key                                   |
+| `list_executions`   | List recent executions (status, timestamps) — needs API key              |
+| `get_execution`     | Get one execution by id, with data — needs API key                       |
+| `activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
+| `deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
 
-The agent never chooses the host — every request targets the configured Base URL — and `workflow` arguments are sanitized to a plain webhook path.
+The agent never chooses the host — every request targets the n8n connection's URL — and `workflow` arguments are sanitized to a plain webhook path.
 
 Tool calls return a `success` flag and an `error` message on validation or API
 failure. `trigger_workflow` uses its optional `workflow` argument or the
@@ -75,7 +75,7 @@ configured workflow, and `get_workflow`, `get_execution`,
 
 ## Configuration
 
-Configure the Base URL and the webhook path first. The default synchronous,
+Choose the n8n connection and the webhook path first. The default synchronous,
 simple-payload setup suits a workflow that returns one response; most other
 fields can remain at their defaults.
 
@@ -85,16 +85,37 @@ Use **structured** payloads when the workflow needs separate document content
 and metadata; the default **simple** mode flattens input into one `data`
 string for compatibility. **Sync** waits for the webhook response and should
 be paired with a response-producing workflow. Choose **async** for a long run:
-it polls the public API and therefore requires the API key. Raise the matching
+it polls the public API and therefore requires the connection's API key. Raise the matching
 timeout only when the workflow genuinely needs longer than the 30-second sync
 or 120-second async defaults.
 
 ### Authentication and write access
 
-Webhook authentication is independent of the public API key. Match it to the
-target Webhook node, supplying the relevant header, basic credentials, or
-bearer/JWT token only for its selected mode. Keep TLS verification enabled
-unless a self-signed local HTTPS instance requires otherwise. Read-only mode
+The node holds no URL or credential of its own: it uses its **n8n**
+connection (Settings > Agent Connections): the instance's URL, an optional
+public API key, and the webhook credential (basic username and password,
+header value, or bearer/JWT token), sent only to the connection's URL, and
+whether the instance's TLS certificate is checked. The webhook auth kind, its
+header name and the workflow are the node's settings.
+
+A request that carries the API key or a webhook credential follows no
+redirect: the node stops with an error naming the host the redirect points
+to, and sends the credential nowhere else. Set the connection's URL to the
+address n8n answers on itself. A webhook call with no credential follows
+redirects.
+
+Webhook authentication is independent of the public API key. Set **Webhook
+auth** to match the target Webhook node (for header auth, with the header's
+name); the connection holds the credential that kind sends, and a connection
+without it fails the start naming the missing field. Basic auth needs the
+username; its password may be empty, and an empty one is sent as it is. Keep the connection's TLS
+verification on unless a self-signed local HTTPS instance requires otherwise: the node verifies
+certificates against the system's certificate store and the bundled public CA
+list, so an instance behind a private CA that the system trusts works with
+verification on. Its HTTP session ignores proxy settings, `.netrc`,
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` from the engine's environment
+(OpenSSL still honours `SSL_CERT_FILE` and `SSL_CERT_DIR` for the system
+store), and keeps no cookies between calls. Read-only mode
 is on by default; disable it only when the agent is explicitly allowed to
 activate or deactivate workflows.
 
@@ -105,6 +126,7 @@ activate or deactivate workflows.
 - **Triggering is webhook-only.** The target workflow needs a **Webhook** trigger node. Manual/cron/event-triggered workflows can't be triggered over HTTP directly — wrap them with a webhook **dispatcher** (Execute Sub-Workflow); see the [n8n integration guide](https://docs.rocketride.ai/connect/n8n).
 - **Activate the workflow.** A production webhook (`/webhook/...`) only exists once the workflow is **activated/published** in n8n — otherwise the call 404s and the node tells you to activate it. While editing, set `test_mode` to use the editor's one-shot `/webhook-test/...` route.
 - **Return a result.** For `sync` mode, the workflow must end in a **"Respond to Webhook"** node (or set the Webhook node to respond when the last node finishes); otherwise n8n only returns a "workflow started" ack and the node warns you.
+- **Use the instance's final address.** A request that carries the API key or a webhook credential follows no redirect: the node stops with an error naming the host the redirect points to. Give the connection the address n8n answers on itself, the one that answers without a redirect. A webhook call with no credential follows redirects.
 - **Docker reachability.** If RocketRide runs in a container, `localhost` points at the container, not your machine. Use `http://host.docker.internal:5678` (Docker Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or run n8n on the same Docker network and use `http://n8n:5678`. The node detects this and suggests the fix.
 
 ### Round-trips (n8n → RocketRide)
@@ -113,12 +135,20 @@ The reverse direction needs no special node: any RocketRide pipeline with a `web
 
 ### Environment variables
 
-Either set fields in the node config or use env vars:
+The node reads no environment variable: its URL and credentials are its n8n connection's (see [Authentication and write access](#authentication-and-write-access)).
 
-```bash
-ROCKETRIDE_N8N_URL=http://localhost:5678
-ROCKETRIDE_N8N_KEY=...   # n8n public API key
-```
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On whichever of `image`, `audio` or `video` the returned mime names:
+
+- `source_mime` — the emitted stream's own mime type; the mime the workflow returned
+- `size` — the stream's byte length; always known: the bytes are complete before they are sent
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; the lane's count. One run emits at most one binary stream, so a number above 0 means this object was flushed more than once
 
 ## Upstream docs
 
@@ -131,21 +161,14 @@ ROCKETRIDE_N8N_KEY=...   # n8n public API key
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_n8n.apiKey` | `string` | **API Key (X-N8N-API-KEY)**<br/>n8n public API key. Needed only to list/inspect workflows and poll executions — not for triggering webhooks. | `""` |
-| `tool_n8n.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
-| `tool_n8n.baseUrl` | `string` | **n8n Base URL**<br/>Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. If RocketRide runs in Docker, use http://host.docker.internal:5678 (or the n8n container name) — 'localhost' would point at the container. | `"http://localhost:5678"` |
-| `tool_n8n.mode` | `string` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (API key required). | `"sync"` |
-| `tool_n8n.payloadMode` | `string` | **Payload shape (pipeline step)**<br/>How lane input is sent to the workflow. 'structured' preserves document boundaries + metadata; 'simple' (default) flattens to a single string for back-compat. | `"simple"` |
-| `tool_n8n.readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |
-| `tool_n8n.syncTimeout` | `integer` | **Response timeout (seconds)**<br/>Max seconds to wait for the webhook response in sync mode (raise for slow workflows). | `30` |
-| `tool_n8n.verifyTls` | `boolean` | **Verify TLS certificate**<br/>Leave ON. Disable only for a self-signed local n8n served over HTTPS. | `true` |
-| `tool_n8n.webhookAuth` | `string` | **Webhook auth**<br/>Authentication on the workflow's Webhook node. Separate from the API key above. | `"none"` |
-| `tool_n8n.webhookHeaderName` | `string` | **Header name**<br/>Header name (when Webhook auth = Header auth). | `""` |
-| `tool_n8n.webhookHeaderValue` | `string` | **Header value**<br/>Header value (when Webhook auth = Header auth). | `""` |
-| `tool_n8n.webhookPassword` | `string` | **Password**<br/>Password (when Webhook auth = Basic auth). | `""` |
-| `tool_n8n.webhookToken` | `string` | **Token**<br/>Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT). | `""` |
-| `tool_n8n.webhookUser` | `string` | **Username**<br/>Username (when Webhook auth = Basic auth). | `""` |
-| `tool_n8n.workflow` | `string` | **Workflow (webhook path)**<br/>The webhook path the target workflow listens on (set on its Webhook node). Used by the pipeline step and as the default for the trigger tool. | `""` |
+| `workflow` | `string` | **Workflow (webhook path)**<br/>The webhook path the target workflow listens on (set on its Webhook node). Used by the pipeline step and as the default for the trigger tool. | `""` |
+| `payloadMode` | `string` | **Payload shape (pipeline step)**<br/>How lane input is sent to the workflow. 'structured' preserves document boundaries + metadata; 'simple' (default) flattens to a single string for back-compat. | `"simple"` |
+| `mode` | `string (selector)` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (the n8n connection's API key required).<br/>One of: `sync`, `async` | `"sync"` |
+| `sync.syncTimeout` | `integer` | **Response timeout (seconds)**<br/>Max seconds to wait for the webhook response in sync mode (raise for slow workflows). | `30` |
+| `async.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
+| `webhookAuth` | `string (selector)` | **Webhook auth**<br/>Authentication on the workflow's Webhook node: the kind of credential the node sends. The credential itself is the n8n connection's (its webhook user and password, header value, or token). Separate from the connection's API key.<br/>One of: `none`, `header`, `basic`, `bearer`, `jwt` | `"none"` |
+| `header.webhookHeaderName` | `string` | **Header name**<br/>Header name (when Webhook auth = Header auth). The header's value is the n8n connection's Webhook header value. |  |
+| `readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |
 
 ## Dependencies
 

@@ -4,7 +4,6 @@
 """Instance contracts and regressions."""
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
@@ -17,13 +16,12 @@ from redis.exceptions import (
     ResponseError,
     TimeoutError,
 )
-from nodes.tool_redis import IInstance
 from nodes.tool_redis.redis_client import (
     MAX_TTL_SECONDS,
     RedisStore,
     Settings,
 )
-from ._fixtures import client as client, fake_store as fake_store, store as store, tool as tool
+from ._fixtures import tool_for
 
 
 @pytest.mark.parametrize('key', ['', None, 1, True, '\ud800', 'é' * 600])
@@ -70,8 +68,7 @@ def test_set_validation_before_network(tool, client, args):
 
 
 def test_read_only_blocks_set_and_allows_reads(client):
-    tool = IInstance.__new__(IInstance)
-    tool.IGlobal = SimpleNamespace(store=RedisStore(client, Settings()))
+    tool = tool_for(RedisStore(client, Settings()))
     result = tool.redis_set({'key': 'k', 'value': 'v'})
     assert result['error_code'] == 'permission_denied'
     assert client.mock_calls == []
@@ -178,16 +175,19 @@ def test_scan_rejects_failed_model_conversion(tool, client, error_type):
     assert client.mock_calls == []
 
 
-def test_local_credentials_are_optional_in_editor():
-    """RocketRide fields default to required unless optional is explicit."""
+def test_the_connections_login_is_optional_in_editor():
+    """A local server with no authentication needs no login: the connection's username and password are optional."""
     import json
     from pathlib import Path
 
     service = Path(__file__).parents[2] / 'src/nodes/tool_redis/services.json'
-    fields = json.loads(service.read_text())['fields']
-    assert fields['tool_redis.username']['optional'] is True
-    assert fields['tool_redis.password']['optional'] is True
-    assert fields['tool_redis.password']['secure'] is True
+    # The services file is JSON with // comment lines (the connection form's notes), which json.loads cannot read
+    lines = [line for line in service.read_text(encoding='utf-8').splitlines() if not line.strip().startswith('//')]
+    fields = json.loads('\n'.join(lines))['propertyDefinitions']
+    assert fields['tool_redis_connection.username'].get('required') is not True
+    assert fields['tool_redis_connection.password'].get('required') is not True
+    assert fields['tool_redis_connection.password']['secret'] is True
+    assert 'env' not in fields['tool_redis_connection.password']
 
 
 def test_example_declares_source_for_development_panel():
@@ -197,7 +197,7 @@ def test_example_declares_source_for_development_panel():
     example = Path(__file__).parents[2] / 'src/nodes/tool_redis/example.pipe'
     pipeline = json.loads(example.read_text())
     source = next(c for c in pipeline['components'] if c['id'] == pipeline['source'])
-    assert source['provider'] == 'tools'
+    assert source['provider'] == 'rocketride.tools'
     assert source['config']['mode'] == 'Source'
 
 
@@ -208,8 +208,7 @@ def test_agent_omitted_optional_arguments_use_defaults(fake_store):
         ttl_seconds: int | None = None
         condition: str | None = None
 
-    tool = IInstance.__new__(IInstance)
-    tool.IGlobal = SimpleNamespace(store=fake_store)
+    tool = tool_for(fake_store)
 
     result = tool.redis_set(SetInput().model_dump())
     assert result['success'] and result['stored']
@@ -223,8 +222,7 @@ def test_agent_omitted_optional_arguments_use_defaults(fake_store):
 
 
 def test_null_required_and_unknown_arguments_are_still_invalid(fake_store):
-    tool = IInstance.__new__(IInstance)
-    tool.IGlobal = SimpleNamespace(store=fake_store)
+    tool = tool_for(fake_store)
 
     assert tool.redis_set({'key': 'k', 'value': None})['error_code'] == 'invalid_input'
     assert tool.redis_scan({'unexpected': None})['error_code'] == 'invalid_input'
@@ -232,15 +230,17 @@ def test_null_required_and_unknown_arguments_are_still_invalid(fake_store):
 
 
 def test_catalog_pipeline_uses_disposable_fixture_port(monkeypatch):
-    """The generic runner must reach the fixture, not the default port 6379."""
+    """The generic runner must reach the fixture, not the default port 6379: its Redis connection names both."""
     from test.framework.discovery import get_node_test_config
     from test.framework.pipeline import PipelineBuilder
+    from test.framework.runner import _from_env
 
     monkeypatch.setenv('ROCKETRIDE_REDIS_HOST', '127.0.0.1')
     nodes_dir = Path(__file__).parents[2] / 'src' / 'nodes'
-    config = get_node_test_config('tool_redis', str(nodes_dir))
+    config = get_node_test_config('rocketride.tool_redis', str(nodes_dir))
     assert config is not None
+    assert _from_env(config.connection['fields']) == {'host': '127.0.0.1', 'port': 6381}
     pipeline = PipelineBuilder(config, 'default').build()
-    redis_node = next(node for node in pipeline['components'] if node['provider'] == 'tool_redis')
-    assert redis_node['config']['port'] == 6381
-    assert redis_node['config']['default']['host'] == '127.0.0.1'
+    redis_node = next(node for node in pipeline['components'] if node['provider'] == 'rocketride.tool_redis')
+    # The host and port are the connection's, never the node's settings
+    assert not {'host', 'port'} & set(redis_node['config'])

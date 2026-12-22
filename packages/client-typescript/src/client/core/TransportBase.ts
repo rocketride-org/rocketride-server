@@ -36,6 +36,7 @@ const SENSITIVE_PROTOCOL_KEYS = new Set([
 	'credentials',
 	'password',
 	'secret',
+	'secretfields',
 	'clientsecret',
 	'verifier',
 ]);

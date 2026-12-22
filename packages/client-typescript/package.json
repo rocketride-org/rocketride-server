@@ -1,6 +1,6 @@
 {
 	"name": "rocketride",
-	"version": "1.6.0",
+	"version": "2.0.0",
 	"author": "RocketRide, Inc.",
 	"license": "MIT",
 	"description": "RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. TypeScript SDK and CLI.",
@@ -64,13 +64,15 @@
 	},
 	"keywords": [
 		"rocketride",
-		"data-processing",
 		"ai",
 		"websocket",
 		"typescript",
 		"llm",
 		"agents",
 		"ai-agents",
+		"multi-agent",
+		"agent-harness",
+		"coding-agents",
 		"meta-harness",
 		"mcp",
 		"rag"

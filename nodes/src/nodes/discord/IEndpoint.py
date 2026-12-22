@@ -23,7 +23,6 @@
 
 import asyncio
 import collections
-import concurrent.futures
 import contextlib
 import contextvars
 import functools
@@ -37,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import (
     IEndpointBase,
-    monitorOther,
+    monitorUser,
     monitorStatus,
     monitorCompleted,
     monitorFailed,
@@ -165,40 +164,13 @@ class ShuttingDown(Exception):
     """A pipeline run was asked for after shutdown began."""
 
 
-# A ``${NAME}`` the engine could not resolve reaches the node as literal text.
-_UNRESOLVED_VARIABLE = re.compile(r'^\$\{([A-Za-z0-9_]+)\}$')
-
-# The engine resolves only ``ROCKETRIDE_*`` variables; any other ``${NAME}``
-# is replaced with this literal (see ``resolve_pipeline_env``).
-_REDACTED_VARIABLE = '<REDACTED>'
-
-
-def _unresolved_variable(value: Any) -> Optional[str]:
-    """Describe the variable a setting value failed to resolve, else None.
-
-    Args:
-        value (Any): One setting value (the token, or one list entry).
-
-    Returns:
-        Optional[str]: A clause naming the problem, for example
-            ``the variable NAME, which is not set on this server (...)``, or
-            None when the value is not an unresolved variable.
-    """
-    text = str(value).strip()
-    if text == _REDACTED_VARIABLE:
-        problem = 'a variable without the ROCKETRIDE_ prefix, which the engine does not resolve'
-    else:
-        unresolved = _UNRESOLVED_VARIABLE.match(text)
-        if not unresolved:
-            return None
-        problem = f'the variable {unresolved.group(1)}, which is not set on this server'
-    return f'{problem} (only ROCKETRIDE_* server variables are resolved)'
-
-
 # A Discord id is plain ASCII digits. ``str.isdigit`` is not enough: it accepts
 # '²', which ``int()`` then rejects. A snowflake is a 64-bit integer, so at most
 # 20 digits: two ids pasted together are not one.
 _NUMERIC_ID = re.compile(r'[0-9]{1,20}')
+
+#: The credential type the endpoint asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'discord'
 
 # The mention kinds ``_MENTION_WRAPPER`` (text_utils) matches.
 _MENTION_KIND = {'#': 'channel', '@&': 'role', '@': 'user', '@!': 'user'}
@@ -318,6 +290,7 @@ class IEndpoint(IEndpointBase):
     target: Optional[IEndpointBase] = None
     _bot: Optional[commands.Bot] = None
     _bot_task: Optional[asyncio.Task] = None
+    #: The Discord connection's bot token (set on the instance in beginEndpoint)
     _bot_token: str = ''
     # _guild_ids / _channel_ids are populated per-instance in _run(); declared
     # as annotations only to avoid a mutable list shared across instances.
@@ -390,6 +363,37 @@ class IEndpoint(IEndpointBase):
     # True once _shutdown has begun, so _bot_runner does not mistake an
     # intentional close for a terminal failure.
     _closing: bool = False
+
+    def beginEndpoint(self) -> None:
+        """
+        Fetch the node's Discord connection for this control and hold its bot token here.
+
+        A self-driven source asks in beginEndpoint: the control's own work, which the server answers as such
+        (``rocketlib.credentials``). The token stays on this instance until endEndpoint and goes only to Discord's
+        API and Gateway, whose addresses discord.py fixes (https and wss), so no address of the node's can carry it
+        in the clear.
+
+        Raises:
+            RuntimeError: No connection to be had (the server's words, and what to do), or a connection whose token
+                is empty. Never quotes a token.
+        """
+        super().beginEndpoint()
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise RuntimeError(
+                f'Discord Bot signs in with a Discord connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('botToken') or '').strip()
+        if not token:
+            raise RuntimeError("Discord Bot: the Discord connection's bot token is empty")
+        self._bot_token = token
+
+    def endEndpoint(self) -> None:
+        """The control is done with the endpoint: the connection's bot token it held goes with it."""
+        self.__dict__.pop('_bot_token', None)
+        super().endEndpoint()
 
     def _get_discord_config(self) -> Dict[str, Any]:
         """Read the Discord config block from serviceConfig parameters.
@@ -504,20 +508,18 @@ class IEndpoint(IEndpointBase):
     def _list_config_error(cls, config: Dict[str, Any]) -> Optional[str]:
         """A fatal problem in the guild, channel or mention-channel list, else None.
 
-        Broken JSON in any of the three lists, or a ``${NAME}`` the engine
-        could not resolve in any of the three (it arrives as literal text, or
-        as ``<REDACTED>``, and becomes an id that matches nothing), leaves the
-        bot connected but answering nothing, or for the mention-channel list
-        answering without the mention it was meant to require, so the start
-        fails with the reason. Other lists only warn.
+        Broken JSON in any of the three lists leaves the bot connected but
+        answering nothing, or for the mention-channel list answering without
+        the mention it was meant to require, so the start fails with the
+        reason. Other lists only warn.
 
-        A list that was given items but resolves to no ids (a set
-        ``${ROCKETRIDE_X}`` whose value is empty arrives as ``""``) fails too:
-        an empty list means "everywhere", which is not what was configured.
+        A list that was given items but resolves to no ids (only empty
+        entries) fails too: an empty list means "everywhere", which is not
+        what was configured.
 
-        Any other entry that is not plain ASCII digits (a pasted ``<#123>``,
-        a channel or server name) matches nothing in the same way, so it
-        fails the start too, naming the entry.
+        An entry that is not plain ASCII digits (a pasted ``<#123>``, a
+        channel or server name, a ``${...}``) matches nothing in the same
+        way, so it fails the start too, naming the entry.
 
         Args:
             config (Dict[str, Any]): The Discord config block.
@@ -532,16 +534,10 @@ class IEndpoint(IEndpointBase):
                 return f'Discord Bot: {field} is not valid JSON ({_shown_entry(text)}); fix the setting'
             ids = cls._as_str_list(value, field=field)
             for item in ids:
-                problem = _unresolved_variable(item)
-                if problem:
-                    return f'Discord Bot: {field} uses {problem}'
                 if not _is_numeric_id(item):
                     return f'Discord Bot: {_non_numeric_id(field, item)}'
             if not ids and _raw_item_count(value):
-                return (
-                    f'Discord Bot: {field} is set but resolves to no ids (an empty variable?); '
-                    f'fix the setting or remove it'
-                )
+                return f'Discord Bot: {field} is set but resolves to no ids; fix the setting or remove it'
         return None
 
     @staticmethod
@@ -588,13 +584,7 @@ class IEndpoint(IEndpointBase):
             if _is_numeric_id(item):
                 ids.append(item)
                 continue
-            problem = _unresolved_variable(item)
-            if problem:
-                # Dropped like any non-numeric entry, but an operator has to
-                # hear about it: the mention it was meant to allow never pings.
-                _config_warning(f'Discord: {field} uses {problem}; the entry is ignored')
-            else:
-                debug(f'Discord: ignoring {field} entry {_shown_entry(item)} - not a numeric Discord id')
+            debug(f'Discord: ignoring {field} entry {_shown_entry(item)} - not a numeric Discord id')
         return ids
 
     def _run(self):
@@ -615,7 +605,7 @@ class IEndpoint(IEndpointBase):
             None
         """
         config = self._get_discord_config()
-        self._bot_token = config.get('botToken', '')
+        # The bot token is the connection's, fetched in beginEndpoint
         self._guild_ids = self._as_str_list(config.get('guildIds'), field='guildIds')
         self._channel_ids = self._as_str_list(config.get('channelIds'), field='channelIds')
         self._require_mention_channel_ids = self._as_str_list(
@@ -623,12 +613,7 @@ class IEndpoint(IEndpointBase):
         )
         self._allowed_bot_ids = self._as_str_list(config.get('allowedBotIds'), field='allowedBotIds')
         for item in self._allowed_bot_ids:
-            problem = _unresolved_variable(item)
-            if problem:
-                # Not fatal (an unmatched entry only keeps a bot out), but the
-                # bot it was meant to let through is ignored: say so.
-                _config_warning(f'Discord: allowedBotIds uses {problem}; the entry matches no bot')
-            elif not _is_numeric_id(item):
+            if not _is_numeric_id(item):
                 _config_warning(f'Discord: {_non_numeric_id("allowedBotIds", item)}; the entry matches no bot')
         self._config_error = self._list_config_error(config)
         # Mention allowlists are the one config the outbound path cannot
@@ -796,7 +781,7 @@ class IEndpoint(IEndpointBase):
         self._message_slots = asyncio.Semaphore(self._max_concurrent_messages)
         self._backfill_done = False
         self._handled_message_ids = collections.OrderedDict()
-        self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+        self._pipeline_executor = self.process.new_executor(
             max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
         )
         self._pipeline_slots = asyncio.Semaphore(PIPELINE_WORKERS)
@@ -807,15 +792,6 @@ class IEndpoint(IEndpointBase):
             # surface it to the engine instead of idling forever.
             monitorStatus('Discord Bot: missing bot token')
             raise RuntimeError('Discord Bot: missing bot token')
-
-        problem = _unresolved_variable(self._bot_token)
-        if problem:
-            # The engine passes an unset ${ROCKETRIDE_*} through as text and
-            # any other ${NAME} as <REDACTED>; Discord would only say "invalid
-            # token", which points at the wrong fix.
-            message = f'Discord Bot: the bot token uses {problem}'
-            monitorStatus(message)
-            raise RuntimeError(message)
 
         config_error = getattr(self, '_config_error', None)
         if config_error:
@@ -851,10 +827,12 @@ class IEndpoint(IEndpointBase):
             info = {
                 'url-text': 'Discord Bot',
                 'url-link': 'https://discord.com/',
-                'auth-text': 'Bot Token (last 6 chars)',
-                'auth-key': f'...{self._bot_token[-6:]}' if len(self._bot_token) >= 6 else '(set)',
+                'auth-text': 'Bot Token',
+                # None of the token is shown: the monitor masks whole secret values only, so a slice of one is
+                # shown as written
+                'auth-key': '(set)',
             }
-            monitorOther('usr', json.dumps([info]))
+            monitorUser([info])
             monitorStatus(f'Discord Bot ready - logged in as {self._bot.user}')
             if self._backfill_limit > 0 and not getattr(self, '_backfill_done', False):
                 self._backfill_done = True
@@ -976,7 +954,7 @@ class IEndpoint(IEndpointBase):
             executor.shutdown(wait=False)
             self._pipeline_executor = None
 
-        monitorOther('usr')
+        monitorUser()
 
     # -------------------------------------------------------------------------
     # Message handling
@@ -2572,7 +2550,7 @@ class IEndpoint(IEndpointBase):
             raise ShuttingDown('shutdown began before the pipeline run')
         executor = getattr(self, '_pipeline_executor', None)
         if executor is None:
-            executor = self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+            executor = self._pipeline_executor = self.process.new_executor(
                 max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
             )
         slots = getattr(self, '_pipeline_slots', None)
@@ -2776,18 +2754,9 @@ class IEndpoint(IEndpointBase):
             None
         """
         try:
-            from rocketlib.engine import monitorSSE  # type: ignore  # engine-only module
-
-            pipe_id = getattr(pipe, 'pipeId', None)
-            if pipe_id is None:
-                return
-            monitorSSE(
-                pipe_id,
-                'discord',
-                {'schemaVersion': 1, 'eventType': event_type, 'metadata': metadata, **payload},
-            )
+            pipe.sendSSE('discord', schemaVersion=1, eventType=event_type, metadata=metadata, **payload)
         except Exception as e:
-            debug(f'Discord: monitorSSE failed: {e}')
+            debug(f'Discord: sendSSE failed: {e}')
 
     # -------------------------------------------------------------------------
     # Durable event capture (opt-in)
@@ -2805,8 +2774,7 @@ class IEndpoint(IEndpointBase):
         default label is ``'discord:discord'`` for every Discord source — which
         is why ``captureSource`` is the setting that distinguishes them. Read
         defensively: this runs in a unit-test process too, where the endpoint
-        is a stand-in. An invalid ``captureSource`` (an unresolved variable
-        included) is reported in the task's warnings, like an invalid
+        is a stand-in. An invalid ``captureSource`` is reported in the task's warnings, like an invalid
         ``captureTable``, and the default is used.
         """
         endpoint = getattr(self, 'endpoint', None)
@@ -2816,14 +2784,10 @@ class IEndpoint(IEndpointBase):
         if configured:
             if is_valid_source_label(configured):
                 return configured
-            problem = _unresolved_variable(configured)
-            if problem:
-                _config_warning(f'Discord: captureSource uses {problem}; capture rows use the label {default!r}')
-            else:
-                _config_warning(
-                    f'Discord: captureSource {_shown_entry(configured)} is not a valid label (letters, digits and '
-                    f'_ . : + @ - only, up to 128 characters); capture rows use the label {default!r}'
-                )
+            _config_warning(
+                f'Discord: captureSource {_shown_entry(configured)} is not a valid label (letters, digits and '
+                f'_ . : + @ - only, up to 128 characters); capture rows use the label {default!r}'
+            )
         return default
 
     def _start_capture(self):
@@ -2839,6 +2803,7 @@ class IEndpoint(IEndpointBase):
         self._capture = CaptureWriter(
             self.target,
             source=self._capture_source_label,
+            process=self.process,
             table=self._capture_table,
             node_id=self._capture_node_id,
         )
@@ -2938,7 +2903,7 @@ class IEndpoint(IEndpointBase):
         obj_meta = dict(meta, eventType='message')
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}{suffix}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}{suffix}',
                 'name': object_name or str(message_id),
             }
         )
@@ -3007,7 +2972,7 @@ class IEndpoint(IEndpointBase):
         obj_meta = dict(meta, eventType='message')
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}/{attachment_id}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}/{attachment_id}',
                 'name': f'{message_id}:{attachment_index}',
                 'size': len(file_data),
                 'mimeType': mime_type,
@@ -3021,16 +2986,50 @@ class IEndpoint(IEndpointBase):
             pipe.open(entry)
             self._send_metadata(pipe, obj_meta)
             self._send_sse(pipe, 'message', obj_meta, binary_payload)
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import description_to_payload
+
+            # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
+            # is the object's, which a receiver reads off the current object
+            # rather than from here. What only this producer can say is the
+            # stream's own byte length: the engine fills it in from the
+            # object's Entry today, and when that injection goes, a stream
+            # with no declared size is one whose delivery nothing can check
+            # (rocketlib's media lane compares what arrives against it)
             if mime_type.startswith('image/'):
-                pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeImage(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('audio/'):
-                pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeAudio(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('video/'):
-                pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeVideo(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)
             else:
@@ -3056,7 +3055,7 @@ class IEndpoint(IEndpointBase):
         """Emit a small tagged JSON event object without waiting for an answer.
 
         The object goes out on the ``tags`` lane with the URL
-        ``discord://<channel_id>/<message_id>/<event_type>`` and the name
+        ``rocketride.discord://<channel_id>/<message_id>/<event_type>`` and the name
         ``<message_id>:<event_type>``, and is broadcast as an ``apaevt_sse``
         event. Blocking; called through ``asyncio.to_thread``.
 
@@ -3073,7 +3072,7 @@ class IEndpoint(IEndpointBase):
         channel_id = event_meta.get('channelId') or 'unknown'
         entry = self._new_entry(
             {
-                'url': f'discord://{channel_id}/{message_id}/{event_type}',
+                'url': f'rocketride.discord://{channel_id}/{message_id}/{event_type}',
                 'name': f'{message_id}:{event_type}',
             }
         )

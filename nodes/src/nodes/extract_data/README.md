@@ -4,7 +4,7 @@ A RocketRide text-processing node that asks a connected LLM to extract configure
 
 ## What it does
 
-For each input chunk, the node gives the connected LLM the configured column names, types, and default values, then requests a JSON array of rows. It keeps the latest LLM response as the working table, supplies that table as context for later chunks, and asks the LLM to merge duplicates and fill empty fields. It consumes those intermediate answers and emits the final table only when the input object closes: as one JSON answer and/or one JSON document per row. Use `extract_facts` instead when extraction needs source provenance and an optional second validation pass.
+For each input chunk, the node gives the connected LLM the configured column names, types, and default values, then requests a JSON array of rows. It keeps the latest LLM response that holds rows as the working table (one object is one row; an empty or unusable reply keeps the rows found so far), supplies that table as context for later chunks, and asks the LLM to merge duplicates and fill empty fields. It consumes those intermediate answers and emits the final table only when the input object closes: as one JSON answer and/or one JSON document per row. Use `extract_facts` instead when extraction needs source provenance and an optional second validation pass.
 
 ## Connections
 

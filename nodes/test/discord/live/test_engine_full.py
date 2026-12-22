@@ -30,9 +30,13 @@ the L3 gates, and ``botUserId`` in the engine id block. Optional gates:
   restarts the engine process on ``engineUri``'s port.
 - ``DISCORD_E2E_AI_PIPE``: a saved AI pipe with a discord source, for F46.
 - ``DISCORD_E2E_ENGINE_LOG``: the engine's log file, grepped for evidence.
-- ``DISCORD_E2E_PG_CONTAINER`` / ``_PG_HOST`` / ``_PG_USER`` / ``_PG_DATABASE``
-  (plus the engine variable ``ROCKETRIDE_DISCORD_PG_PASSWORD``): a disposable
-  PostgreSQL container for the capture cases (F32..F34). They drop and create
+- ``DISCORD_E2E_PG_CONTAINER`` / ``_PG_HOST`` (``host[:port]``) / ``_PG_USER`` /
+  ``_PG_DATABASE`` (plus ``ROCKETRIDE_DISCORD_PG_PASSWORD`` in the test
+  environment): a disposable PostgreSQL container for the capture cases
+  (F32..F34). The capture node holds no login of its own: each case adds a
+  ``postgres`` connection to the keyring with these values, names it in the
+  node's config, and deletes it after, as the node test framework does for a
+  node that declares a credential. They drop and create
   the capture table in that database, and F34 stops and starts the container,
   so they also need ``DISCORD_E2E_PG_DISPOSABLE`` set to exactly
   ``<container>/<database>``, and they refuse a database that holds any other
@@ -45,6 +49,7 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 import wave
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
@@ -74,6 +79,10 @@ PG_CONTAINER = os.environ.get('DISCORD_E2E_PG_CONTAINER', '')
 PG_HOST = os.environ.get('DISCORD_E2E_PG_HOST', '')
 PG_USER = os.environ.get('DISCORD_E2E_PG_USER', '')
 PG_DATABASE = os.environ.get('DISCORD_E2E_PG_DATABASE', '')
+PG_PASSWORD = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
+#: The token of the bot under test, from the tester's environment: the suite adds a Discord connection holding it,
+#: which the pipelines it starts name, with the guild and channel ids of the id map's engine block
+BOT_TOKEN = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
 AI_PIPE = os.environ.get('DISCORD_E2E_AI_PIPE', '')
 
 
@@ -103,6 +112,9 @@ def _pg_gate() -> str:
     """
     if not (PG_CONTAINER and PG_HOST and PG_USER and PG_DATABASE):
         return 'DISCORD_E2E_PG_* not set'
+    # The capture connection's password: the keyring takes no empty secret
+    if not PG_PASSWORD:
+        return 'ROCKETRIDE_DISCORD_PG_PASSWORD not set in the test environment (the capture connection needs it)'
     expected = f'{PG_CONTAINER}/{PG_DATABASE}'
     if PG_DISPOSABLE != expected:
         return (
@@ -170,9 +182,8 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
     driver bot allowed, events on, typing off (F09 turns it on).
     """
     params: Dict[str, Any] = {
-        'botToken': '${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}',
-        'guildIds': ['${ROCKETRIDE_DISCORD_GUILD_ID}'],
-        'channelIds': ['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
+        'guildIds': [config['guildId']],
+        'channelIds': [config['supportChannelId']],
         'allowedBotIds': [config['driverBotId']],
         'replyMode': 'reply',
         'threadAutoArchiveMinutes': 60,
@@ -187,21 +198,22 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
 def _discord_component(params: Dict[str, Any]) -> Dict[str, Any]:
     return {
         'id': 'discord_1',
-        'provider': 'discord',
-        'config': {'hideForm': True, 'mode': 'Source', 'type': 'discord', 'parameters': params},
+        'provider': 'rocketride.discord',
+        'config': {'type': 'rocketride.discord', 'parameters': params},
     }
 
 
 def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
     """Discord -> response_text keyed ``answers``: the answer is the text the node sent."""
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'version': 1,
         'components': [
             _discord_component(params),
             {
                 'id': 'echo_1',
-                'provider': 'response_text',
+                'provider': 'rocketride.response_text',
                 'config': {'laneName': 'answers'},
                 'input': [{'lane': 'text', 'from': 'discord_1'}],
             },
@@ -209,69 +221,112 @@ def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+#: The LLM component's id in every fake-model pipeline.
+FAKE_LLM_NODE_ID = 'llm_1'
+
+#: The name of the ``fake_llm`` fixture's connection, which every fake-model pipeline's LLM node names.
+FAKE_LLM_CONNECTION = f'discord-e2e-fake-llm-{uuid.uuid4().hex[:12]}'
+
+
 def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
-    """Discord -> prompt -> llm_openai_api (the scripted fake) -> answers."""
+    """Discord -> prompt -> llm_openai_api (the scripted fake) -> answers.
+
+    The LLM node holds neither the fake's URL nor a key: its service declares
+    an ``openai_compatible`` credential, so its config names the connection to
+    the fake that the ``fake_llm`` fixture added (``FAKE_LLM_CONNECTION``).
+    ``fake`` is that fixture's server: passing it keeps each caller on the
+    fixture, so the connection is in place whenever the pipeline runs.
+    """
     return {
+        'schema': 2,
         'project_id': PROJECT_ID,
         'version': 1,
         'components': [
             _discord_component(params),
             {
                 'id': 'prompt_1',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {'instructions': ['Answer the user.']},
                 'input': [{'lane': 'text', 'from': 'discord_1'}],
             },
             {
-                'id': 'llm_1',
-                'provider': 'llm_openai_api',
+                'id': FAKE_LLM_NODE_ID,
+                'provider': 'rocketride.llm_openai_api',
                 'config': {
-                    'profile': 'custom',
-                    'custom': {
-                        'model': 'fake-e2e',
-                        'base_url': fake.base_url,
-                        'modelTotalTokens': 32768,
-                        'apikey': 'sk-fake-e2e',
-                    },
+                    'connection': FAKE_LLM_CONNECTION,
+                    'model': 'fake-e2e',
+                    'modelTotalTokens': 32768,
                 },
                 'input': [{'lane': 'questions', 'from': 'prompt_1'}],
             },
             {
                 'id': 'answers_1',
-                'provider': 'response_answers',
+                'provider': 'rocketride.response_answers',
                 'config': {'laneName': 'answers'},
-                'input': [{'lane': 'answers', 'from': 'llm_1'}],
+                'input': [{'lane': 'answers', 'from': FAKE_LLM_NODE_ID}],
             },
         ],
     }
 
 
-def _with_capture(pipeline: Dict[str, Any], source: Optional[str] = 'e2e:full', user: str = '') -> Dict[str, Any]:
-    """Add a db_postgres capture component, in the disposable test database.
+#: The capture component's id in every capture pipeline.
+CAPTURE_NODE_ID = 'capture_db'
+
+
+def _with_capture(
+    engine: EngineSession,
+    connections: List[str],
+    pipeline: Dict[str, Any],
+    source: Optional[str] = 'e2e:full',
+    user: str = '',
+) -> Dict[str, Any]:
+    """Add a db_postgres capture component, in the disposable test database, on a connection of its own.
 
     The database node is connected to the Discord source only, as the node
-    README requires of a capture database. ``user`` replaces
+    README requires of a capture database. It holds no login: its service
+    declares a ``postgres`` credential, so a ``postgres`` connection of the
+    person's own with the test database's address, user and password is added
+    to the keyring and the node's config names it, as the node test
+    framework's runner does (``framework/runner.py``). Its id is appended to
+    ``connections`` for the ``capture`` fixture to delete. ``user`` replaces
     ``DISCORD_E2E_PG_USER`` as the database user (same password).
     """
+    # Step 1: the Discord node captures into the database node
     params = pipeline['components'][0]['config']['parameters']
-    params.update({'captureEvents': True, 'captureNodeId': 'capture_db'})
+    params.update({'captureEvents': True, 'captureNodeId': CAPTURE_NODE_ID})
     if source:
         params['captureSource'] = source
+
+    # Step 2: the connection, allowing the write tier and the test database
+    address = urlparse(f'//{PG_HOST}')
+    created = engine.run(
+        engine.client.credentials.create(
+            type='postgres',
+            scope='user',
+            name=f'discord-e2e-capture-{uuid.uuid4().hex[:12]}',
+            fields={
+                'host': address.hostname,
+                'port': address.port or 5432,
+                'user': user or PG_USER,
+                'mayWrite': True,
+            },
+            secret_fields={'password': PG_PASSWORD},
+            scopes={'database': [PG_DATABASE]},
+        ),
+        timeout=60,
+    )
+    connections.append(created['id'])
+
+    # Step 3: the node names the connection, as the first key of its config, then its database and table
     pipeline['components'].append(
         {
-            'id': 'capture_db',
-            'provider': 'db_postgres',
+            'id': CAPTURE_NODE_ID,
+            'provider': 'rocketride.db_postgres',
             'config': {
-                'profile': 'default',
-                'default': {
-                    'host': PG_HOST,
-                    'user': user or PG_USER,
-                    'password': '${ROCKETRIDE_DISCORD_PG_PASSWORD}',
-                    'database': PG_DATABASE,
-                    'table': 'discord_events',
-                    'allow_execute': True,
-                },
-                'parameters': {},
+                'connection': created['name'],
+                'database': PG_DATABASE,
+                'table': 'discord_events',
+                'allow_execute': True,
             },
             'control': [{'classType': 'tool', 'from': 'discord_1'}],
         }
@@ -279,15 +334,28 @@ def _with_capture(pipeline: Dict[str, Any], source: Optional[str] = 'e2e:full', 
     return pipeline
 
 
+def _on_bot_connection(engine: EngineSession, pipeline: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """``pipeline`` with its Discord source naming the session's Discord connection holding ``token``.
+
+    The node holds no bot token of its own; the name is the first key of its config.
+    """
+    source = next(c for c in pipeline['components'] if c['provider'] == 'rocketride.discord')
+    source['config'] = {'connection': engine.bot_connection(token), **source['config']}
+    return pipeline
+
+
 def _start(engine: EngineSession, pipeline: Dict[str, Any]) -> str:
-    """(Re)start ``pipeline`` and wait for the node to log in."""
-    engine.start_pipe(pipeline, mode=f'run-{time.time()}', login_timeout=45)
+    """(Re)start ``pipeline`` on the bot under test and wait for the node to log in."""
+    engine.start_pipe(_on_bot_connection(engine, pipeline, BOT_TOKEN), mode=f'run-{time.time()}', login_timeout=45)
     assert 'logged in as' in engine.login_status, f'node did not log in: {engine.login_status!r}'
     return engine.login_status
 
 
-def _start_raw(engine: EngineSession, pipeline: Dict[str, Any], settle: float = 20) -> Dict[str, Any]:
-    """Start a pipe that may fail on purpose; report what the engine says."""
+def _start_raw(
+    engine: EngineSession, pipeline: Dict[str, Any], settle: float = 20, token: str = BOT_TOKEN
+) -> Dict[str, Any]:
+    """Start a pipe that may fail on purpose, on a Discord connection holding ``token``; report what the engine says."""
+    pipeline = _on_bot_connection(engine, pipeline, token)
     engine.terminate()
     engine.events.clear()
     outcome: Dict[str, Any] = {'error': '', 'status': '', 'state': None}
@@ -433,11 +501,41 @@ def _files(*paths: str) -> List[discord.File]:
 
 
 @pytest.fixture(scope='module')
-def fake_llm():
+def fake_llm(engine):
+    """The scripted fake model, and the keyring connection every fake-model pipeline's LLM node runs on.
+
+    The connection (``openai_compatible``: the fake's URL and a dummy key) is
+    the person's own, added under ``FAKE_LLM_CONNECTION``, the name every
+    ``_fake`` pipeline's LLM node gives in its config, as the node test
+    framework's runner names a connection (``framework/runner.py``). One
+    connection serves the module. Plain http to the loopback fake passes the
+    egress proxy on a server of your own (``egress.allow_private``, on by
+    default there). The connection is deleted after the module, also when a
+    case fails.
+    """
     server = FakeLLM().start()
+    connection_id = None
     try:
+        created = engine.run(
+            engine.client.credentials.create(
+                type='openai_compatible',
+                scope='user',
+                name=FAKE_LLM_CONNECTION,
+                fields={'url': server.base_url},
+                secret_fields={'apikey': 'sk-fake-e2e'},
+            ),
+            timeout=60,
+        )
+        connection_id = created['id']
         yield server
     finally:
+        # The task first, then the connection, as the node test framework tears down
+        engine.terminate()
+        if connection_id:
+            try:
+                engine.run(engine.client.credentials.delete(connection_id), timeout=60)
+            except Exception:
+                pass  # Ignore errors during teardown
         server.close()
         # The request log is the evidence for every fake-model case.
         os.makedirs(os.path.dirname(RESULTS_PATH), exist_ok=True)
@@ -454,6 +552,24 @@ def tmp_media():
 @pytest.fixture(scope='module')
 def bot_id(engine_config) -> int:
     return int(engine_config['botUserId'])
+
+
+@pytest.fixture
+def capture(engine):
+    """Build capture pipelines (``_with_capture``); after the test, stop its task and delete the connections it added."""
+    connections: List[str] = []
+
+    def build(pipeline: Dict[str, Any], source: Optional[str] = 'e2e:full', user: str = '') -> Dict[str, Any]:
+        return _with_capture(engine, connections, pipeline, source, user)
+
+    yield build
+    # The task first, then its connections, as the node test framework tears down
+    engine.terminate()
+    for connection_id in connections:
+        try:
+            engine.run(engine.client.credentials.delete(connection_id), timeout=60)
+        except Exception:
+            pass  # Ignore errors during teardown
 
 
 # =============================================================================
@@ -608,7 +724,7 @@ def test_f07_require_mention_per_channel(engine, engine_config, driver_bot, bot_
             _params(
                 engine_config,
                 requireMention=False,
-                requireMentionChannelIds=['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
+                requireMentionChannelIds=[engine_config['supportChannelId']],
                 replyMode='thread',
             )
         ),
@@ -1323,11 +1439,11 @@ def test_f27_system_and_empty_messages(engine, engine_config, driver_bot):
 
 
 @needs_pg
-def test_f32_capture_into_postgres(engine, engine_config, driver_bot):
+def test_f32_capture_into_postgres(engine, engine_config, driver_bot, capture):
     tag = _tag('F32')
     _require_disposable_database()
     _psql('DROP TABLE IF EXISTS discord_events')
-    _start(engine, _with_capture(_echo(_params(engine_config))))
+    _start(engine, capture(_echo(_params(engine_config))))
     posted = driver_bot.post(f'{tag} capture me')
     answer = _answer(driver_bot, driver_bot.channel, posted, tag)
     time.sleep(10)
@@ -1353,28 +1469,25 @@ INSERT_ONLY_ROLE = 'discord_capture_insert_only'
 
 
 @needs_pg
-def test_f32b_capture_with_an_insert_only_role(engine, engine_config, driver_bot):
+def test_f32b_capture_with_an_insert_only_role(engine, engine_config, driver_bot, capture):
     """A database user granted only INSERT on an existing table captures every row.
 
     PostgreSQL wants SELECT on the columns of a named ``ON CONFLICT`` target,
     even for ``DO NOTHING``, so this is the case that broke when the insert
-    named one. The role gets the same password as ``DISCORD_E2E_PG_USER``,
-    which the engine already holds as ``ROCKETRIDE_DISCORD_PG_PASSWORD``; the
-    test process must have that variable too.
+    named one. The role gets the same password as ``DISCORD_E2E_PG_USER``
+    (``ROCKETRIDE_DISCORD_PG_PASSWORD``, which the capture cases' gate
+    requires), and its connection logs in as the role.
     """
     tag = _tag('F32b')
-    password = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
-    if not password:
-        pytest.skip('F32b needs ROCKETRIDE_DISCORD_PG_PASSWORD in the test environment too')
     _require_disposable_database()
     if _psql("SELECT to_regclass('public.discord_events') IS NOT NULL") != 't':
         pytest.skip('F32b writes into the table F32 creates; run F32 first')
-    quoted = password.replace("'", "''")
+    quoted = PG_PASSWORD.replace("'", "''")
     _psql(f'DO $$ BEGIN CREATE ROLE {INSERT_ONLY_ROLE} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$')
     _psql(f"ALTER ROLE {INSERT_ONLY_ROLE} PASSWORD '{quoted}'")
     _psql(f'REVOKE ALL ON discord_events FROM {INSERT_ONLY_ROLE}')
     _psql(f'GRANT INSERT ON discord_events TO {INSERT_ONLY_ROLE}')
-    _start(engine, _with_capture(_echo(_params(engine_config)), user=INSERT_ONLY_ROLE))
+    _start(engine, capture(_echo(_params(engine_config)), user=INSERT_ONLY_ROLE))
     posted = driver_bot.post(f'{tag} capture me with INSERT only')
     answer = _answer(driver_bot, driver_bot.channel, posted, tag)
     time.sleep(10)
@@ -1398,10 +1511,10 @@ def test_f32b_capture_with_an_insert_only_role(engine, engine_config, driver_bot
 
 
 @needs_pg
-def test_f33_every_part_kept_and_duplicates_ignored(engine, engine_config, driver_bot, tmp_media):
+def test_f33_every_part_kept_and_duplicates_ignored(engine, engine_config, driver_bot, tmp_media, capture):
     tag = _tag('F33')
     _require_disposable_database()
-    _start(engine, _with_capture(_echo(_params(engine_config, textAttachmentExtensions=['.md']))))
+    _start(engine, capture(_echo(_params(engine_config, textAttachmentExtensions=['.md']))))
     posted = driver_bot.post(f'{tag} text and a file', files=_files(tmp_media['md']))
     answer = _answer(driver_bot, driver_bot.channel, posted, tag)
     time.sleep(10)
@@ -1427,7 +1540,7 @@ def test_f33_every_part_kept_and_duplicates_ignored(engine, engine_config, drive
 
 
 @needs_pg
-def test_f34_database_down_mid_run(engine, engine_config, driver_bot):
+def test_f34_database_down_mid_run(engine, engine_config, driver_bot, capture):
     tag = _tag('F34')
     # The pass condition includes the failed / recovered log lines.
     if not ENGINE_LOG:
@@ -1435,7 +1548,7 @@ def test_f34_database_down_mid_run(engine, engine_config, driver_bot):
     # Checked before anything starts capturing into that database.
     engine.terminate()
     _require_disposable_database()
-    _start(engine, _with_capture(_echo(_params(engine_config))))
+    _start(engine, capture(_echo(_params(engine_config))))
     mark = _log_size()
     subprocess.run(['docker', 'stop', PG_CONTAINER], capture_output=True, timeout=60)
     try:
@@ -1500,7 +1613,7 @@ def test_f35_backfill_with_unreadable_channel(engine, engine_config, driver_bot)
                 engine_config,
                 backfillLimit=2,
                 sendResponses=False,
-                channelIds=['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}', str(no_access)],
+                channelIds=[engine_config['supportChannelId'], str(no_access)],
             )
         ),
     )
@@ -1555,7 +1668,7 @@ def test_f37_numbers_and_lists_as_text(engine, engine_config, driver_bot):
                 threadNameMaxLength='20',
                 threadAutoArchiveMinutes='60',
                 allowedBotIds=str(engine_config['driverBotId']),
-                channelIds='["${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"]',
+                channelIds=f'["{engine_config["supportChannelId"]}"]',
             )
         ),
     )
@@ -1597,9 +1710,7 @@ def test_f38_bad_json_list(engine, engine_config, driver_bot):
 
 
 def test_f38b_bad_json_channel_list(engine, engine_config):
-    outcome = _start_raw(
-        engine, _echo(_params(engine_config, channelIds='["${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"'))
-    )
+    outcome = _start_raw(engine, _echo(_params(engine_config, channelIds=f'["{engine_config["supportChannelId"]}"')))
     text = ' '.join(str(value) for value in outcome.values())
     logged_in = 'logged in as' in outcome.get('status', '')
     _check(
@@ -1616,26 +1727,20 @@ def test_f38b_bad_json_channel_list(engine, engine_config):
 
 def test_f39_token_missing_and_invalid(engine, engine_config):
     rows = []
-    for label, token in (
-        ('missing variable', '${ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN}'),
-        ('invalid token', 'not-a-real-discord-token'),
-    ):
-        outcome = _start_raw(engine, _echo(_params(engine_config, botToken=token)), settle=25)
+    for label, token in (('invalid token', 'not-a-real-discord-token'),):
+        outcome = _start_raw(engine, _echo(_params(engine_config)), settle=25, token=token)
         rows.append((label, outcome))
         engine.terminate()
     alive = engine_reachable(engine_config['engineUri'])
     texts = [' '.join(str(v) for v in outcome.values()) for _, outcome in rows]
-    clear = [
-        'ROCKETRIDE_DISCORD_E2E_NO_SUCH_TOKEN is not set' in texts[0],
-        'login failed (invalid token)' in texts[1],
-    ]
+    clear = ['login failed (invalid token)' in texts[0]]
     no_login = ['logged in as' not in text for text in texts]
     ok = all(clear) and all(no_login) and alive is not False
     _check(
         'F39',
-        'botToken',
-        'missing variable; invalid token',
-        'missing: fails naming the unset variable; invalid: "login failed (invalid token)"; engine keeps serving',
+        'bot token',
+        'a Discord connection holding an invalid token',
+        'invalid: "login failed (invalid token)"; engine keeps serving',
         ok,
         '; '.join(
             f'{label}: state={o.get("state")} status={o.get("status", "")[:40]!r} '
@@ -1825,7 +1930,9 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     with open(path, encoding='utf-8') as handle:
         pipeline = json.load(handle)
     drop = {
-        c['id'] for c in pipeline['components'] if c.get('provider') in ('tool_slack', 'db_postgres', 'rocketride_sql')
+        c['id']
+        for c in pipeline['components']
+        if c.get('provider') in ('rocketride.tool_slack', 'rocketride.db_postgres', 'rocketride.rocketride_sql')
     }
     components = []
     for component in pipeline['components']:
@@ -1838,12 +1945,12 @@ def _ai_pipe_for_test(path: str, config: Dict[str, str]) -> Dict[str, Any]:
     pipeline['components'] = components
     pipeline['project_id'] = PROJECT_ID
 
-    source = next(c for c in pipeline['components'] if c['provider'] == 'discord')
+    source = next(c for c in pipeline['components'] if c['provider'] == 'rocketride.discord')
     params = source['config']['parameters']
     params.update(
         {
-            'channelIds': ['${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}'],
-            'guildIds': ['${ROCKETRIDE_DISCORD_GUILD_ID}'],
+            'channelIds': [config['supportChannelId']],
+            'guildIds': [config['guildId']],
             'allowedBotIds': [config['driverBotId']],
             'allowedMentionRoleIds': [],
             'replyMode': 'thread',

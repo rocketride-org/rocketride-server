@@ -103,7 +103,6 @@ export interface IDeploymentViewProps {
 	/** Caller holds task.control on this team (actions render only then). */
 	canControl: boolean;
 	isConnected: boolean;
-	isSubscribed?: boolean;
 	serverHost?: string;
 	/** Team-scoped DVR session factory for one source's deploy continuum. */
 	openSession?: (sourceId: string) => TaskEventSession;
@@ -230,7 +229,7 @@ const S = {
  * The deployment tab: STATUS | RUNS | DESIGN (READONLY) over one team's
  * deployment. See the module docstring.
  */
-export const DeploymentView: React.FC<IDeploymentViewProps> = ({ documentTitle, deployment, pipeline, servicesJson, handleValidatePipeline, sourceId, sourceName, sourceConfig, onSourceConfigChange, history, nextRun, canControl, isConnected, isSubscribed, serverHost, openSession, fetchTimeline, liveEvents, onOpenLink }) => {
+export const DeploymentView: React.FC<IDeploymentViewProps> = ({ documentTitle, deployment, pipeline, servicesJson, handleValidatePipeline, sourceId, sourceName, sourceConfig, onSourceConfigChange, history, nextRun, canControl, isConnected, serverHost, openSession, fetchTimeline, liveEvents, onOpenLink }) => {
 	const [mode, setMode] = useState<'status' | 'runs' | 'design'>('status');
 	// The canvas must NOT initialize inside a hidden panel: a display:none
 	// container measures 0x0 and the viewport fit computes garbage. Mount
@@ -419,11 +418,11 @@ export const DeploymentView: React.FC<IDeploymentViewProps> = ({ documentTitle, 
 		return bySource;
 	}, [liveEvents]);
 
-	const runsPage = <div style={commonStyles.tabContent}>{sources.length > 0 ? sources.map((src: { id: string; name: string }) => <SourcePanel key={`${projectId}.${src.id}.deploy`} source={src} runKind="deploy" projectId={projectId} liveEvents={liveBySource.get(src.id) ?? []} openSession={openSession ? () => openSession(src.id) : null} fetchTimeline={fetchTimeline ? () => fetchTimeline(src.id) : null} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly serverHost={serverHost} onOpenLink={onOpenLink} />) : <div style={commonStyles.empty}>No source components found</div>}</div>;
+	const runsPage = <div style={commonStyles.tabContent}>{sources.length > 0 ? sources.map((src: { id: string; name: string }) => <SourcePanel key={`${projectId}.${src.id}.deploy`} source={src} runKind="deploy" projectId={projectId} liveEvents={liveBySource.get(src.id) ?? []} openSession={openSession ? () => openSession(src.id) : null} fetchTimeline={fetchTimeline ? () => fetchTimeline(src.id) : null} componentNames={componentNames} isReadonly serverHost={serverHost} onOpenLink={onOpenLink} />) : <div style={commonStyles.empty}>No source components found</div>}</div>;
 
 	// --- DESIGN page (readonly artifact render) -------------------------------
 
-	const designPage = <div style={S.canvasPadding}>{pipeline && designVisited && <CanvasPanel oauth2RootUrl={OAUTH_ROOT_URL} project={pipeline} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} isSubscribed={isSubscribed} serverHost={serverHost} onOpenLink={onOpenLink} isReadonly />}</div>;
+	const designPage = <div style={S.canvasPadding}>{pipeline && designVisited && <CanvasPanel oauth2RootUrl={OAUTH_ROOT_URL} project={pipeline} servicesJson={servicesJson} handleValidatePipeline={handleValidatePipeline} isConnected={isConnected} serverHost={serverHost} onOpenLink={onOpenLink} isReadonly />}</div>;
 
 	// --- Render ---------------------------------------------------------------
 

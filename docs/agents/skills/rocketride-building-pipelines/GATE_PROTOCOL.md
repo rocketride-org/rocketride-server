@@ -102,7 +102,7 @@ Gates are binary or fixed-menu. Never turn a gate into open-ended reasoning. Use
 
 **Cost & safety**
 13. **Cost-approval gate (C.5)** — present estimated cost and wait before any paid/cloud run.
-14. **No secrets in pipelines** — API keys are `${ROCKETRIDE_*}` env references, never literals.
+14. **No secrets in pipelines** — API keys are fields of the node's connection, never literals and never `${...}` placeholders (nothing fills one). Each node that takes a connection names it first in its config, `"connection": "<name>"` (by default the type's standard name), and validate's `credentials[]` says `bound` for it.
 
 **Weak-model priors**
 15. **Examples + anti-examples** — lean on the worked examples and the failure scenarios. When a

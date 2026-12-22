@@ -61,13 +61,11 @@ Error IServiceEndpoint::mapPath(const Url &sourceUrl, Url &targetUrl) noexcept {
     if (config.logicalType == filter::null::Type ||
         config.logicalType == filter::filesys::filesys::Type ||
         config.logicalType == filter::filesys::smb::Type ||
-        config.logicalType == "objstore"_itv ||
-        config.logicalType == "aws"_itv ||
-        config.logicalType == "azure"_itv ||
+        config.logicalType == "rocketride.objstore"_itv ||
+        config.logicalType == "rocketride.aws"_itv ||
+        config.logicalType == "rocketride.azure"_itv ||
         config.physicalType == filter::python::Type ||
-        config.logicalType == "ms-sharepointcpp"_itv ||
-        config.logicalType == "outlook-enterprise"_itv ||
-        config.logicalType == "outlook-personal"_itv)
+        config.logicalType == "rocketride.ms_sharepointcpp"_itv)
         targetProtocol = config.logicalType;
     else if (config.logicalType == engine::store::filter::zip::Type)
         // APPLAT-2912: Zip endpoint uses only the path of the target url to

@@ -21,12 +21,21 @@
 # SOFTWARE.
 # =============================================================================
 
-"""REST client for the Hotdata API.
+"""REST client for the Hotdata API, on the node's Hotdata connection.
 
-Deliberately plain ``requests`` rather than the vendor SDK: the node needs no
-new dependency pins, and the shared ``post_with_retry`` helper cannot express
-the one rule that matters here — retry a POST only when the request provably
+Deliberately plain HTTP rather than the vendor SDK: the node needs no new
+dependency pins, and the shared ``post_with_retry`` helper cannot express the
+one rule that matters here — retry a POST only when the request provably
 never reached the server.
+
+Two httpx clients, both built by the IGlobal and handed in:
+
+* **The API client**: its base URL is the connection's Hotdata API
+  (``https://api.hotdata.dev``, or its Custom endpoint), and it sends the
+  connection's key (``Authorization: Bearer``) and workspace
+  (``X-Workspace-Id``) with each request.
+* **The upload client**: a presigned PUT goes to the storage host Hotdata
+  names, with no key.
 
 Retry policy mirrors the vendor SDK (``hotdata/_retry.py``, ``hotdata/query.py``)
 at Hotdata's explicit request. Two tiers:
@@ -47,8 +56,11 @@ import random
 import re
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
-import requests
+import httpx
+
+from ai.common.egress_chat import sanitize_provider_message
 
 #: Default API host. Overridable for Hotdata's alternate environments.
 DEFAULT_BASE_URL = 'https://api.hotdata.dev'
@@ -124,8 +136,9 @@ class HotdataError(RuntimeError):
         status_code: Optional[int] = None,
         error_code: str = '',
         query_run_id: str = '',
+        error_message: str = '',
     ) -> None:
-        """Keep the HTTP status, API error code and query run id beside the message."""
+        """Keep the HTTP status, API error code, query run id and API error message beside the message."""
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
@@ -134,6 +147,10 @@ class HotdataError(RuntimeError):
         #: makes it the marker for "the SQL failed" as opposed to "the request
         #: was wrong" - both of which are plain 400s otherwise.
         self.query_run_id = query_run_id
+        #: The API's own ``error.message`` ("Database not found"), apart from the
+        #: request's path, which names "databases" on most calls: what a caller
+        #: reads to tell a missing database from a missing result or run
+        self.error_message = error_message
 
 
 class HotdataOverloadedError(HotdataError):
@@ -188,32 +205,56 @@ def _backoff_delay(attempt: int) -> float:
 
 
 class HotdataClient:
-    """Thin REST client scoped to one workspace."""
+    """Thin REST client on one Hotdata connection (one workspace)."""
 
     def __init__(
         self,
-        apikey: str,
-        workspace_id: str,
-        base_url: str = '',
+        http: Any,
+        uploads: Any,
         timeout: float = DEFAULT_TIMEOUT_S,
         retry_budget_s: float = DEFAULT_RETRY_BUDGET_S,
     ) -> None:
-        self.apikey = apikey
-        self.workspace_id = workspace_id
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip('/')
+        """Keep the two clients the IGlobal built and this client's timeouts.
+
+        Args:
+            http: The API client: an ``httpx.Client`` whose base URL is the
+                connection's Hotdata API, sending its key and workspace.
+            uploads: The upload client: a plain ``httpx.Client``, with no key.
+            timeout: Each request's own timeout, seconds.
+            retry_budget_s: One logical call's budget, all retries included, seconds.
+        """
+        self.http = http
+        self.uploads = uploads
         self.timeout = timeout
         self.retry_budget_s = retry_budget_s
+
+    def with_retry_budget(self, retry_budget_s: float) -> 'HotdataClient':
+        """Return a view of this client whose retries stop after ``retry_budget_s`` seconds.
+
+        One call's own budget: the view shares the control's two clients (an
+        httpx client is safe across threads), so it is a copy of four
+        attributes and the shared client is never changed.
+
+        Args:
+            retry_budget_s: The call's retry budget in seconds.
+
+        Returns:
+            HotdataClient: A client on the same connection with that budget.
+        """
+        return HotdataClient(
+            http=self.http,
+            uploads=self.uploads,
+            timeout=self.timeout,
+            retry_budget_s=retry_budget_s,
+        )
 
     # ------------------------------------------------------------------
     # Transport
     # ------------------------------------------------------------------
 
     def _headers(self) -> Dict[str, str]:
-        return {
-            'Authorization': f'Bearer {self.apikey}',
-            'X-Workspace-Id': self.workspace_id,
-            'Accept': 'application/json',
-        }
+        """The headers of every API call beside the key and workspace the API client sends."""
+        return {'Accept': 'application/json'}
 
     def _request(
         self,
@@ -224,10 +265,13 @@ class HotdataClient:
         params: Optional[Dict[str, Any]] = None,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """Issue one API call, applying the retry policy described in the module docstring."""
+        """Issue one API call, applying the retry policy described in the module docstring.
+
+        ``path`` is relative to the connection's Hotdata API. An error names
+        the method and the path.
+        """
         method = method.upper()
         idempotent = method in _IDEMPOTENT_METHODS
-        url = f'{self.base_url}{path}'
         deadline = time.monotonic() + self.retry_budget_s
         attempt = 0
         headers = self._headers()
@@ -238,28 +282,41 @@ class HotdataClient:
         while True:
             attempt += 1
             try:
-                response = requests.request(
+                response = self.http.request(
                     method,
-                    url,
+                    path,
                     headers=headers,
                     json=json_body,
                     params=params,
                     timeout=self.timeout,
                 )
-            except requests.exceptions.ReadTimeout as exc:
-                # The request reached the server; replaying a POST could double-execute.
-                if not idempotent:
-                    raise HotdataError(f'hotdata: {method} {path} timed out awaiting response') from exc
-                if not self._sleep_before_retry(None, attempt, deadline):
-                    raise HotdataError(f'hotdata: {method} {path} timed out awaiting response') from exc
-                continue
-            except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError) as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                # A connection that names its CA met a server that CA does not sign: the refusal says what to do
+                # (clear the CA field), and no retry changes the certificate, so it is raised at once, in its words.
+                # Deferred: the outbound module is the engine's
+                from ai.common.utils.outbound import PINNED_REFUSAL
+
+                if str(exc) == PINNED_REFUSAL:
+                    raise HotdataError(f'hotdata: {method} {path}: {PINNED_REFUSAL}') from exc
                 # Pre-response: the request never left, so any method may be replayed.
                 if not self._sleep_before_retry(None, attempt, deadline):
-                    raise HotdataError(f'hotdata: cannot reach {url}: {exc}') from exc
+                    raise HotdataError(
+                        f'hotdata: {method} {path}: Hotdata could not be reached ({type(exc).__name__})'
+                    ) from exc
                 continue
-            except requests.exceptions.RequestException as exc:
-                raise HotdataError(f'hotdata: {method} {path} failed: {exc}') from exc
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                # Sent, at least in part: a server may have the request, and replaying a POST could double-execute.
+                timed_out = isinstance(exc, httpx.TimeoutException)
+                failed = (
+                    f'hotdata: {method} {path} timed out awaiting response ({type(exc).__name__})'
+                    if timed_out
+                    else f'hotdata: {method} {path} failed ({type(exc).__name__})'
+                )
+                if not idempotent or not self._sleep_before_retry(None, attempt, deadline):
+                    raise HotdataError(failed) from exc
+                continue
+            except httpx.HTTPError as exc:
+                raise HotdataError(f'hotdata: {method} {path} failed ({type(exc).__name__})') from exc
 
             status = getattr(response, 'status_code', 0)
 
@@ -311,6 +368,16 @@ class HotdataClient:
                     status_code=status,
                     error_code=error_code,
                     query_run_id=_query_run_id(response),
+                    error_message=_error_message(response),
+                )
+
+            # A redirect is not followed (the API client follows none, and one to
+            # another origin would go there with no key): no known call redirects,
+            # so one is an error, never an empty answer
+            if 300 <= status < 400:
+                raise HotdataError(
+                    f'hotdata: {method} {path} answered with a redirect (HTTP {status}), which the node does not follow',
+                    status_code=status,
                 )
 
             return _parse_json(response)
@@ -481,32 +548,30 @@ class HotdataClient:
     def _put_presigned(self, url: str, headers: Optional[Dict[str, str]], data: bytes) -> None:
         """PUT bytes straight to object storage.
 
-        Presigned PUTs carry their own auth in the URL, so our bearer token must
-        NOT be attached. Re-PUTting the same object key is idempotent, so unlike
-        an API POST this is safe to retry.
+        Presigned PUTs carry their own auth in the URL, so no key is attached:
+        the upload client is not the API client. Re-PUTting the same object
+        key is idempotent, so unlike an API POST this is safe to retry.
+        Errors name the storage host only: the URL's query is its signature.
         """
+        host = _host_of(url)
         deadline = time.monotonic() + self.retry_budget_s
         attempt = 0
         while True:
             attempt += 1
             try:
-                response = requests.request(
+                response = self.uploads.request(
                     'PUT',
                     url,
                     headers=dict(headers or {}),
-                    data=data,
+                    content=data,
                     timeout=self.timeout,
                 )
-            except (
-                requests.exceptions.ReadTimeout,
-                requests.exceptions.ConnectTimeout,
-                requests.exceptions.ConnectionError,
-            ) as exc:
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 if not self._sleep_before_retry(None, attempt, deadline):
-                    raise HotdataError(f'hotdata: upload PUT failed: {exc}') from exc
+                    raise HotdataError(f'hotdata: upload PUT to {host} failed ({type(exc).__name__})') from exc
                 continue
-            except requests.exceptions.RequestException as exc:
-                raise HotdataError(f'hotdata: upload PUT failed: {exc}') from exc
+            except httpx.HTTPError as exc:
+                raise HotdataError(f'hotdata: upload PUT to {host} failed ({type(exc).__name__})') from exc
 
             status = getattr(response, 'status_code', 0)
             if status == _HTTP_TOO_MANY_REQUESTS or status >= 500:
@@ -514,7 +579,12 @@ class HotdataClient:
                 if self._sleep_before_retry(retry_after, attempt, deadline):
                     continue
             if status >= 400:
-                raise HotdataError(f'hotdata: upload PUT failed with HTTP {status}: {_body_snippet(response)}')
+                raise HotdataError(
+                    f'hotdata: upload PUT to {host} failed with HTTP {status}: {_body_snippet(response)}'
+                )
+            # Not followed: a redirect is no stored object, and the upload would finalize with nothing in it
+            if 300 <= status < 400:
+                raise HotdataError(f'hotdata: upload PUT to {host} answered with a redirect (HTTP {status})')
             return
 
     def get_part_urls(self, upload_id: str, finalize_token: str, part_numbers: List[int]) -> Dict[str, Any]:
@@ -568,17 +638,6 @@ class HotdataClient:
     # ------------------------------------------------------------------
     # Schemas, tables, loads
     # ------------------------------------------------------------------
-
-    def create_schema(
-        self,
-        database_id: str,
-        name: str,
-        tables: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        body: Dict[str, Any] = {'name': name}
-        if tables:
-            body['tables'] = tables
-        return self._request('POST', f'/v1/databases/{database_id}/schemas', json_body=body)
 
     def create_table(
         self,
@@ -718,6 +777,20 @@ def _error_code(response: Any) -> str:
     return str(body.get('code') or '')
 
 
+def _error_message(response: Any) -> str:
+    """The API's ``error.message`` on an error body (or ``message`` beside it), or '' if there isn't one."""
+    try:
+        body = response.json()
+    except Exception:
+        return ''
+    if not isinstance(body, dict):
+        return ''
+    error = body.get('error')
+    if isinstance(error, dict):
+        return str(error.get('message') or '')
+    return str(body.get('message') or '')
+
+
 def _query_run_id(response: Any) -> str:
     """The ``query_run_id`` on an error body, or '' if there isn't one.
 
@@ -741,13 +814,27 @@ def _query_run_id(response: Any) -> str:
     return str(body.get('query_run_id') or '')
 
 
-def _body_snippet(response: Any, limit: int = 500) -> str:
-    """A short, safe excerpt of an error body for log and exception text."""
+def _body_snippet(response: Any) -> str:
+    """An error body for log and exception text, passed through the provider-message sanitizer.
+
+    The body is the API's or the storage host's own text, and it can echo what
+    the request carried: a key, a signed URL, a host. The sanitizer removes the
+    URLs, hosts and keys it recognises and returns one bounded line, so the
+    text an error carries to the engine log is never the raw body.
+    """
     try:
         text = response.text
     except Exception:
         return '<unreadable body>'
     if not isinstance(text, str):
         return '<unreadable body>'
-    text = text.strip()
-    return text[:limit] if text else '<empty body>'
+    text = sanitize_provider_message(text)
+    return text if text else '<empty body>'
+
+
+def _host_of(url: Any) -> str:
+    """The host of a presigned URL, for an error: never its path or query, which carry the signature."""
+    try:
+        return urlsplit(str(url or '')).hostname or '<no host>'
+    except ValueError:
+        return '<unparsable URL>'

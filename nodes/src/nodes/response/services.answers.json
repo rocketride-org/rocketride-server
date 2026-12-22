@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Return Answers",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "response_answers://",
+	"protocol": "rocketride.response_answers://",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -39,26 +40,22 @@
 	//
 	"path": "nodes.response",
 	//
-	// Required:
-	//		The prefix map when added/removed when convertting URLs <=> paths
-	//
-	"prefix": "response",
-	//
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": ["A component that returns processed answers back to the requesting client. It handles the ", "response phase of the HTTP request-response cycle by returning the results as a JSON ", "object. This component ensures that data is transmitted efficiently and clearly to ", "the client, providing a standardized format for the response."],
+	"description": [
+		"A component that returns processed answers back to the requesting client. ",
+		"It handles the response phase of the HTTP request-response cycle by returning ",
+		"the results as a JSON object. This component ensures that data is transmitted ",
+		"efficiently and clearly to the client, providing a standardized format for ",
+		"the response."
+	],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
 	//
 	"icon": "util-infrastructure.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/response",
-	//
-	//  Optional:
-	//      Rendering hints to the UI which indicate which fields of
-	//      the configuration should be used to display information
-	"tile": [],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -68,44 +65,34 @@
 		"answers": []
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions - these define fields only for the
+	//		current service. You may also reference global propertyDefinitions
+	//		(see services.common.json) from "properties".
 	//
-	"fields": {
+	"propertyDefinitions": {
 		"laneName": {
+			"reserved": {
+				// The keys the result object already holds for something other than a lane: the node writes
+				// result_types, name, path, metadata and tokens; the data channel adds objectId, and error when
+				// the object failed; the webhook adds status. A lane mapped to one would crash on append or be
+				// overwritten (#2438). Validate and publish read this for the nodes a source reaches, and the
+				// node reads it at its own validate and at each call
+				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens"],
+				"message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+			},
 			"type": "string",
 			"title": "Identifier key within result",
 			"minLength": 1,
+			"param": true,
+			"tool": false,
 			"default": "answers",
 			"maxLength": 32
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the fields shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Return Answers",
-			"properties": ["laneName"]
-		}
-	]
+	"properties": ["laneName"]
 }

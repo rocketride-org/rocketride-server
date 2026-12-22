@@ -34,17 +34,19 @@ controlled _by_ the agent, and the tool does likewise:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "llm_1", "provider": "llm_openai",
+  { "id": "llm_1", "provider": "rocketride.llm_openai",
+    "config": { "connection": "OpenAI" },
     "control": [{ "classType": "llm", "from": "agent_1" }] },
-  { "id": "tool_1", "provider": "tool_http_request",
+  { "id": "tool_1", "provider": "rocketride.tool_http_request",
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
 ```
 
 A single LLM, tool, or memory node can serve several invokers: list each one as
-its own entry in the helper's `control` array.
+its own entry in the helper's `control` array. The LLM names the connection it
+runs on (`"connection": "OpenAI"`); see [Nodes](/concepts/nodes#connections).
 
 ## Tools
 
@@ -57,17 +59,24 @@ connection.
 
 ## Memory
 
-Some agents keep state across turns through a **memory** node (`memory_internal`
-or `memory_persistent`), wired the same way as any other helper.
+`agent_rocketride` keeps tool results in a **memory** node (`memory_internal`)
+while it answers one question, wired the same way as any other helper. The run
+tries to clear that memory when the answer is sent (a failed clear is logged and
+the value stays): to continue a conversation, send the
+earlier messages with each question as history. See
+[How agents run](/concepts/how-agents-run#memory-and-conversations).
 
 | Agent              | LLM                  | Memory               | Tools    |
 | ------------------ | -------------------- | -------------------- | -------- |
 | `agent_rocketride` | Required (exactly 1) | Required (exactly 1) | Optional |
 | `agent_crewai`     | Required (min 1)     | Not supported        | Optional |
 | `agent_langchain`  | Required (min 1)     | Not supported        | Optional |
+| `agent_llamaindex` | Required (min 1)     | Not supported        | Optional |
+| `agent_deepagent`  | Required (min 1)     | Not supported        | Optional |
 
-Only `agent_rocketride` has a memory port. Do not wire memory to `agent_crewai`
-or `agent_langchain`.
+Only `agent_rocketride` has a memory port. Do not wire memory to the other
+agent nodes. What each framework node does and where it stops:
+[Framework agent nodes](/guides/framework-agents).
 
 ## Multi-agent pipelines
 
@@ -83,6 +92,8 @@ parent. This lets you compose specialists under a coordinator.
 
 ## Next steps
 
+- [How agents run](/concepts/how-agents-run): the agent loop, failures,
+  handoffs and memory at runtime.
 - [Nodes](/nodes): every agent, tool, LLM, and memory
   provider, with its `invoke` requirements.
 - [Execution model](/concepts/execution-model): how control connections run

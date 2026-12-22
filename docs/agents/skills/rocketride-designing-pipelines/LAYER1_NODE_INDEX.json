@@ -1,6 +1,6 @@
 [
   {
-    "name": "accessibility_describe",
+    "name": "rocketride.accessibility_describe",
     "classType": [
       "image"
     ],
@@ -11,7 +11,7 @@
     }
   },
   {
-    "name": "agent_crewai",
+    "name": "rocketride.agent_crewai",
     "classType": [
       "agent",
       "tool"
@@ -31,7 +31,7 @@
     }
   },
   {
-    "name": "agent_crewai_manager",
+    "name": "rocketride.agent_crewai_manager",
     "classType": [
       "agent",
       "tool"
@@ -54,7 +54,7 @@
     }
   },
   {
-    "name": "agent_crewai_subagent",
+    "name": "rocketride.agent_crewai_subagent",
     "classType": [
       "crewai"
     ],
@@ -69,7 +69,7 @@
     }
   },
   {
-    "name": "agent_deepagent",
+    "name": "rocketride.agent_deepagent",
     "classType": [
       "agent",
       "tool"
@@ -92,7 +92,7 @@
     }
   },
   {
-    "name": "agent_deepagent_subagent",
+    "name": "rocketride.agent_deepagent_subagent",
     "classType": [
       "deepagent"
     ],
@@ -107,7 +107,7 @@
     }
   },
   {
-    "name": "agent_langchain",
+    "name": "rocketride.agent_langchain",
     "classType": [
       "agent",
       "tool"
@@ -127,7 +127,7 @@
     }
   },
   {
-    "name": "agent_llamaindex",
+    "name": "rocketride.agent_llamaindex",
     "classType": [
       "agent",
       "tool"
@@ -147,7 +147,7 @@
     }
   },
   {
-    "name": "agent_rocketride",
+    "name": "rocketride.agent_rocketride",
     "classType": [
       "agent",
       "tool"
@@ -172,7 +172,7 @@
     }
   },
   {
-    "name": "anomaly_detector",
+    "name": "rocketride.anomaly_detector",
     "classType": [
       "text"
     ],
@@ -186,7 +186,7 @@
     }
   },
   {
-    "name": "anonymize_text",
+    "name": "rocketride.anonymize_text",
     "classType": [
       "text"
     ],
@@ -197,7 +197,7 @@
     }
   },
   {
-    "name": "answer_documents",
+    "name": "rocketride.answer_documents",
     "classType": [
       "text"
     ],
@@ -209,7 +209,7 @@
     }
   },
   {
-    "name": "aparavi_aql",
+    "name": "rocketride.aparavi_aql",
     "classType": [
       "database",
       "tool"
@@ -222,7 +222,7 @@
     }
   },
   {
-    "name": "astra_db",
+    "name": "rocketride.astra_db",
     "classType": [
       "store",
       "tool"
@@ -237,7 +237,7 @@
     }
   },
   {
-    "name": "audio_player",
+    "name": "rocketride.audio_player",
     "classType": [
       "audio"
     ],
@@ -247,7 +247,7 @@
     }
   },
   {
-    "name": "audio_transcribe",
+    "name": "rocketride.audio_transcribe",
     "classType": [
       "audio"
     ],
@@ -261,7 +261,7 @@
     }
   },
   {
-    "name": "audio_tts",
+    "name": "rocketride.audio_tts",
     "classType": [
       "audio"
     ],
@@ -281,7 +281,7 @@
     }
   },
   {
-    "name": "authoritative-overlay",
+    "name": "rocketride.authoritative_overlay",
     "classType": [
       "guard"
     ],
@@ -295,18 +295,7 @@
     }
   },
   {
-    "name": "aws",
-    "classType": [
-      "source"
-    ],
-    "lanes": {
-      "_source": [
-        "tags"
-      ]
-    }
-  },
-  {
-    "name": "background_removal",
+    "name": "rocketride.background_removal",
     "classType": [
       "image"
     ],
@@ -318,9 +307,10 @@
     }
   },
   {
-    "name": "chat",
+    "name": "rocketride.chat",
     "classType": [
-      "source"
+      "source",
+      "chat"
     ],
     "lanes": {
       "_source": [
@@ -329,7 +319,7 @@
     }
   },
   {
-    "name": "chroma",
+    "name": "rocketride.chroma",
     "classType": [
       "store",
       "tool"
@@ -344,7 +334,7 @@
     }
   },
   {
-    "name": "chunker",
+    "name": "rocketride.chunker",
     "classType": [
       "preprocessor"
     ],
@@ -355,18 +345,7 @@
     }
   },
   {
-    "name": "context_optimizer",
-    "classType": [
-      "text"
-    ],
-    "lanes": {
-      "questions": [
-        "questions"
-      ]
-    }
-  },
-  {
-    "name": "currency_convert_explicit",
+    "name": "rocketride.currency_convert_explicit",
     "classType": [
       "text"
     ],
@@ -377,7 +356,7 @@
     }
   },
   {
-    "name": "db_arango",
+    "name": "rocketride.db_arango",
     "classType": [
       "graph",
       "database",
@@ -397,7 +376,7 @@
     }
   },
   {
-    "name": "db_clickhouse",
+    "name": "rocketride.db_clickhouse",
     "classType": [
       "database",
       "tool"
@@ -416,7 +395,7 @@
     }
   },
   {
-    "name": "db_firestore",
+    "name": "rocketride.db_firestore",
     "classType": [
       "database",
       "tool"
@@ -424,7 +403,7 @@
     "lanes": {}
   },
   {
-    "name": "db_hotdata",
+    "name": "rocketride.db_hotdata",
     "classType": [
       "database",
       "tool"
@@ -444,7 +423,7 @@
     }
   },
   {
-    "name": "db_hydradb",
+    "name": "rocketride.db_hydradb",
     "classType": [
       "graph",
       "database",
@@ -453,7 +432,7 @@
     "lanes": {}
   },
   {
-    "name": "db_mysql",
+    "name": "rocketride.db_mariadb",
     "classType": [
       "database",
       "tool"
@@ -473,7 +452,7 @@
     }
   },
   {
-    "name": "db_postgres",
+    "name": "rocketride.db_mysql",
     "classType": [
       "database",
       "tool"
@@ -493,7 +472,7 @@
     }
   },
   {
-    "name": "db_supabase",
+    "name": "rocketride.db_postgres",
     "classType": [
       "database",
       "tool"
@@ -513,7 +492,27 @@
     }
   },
   {
-    "name": "depth_estimate",
+    "name": "rocketride.db_supabase",
+    "classType": [
+      "database",
+      "tool"
+    ],
+    "lanes": {
+      "answers": [],
+      "questions": [
+        "table",
+        "text",
+        "answers"
+      ]
+    },
+    "invoke": {
+      "llm": {
+        "min": 0
+      }
+    }
+  },
+  {
+    "name": "rocketride.depth_estimate",
     "classType": [
       "image"
     ],
@@ -525,7 +524,7 @@
     }
   },
   {
-    "name": "detect",
+    "name": "rocketride.detect",
     "classType": [
       "image"
     ],
@@ -537,7 +536,7 @@
     }
   },
   {
-    "name": "detect_segment",
+    "name": "rocketride.detect_segment",
     "classType": [
       "image"
     ],
@@ -549,7 +548,7 @@
     }
   },
   {
-    "name": "dictionary",
+    "name": "rocketride.dictionary",
     "classType": [
       "text"
     ],
@@ -565,7 +564,7 @@
     }
   },
   {
-    "name": "discord",
+    "name": "rocketride.discord",
     "classType": [
       "source"
     ],
@@ -585,9 +584,10 @@
     }
   },
   {
-    "name": "dropper",
+    "name": "rocketride.dropper",
     "classType": [
-      "source"
+      "source",
+      "dropper"
     ],
     "lanes": {
       "_source": [
@@ -596,7 +596,7 @@
     }
   },
   {
-    "name": "elasticsearch",
+    "name": "rocketride.elasticsearch",
     "classType": [
       "store"
     ],
@@ -612,7 +612,7 @@
     }
   },
   {
-    "name": "embedding_image",
+    "name": "rocketride.embedding_image",
     "classType": [
       "embedding"
     ],
@@ -626,7 +626,7 @@
     }
   },
   {
-    "name": "embedding_openai",
+    "name": "rocketride.embedding_openai",
     "classType": [
       "embedding"
     ],
@@ -640,7 +640,7 @@
     }
   },
   {
-    "name": "embedding_transformer",
+    "name": "rocketride.embedding_transformer",
     "classType": [
       "embedding"
     ],
@@ -654,7 +654,7 @@
     }
   },
   {
-    "name": "embedding_video",
+    "name": "rocketride.embedding_video",
     "classType": [
       "embedding"
     ],
@@ -665,7 +665,7 @@
     }
   },
   {
-    "name": "extract_data",
+    "name": "rocketride.extract_data",
     "classType": [
       "text"
     ],
@@ -690,7 +690,7 @@
     }
   },
   {
-    "name": "extract_facts",
+    "name": "rocketride.extract_facts",
     "classType": [
       "text"
     ],
@@ -711,7 +711,7 @@
     }
   },
   {
-    "name": "filestore",
+    "name": "rocketride.filestore",
     "classType": [
       "store"
     ],
@@ -737,7 +737,7 @@
     }
   },
   {
-    "name": "filestore_source",
+    "name": "rocketride.filestore_source",
     "classType": [
       "source"
     ],
@@ -748,7 +748,7 @@
     }
   },
   {
-    "name": "filesys",
+    "name": "rocketride.filesys",
     "classType": [
       "source"
     ],
@@ -759,7 +759,7 @@
     }
   },
   {
-    "name": "frame_grabber",
+    "name": "rocketride.frame_grabber",
     "classType": [
       "video"
     ],
@@ -772,7 +772,7 @@
     }
   },
   {
-    "name": "graph_falkordb",
+    "name": "rocketride.graph_falkordb",
     "classType": [
       "graph",
       "tool"
@@ -791,7 +791,7 @@
     }
   },
   {
-    "name": "graph_neo4j",
+    "name": "rocketride.graph_neo4j",
     "classType": [
       "graph",
       "tool"
@@ -810,7 +810,7 @@
     }
   },
   {
-    "name": "guardrails",
+    "name": "rocketride.guardrails",
     "classType": [
       "guard"
     ],
@@ -827,7 +827,7 @@
     }
   },
   {
-    "name": "hash",
+    "name": "rocketride.hash",
     "classType": [
       "data"
     ],
@@ -838,7 +838,7 @@
     }
   },
   {
-    "name": "image_cleanup",
+    "name": "rocketride.image_cleanup",
     "classType": [
       "image"
     ],
@@ -849,7 +849,7 @@
     }
   },
   {
-    "name": "image_orient",
+    "name": "rocketride.image_orient",
     "classType": [
       "image"
     ],
@@ -861,7 +861,7 @@
     }
   },
   {
-    "name": "image_vision_gemini",
+    "name": "rocketride.image_vision_gemini",
     "classType": [
       "image"
     ],
@@ -875,7 +875,7 @@
     }
   },
   {
-    "name": "image_vision_mistral",
+    "name": "rocketride.image_vision_mistral",
     "classType": [
       "image"
     ],
@@ -889,7 +889,7 @@
     }
   },
   {
-    "name": "image_vision_ollama",
+    "name": "rocketride.image_vision_ollama",
     "classType": [
       "image"
     ],
@@ -903,7 +903,7 @@
     }
   },
   {
-    "name": "image_vision_openai",
+    "name": "rocketride.image_vision_openai",
     "classType": [
       "image"
     ],
@@ -917,7 +917,7 @@
     }
   },
   {
-    "name": "landing_ai_extract",
+    "name": "rocketride.landing_ai_extract",
     "classType": [
       "data"
     ],
@@ -929,7 +929,7 @@
     }
   },
   {
-    "name": "landing_ai_parse",
+    "name": "rocketride.landing_ai_parse",
     "classType": [
       "data"
     ],
@@ -941,7 +941,7 @@
     }
   },
   {
-    "name": "llamaparse",
+    "name": "rocketride.llamaparse",
     "classType": [
       "data"
     ],
@@ -953,7 +953,7 @@
     }
   },
   {
-    "name": "llm_anthropic",
+    "name": "rocketride.llm_anthropic",
     "classType": [
       "llm"
     ],
@@ -964,7 +964,7 @@
     }
   },
   {
-    "name": "llm_baidu_qianfan",
+    "name": "rocketride.llm_baidu_qianfan",
     "classType": [
       "llm"
     ],
@@ -975,7 +975,7 @@
     }
   },
   {
-    "name": "llm_bedrock",
+    "name": "rocketride.llm_bedrock",
     "classType": [
       "llm"
     ],
@@ -986,7 +986,7 @@
     }
   },
   {
-    "name": "llm_deepseek",
+    "name": "rocketride.llm_deepseek",
     "classType": [
       "llm"
     ],
@@ -997,7 +997,7 @@
     }
   },
   {
-    "name": "llm_gemini",
+    "name": "rocketride.llm_gemini",
     "classType": [
       "llm"
     ],
@@ -1008,7 +1008,7 @@
     }
   },
   {
-    "name": "llm_glm",
+    "name": "rocketride.llm_glm",
     "classType": [
       "llm"
     ],
@@ -1019,7 +1019,7 @@
     }
   },
   {
-    "name": "llm_gmi_cloud",
+    "name": "rocketride.llm_gmi_cloud",
     "classType": [
       "llm"
     ],
@@ -1030,7 +1030,7 @@
     }
   },
   {
-    "name": "llm_kimi",
+    "name": "rocketride.llm_kimi",
     "classType": [
       "llm"
     ],
@@ -1041,7 +1041,7 @@
     }
   },
   {
-    "name": "llm_minimax",
+    "name": "rocketride.llm_minimax",
     "classType": [
       "llm"
     ],
@@ -1052,7 +1052,7 @@
     }
   },
   {
-    "name": "llm_mistral",
+    "name": "rocketride.llm_mistral",
     "classType": [
       "llm"
     ],
@@ -1063,7 +1063,7 @@
     }
   },
   {
-    "name": "llm_nebius",
+    "name": "rocketride.llm_nebius",
     "classType": [
       "llm"
     ],
@@ -1074,7 +1074,7 @@
     }
   },
   {
-    "name": "llm_ollama",
+    "name": "rocketride.llm_ollama",
     "classType": [
       "llm"
     ],
@@ -1085,7 +1085,7 @@
     }
   },
   {
-    "name": "llm_openai",
+    "name": "rocketride.llm_openai",
     "classType": [
       "llm"
     ],
@@ -1096,7 +1096,7 @@
     }
   },
   {
-    "name": "llm_openai_api",
+    "name": "rocketride.llm_openai_api",
     "classType": [
       "llm"
     ],
@@ -1107,7 +1107,7 @@
     }
   },
   {
-    "name": "llm_perplexity",
+    "name": "rocketride.llm_perplexity",
     "classType": [
       "llm"
     ],
@@ -1118,7 +1118,7 @@
     }
   },
   {
-    "name": "llm_qwen",
+    "name": "rocketride.llm_qwen",
     "classType": [
       "llm"
     ],
@@ -1129,7 +1129,7 @@
     }
   },
   {
-    "name": "llm_xai",
+    "name": "rocketride.llm_xai",
     "classType": [
       "llm"
     ],
@@ -1140,7 +1140,7 @@
     }
   },
   {
-    "name": "local-text-output",
+    "name": "rocketride.local_text_output",
     "classType": [
       "target"
     ],
@@ -1149,14 +1149,14 @@
     }
   },
   {
-    "name": "mcp_client",
+    "name": "rocketride.mcp_client",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "media_inspect",
+    "name": "rocketride.media_inspect",
     "classType": [
       "video"
     ],
@@ -1174,14 +1174,14 @@
     }
   },
   {
-    "name": "memory_internal",
+    "name": "rocketride.memory_internal",
     "classType": [
       "memory"
     ],
     "lanes": {}
   },
   {
-    "name": "memory_persistent",
+    "name": "rocketride.memory_persistent",
     "classType": [
       "memory"
     ],
@@ -1195,7 +1195,7 @@
     }
   },
   {
-    "name": "milvus",
+    "name": "rocketride.milvus",
     "classType": [
       "store",
       "tool"
@@ -1210,7 +1210,7 @@
     }
   },
   {
-    "name": "mongodb+srv",
+    "name": "rocketride.mongodb",
     "classType": [
       "store",
       "tool"
@@ -1225,7 +1225,7 @@
     }
   },
   {
-    "name": "ner",
+    "name": "rocketride.ner",
     "classType": [
       "text"
     ],
@@ -1239,7 +1239,7 @@
     }
   },
   {
-    "name": "normalize_facts",
+    "name": "rocketride.normalize_facts",
     "classType": [
       "text"
     ],
@@ -1250,18 +1250,7 @@
     }
   },
   {
-    "name": "objstore",
-    "classType": [
-      "source"
-    ],
-    "lanes": {
-      "_source": [
-        "tags"
-      ]
-    }
-  },
-  {
-    "name": "ocr",
+    "name": "rocketride.ocr",
     "classType": [
       "image"
     ],
@@ -1276,7 +1265,7 @@
     }
   },
   {
-    "name": "opensearch",
+    "name": "rocketride.opensearch",
     "classType": [
       "store"
     ],
@@ -1291,7 +1280,7 @@
     }
   },
   {
-    "name": "parse",
+    "name": "rocketride.parse",
     "classType": [
       "data"
     ],
@@ -1306,7 +1295,7 @@
     }
   },
   {
-    "name": "pinecone",
+    "name": "rocketride.pinecone",
     "classType": [
       "store",
       "tool"
@@ -1321,7 +1310,7 @@
     }
   },
   {
-    "name": "pose_estimation",
+    "name": "rocketride.pose_estimation",
     "classType": [
       "image"
     ],
@@ -1333,7 +1322,7 @@
     }
   },
   {
-    "name": "postgres",
+    "name": "rocketride.postgres",
     "classType": [
       "store",
       "tool"
@@ -1348,7 +1337,7 @@
     }
   },
   {
-    "name": "preprocessor_code",
+    "name": "rocketride.preprocessor_code",
     "classType": [
       "preprocessor"
     ],
@@ -1359,7 +1348,7 @@
     }
   },
   {
-    "name": "preprocessor_langchain",
+    "name": "rocketride.preprocessor_langchain",
     "classType": [
       "preprocessor"
     ],
@@ -1373,7 +1362,7 @@
     }
   },
   {
-    "name": "preprocessor_llm",
+    "name": "rocketride.preprocessor_llm",
     "classType": [
       "preprocessor"
     ],
@@ -1392,7 +1381,7 @@
     }
   },
   {
-    "name": "prompt",
+    "name": "rocketride.prompt",
     "classType": [
       "text"
     ],
@@ -1406,7 +1395,7 @@
     }
   },
   {
-    "name": "qdrant",
+    "name": "rocketride.qdrant",
     "classType": [
       "store",
       "tool"
@@ -1421,7 +1410,7 @@
     }
   },
   {
-    "name": "question",
+    "name": "rocketride.question",
     "classType": [
       "text"
     ],
@@ -1432,7 +1421,7 @@
     }
   },
   {
-    "name": "reducto",
+    "name": "rocketride.reducto",
     "classType": [
       "data"
     ],
@@ -1444,14 +1433,7 @@
     }
   },
   {
-    "name": "remote",
-    "classType": [
-      "infrastructure"
-    ],
-    "lanes": {}
-  },
-  {
-    "name": "rerank_cohere",
+    "name": "rocketride.rerank_cohere",
     "classType": [
       "rerank"
     ],
@@ -1463,7 +1445,7 @@
     }
   },
   {
-    "name": "response_answers",
+    "name": "rocketride.response_answers",
     "classType": [
       "infrastructure"
     ],
@@ -1472,7 +1454,7 @@
     }
   },
   {
-    "name": "response_audio",
+    "name": "rocketride.response_audio",
     "classType": [
       "infrastructure"
     ],
@@ -1481,7 +1463,7 @@
     }
   },
   {
-    "name": "response_documents",
+    "name": "rocketride.response_documents",
     "classType": [
       "infrastructure"
     ],
@@ -1490,7 +1472,7 @@
     }
   },
   {
-    "name": "response_hash",
+    "name": "rocketride.response_hash",
     "classType": [
       "infrastructure"
     ],
@@ -1499,7 +1481,7 @@
     }
   },
   {
-    "name": "response_image",
+    "name": "rocketride.response_image",
     "classType": [
       "infrastructure"
     ],
@@ -1508,7 +1490,7 @@
     }
   },
   {
-    "name": "response_json",
+    "name": "rocketride.response_json",
     "classType": [
       "infrastructure"
     ],
@@ -1517,7 +1499,7 @@
     }
   },
   {
-    "name": "response_questions",
+    "name": "rocketride.response_questions",
     "classType": [
       "infrastructure"
     ],
@@ -1526,7 +1508,7 @@
     }
   },
   {
-    "name": "response_table",
+    "name": "rocketride.response_table",
     "classType": [
       "infrastructure"
     ],
@@ -1535,7 +1517,7 @@
     }
   },
   {
-    "name": "response_text",
+    "name": "rocketride.response_text",
     "classType": [
       "infrastructure"
     ],
@@ -1544,7 +1526,7 @@
     }
   },
   {
-    "name": "response_video",
+    "name": "rocketride.response_video",
     "classType": [
       "infrastructure"
     ],
@@ -1553,7 +1535,7 @@
     }
   },
   {
-    "name": "rocketride_graph",
+    "name": "rocketride.rocketride_graph",
     "classType": [
       "graph",
       "tool"
@@ -1572,7 +1554,7 @@
     }
   },
   {
-    "name": "rocketride_sql",
+    "name": "rocketride.rocketride_sql",
     "classType": [
       "database",
       "tool"
@@ -1592,7 +1574,7 @@
     }
   },
   {
-    "name": "rocketride_vector",
+    "name": "rocketride.rocketride_vector",
     "classType": [
       "store",
       "tool"
@@ -1607,7 +1589,7 @@
     }
   },
   {
-    "name": "scan_cropper",
+    "name": "rocketride.scan_cropper",
     "classType": [
       "image"
     ],
@@ -1619,7 +1601,7 @@
     }
   },
   {
-    "name": "schema_validate",
+    "name": "rocketride.schema_validate",
     "classType": [
       "text"
     ],
@@ -1630,7 +1612,26 @@
     }
   },
   {
-    "name": "search_exa",
+    "name": "rocketride.scraper_beautifulsoup",
+    "classType": [
+      "tool"
+    ],
+    "lanes": {}
+  },
+  {
+    "name": "rocketride.scraper_beautifulsoup_source",
+    "classType": [
+      "source"
+    ],
+    "lanes": {
+      "_source": [
+        "answers",
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "rocketride.search_exa",
     "classType": [
       "search"
     ],
@@ -1642,7 +1643,7 @@
     }
   },
   {
-    "name": "search_hybrid",
+    "name": "rocketride.search_hybrid",
     "classType": [
       "rerank"
     ],
@@ -1654,7 +1655,7 @@
     }
   },
   {
-    "name": "summarization",
+    "name": "rocketride.summarization",
     "classType": [
       "text"
     ],
@@ -1671,7 +1672,7 @@
     }
   },
   {
-    "name": "telegram",
+    "name": "rocketride.telegram",
     "classType": [
       "source"
     ],
@@ -1686,7 +1687,7 @@
     }
   },
   {
-    "name": "text-output",
+    "name": "rocketride.text_output",
     "classType": [
       "target"
     ],
@@ -1695,7 +1696,7 @@
     }
   },
   {
-    "name": "thumbnail",
+    "name": "rocketride.thumbnail",
     "classType": [
       "image"
     ],
@@ -1710,35 +1711,35 @@
     }
   },
   {
-    "name": "tool_apify",
+    "name": "rocketride.tool_apify",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_bland_ai",
+    "name": "rocketride.tool_bland_ai",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_butterbase",
+    "name": "rocketride.tool_butterbase",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_calendar",
+    "name": "rocketride.tool_calendar",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_chartjs",
+    "name": "rocketride.tool_chartjs",
     "classType": [
       "tool"
     ],
@@ -1750,112 +1751,112 @@
     }
   },
   {
-    "name": "tool_cognee",
+    "name": "rocketride.tool_cognee",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_crustdata",
+    "name": "rocketride.tool_crustdata",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_daytona",
+    "name": "rocketride.tool_daytona",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_deepl",
+    "name": "rocketride.tool_deepl",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_docs",
+    "name": "rocketride.tool_docs",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_drive",
+    "name": "rocketride.tool_drive",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_exa_search",
+    "name": "rocketride.tool_exa_search",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_excel",
+    "name": "rocketride.tool_excel",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_filesystem",
+    "name": "rocketride.tool_filesystem",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_firecrawl",
+    "name": "rocketride.tool_firecrawl",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_gcs",
+    "name": "rocketride.tool_gcs",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_git",
+    "name": "rocketride.tool_git",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_github",
+    "name": "rocketride.tool_github",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_gmail",
+    "name": "rocketride.tool_gmail",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_gohighlevel",
+    "name": "rocketride.tool_gohighlevel",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_guild",
+    "name": "rocketride.tool_guild",
     "classType": [
       "data",
       "tool"
@@ -1879,28 +1880,55 @@
     }
   },
   {
-    "name": "tool_http_request",
+    "name": "rocketride.tool_http_request",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_laserdata_memory",
+    "name": "rocketride.tool_laserdata_memory",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_mem0",
+    "name": "rocketride.tool_masky",
+    "classType": [
+      "video",
+      "tool"
+    ],
+    "lanes": {
+      "answers": [
+        "video",
+        "audio",
+        "image",
+        "text"
+      ],
+      "questions": [
+        "video",
+        "audio",
+        "image",
+        "text"
+      ],
+      "text": [
+        "video",
+        "audio",
+        "image",
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "rocketride.tool_mem0",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_n8n",
+    "name": "rocketride.tool_n8n",
     "classType": [
       "data",
       "tool"
@@ -1942,42 +1970,42 @@
     }
   },
   {
-    "name": "tool_notion",
+    "name": "rocketride.tool_notion",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_onedrive",
+    "name": "rocketride.tool_onedrive",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_oura",
+    "name": "rocketride.tool_oura",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_outlook_calendar",
+    "name": "rocketride.tool_outlook_calendar",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_outlook_mail",
+    "name": "rocketride.tool_outlook_mail",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_pipe",
+    "name": "rocketride.tool_pipe",
     "classType": [
       "tool"
     ],
@@ -1992,72 +2020,94 @@
     }
   },
   {
-    "name": "tool_pipedrive",
+    "name": "rocketride.tool_pipedrive",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_python",
+    "name": "rocketride.tool_python",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_sheets",
+    "name": "rocketride.tool_redis",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_slack",
+    "name": "rocketride.tool_sheets",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_tavily",
+    "name": "rocketride.tool_skills",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_v0",
+    "name": "rocketride.tool_slack",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_vertex_search",
+    "name": "rocketride.tool_tavily",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_word",
+    "name": "rocketride.tool_tenki",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tool_xtrace_memory",
+    "name": "rocketride.tool_v0",
     "classType": [
       "tool"
     ],
     "lanes": {}
   },
   {
-    "name": "tools",
+    "name": "rocketride.tool_vertex_search",
     "classType": [
-      "source"
+      "tool"
+    ],
+    "lanes": {}
+  },
+  {
+    "name": "rocketride.tool_word",
+    "classType": [
+      "tool"
+    ],
+    "lanes": {}
+  },
+  {
+    "name": "rocketride.tool_xtrace_memory",
+    "classType": [
+      "tool"
+    ],
+    "lanes": {}
+  },
+  {
+    "name": "rocketride.tools",
+    "classType": [
+      "source",
+      "tools"
     ],
     "lanes": {
       "_source": []
@@ -2069,7 +2119,7 @@
     }
   },
   {
-    "name": "tts_elevenlabs",
+    "name": "rocketride.tts_elevenlabs",
     "classType": [
       "audio"
     ],
@@ -2089,7 +2139,7 @@
     }
   },
   {
-    "name": "tts_openai",
+    "name": "rocketride.tts_openai",
     "classType": [
       "audio"
     ],
@@ -2109,7 +2159,7 @@
     }
   },
   {
-    "name": "tts_rime",
+    "name": "rocketride.tts_rime",
     "classType": [
       "audio"
     ],
@@ -2129,7 +2179,7 @@
     }
   },
   {
-    "name": "twelvelabs",
+    "name": "rocketride.twelvelabs",
     "classType": [
       "video"
     ],
@@ -2140,7 +2190,7 @@
     }
   },
   {
-    "name": "video_composer",
+    "name": "rocketride.video_composer",
     "classType": [
       "video"
     ],
@@ -2151,7 +2201,7 @@
     }
   },
   {
-    "name": "weaviate",
+    "name": "rocketride.weaviate",
     "classType": [
       "store",
       "tool"
@@ -2166,9 +2216,10 @@
     }
   },
   {
-    "name": "webhook",
+    "name": "rocketride.webhook",
     "classType": [
-      "source"
+      "source",
+      "webhook"
     ],
     "lanes": {
       "_source": [

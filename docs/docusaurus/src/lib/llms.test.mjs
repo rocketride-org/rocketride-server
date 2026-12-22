@@ -6,7 +6,7 @@ import path from 'node:path';
 import llms from '../../scripts/lib/llms.js';
 import spine from '../../scripts/lib/spine.js';
 
-const { buildIndex, SITE_URL } = llms;
+const { buildIndex, SITE_URL, START_IDS } = llms;
 const { allDocIds } = spine;
 
 describe('buildIndex', () => {
@@ -20,8 +20,12 @@ describe('buildIndex', () => {
 		await mkdir(contentDir, { recursive: true });
 		await mkdir(staticDir, { recursive: true });
 
+		await writeFile(path.join(root, 'qs.md'), 'QS BODY');
+		await writeFile(path.join(root, 'ca.md'), 'CA BODY');
+
 		const manifest = [
-			{ id: 'quickstart', route: '/quickstart', title: 'Quickstart', mdSibling: '/quickstart.md' },
+			{ id: 'quickstart', route: '/quickstart', title: 'Quickstart', mdSibling: '/quickstart.md', source: path.join(root, 'qs.md') },
+			{ id: 'quickstart/coding-agents', route: '/quickstart/coding-agents', title: 'Coding agents', mdSibling: '/quickstart/coding-agents.md', source: path.join(root, 'ca.md') },
 			{ id: 'concepts/pipelines', route: '/concepts/pipelines', title: 'Pipelines', mdSibling: '/concepts/pipelines.md', description: 'A pipeline is a directed graph of nodes.' },
 			{ id: 'nodes/webhook', route: '/nodes/webhook', title: 'webhook', mdSibling: '/nodes/webhook.md', node: 'webhook' },
 		];
@@ -64,6 +68,35 @@ describe('buildIndex', () => {
 		// H2 as a list of links, so it must not have a heading of its own.
 		assert.match(header, /^Use RocketRide when:$/m);
 		assert.ok(!/^## When to use/m.test(index));
+	});
+
+	it('lists the official identifiers and the agent entry points in llms.txt', async () => {
+		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
+		assert.match(index, /github\.com\/rocketride-org\/rocketride-server/);
+		assert.match(index, /pip install rocketride/);
+		assert.match(index, /rocketride\.io/);
+		assert.match(index, /llms-start\.txt/);
+	});
+
+	it('keeps every llms-start.txt id in the spine', () => {
+		// A renamed page would otherwise vanish from the bundle without notice.
+		// examples/agent-templates arrives with PR #3821; delete it from PENDING once that lands.
+		const PENDING = new Set(['examples/agent-templates']);
+		const ids = new Set(allDocIds());
+		const missing = START_IDS.filter((id) => !ids.has(id) && !PENDING.has(id));
+		assert.deepEqual(missing, []);
+	});
+
+	it('writes llms-start.txt with only the curated pages', async () => {
+		const start = await readFile(path.join(staticDir, 'llms-start.txt'), 'utf8');
+		assert.match(start, /^# RocketRide Documentation/m);
+		// A lost or emptied curated list must fail here: both pages appear, in list order.
+		assert.match(start, /CA BODY/);
+		assert.match(start, /QS BODY/);
+		assert.ok(start.indexOf('Route: /quickstart/coding-agents') < start.indexOf('Route: /quickstart\n'));
+		// Pages outside the curated list (the node catalog, concepts/pipelines) stay out.
+		assert.ok(!/Route: \/nodes/.test(start));
+		assert.ok(!/Route: \/concepts\/pipelines/.test(start));
 	});
 
 	it('writes llms-full.txt with the generated node catalog inlined', async () => {
@@ -124,6 +157,42 @@ describe('buildIndex', () => {
 			assert.match(full, /Body text\./);
 			assert.doesNotMatch(full, /^import /m);
 			assert.doesNotMatch(full, /title: Guide/);
+		});
+	});
+
+	describe('a fenced example inside a blockquote', () => {
+		const example = '> ~~~jsx\n> <Widget />\n> ~~~';
+		let root;
+		let stat;
+
+		before(async () => {
+			root = await mkdtemp(path.join(os.tmpdir(), 'rr-llms-quote-'));
+			const content = path.join(root, 'content');
+			stat = path.join(root, 'static');
+			await mkdir(content, { recursive: true });
+			await mkdir(stat, { recursive: true });
+			const raw = `---\ntitle: Widgets\n---\n\nimport Widget from "@site/src/Widget";\n\nRender it like this:\n\n${example}\n\n<Widget />\n`;
+			const source = path.join(content, 'widgets.mdx');
+			await writeFile(source, raw);
+			await writeFile(path.join(content, '.manifest.json'), JSON.stringify([{ id: 'widgets', route: '/widgets', title: 'Widgets', mdSibling: '/widgets.md', source }]));
+			await writeFile(path.join(stat, 'widgets.md'), raw);
+			await buildIndex({ contentDir: content, staticDir: stat });
+		});
+
+		after(async () => {
+			await rm(root, { recursive: true, force: true });
+		});
+
+		it('keeps the complete example in the published .md copy', async () => {
+			const twin = await readFile(path.join(stat, 'widgets.md'), 'utf8');
+			assert.ok(twin.includes(`Render it like this:\n\n${example}\n`));
+			assert.equal(twin.split('<Widget />').length - 1, 1); // the tag outside the example is still dropped
+		});
+
+		it('keeps the complete example in llms-full.txt', async () => {
+			const full = await readFile(path.join(stat, 'llms-full.txt'), 'utf8');
+			assert.ok(full.includes(`Render it like this:\n\n${example}\n`));
+			assert.equal(full.split('<Widget />').length - 1, 1);
 		});
 	});
 });

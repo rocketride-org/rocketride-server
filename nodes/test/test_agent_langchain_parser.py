@@ -19,6 +19,8 @@ import importlib
 import importlib.util
 import sys
 import types
+
+import pytest
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -37,8 +39,8 @@ class _FakeAIMessage:
         self.additional_kwargs = additional_kwargs or {}
 
 
-# Snapshot sys.modules BEFORE any stubs so we know exactly what we add.
-_PRE_STUB = frozenset(sys.modules)
+#: The names _mod_if_absent stood in: what is kept aside and removed below, and nothing else
+_CREATED = []
 
 
 def _mod_if_absent(name):
@@ -46,6 +48,7 @@ def _mod_if_absent(name):
     if name not in sys.modules:
         m = types.ModuleType(name)
         sys.modules[name] = m
+        _CREATED.append(name)
         return m
     return sys.modules[name]
 
@@ -143,12 +146,28 @@ _langchain_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_langchain_mod)
 _parse = _langchain_mod._parse_tool_call_envelope
 
-# Remove engine stubs we installed — they're not needed at call time and must
-# not shadow the real rocketlib/ai modules for other tests in the same session.
-_ENGINE_PREFIXES = ('rocketlib', 'ai', 'depends')
-for _name in list(sys.modules):
-    if _name not in _PRE_STUB and any(_name == p or _name.startswith(p + '.') for p in _ENGINE_PREFIXES):
-        sys.modules.pop(_name, None)
+# Remove what _mod_if_absent stood in above, so none of it shadows a real
+# module for the other tests of the session: the engine stand-ins (not needed
+# at call time) and the langchain ones. Those are kept aside:
+# _parse_tool_call_envelope imports AIMessage when called, so each test puts
+# them back for itself (_langchain_at_call_time). Where langchain is installed
+# nothing was stood in, and nothing is kept. Real modules langchain.py imported
+# for the first time stay cached, as any import leaves them.
+_CALL_TIME_PREFIXES = ('langchain', 'langchain_core')
+_CALL_TIME_STUBS = {
+    _name: sys.modules[_name]
+    for _name in _CREATED
+    if any(_name == p or _name.startswith(p + '.') for p in _CALL_TIME_PREFIXES)
+}
+for _name in _CREATED:
+    sys.modules.pop(_name, None)
+
+
+@pytest.fixture(autouse=True)
+def _langchain_at_call_time(monkeypatch):
+    """The langchain stand-ins the parser imports when called, for this test only."""
+    for name, module in _CALL_TIME_STUBS.items():
+        monkeypatch.setitem(sys.modules, name, module)
 
 
 # ---------------------------------------------------------------------------

@@ -6,9 +6,9 @@ A RocketRide LLM node that connects xAI Grok models to a pipeline.
 
 Provides xAI's Grok models as an `llm` invoke connection for agents and other nodes that need a language model. The node can also be used directly via lanes: send text on the `questions` lane and receive a generated completion on the `answers` lane.
 
-Uses **langchain-xai** (`ChatXAI`) under the hood. The chat client is always initialized with `temperature=0`, and `max_tokens` is set from the selected profile's output-token limit.
+Uses **langchain-xai** (`ChatXAI`) under the hood. The chat client is always initialized with `temperature=0`, and `max_tokens` is set from the selected model's output-token limit.
 
-When the node config is saved, a minimal validation probe (a single-word prompt) is sent to the xAI API to verify the API key and model. Provider and HTTP errors are parsed into a readable `Error <code>: <message>` warning instead of failing silently.
+Saving the node checks its configuration against the schema (and a custom context limit above 0) and no longer test-calls xAI: a connection's key is tested in Agent Connections.
 
 ## Lanes
 
@@ -16,59 +16,54 @@ When the node config is saved, a minimal validation probe (a single-word prompt)
 | ----------- | --------- | ---------------------------------------------------- |
 | `questions` | `answers` | Send a question directly, receive a generated answer |
 
-## Profiles
-
-Default: **Grok 3** (`grok-3`).
-
-| Profile | Model | Context | Output |
-| ------- | ----- | ------- | ------ |
-| `grok-3` **(default)** | `grok-3` | 131,072 | 131,072 |
-| `grok-4-5` | `grok-4.5` | 500,000 | 450,000 |
-| `grok-4-20` | `grok-4.20` | 2,000,000 | 1,800,000 |
-| `grok-4-20-multi-agent` | `grok-4.20-multi-agent` | 2,000,000 | 1,800,000 |
-
-<details>
-<summary><strong>View 17 more models</strong></summary>
-
-| Profile | Model | Context | Output |
-| ------- | ----- | ------- | ------ |
-| `custom` | _(user-specified)_ | 131,072 | editable |
-| `grok-4-1-fast-reasoning` | `grok-4-1-fast-reasoning` | 2,000,000 | 4,096 |
-| `grok-4-1-fast-non-reasoning` | `grok-4-1-fast-non-reasoning` | 2,000,000 | 4,096 |
-| `grok-code-fast-1` | `grok-code-fast-1` | 256,000 | 10,000 |
-| `grok-4-fast-reasoning` | `grok-4-fast-reasoning` | 2,000,000 | 4,096 |
-| `grok-4-fast-non-reasoning` | `grok-4-fast-non-reasoning` | 2,000,000 | 4,096 |
-| `grok-4` | `grok-4-0709` | 256,000 | 256,000 |
-| `grok-3-mini` | `grok-3-mini` | 131,072 | 131,072 |
-| `grok-3-beta` **(deprecated)** | `grok-3-beta` | 131,072 | 131,072 |
-| `grok-3-mini-beta` **(deprecated)** | `grok-3-mini-beta` | 131,072 | 131,072 |
-| `grok-4-1-fast` **(deprecated)** | `grok-4.1-fast` | 2,000,000 | 30,000 |
-| `grok-4-fast` **(deprecated)** | `grok-4-fast` | 2,000,000 | 30,000 |
-| `grok-4-3` | `grok-4.3` | 1,000,000 | 900,000 |
-| `grok-build-0-1` | `grok-build-0.1` | 256,000 | 230,400 |
-| `grok-latest` | `grok-latest` | 500,000 | 450,000 |
-| `grok-4-3-batch` | `grok-4.3:batch` | 1,000,000 | 900,000 |
-| `grok-4-6` | `grok-4.6` | 500,000 | 450,000 |
-
-</details>
-
-The `grok-3-beta`, `grok-3-mini-beta`, `grok-4-fast`, `grok-4-1-fast`,
-`grok-4-20`, and `grok-4-20-multi-agent` profiles use OpenRouter-style model
-IDs and expose the API key field for that source.
-
 ## Configuration
 
-Choose a profile to set the model, context limit, and output limit. Built-in profiles keep those values fixed, while `custom` exposes the model ID, context limit and output limit for another xAI model.
+Choose a model from the **Model** selector to set the model id, context limit, and output limit. Listed models keep those values fixed, while **Custom model** exposes the model id, context limit and output limit for another xAI model. The default is **Grok 4.3** (`grok-4.3`).
 
-### Custom models
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
-For `custom`, enter an xAI model ID and a positive context limit. The initial context value is 131,072 tokens, and the output limit, left empty, is the default model's; set it to your model's limit, keeping in mind that reasoning models count their thinking against it.
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Grok 4.6 | `grok-4.6` | 500,000 | 128,000 |
+| Grok 4.5 | `grok-4.5` | 500,000 | 128,000 |
+| Grok 4.3 **(default)** | `grok-4.3` | 1,000,000 | 128,000 |
+| Grok 4.20 Multi-Agent Beta | `grok-4.20-multi-agent` | 1,000,000 | 128,000 |
+| Grok Build 0.1 | `grok-build-0.1` | 256,000 | 230,400 |
+| Grok 4.20 | `grok-4.20` | 1,000,000 | 1,000,000 |
+| Grok 4.1 Fast | `grok-4-1-fast-reasoning` | 2,000,000 | 4,096 |
+| Grok 4.1 Fast Non-Reasoning | `grok-4-1-fast-non-reasoning` | 2,000,000 | 4,096 |
+| Grok 4 Fast | `grok-4-fast-reasoning` | 2,000,000 | 4,096 |
+| Grok 4 Fast Non-Reasoning | `grok-4-fast-non-reasoning` | 2,000,000 | 4,096 |
+| Grok Code Fast 1 | `grok-code-fast-1` | 256,000 | 10,000 |
+| Grok 4 | `grok-4-0709` | 256,000 | 256,000 |
+| Grok 3 Mini | `grok-3-mini` | 131,072 | 131,072 |
+| Grok 3 | `grok-3` | 131,072 | 131,072 |
+| Custom model | _(user-specified)_ | editable | editable |
+
+xAI states no output maximum for its models. Its API reference says the output limit
+"Defaults to 128,000 when unset" and counts only visible output, not reasoning, so the current
+models are sent 128,000 and the prompt keeps the rest of the context window.
+
+Deprecated models: `grok-build-0.1`, `grok-4.20`, `grok-4-1-fast-reasoning`,
+`grok-4-1-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4-fast-non-reasoning`,
+`grok-code-fast-1`, `grok-4-0709`, `grok-3-mini` and `grok-3`. The settings form does not
+offer them for a new choice. A pipeline that already uses one keeps it, and the form shows it
+marked deprecated. Move such pipelines to a current model: xAI serves every retired Grok 3,
+Grok 4 and Grok 4 Fast model with `grok-4.3`, and `grok-4.3` replaces `grok-4.20` at the same
+price.
+
+### Custom model
+
+For **Custom model**, enter an xAI model id and a positive context limit. The initial context value is 131,072 tokens and the initial output limit is 131,072 tokens; set the output limit to your model's limit, keeping in mind that reasoning models count their thinking against it.
 
 ## Authentication
 
-For xAI-hosted profiles, provide an xAI API key in the `apikey` field. The key is validated at pipeline start: it must begin with the `xai-` prefix, otherwise the node raises `Invalid XAI API key format, please check your API key.` OpenRouter-sourced profiles use the key field exposed for that source instead.
-
-The key is also checked at save time with a minimal probe request, so invalid keys, unknown models, or network problems surface as warnings in the UI before the pipeline runs.
+The node has no `apikey` field and holds no key. Its service declares an `xai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+xAI type: add one in Settings → Agent Connections with your xAI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key
+when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ---
 
@@ -85,10 +80,10 @@ The key is also checked at save time with a minimal probe request, so invalid ke
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string` | **Model**<br/>xAI model |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `xai.profile` | `string` | **Model**<br/>LLM model | `"grok-3"` |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `grok-4.6`, `grok-4.5`, `grok-4.3`, `grok-4.20-multi-agent`, `grok-build-0.1`, `grok-4.20`, `grok-4-1-fast-reasoning`, `grok-4-1-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4-fast-non-reasoning`, `grok-code-fast-1`, `grok-4-0709`, `grok-3-mini`, `grok-3`, `custom` | `"grok-4.3"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `131072` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `131072` |
 
 ## Dependencies
 

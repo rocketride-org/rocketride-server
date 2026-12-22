@@ -20,12 +20,11 @@ from typing import Any, Dict, List, Optional, Union
 
 from rocketlib import debug, error, warning
 from ai.common.schema import Answer, Question
-from ai.common.config import Config
 from ai.common.llm_adapter import turn_usage
 
 from ai.common.utils import parse_bool, safe_str
 
-from ._internal.host import AgentContext, AgentHostServices
+from ._internal.host import AgentContext, AgentHostServices, binding_of
 from ._internal.utils import (
     extract_text,
     messages_to_transcript,
@@ -73,35 +72,35 @@ class AgentBase(ABC):
         iGlobal: Any,
     ):
         """
-        Initialize be saving containing IInstance, and gathering tools
+        Initialize the driver for one control's IGlobal.
+
+        The driver keeps nothing from the node's configuration: every leaf an
+        agent reads (persona, instructions, guards, budgets) is a per-call
+        parameter, read from the invoking instance's ``settings`` at run time
+        (plan 4.1 rule 4).
         """
-        # Save the containing IInstance
+        # Save the containing IGlobal
         self._iGlobal = iGlobal
 
         # Get the logical type (nodeId) of our invoker
-        self._node_id = self._iGlobal.glb.logicalType
+        self._node_id = self._iGlobal.config.node.provider
 
-        # Retrieve node-specific configuration by using the logical type and
-        # the connection configuration from the global context.
-        # Config.getNodeConfig likely returns structured config data tailored
-        # for this node instance.
-        config = Config.getNodeConfig(self._iGlobal.glb.logicalType, self._iGlobal.glb.connConfig)
+    # =========================================================================
+    # PER-CALL SETTINGS
+    # =========================================================================
+    @staticmethod
+    def instructions_of(invoker: Any) -> List[str]:
+        """
+        Return the ``instructions`` of an instance's call.
 
-        # Keep the resolved config so subclasses can read their own extra fields
-        # without re-resolving (and without re-implementing shape handling).
-        self._config = config
+        Args:
+            invoker: The node instance whose settings decide (the run's
+                invoker, or a sub-agent's described instance).
 
-        # And save any specific instructions
-        self._instructions = config.get('instructions', [])
-        self._agent_description = config.get('agent_description', '') or ''
-
-        # Optional runtime guardrail.  When enabled, `run_agent` fails any run
-        # that produces an answer without invoking at least one tool (see
-        # `ToolCallRequiredError`).  Off by default — opt-in per node config so
-        # existing pipelines that legitimately answer tool-free are unaffected.
-        # parse_bool (not bool()) so a stringified "false"/"0"/"no" disables it
-        # instead of tripping the guard on every run.
-        self._require_tool_call = parse_bool(config.get('require_tool_call'), False)
+        Returns:
+            The instruction texts; empty when the node declares none.
+        """
+        return list(invoker.settings.get('instructions') or [])
 
     # =========================================================================
     # PIPELINE-FACING ENTRYPOINT
@@ -170,17 +169,27 @@ class AgentBase(ABC):
         # invokes (and may drive sub-agents), possibly on a worker thread with a copied
         # context (CrewAI); turn_usage collects them all and reads back the whole turn's
         # total here regardless of thread, then clears once this outermost scope exits.
+        # This call's guardrail.  When enabled, the run fails if it produces an
+        # answer without invoking at least one tool (see `ToolCallRequiredError`).
+        # Off by default — opt-in per call so pipelines that legitimately answer
+        # tool-free are unaffected.  parse_bool (not bool()) so a stringified
+        # "false"/"0"/"no" disables it instead of tripping the guard on every run.
+        require_tool_call = parse_bool(iInstance.settings.get('require_tool_call'), False)
+
         with turn_usage() as read_usage:
             try:
-                # Add any global instructions from the config
-                for inst in self._instructions:
+                # Add this call's instructions to a copy: the lane hands this same
+                # Question to every listener, so the next agent must not see them
+                instructions = self.instructions_of(iInstance)
+                if instructions:
+                    question = question.model_copy(update={'instructions': list(question.instructions or [])})
+                for inst in instructions:
                     question.addInstruction('Additional Instruction', inst.strip())
 
-                # The task's id is deliberately not read here. It is the task's
-                # private control token (tk_...): whoever holds it can stop the
-                # task or send it data. This payload is what a parent agent hands
-                # to its model when this agent runs as its tool, so it must never
-                # carry the token.
+                # The task's id is deliberately not read here. It is the
+                # control's registry key, an internal handle. This payload is
+                # what a parent agent hands to its model when this agent runs
+                # as its tool, so it must never carry server internals.
 
                 # Build the per-call context inline.  Channels come from the
                 # cached host; metadata is stamped fresh per call.
@@ -193,6 +202,9 @@ class AgentBase(ABC):
                     pipe_id=iInstance.instance.pipeId if iInstance.instance else 0,
                     framework=self.FRAMEWORK,
                     started_at=started_at,
+                    # Captured here, inside the call: an event a library
+                    # delivers after it returned still reaches this caller
+                    binding=binding_of(iInstance),
                 )
 
                 # And execute
@@ -206,7 +218,7 @@ class AgentBase(ABC):
                 # operator required it.  A weak planning model can narrate a tool
                 # chain in prose without ever calling a tool; require_tool_call
                 # turns that silent failure into a loud, structural one.
-                if self._require_tool_call and not context.invoked_tools:
+                if require_tool_call and not context.invoked_tools:
                     raise ToolCallRequiredError(
                         'require_tool_call is enabled but the agent produced an '
                         'answer without invoking any tool (possible narrated or '
@@ -543,9 +555,10 @@ class AgentBase(ABC):
     def _agent_id(self, pSelf: Any) -> str:
         """Return the logical agent identifier used in answer metadata."""
         try:
-            glb = getattr(pSelf, 'IGlobal', None)
-            if glb and getattr(glb, 'glb', None) and getattr(glb.glb, 'logicalType', None):
-                return str(glb.glb.logicalType)
+            iglobal = getattr(pSelf, 'IGlobal', None)
+            provider = iglobal.config.node.provider if iglobal is not None else ''
+            if provider:
+                return str(provider)
         except Exception:
             pass
         return self.__class__.__name__

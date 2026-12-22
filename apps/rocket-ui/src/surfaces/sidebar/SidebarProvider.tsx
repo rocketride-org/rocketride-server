@@ -39,26 +39,64 @@ import { getDocs } from '../../docs';
 import { SidebarChrome } from 'shared/tools/core/chrome/SidebarChrome';
 import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
-import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { toolDocUri } from 'shell';
 import { realmPrefsHub } from 'shell';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
-import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
+import type { IPipelineDiscovery } from 'shared/tools/pipelines/sidebar/discovery';
+import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
+import { play } from 'shared/tools/pipelines/playClient';
+import { playOptions } from '../playOptions';
+import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
+import type { ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
+import { sidebarRefusalOf } from 'shared/tools/pipelines/playRefused';
+import { defaultStoreBlock, PIPELINE_FORMAT_SCHEMA } from 'rocketride';
+import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
 import type { AppListItem } from 'shared/tools/appdev/sidebarTypes';
 import { useDevToolPins } from '../devtools/devToolPins';
 import { getSidebarPeer, getToolChannel } from '../devtools/peer';
 import DevToolMount from '../devtools/DevToolMount';
-import { isPipelineFile, pipelineExtension } from '../workspace/projectStore';
-import { createProjectVfs } from '../workspace/projectVfs';
+import { pipelineExtension } from '../workspace/projectStore';
+import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
+import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
+import { openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
+import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, pipeOfNonBundle, placeNewEntry, requireSameWorkspace, startPipelineFeed } from './pipelineFeed';
+import type { IBoundWorkspace, IPipeRenameRecord } from './pipelineFeed';
+import { collapseBundles } from 'shared/tools/pipelines/sidebar/bundles';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
 import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
+import { holdConfirm } from './confirmSlot';
+import type { ConfirmResolver } from './confirmSlot';
+import { useRocketMode } from '../mode/rocketMode';
+import { BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
+import { BUILDER_MODULES } from '../devtools/moduleRail';
+
+/** Builder mode's sidebar: the Agent and Pipelines, and nothing read from the stored module list. */
+const BUILDER_MODE_PINS: readonly string[] = BUILDER_MODULES;
+/** Builder mode's strip order: the Agent's container, then Pipelines'. */
+const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent, BUILTIN_TOOL_IDS.pipelines];
+/** Builder mode never writes the module list. */
+const keepModuleList = (): void => undefined;
+
+/**
+ * The active workspace: its view and the Documents over it.
+ *
+ * @returns Both, or null while a team switch has no workspace built yet.
+ */
+function activeWorkspace(): IBoundWorkspace | null {
+	try {
+		return { view: getWorkspaceVfs(), docs: getDocs() };
+	} catch {
+		return null;
+	}
+}
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -108,27 +146,34 @@ const SidebarCollapsedGate: React.FC<{ children: ReactNode }> = ({ children }) =
  */
 const SidebarProvider: React.FC = () => {
 	const { client, isConnected } = useShellConnection();
-	// The pipelines mount of the shared staged view, project-relative — the
-	// ONE adapter every pipeline file operation goes through.
+	// The shared staged view's pipeline adapter — the ONE adapter every
+	// pipeline file read and write goes through. The pane speaks workspace
+	// paths; a pipe's document URI (pipelineDocUri) is how it reaches one.
 	const projectVfs = useMemo(() => createProjectVfs(client), [client]);
 
-	// --- Build entries from server file tree ----------------------------------
+	// --- Entries: every .pipe in the workspace (the shared discovery) ---------
 
-	const [entries, setEntries] = useState<ProjectEntry[]>([]);
-	const refreshCountRef = useRef(0);
+	// Null until the first listing answers: the pane then says it is loading, never that there are none
+	const [entries, setEntries] = useState<ProjectEntry[] | null>(null);
+	const feedRef = useRef<IPipelineDiscovery | null>(null);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
-	const confirmResolveRef = useRef<((v: boolean) => void) | null>(null);
+	const confirmResolveRef = useRef<ConfirmResolver | null>(null);
 	const [confirmState, setConfirmState] = useState<{
 		title: string;
-		message: string;
+		message: ReactNode;
 		confirmLabel: string;
 	} | null>(null);
 
-	/** Show a confirm dialog and return a promise that resolves to true/false. */
-	const showConfirm = useCallback((title: string, message: string, confirmLabel = 'Delete'): Promise<boolean> => {
+	/**
+	 * Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false.
+	 * A confirmation still pending when another replaces the dialog resolves to false (cancelled).
+	 */
+	const showConfirm = useCallback((title: string, message: ReactNode, confirmLabel = 'Delete'): Promise<boolean> => {
+		// The dialog renders from state; its resolver waits in a ref until a choice settles it,
+		// and the one it displaces is answered as cancelled so its caller does not wait forever
 		return new Promise((resolve) => {
-			confirmResolveRef.current = resolve;
+			holdConfirm(confirmResolveRef, resolve);
 			setConfirmState({ title, message, confirmLabel });
 		});
 	}, []);
@@ -142,77 +187,60 @@ const SidebarProvider: React.FC = () => {
 		if (resolve) queueMicrotask(() => resolve(confirmed));
 	}, []);
 
+	// The run call honors the pipeline settings (it hard-coded 'full' before
+	// the settings unification — the one reader that bypassed the setting).
+	const { settings: workspaceSettings } = useWorkspace();
+	// The folder the pane's new pipelines and folders go in when none is
+	// chosen in the tree: defaultPipelinePath, read as VS Code reads it
+	const newPipelineDir = defaultPipelineDir(workspaceSettings['rocketride.pipeBuilder.defaultPipelinePath']);
+
 	/**
-	 * Recursively lists .pipe files from the server and parses each one
-	 * to extract projectId and source components.
+	 * Lists every .pipe in the workspace while connected, as VS Code does: the
+	 * shared discovery over the workspace VIEW (through this host's fs ops),
+	 * so staged (uncommitted) pipelines list exactly like committed ones and
+	 * every change the view announces (agent writes, saves, renames, deletes,
+	 * commits, rollbacks) rescans. A catalog update re-derives the sources.
 	 */
-	const refresh = useCallback(async () => {
+	useEffect(() => {
 		if (!client || !isConnected) {
-			setEntries([]);
+			setEntries(null);
 			return;
 		}
-		const id = ++refreshCountRef.current;
+		const cm = ConnectionManager.getInstance();
+		const feed = startPipelineFeed(
+			createWorkspaceFs(cm),
+			{
+				getServices: () => cm.getCachedServices()?.services as Record<string, ServiceClassInfo> | undefined,
+				folders: () => foldersUnder(getWorkspaceVfs().listEntries(), newPipelineDir),
+			},
+			setEntries,
+		);
+		feedRef.current = feed;
+		const offServices = cm.on('shell:servicesUpdated', () => feed.refresh({ reparse: false }));
+		return () => {
+			offServices();
+			if (feedRef.current === feed) feedRef.current = null;
+			feed.stop();
+		};
+	}, [client, isConnected, newPipelineDir]);
 
-		try {
-			// Recursive list — through the workspace VIEW, so staged
-			// (uncommitted) pipelines list exactly like committed ones.
-			const view = getWorkspaceVfs();
-			const listRecursive = async (dir: string): Promise<ProjectEntry[]> => {
-				const result = { entries: await view.list(dir ? `pipelines/${dir}` : 'pipelines') };
-				const out: ProjectEntry[] = [];
-				for (const e of result.entries ?? []) {
-					// Dot-directories at the store root are OTHER surfaces'
-					// trees (.appdev working copies) — never pipeline content.
-					if (!dir && e.type === 'dir' && e.name.startsWith('.')) continue;
-					const path = dir ? `${dir}/${e.name}` : e.name;
-					if (e.type === 'dir') {
-						out.push({ path, type: 'dir' });
-						out.push(...(await listRecursive(path)));
-					} else if (isPipelineFile(e.name)) {
-						// Parse pipeline for projectId + sources
-						try {
-							const pipeline = JSON.parse(String(await view.read(`pipelines/${path}`)));
-							out.push({
-								path,
-								type: 'file',
-								projectId: pipeline?.project_id,
-								sources: (pipeline?.components ?? []).filter((c: any) => c.type === 'source').map((c: any) => ({ id: c.id, name: c.name ?? c.id, provider: c.provider })),
-							});
-						} catch {
-							out.push({ path, type: 'file' });
-						}
-					}
-				}
-				return out;
-			};
+	/** Rescans now: the Explorer's refresh, and a file action that just landed. */
+	const refresh = useCallback(() => feedRef.current?.refresh(), []);
 
-			const all = await listRecursive('');
-			// Only update if this is still the latest refresh
-			if (id === refreshCountRef.current) setEntries(all);
-		} catch {
-			if (id === refreshCountRef.current) setEntries([]);
-		}
-	}, [client, isConnected]);
-
-	// Refresh on connect and on project:saved events
-	useEffect(() => {
-		refresh();
-	}, [refresh]);
+	// A canvas save announces itself on the window too
 	useEffect(() => {
 		const handler = () => refresh();
 		window.addEventListener('project:saved', handler);
 		return () => window.removeEventListener('project:saved', handler);
 	}, [refresh]);
-	// Staged workspace ticks (agent writes, commits, rollbacks) re-list too
-	useEffect(() => getWorkspaceVfs().subscribe(() => refresh()), [refresh]);
 
 	// --- Active tasks (from server events) -----------------------------------
 
 	// Task state, folding, and per-source status live in the PIPELINES TOOL
-	// now (shared tools/pipelines) — this host only feeds it the workspace
-	// VIEW's entry list through the pipelineEntries service below.
-	const entriesCurRef = useRef<ProjectEntry[]>([]);
-	const entrySubsRef = useRef(new Set<(e: ProjectEntry[]) => void>());
+	// now (shared tools/pipelines) — this host only feeds it the discovered
+	// entry list through the pipelineEntries service below.
+	const entriesCurRef = useRef<ProjectEntry[] | null>(null);
+	const entrySubsRef = useRef(new Set<(e: ProjectEntry[] | null) => void>());
 	useEffect(() => {
 		entriesCurRef.current = entries;
 		entrySubsRef.current.forEach((cb) => cb(entries));
@@ -224,6 +252,9 @@ const SidebarProvider: React.FC = () => {
 	// user switches editor tabs.
 
 	const [activeFilePath, setActiveFilePath] = useState('');
+	// What the tools highlight: a pipeline canvas by its workspace path (the
+	// Pipelines pane's entries are workspace paths), any other document by its URI
+	const [activeDocKey, setActiveDocKey] = useState('');
 	useEffect(() => {
 		const docs = getDocs();
 		if (!docs) return;
@@ -235,11 +266,24 @@ const SidebarProvider: React.FC = () => {
 			const editorId = group.editorIds[group.activeEditorIndex];
 			return editorId ? (s.editors[editorId]?.documentUri ?? '') : '';
 		};
-		setActiveFilePath(readActive());
-		return docs.subscribe(() => setActiveFilePath(readActive()));
+		/** Sets both: the URI, and the key the tools highlight by. */
+		const apply = (): void => {
+			const uri = readActive();
+			const doc = uri ? docs.getState().documents[uri] : undefined;
+			setActiveFilePath(uri);
+			setActiveDocKey(doc && !doc.static ? pipelineViewPath(uri) : uri);
+		};
+		apply();
+		return docs.subscribe(apply);
 	}, []);
 
 	// --- Callbacks -----------------------------------------------------------
+
+	// Action error state — shown as a dialog when a file action or a run/stop fails
+	const [actionError, setActionError] = useState<string | null>(null);
+
+	// What the first step of a collapsed rename (the pipe) left for the second (the folder): single-use
+	const renamedPipeRef = useRef<IPipeRenameRecord | null>(null);
 
 	/**
 	 * Handles navigation button clicks.
@@ -249,86 +293,126 @@ const SidebarProvider: React.FC = () => {
 		const docs = getDocs();
 		if (!docs) return;
 		if (target === 'new') {
-			docs.createDocument(undefined, { project_id: crypto.randomUUID(), components: [] });
+			// No id yet: the untitled document opens as the New Pipeline form,
+			// which asks the name (the pipeline's id) and creates the bundle.
+			docs.createDocument(undefined, { components: [], schema: PIPELINE_FORMAT_SCHEMA });
 		}
 	}, []);
 
 	/**
-	 * Opens a file in the Documents singleton.
+	 * Opens a listed pipeline by its workspace path, through the one route the
+	 * Files explorer takes: the same document URI and tab title, so one file
+	 * never opens as two tabs.
 	 */
 	const handleOpenFile = useCallback((path: string) => {
-		getDocs()?.openDocument(path);
+		void openWorkspaceFile(path);
 	}, []);
 
 	/**
-	 * Handles file management actions via the RocketRide client.
+	 * Handles file management actions on workspace paths, anywhere in the
+	 * workspace (pipelines/, an app's folder, ...). A new pipeline or folder
+	 * typed with no folder chosen goes in the new-pipeline folder.
 	 */
 	const handleFileManage = useCallback(
 		async (action: 'rename' | 'delete' | 'createFolder' | 'createFile', path: string, newName?: string) => {
 			if (!client) return;
+			// A collapsed rename's record belongs to its own two steps only: the
+			// call after the first takes it, whatever that call is, so it never
+			// outlives the action that left it
+			const record = renamedPipeRef.current;
+			renamedPipeRef.current = null;
 			try {
+				const shown = collapseBundles(entriesCurRef.current ?? []);
+				// The pane renames a collapsed folder's pipe first, then the folder.
+				// Until the pipe is renamed, the record says the folder keeps its
+				// name: a first step that fails anywhere, the workspace capture
+				// included, leaves the folder alone
+				const owner = action === 'rename' && newName ? shown.find((e) => e.file === path && e.path !== path) : undefined;
+				if (owner) renamedPipeRef.current = { folder: owner.path, pipe: null, bundle: false, bound: null };
+				// The second step: the folder is renamed in the workspace the pipe
+				// was renamed in, or not at all (refused, saying the pipe moved,
+				// when that workspace is no longer the active one, mid-switch too)
+				const folderStep = action === 'rename' && newName ? folderStepOfRename(record, path, activeWorkspace()) : null;
+				// The workspace the user chose the entry in: a rename or delete
+				// changes this one, and is refused if another became active
+				// while it waited (a team switch), never applied to the new one
+				const bound: IBoundWorkspace = { view: getWorkspaceVfs(), docs: getDocs() };
+				const list = (dir: string) => bound.view.list(dir);
 				switch (action) {
 					case 'rename': {
+						if (!newName || folderStep === 'skip') break;
+						const target: IBoundWorkspace = folderStep ?? bound;
+						if (!folderStep) {
+							// Not a second step: a collapsed folder that is not its
+							// pipeline's bundle keeps its name (the pane renamed its pipe)
+							const collapsed = shown.find((e) => e.path === path && e.file);
+							if (collapsed?.file && (await pipeOfNonBundle(shown, path, list))) break;
+						}
+						// Whether the folder is the pipeline's own bundle is judged at
+						// the first call, while the pipe still bears the folder's name
+						const ownerIsBundle = owner ? (await pipeOfNonBundle(shown, owner.path, list)) === null : false;
 						// `newName` is a bare leaf (e.g. "renamed"); construct a full path
 						// that preserves the parent dir and whichever pipeline extension
 						// the file carried (directories carry none).
-						if (!newName) break;
 						const dir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
 						const ext = pipelineExtension(path);
 						const newPath = dir ? `${dir}/${newName}${ext}` : `${newName}${ext}`;
-						if (newPath !== path) {
-							await projectVfs.rename(path, newPath);
-							// Update open editor tabs: close old, reopen at new path
-							const docs = getDocs();
-							if (docs) {
-								const st = docs.getState();
-								// A folder rename moves every open descendant too —
-								// match at path-segment boundaries only.
-								const affected = Object.entries(st.editors)
-									.filter(([, ed]) => ed.documentUri === path || ed.documentUri.startsWith(`${path}/`));
-								const reopen = new Set(affected.map(([, ed]) => newPath + ed.documentUri.slice(path.length)));
-								for (const [eid] of affected) docs.closeEditor(eid);
-								for (const uri of reopen) await docs.openDocument(uri);
-							}
-						}
+						requireSameWorkspace(target, activeWorkspace(), 'rename');
+						if (newPath !== path) await renameWithTabs(target.view, target.docs, path, newPath);
+						if (owner) renamedPipeRef.current = { folder: owner.path, pipe: newPath, bundle: ownerIsBundle, bound };
 						break;
 					}
 					case 'delete': {
-						// Confirm before deleting
-						const label = path.split('/').pop() ?? path;
-						const confirmed = await showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete');
-						if (!confirmed) break;
-
-						// The view routes by actual kind (files delete, folders
-						// remove recursively) — one verb covers both.
-						await projectVfs.delete(path);
-
-						// Force-remove the document and all editors regardless of dirty state
-						// so stale content doesn't linger if a new file reuses the same name
-						// (a folder delete discards every open descendant too).
-						const docs = getDocs();
-						if (docs) {
-							docs.discardDocument(path);
-							for (const uri of Object.keys(docs.getState().documents)) {
-								if (uri.startsWith(`${path}/`)) docs.discardDocument(uri);
-							}
-						}
+						// A collapsed folder that is not its pipeline's bundle (an
+						// app's own pipelines/ folder, a root) is deleted pipe-only,
+						// never with the folder's other files; a bundle's folder is
+						// proven again after the question, and refused if it changed
+						const scope = await deleteScope(shown, path, list);
+						const label = scope.target.split('/').pop() ?? scope.target;
+						await deleteInWorkspace(bound, scope.target, () => showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete'), activeWorkspace, scope.bundleOf);
 						break;
 					}
 					case 'createFolder':
-						await projectVfs.mkdir(path);
+						await getWorkspaceVfs().mkdir(placeNewEntry(path, newPipelineDir));
 						break;
-					case 'createFile':
-						await projectVfs.write(path, { project_id: crypto.randomUUID(), components: [] });
+					case 'createFile': {
+						// The Explorer's inline create: ONE `.pipe` at the typed path (plan
+						// §9: no folder rule), carrying a freshly minted id and the default
+						// store block, with the starter README the block names beside it
+						// when the folder has none. The name is not the id: the identity
+						// lives inside the file and is chosen on PACKAGE › Identity (the
+						// New Pipeline form is the path that asks the id up front).
+						const placed = placeNewEntry(path, newPipelineDir);
+						const file = placed.endsWith('.pipe') ? placed : `${placed}.pipe`;
+						// An existing entry at that path is never truncated: the
+						// view's stat answers null for a missing path (a missing
+						// parent folder included) and rejects on any other failure,
+						// so no error is mistaken for an empty folder.
+						if ((await getWorkspaceVfs().stat(file)) !== null) {
+							throw new Error(`"${file}" already exists; choose another name.`);
+						}
+						await projectVfs.write(pipelineDocUri(file), { schema: PIPELINE_FORMAT_SCHEMA, project_id: crypto.randomUUID(), store: defaultStoreBlock(), components: [] });
+						// The pipe exists from here on: a README that cannot be written is
+						// told as that, and the Explorer still refreshes to show the pipe.
+						try {
+							await ensurePipeReadme(file, file.slice(file.lastIndexOf('/') + 1, -'.pipe'.length));
+						} catch (err) {
+							console.log('[SidebarProvider] starter README failed:', err);
+							setActionError(`"${file}" was created, but its starter README could not be written: ${err instanceof Error ? err.message : String(err)}`);
+						}
 						break;
+					}
 				}
 				refresh();
 			} catch (err) {
 				// Constant format string (SAST rule): the action rides as an arg.
-				console.error('[SidebarProvider] action failed:', action, err);
+				console.log('[SidebarProvider] action failed:', action, err);
+				// The user asked for this action; a refusal (a bundle that already
+				// exists, a failed rename) is told in the dialog, not only logged.
+				setActionError(err instanceof Error ? err.message : String(err));
 			}
 		},
-		[client, refresh, projectVfs]
+		[client, refresh, projectVfs, newPipelineDir, showConfirm]
 	);
 
 	/**
@@ -341,73 +425,103 @@ const SidebarProvider: React.FC = () => {
 			try {
 				// Through the view: an export of a staged (uncommitted)
 				// pipeline downloads what the user SEES, not the server copy.
-				const pipeline = await projectVfs.read(path);
+				const pipeline = await projectVfs.read(pipelineDocUri(path));
 				const filename = path.split('/').pop() ?? 'pipeline.pipe';
 				downloadJson(filename, pipeline);
 			} catch (err) {
-				console.error('[SidebarProvider] export failed:', err);
+				console.log('[SidebarProvider] export failed:', err);
 			}
 		},
 		[client, projectVfs]
 	);
 
-	// Action error state — shown as a dialog when run/stop fails
-	const [actionError, setActionError] = useState<string | null>(null);
-
-	// The run call honors the pipeline settings (it hard-coded 'full' before
-	// the settings unification — the one reader that bypassed the setting).
-	const { settings: workspaceSettings } = useWorkspace();
-
 	/**
 	 * Handles run/stop actions on source components.
 	 */
 	const handleSourceAction = useCallback(
-		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
+		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string, run?: TaskRunRef) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
+				// The pipeline's name, kept for the offer a refused Play makes:
+				// its own `name` once read, the file name only while it has none
+				let name =
+					filePath
+						.split('/')
+						.pop()
+						?.replace(/\.pipe$/, '') ?? filePath;
 				try {
 					// D1: a run executes what is SAVED to the workspace (staged
-					// included) — the view, not necessarily the server copy.
-					const pipeline = JSON.parse(String(await projectVfs.read(filePath)));
-					const name =
-						filePath
-							.split('/')
-							.pop()
-							?.replace(/\.pipe$/, '') ?? filePath;
-					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
-					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
-					await client.use({ pipeline, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					// included) — the view, not necessarily the server copy. The
+					// adapter parses it; `filePath` is a workspace path, wherever
+					// the pipe is.
+					const pipeline = (await projectVfs.read(pipelineDocUri(filePath))) as Record<string, unknown>;
+					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
+					// The developer's own pipeline, run as VS Code runs it: the shared
+					// client stamps no appId, so the run carries the account's developer
+					// id. An organization with none has no name to run under: Play
+					// starts nothing there and the error dialog says where the id
+					// is registered (play). Play asks for an isolated run, with the
+					// options the canvas's Play sends from the builder settings
+					const shared = ConnectionManager.getInstance().getClient();
+					const account = developerStateOf((shared ?? client).getAccountInfo());
+					const runPipeline = pipeline as unknown as PipelineConfig;
+					const options = playOptions(workspaceSettings);
+					await play({
+						appClient: client,
+						sharedClient: shared,
+						developerId: account.developerId,
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, ...options }),
+					});
 				} catch (err) {
+					// Nodes that cannot run on the connection they name: no canvas is
+					// under the sidebar, so the offer opens the pipeline in the editor,
+					// where Play shows the dialog that fixes each node in place
+					const offer = sidebarRefusalOf(err, name);
+					if (offer) {
+						if (await showConfirm(offer.title, offer.message, offer.action)) handleOpenFile(filePath);
+						return;
+					}
+					// Any other failure is the error dialog
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			} else if (action === 'stop' && projectId) {
 				try {
-					const token = await client.getTaskToken({ projectId, source: sourceId });
+					// The run the row names (its control id), never whichever run
+					// project and source would select for the caller (controlIdOfRun)
+					const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 					if (token) await client.terminate(token);
 				} catch (err) {
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings]
+		[client, isConnected, projectVfs, workspaceSettings, showConfirm, handleOpenFile]
 	);
 
 	/**
 	 * Opens a read-only status view for a task that has no local .pipe file.
 	 * Fetches the real pipeline config from the running task so the designer
 	 * renders the full component graph (same approach as VS Code's StatusProvider).
+	 * The task is the one the row names: its control id selects the pipeline,
+	 * and its address and control id the document. Two runs of one project
+	 * and source (two developers' pipelines) are two documents, and so are
+	 * two controls at one address (a pinned and an unpinned run can hold
+	 * different pipelines): opened under one URI, the second would only
+	 * focus the first one's graph.
 	 */
 	const handleOpenUnknownTask = useCallback(
-		async (projectId: string, sourceId: string, displayName: string) => {
+		async (projectId: string, sourceId: string, displayName: string, run?: TaskRunRef) => {
 			const docs = getDocs();
 			if (!docs || !client) return;
 
-			const uri = `pipeline:${projectId}.${sourceId}`;
+			// The same key the VS Code viewer uses (`task:<address>#<controlId>`);
+			// a row that names no control keeps the key of its task
+			const uri = `pipeline:${run?.address ?? `${projectId}.${sourceId}`}${run?.controlId ? `#${run.controlId}` : ''}`;
 
 			// Fetch the real pipeline from the running task
 			let pipeline: any;
 			try {
-				const token = await client.getTaskToken({ projectId, source: sourceId });
+				const token = await controlIdOfRun((pid, source) => client.getTaskToken({ projectId: pid, source }), projectId, sourceId, run);
 				if (token) pipeline = await client.getTaskPipeline(token);
 			} catch {
 				// Fetch failed — fall back to a minimal stub
@@ -472,7 +586,7 @@ const SidebarProvider: React.FC = () => {
 
 	// Pins, strip order, and the server's devTool catalog — prefs-backed, one
 	// source of truth shared with RocketApp's rail containers.
-	const { list: pins, setList: setPins, tabOrder, catalog: toolCatalog, pinnedTools, unpin: unpinTool, setTabOrder } = useDevToolPins();
+	const { list: pins, edit: editPins, tabOrder, catalog: toolCatalog, pinnedTools, unpin: unpinTool, moveTab } = useDevToolPins();
 	// Arm this host's sidebar-side peers before any frame traffic arrives.
 	useArmedToolPeers(useMemo(() => pinnedTools.map((t) => t.id), [pinnedTools]), getSidebarPeer);
 
@@ -513,7 +627,7 @@ const SidebarProvider: React.FC = () => {
 	}, [handleOpenTool]);
 
 	// The dev-tool tabs contract: presence adds the pinned tool tabs and the
-	// Dev Tools catalog tab to the mode strip (classic mode); the workbench
+	// Modules catalog tab to the mode strip (classic mode); the workbench
 	// rail mirrors the same pins through RocketApp's sidebarViews.
 
 
@@ -555,18 +669,18 @@ const SidebarProvider: React.FC = () => {
 		pipelineAction: handleSourceAction,
 		newPipeline: () => handleNavigate('new'),
 		openUnknownTask: handleOpenUnknownTask,
-		activeDocKey: activeFilePath,
+		activeDocKey,
 		appdevApps,
 		appdevFrames,
 		pipelineEntries: {
-			subscribe: (cb: (e: ProjectEntry[]) => void) => {
+			subscribe: (cb: (e: ProjectEntry[] | null) => void) => {
 				entrySubsRef.current.add(cb);
 				cb(entriesCurRef.current);
 				return () => { entrySubsRef.current.delete(cb); };
 			},
 			refresh,
 		},
-	}), [openPage, handleOpenFile, handleFileManage, handleExportPipeline, handleSourceAction, handleNavigate, handleOpenUnknownTask, showConfirm, activeFilePath, appdevApps, refresh]);
+	}), [openPage, handleOpenFile, handleFileManage, handleExportPipeline, handleSourceAction, handleNavigate, handleOpenUnknownTask, showConfirm, activeDocKey, appdevApps, refresh]);
 
 	// Shared builtin-strip glue: items (each with its OWN prefs partition), store
 	// rows, and the activation/deactivation discipline — over this host's
@@ -576,12 +690,18 @@ const SidebarProvider: React.FC = () => {
 		close: (key: string) => getDocs()?.discardDocument(toolDocUri(toolId, key)),
 	}), []);
 	const channelFor = useCallback((toolId: string) => getToolChannel(toolId, 'sidebar'), []);
+	// Builder mode's sidebar is the Agent and Pipelines modules, in every
+	// frame. It is not Coder mode's list with the rest left out: that list may
+	// not hold them at all (a person can remove them there), and Builder mode
+	// would then have nothing to show. So the strip is given the two as its
+	// whole list, and nothing it does in this mode is written back.
+	const builderMode = useRocketMode().mode === 'builder';
 	const { builtinItems, builtinStoreRows, toggleBuiltin, focusTool: handleFocusTool, deactivateReplacedTab, announceBuiltinSelected } = useToolStrip({
 		host: 'rocket',
 		services: toolServices,
 		prefsHub,
-		pins,
-		onPinsChange: setPins,
+		pins: builderMode ? BUILDER_MODE_PINS : pins,
+		onPinsEdit: builderMode ? keepModuleList : editPins,
 		channelFor,
 		documentsFor,
 		revealTool,
@@ -593,7 +713,7 @@ const SidebarProvider: React.FC = () => {
 		onFocusTool: handleFocusTool,
 		onShowTool: (id: string) => {
 			const name = (toolCatalog ?? []).find((a) => a.id === id)?.name ?? id;
-			getDocs()?.openStaticDocument(`toolreadme:${id}`, `Dev Tool: ${name}`);
+			getDocs()?.openStaticDocument(`toolreadme:${id}`, `Module: ${name}`);
 		},
 		onRemoveTool: (id: string) => {
 			// A removed tool keeps no live surface — close its open frame and
@@ -618,10 +738,9 @@ const SidebarProvider: React.FC = () => {
 	// the choice survives reload via workspace state. Agent is the startup
 	// default when no stored choice exists (requirement: default tab unless
 	// workspace state says otherwise).
-	// DELIBERATE per-host default: 'agent' on web ('apps' while AGENT_ENABLED
-	// is off), 'apps' in VS Code. A
+	// DELIBERATE per-host default: 'agent' on web, 'apps' in VS Code. A
 	// persisted mode whose tool is disabled falls back in SidebarChrome.
-	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? (AGENT_ENABLED ? 'agent' : 'apps'));
+	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? 'agent');
 	// The TRUE previous mode, mirrored from state — only a strip selection
 	// below emits the deactivation for the tab it replaces.
 	const prevSidebarModeRef = useRef<SidebarMode>(sidebarMode);
@@ -649,7 +768,9 @@ const SidebarProvider: React.FC = () => {
 	/** Narrows a rail container id to the SidebarView mode union. */
 	const isKnownMode = (id: string | undefined): id is SidebarMode =>
 		id === 'agent' || id === 'apps' || id === 'nodes' || id === 'pipelines' || id === 'toolStore' || !!id?.startsWith('tool:');
-	const effectiveMode = shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
+	// Builder mode: the rail's Pipelines when it is selected, else the Agent
+	// (the compact drawer has no rail, so the in-panel strip is hidden below too)
+	const effectiveMode = builderMode ? (shellView?.activeViewId === BUILTIN_TOOL_IDS.pipelines ? 'pipelines' : 'agent') : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
 
 	// Rail → frame: SELECTING a tool's rail/strip container is REVEAL-ONLY —
 	// bring an already-open document of the tool forward, never create one.
@@ -700,16 +821,19 @@ const SidebarProvider: React.FC = () => {
 		<>
 			<SidebarCollapsedGate>
 				<ToolHostProvider value={toolServices}>
-					<SidebarChrome
-						items={builtinItems}
-						showModeStrip
-						hideModeStrip={!!shellView}
-						sidebarMode={effectiveMode}
-						onSidebarModeChange={handleSidebarModeChange}
-						toolTabs={toolTabs}
-						tabOrder={tabOrder}
-						onReorderTabs={setTabOrder}
-					/>
+					{/* The module's body takes the sidebar's height */}
+					<div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+						<SidebarChrome
+							items={builtinItems}
+							showModeStrip
+							hideModeStrip={!!shellView || builderMode}
+							sidebarMode={effectiveMode}
+							onSidebarModeChange={handleSidebarModeChange}
+							toolTabs={toolTabs}
+							tabOrder={builderMode ? BUILDER_MODE_TAB_ORDER : tabOrder}
+							{...(builderMode ? {} : { onMoveTab: moveTab })}
+						/>
+					</div>
 				</ToolHostProvider>
 			</SidebarCollapsedGate>
 			{confirmState && <ConfirmDialog title={confirmState.title} message={confirmState.message} confirmLabel={confirmState.confirmLabel} cancelLabel="Cancel" onConfirm={() => handleConfirmResult(true)} onCancel={() => handleConfirmResult(false)} />}

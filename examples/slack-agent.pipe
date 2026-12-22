@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,7 +20,7 @@
     },
     {
       "id": "agent_rocketride_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "name": "RocketRide Wave",
       "config": {
         "instructions": [
@@ -30,8 +29,7 @@
           "When asked to announce or post something, post it with slack.message_post and report back the channel and message ts.",
           "If a call fails with channel_not_found for a channel name, resolve the channel ID with slack.channels_list and retry."
         ],
-        "max_waves": 15,
-        "parameters": {}
+        "max_waves": 15
       },
       "ui": {
         "position": {
@@ -50,11 +48,9 @@
     },
     {
       "id": "memory_internal_1",
-      "provider": "memory_internal",
+      "provider": "rocketride.memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -72,12 +68,11 @@
     },
     {
       "id": "tool_slack_1",
-      "provider": "tool_slack",
+      "provider": "rocketride.tool_slack",
       "name": "Slack",
       "config": {
-        "type": "tool_slack",
-        "token": "${ROCKETRIDE_SLACK_TOKEN}",
-        "webhookUrl": ""
+        "connection": "Slack bot",
+        "type": "rocketride.tool_slack"
       },
       "ui": {
         "position": {
@@ -96,7 +91,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -118,15 +113,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "ui": {
         "position": {
           "x": 100,
@@ -144,6 +133,7 @@
     }
   ],
   "project_id": "11f63c73-c00c-498d-a08d-67418b617d79",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

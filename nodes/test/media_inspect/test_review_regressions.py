@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from .test_streams import NODE, node, feed, media as media_fixture
+from .test_streams import NODE, SERVICE, node, feed, media as media_fixture
 
 media = media_fixture
 
@@ -30,25 +30,86 @@ def test_range_input_forms(value):
 def test_ffmpeg_timeout_is_bounded_and_reported(monkeypatch, operation):
     """Propagate timeouts with command context, for encodes and metadata probes."""
     module = importlib.import_module(NODE + '._support.media')
-    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    # The server hands its RR_MEDIA_FFMPEG_TIMEOUT to the task as --media-ffmpeg-timeout
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: '12.5')
     monkeypatch.setattr(module, 'ffmpeg_exe', lambda: 'ffmpeg')
 
     def timeout(cmd, **kwargs):
         assert kwargs['timeout'] == 12.5
         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
 
-    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    process = SimpleNamespace(run=timeout)
     with pytest.raises(RuntimeError, match='timed out after 12.5'):
-        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4')
+        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4', process=process)
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-1', '0', 'bad', '86401'])
 def test_timeout_configuration_rejects_unbounded_values(monkeypatch, value):
     """Never turn an invalid timeout override into an unbounded process."""
     module = importlib.import_module(NODE + '._support.media')
-    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', value)
-    with pytest.raises(ValueError):
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: value)
+    with pytest.raises(ValueError, match='RR_MEDIA_FFMPEG_TIMEOUT'):
         module.ffmpeg_timeout()
+
+
+def test_timeout_defaults_without_the_server_setting_and_ignores_the_environment(monkeypatch):
+    """With no --media-ffmpeg-timeout the bound is 3600 seconds; the old variable in the environment is not read."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg_timeout', lambda: None)
+    monkeypatch.setenv('ROCKETRIDE_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    monkeypatch.setenv('RR_MEDIA_FFMPEG_TIMEOUT', '12.5')
+    assert module.ffmpeg_timeout() == 3600
+
+
+def test_ffmpeg_exe_takes_the_server_setting_and_ignores_the_environment(monkeypatch):
+    """The executable is the server's RR_MEDIA_FFMPEG (--media-ffmpeg); MEDIA_TOOLKIT_FFMPEG is not read."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: '/opt/ffmpeg/bin/ffmpeg')
+    assert module.ffmpeg_exe() == '/opt/ffmpeg/bin/ffmpeg'
+
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setenv('MEDIA_TOOLKIT_FFMPEG', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() != '/from/the/environment/ffmpeg'
+
+
+def _bundled_path():
+    """The bundled binary imageio-ffmpeg ships, from the private names the lookup relies on (pinned here)."""
+    import os
+
+    from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+    from imageio_ffmpeg._utils import _get_bin_dir
+
+    path = os.path.join(_get_bin_dir(), FNAME_PER_PLATFORM[get_platform()])
+    assert os.path.isfile(path), 'the engine ships imageio-ffmpeg with its bundled binary'
+    return path
+
+
+def test_ffmpeg_exe_never_lets_imageio_ffmpeg_exe_choose_the_binary(monkeypatch):
+    """IMAGEIO_FFMPEG_EXE is not read: with no server setting the bundled binary is used, never the variable's."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setenv('IMAGEIO_FFMPEG_EXE', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() == _bundled_path()
+
+
+def test_ffmpeg_exe_takes_the_server_setting_over_the_bundled_binary(monkeypatch):
+    """The server's RR_MEDIA_FFMPEG wins, whatever IMAGEIO_FFMPEG_EXE says."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: '/opt/ffmpeg/bin/ffmpeg')
+    monkeypatch.setenv('IMAGEIO_FFMPEG_EXE', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() == '/opt/ffmpeg/bin/ffmpeg'
+
+
+def test_ffmpeg_exe_with_no_bundled_binary_is_the_bare_name(monkeypatch, tmp_path):
+    """No bundled binary: the bare name, resolved on PATH when the process starts; no probe is started to find one."""
+    import imageio_ffmpeg._utils as imageio_utils
+
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setattr(imageio_utils, '_get_bin_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: pytest.fail('the lookup started a process'))
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('the lookup started a process'))
+    assert module.ffmpeg_exe() == 'ffmpeg'
 
 
 @pytest.mark.parametrize('quality, expected', [(-1, 2), (1, 2), (1000, 31), (0, 2)])
@@ -65,7 +126,8 @@ def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     monkeypatch.setattr(module, 'cut_still', cut)
     instance = node({'mode': 'stills', 'quality': quality, 'stills': [{'id': 'one', 't_ms': 500}]})
     feed(instance, media)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert observed == [expected]
 
 
@@ -79,7 +141,7 @@ def test_silence_floor_uses_configured_minimum(monkeypatch):
             stderr='silence_start: 0\nsilence_end: 0.15\nsilence_start: 1\nsilence_end: 1.2'
         ),
     )
-    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0) == [(1000, 1200)]
+    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0, process=None) == [(1000, 1200)]
 
 
 def test_null_request_values_use_absent_field_semantics(tmp_path):
@@ -92,7 +154,8 @@ def test_null_request_values_use_absent_field_semantics(tmp_path):
     captured = {}
     instance._process = lambda *args: captured.update(instance._ctx)
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert 'range' not in captured and 'sample_rate' not in captured
 
 
@@ -164,20 +227,45 @@ def test_input_budget_resets_for_next_object(tmp_path):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'123456')
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     instance.open(SimpleNamespace(name='source.mp4'))
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
 
 
-@pytest.mark.parametrize('value', ['nan', 'inf', '-inf', float('nan'), float('inf'), 'invalid', '-32.5'])
-def test_profile_float_values_stay_finite(monkeypatch, value):
-    """Keep safe defaults for non-finite inputs while preserving valid fractions."""
-    from ai.common.config import Config
-    from media_inspect._support.config import load_node_config
+@pytest.mark.parametrize('value', ['nan', 'inf', '-inf', 'invalid', '-32.5'])
+def test_a_string_where_a_number_belongs_is_refused(value):
+    """The schema types the thresholds: text never reaches the node, not even numeric text."""
+    import rocketlib
+    from rocketlib.config import ConfigError, resolveConfig
 
-    monkeypatch.setattr(Config, 'getNodeConfig', lambda *_: {'silence_db': value, 'scene_threshold': value})
-    state = SimpleNamespace(glb=SimpleNamespace(logicalType=NODE, connConfig={}))
-    defaults = {'silence_db': -35.0, 'scene_threshold': 0.35}
-    result = load_node_config(state, defaults, NODE)
-    assert result == ({'silence_db': -32.5, 'scene_threshold': -32.5} if value == '-32.5' else defaults)
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
+    with pytest.raises(ConfigError, match='silence_db'):
+        resolveConfig(schema, {'silence_db': value})
+
+
+def test_a_fraction_resolves_as_written():
+    """A finite fractional threshold is kept exactly."""
+    import rocketlib
+    from rocketlib.config import resolveConfig
+
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
+    assert resolveConfig(schema, {'silence_db': -32.5})['silence_db'] == -32.5
+
+
+def test_ffmpeg_exe_with_no_binaries_package_is_the_bare_name(monkeypatch):
+    """imageio-ffmpeg without its binaries package: the bare name, as before, not an error."""
+    import imageio_ffmpeg._utils as imageio_utils
+
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+
+    def no_binaries():
+        raise ModuleNotFoundError("No module named 'imageio_ffmpeg.binaries'")
+
+    monkeypatch.setattr(imageio_utils, '_get_bin_dir', no_binaries)
+    assert module.ffmpeg_exe() == 'ffmpeg'

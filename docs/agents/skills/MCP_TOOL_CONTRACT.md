@@ -21,41 +21,41 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result (key fields) |
 |---|---|---|
-| `list_components` | — | `{ok, components: [{name, category, summary, wiring?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. Components whose integration isn't configured are **hidden**, with `note` pointing at `list_integrations`. |
-| `describe_component` | `{name}` | Full service definition (the L2 schema). |
-| `resolve_config` | `{provider, config?}` | `{ok, ...engine resolution, hint?}` — what a component config actually becomes at load, after profile and default merging; omit `config` for defaults. Discarded keys come back as `dropped` plus a `hint` naming the profile they belong inside. |
-| `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings}` — the compiler. Zero errors before any run. |
+| `list_components` | — | `{ok, components: [{name, category, summary, connectionType?, connectionName?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. `connectionType` (a connection type) marks a node that takes a connection, and `connectionName` is that type's standard name. Such a node is **hidden** until the standard name finds an active connection of the type for the caller, with `note` pointing at `list_integrations`. Write `"connection": "<connectionName>"` (or another name the user holds) in the node's config. |
+| `describe_component` | `{name}` | Full service definition (the L2 schema), plus `credentials: {status, connectionType, connectionName, scopes, setup}` for a node that takes a connection (`scopes`: the settings the connection narrows). Never a value. |
+| `resolve_config` | `{provider, config?}` | `{ok, provider, resolved, paths, params, paramKeys, hint?}` — what a component config actually becomes at load: schema defaults applied, the selected branch flattened; omit `config` for defaults. `paths` maps each key to where it is stored; `paramKeys` (with a `hint`) names the per-call parameters. A config that does not fit the schema is an error naming the key. |
+| `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings, credentials}` — the compiler. Zero errors before any run, and every `credentials` entry `bound` (see Integrations / credentials). A deprecated setting or choice in use is a warning. |
 | `describe_pipeline` | `{pipeline}` | Static per-node summary (preflight aid, not a gate). |
 
 ## Execution
 
 | Tool | Input | Result / semantics |
 |---|---|---|
-| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, task_token, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
-| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, task_token, upload_url, dropper_url, projectId, source}`. Out-of-band file ingress: multipart-POST files to `upload_url`, or hand the user `dropper_url` (browser drag-drop). URLs carry only the public `pk_` key — never the control token. |
-| `send_data` | `{task_token, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
-| `send_files` | `{task_token, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. |
-| `terminate` | `{task_token}` | Stops the task. |
+| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, address, reused, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. `reused: true` means the engine answered with a run you already had (same configuration; with `use_existing`, same `project_id`). `use_existing` onto a live run of a **different** pipeline is refused (`BadRequest`, nothing sent): call without it, or `terminate` that run. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
+| `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, address, reused, upload_url, dropper_url, projectId, source}`. The pipeline's source must take data (dropper, webhook, chat); a self-running source (scan, listener) or a Tools endpoint is refused (`BadRequest`) and the run it started is terminated. Out-of-band file ingress: multipart-POST files to `upload_url` with **no credential** (it is the MCP server's one-time `/mcp/upload/<nonce>` link, bound to the task and billed to the caller; the response carries the next link and a used, terminated or foreign nonce answers `404`), or hand the user `dropper_url` (browser drag-drop; the address, no credential). |
+| `send_data` | `{address, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
+| `send_files` | `{address, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. A file the task refused makes the call `ok: false`, `UploadFailed`, the server's reason per file in `message`. |
+| `terminate` | `{address}` | Stops the task. |
 
 ## Visibility
 
 | Tool | Input | Result |
 |---|---|---|
-| `monitor` | `{task_token, timeout? ≤300, interval?}` | Bounded poll, returns a snapshot: `{ok, state, state_label, completed, terminal, status, counts: {completedCount, failedCount, totalCount}, errors, warnings, polls, poll_timed_out?}`. `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task. |
+| `monitor` | `{address, timeout? ≤300, interval?}` | Bounded poll, returns a snapshot: `{ok, state, state_label, completed, terminal, status, counts: {completedCount, failedCount, totalCount}, errors, warnings, polls, poll_timed_out?}`. `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task. |
 | `list_running_pipelines` | — | `{ok, tasks, count}`. |
 
 ## Run logs (DVR — the debugging evidence)
 
 All keyed by `(projectId, source[, teamId])` **returned by `run_pipeline`/`run_dropper_pipe`** —
-never by task token. Omit `teamId` for your own dev runs. Works for past and live runs.
-Retention: 7 days (dev) / 30 days (deploy). Runs started with `pipelineTraceLevel: "none"` have
+never by task token. Omit `teamId` for your own runs of pipelines you sent. Works for past and live runs.
+Retention: 30 days. Runs started with `pipelineTraceLevel: "none"` have
 chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
 | `log_chapters` | Run/chapter listing — find the run. |
 | `log_read` | Paged events (≤200 events / 1 MiB per page, cursor to continue). |
-| `log_traces` | Per-object trace summaries (1–100, default 20). |
+| `log_traces` | Per-object trace summaries (1–50, default 20). |
 | `log_trace` | One object's full node/lane trace — the per-node enter/leave evidence. |
 
 ## Capability
@@ -73,7 +73,7 @@ chapters/console but **empty traces**.
 | `deploy_list` | `{team_id?, page?, page_size?, search?, filters?, sort?}` → `{ok, deployments, count, total, page, pageSize}`. One row per (projectId, teamId); `count` is rows returned, `total` every match. |
 | `deploy_status` | `{project_id, team_id}` → `{ok, deployment}` — version, state, per-source schedules, who deployed it when. |
 | `deploy_versions` | `{project_id, page?, page_size?}` → `{ok, project_id, versions, count, total, page, pageSize}`. Newest first: `version`, `pipelineName`, `comment`, `publishedAt`. |
-| `deploy_set_schedule` | `{project_id, source_id, schedule, team_id, ttl?}` → `{ok, deployment}`. Cron per source (`"manual"` clears); `source_id` must be a source component of the deployed version; schedules fire only while enabled. |
+| `deploy_set_schedule` | `{project_id, source_id, schedule, team_id, ttl?}` → `{ok, deployment}`. Cron per source. To set one, `source_id` must be a source of the deployed version that runs by itself: never a request source (webhook, chat, dropper, tools), and a listener (Telegram, Discord) only with `ttl`. `"manual"` clears, on any component of the deployed version and without `ttl`. Schedules fire only while enabled. |
 | `deploy_enable` | `{project_id, team_id}` → `{ok, deployment}`. Re-arms a disabled deployment's schedules. |
 | `deploy_disable` | `{project_id, team_id}` → `{ok, deployment}`. The kill switch: schedules stop, manual runs refused. |
 | `deploy_remove` | `{project_id, team_id}` → `{ok, deployment}`. Soft remove: leaves listings and its schedules stop firing (running tasks are not terminated); versions and audit history are kept. |
@@ -88,7 +88,8 @@ chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
-| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: field detail + `setup` instructions to relay to the user. Secret **values never transit MCP** — there is no `set_env`; credentials are configured out-of-band (env/account), and pipelines still reference `${ROCKETRIDE_*}`. |
+| `list_integrations` | Bare: per-integration readiness rows `{name, title, status, connectionType?, connectionName?}`. With `{name}`: `{ok, name, title, fields, status, setup}`, plus `connectionType`, `connectionName` and `scopes` for a node that takes a connection. Status: `connected` (the standard name finds an active connection of the type for the user), `not active` (it finds one that is disabled or needs signing in again: a run naming it is refused), `available` (it finds none), `unconfirmed` (a read failed), `unavailable here` (this server does not serve the type). Relay `setup`: the user adds a connection of that type in Settings > Agent Connections, under the standard name or one they choose, and the pipeline writes that name in the node's config, `"connection": "<name>"`. A run finds the name as the user's own, then their home team's, then the workspace's. Connection rows in a reply are `{id, name, level, status}` only. Values never transit MCP, and no reply proposes a placeholder: nothing fills a `${...}` in a pipeline. |
+| `validate_pipeline` (connections) | Its result carries `credentials`: one entry per node that takes a connection, `{node, type, label, name, status: bound \| unbound \| insufficient \| unchecked, reason?, message?, level?, connection?, missing?}`. A tool error from a refused run carries `code`, and for `TASK_AUTH_REQUIRED` its `missing` entries (`{node, type, label, name, reason, level, credentialId, scopes, text}`) and a hint to write `"connection": "<name>"`. |
 
 ## Gaps the skills must compensate for (server-verified, current)
 
