@@ -27,6 +27,10 @@ describe('reachability helpers', () => {
 		const message = reachabilityMessage('http://gwuser:Pa/ss#w@rd@127.0.0.1:1', 'ECONNREFUSED');
 		expect(message).toContain('Could not reach RocketRide at http://127.0.0.1:1 ');
 		expect(message).not.toMatch(/gwuser|Pa\/ss/);
+		// No scheme: a :// in the password is not one
+		const schemeless = reachabilityMessage('gw:Pa://ss@127.0.0.1:1', 'ECONNREFUSED');
+		expect(schemeless).toContain('Could not reach RocketRide at 127.0.0.1:1 ');
+		expect(schemeless).not.toMatch(/Pa:|ss@/);
 	});
 });
 

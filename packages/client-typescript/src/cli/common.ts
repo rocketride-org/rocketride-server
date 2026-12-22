@@ -259,18 +259,31 @@ export function takeInterrupt(): boolean {
 }
 
 /**
+ * Where the address after its `scheme://` starts: 0 for an address without one.
+ *
+ * Only a scheme's own characters may come before the `://`, so a `://` in
+ * the password of an address without a scheme is not taken for one.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The index just past the `://`, or 0.
+ */
+function schemeEnd(uri?: string): number {
+	return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(uri ?? '')?.[0].length ?? 0;
+}
+
+/**
  * A server address safe to print: its userinfo (`user:password@`) is dropped.
  *
- * Everything up to the last `@` after the scheme goes, so a password holding
- * `/`, `?`, `#` or a space goes with it.
+ * Everything up to the last `@` after the scheme goes (only a scheme that
+ * opens the address counts), so a password holding `/`, `?`, `#` or a space
+ * goes with it.
  *
  * @param uri - The address as given, possibly empty.
  * @returns The address without its userinfo ('' for none).
  */
 export function displayUri(uri?: string): string {
 	if (!uri) return '';
-	const sep = uri.indexOf('://');
-	const start = sep >= 0 ? sep + 3 : 0;
+	const start = schemeEnd(uri);
 	const at = uri.lastIndexOf('@');
 	return at >= start ? uri.slice(0, start) + uri.slice(at + 1) : uri;
 }

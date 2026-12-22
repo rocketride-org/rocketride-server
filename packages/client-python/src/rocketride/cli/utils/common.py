@@ -108,12 +108,24 @@ async def disconnect_all() -> None:
             pass
 
 
+def _scheme_end(uri: Optional[str]) -> int:
+    """
+    Where the address after its ``scheme://`` starts: 0 for an address without one.
+
+    Only a scheme's own characters may come before the ``://``, so a ``://``
+    in the password of an address without a scheme is not taken for one.
+    """
+    match = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri or '')
+    return match.end() if match else 0
+
+
 def display_uri(uri: Optional[str]) -> str:
     """
     A server address safe to print: its userinfo (``user:password@``) is dropped.
 
-    Everything up to the last ``@`` after the scheme goes, so a password
-    holding ``/``, ``?``, ``#`` or a space goes with it.
+    Everything up to the last ``@`` after the scheme goes (only a scheme that
+    opens the address counts), so a password holding ``/``, ``?``, ``#`` or a
+    space goes with it.
 
     Args:
         uri: The address as given, possibly empty.
@@ -123,11 +135,10 @@ def display_uri(uri: Optional[str]) -> str:
     """
     if not uri:
         return ''
-    scheme, sep, rest = uri.partition('://')
-    if not sep:
-        scheme, rest = '', uri
+    prefix = uri[: _scheme_end(uri)]
+    rest = uri[len(prefix) :]
     at = rest.rfind('@')
-    return f'{scheme}{sep}{rest[at + 1 :]}' if at >= 0 else uri
+    return prefix + rest[at + 1 :] if at >= 0 else uri
 
 
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:

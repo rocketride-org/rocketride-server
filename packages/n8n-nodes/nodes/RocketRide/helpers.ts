@@ -234,8 +234,8 @@ export function isConnectionError(error: unknown): boolean {
  * or a space goes with it.
  */
 function withoutUserinfo(baseUrl: string): string {
-	const sep = baseUrl.indexOf('://');
-	const start = sep >= 0 ? sep + 3 : 0;
+	// Only a scheme that opens the address counts: a `://` in a password is not one
+	const start = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(baseUrl)?.[0].length ?? 0;
 	const at = baseUrl.lastIndexOf('@');
 	return at >= start ? baseUrl.slice(0, start) + baseUrl.slice(at + 1) : baseUrl;
 }

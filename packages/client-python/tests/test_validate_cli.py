@@ -334,17 +334,26 @@ class TestValidateCli:
         assert exit_code == 0
         assert fake.validate_calls[0]['source'] is None
 
-    async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file):
+    @pytest.mark.parametrize(
+        'uri, shown',
+        [
+            ('ws://qa:SECRET@localhost:5565', 'ws://localhost:5565'),
+            # No scheme (the CLI takes one): the :// in the password is not a scheme
+            ('qa:SE://CRET@localhost:5565', 'localhost:5565'),
+        ],
+    )
+    async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file, uri, shown):
         # The error, its hint and its code reach the JSON envelope, and the URI's userinfo is never printed
         refused = AuthenticationException({'message': 'Invalid API key', 'code': 'AUTH_INVALID'})
         fake = FakeClient(connect_error=refused)
 
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', 'ws://qa:SECRET@localhost:5565', '--json'])
+        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', uri, '--json'])
 
         assert exit_code == 2
         assert fake.validate_calls == []
         captured = capsys.readouterr()
-        hint = "credentials for ws://localhost:5565 were rejected — run 'rocketride login' to re-authenticate"
+        assert 'CRET' not in captured.out + captured.err
+        hint = f"credentials for {shown} were rejected — run 'rocketride login' to re-authenticate"
         assert json.loads(captured.out) == {
             'error': {'message': 'Invalid API key', 'hint': hint, 'code': 'AUTH_INVALID'}
         }
