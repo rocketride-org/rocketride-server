@@ -117,6 +117,7 @@
 			"param": true
 		},
 		"grabber.start_time": {
+			"advanced": true,
 			"type": "number",
 			"title": "Start time (in seconds) for frame extraction (0=beginning)",
 			"default": 0,
@@ -124,6 +125,7 @@
 			"param": true
 		},
 		"grabber.duration": {
+			"advanced": true,
 			"type": "number",
 			"title": "Duration  (in seconds) for frame extraction (0=end of video)",
 			"default": 0,
@@ -131,6 +133,7 @@
 			"param": true
 		},
 		"grabber.max_frames": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Maximum number of frames to extract (0=unlimited)",
 			"default": 0,
@@ -139,6 +142,7 @@
 			"tool": false
 		},
 		"grabber.transition.min_scene_gap": {
+			"advanced": true,
 			"type": "number",
 			"title": "Minimum gap between scenes (seconds)",
 			"description": "Minimum time gap between extracted frames. Helps reduce burst detections in high-motion segments. Set to 0 to disable.",
@@ -186,6 +190,7 @@
 			]
 		},
 		"grabber.watermark": {
+			"advanced": true,
 			"title": "Watermark extracted frames",
 			"type": "string",
 			"default": "no",

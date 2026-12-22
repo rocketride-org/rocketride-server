@@ -67,6 +67,8 @@ export interface ICardProps {
 // =============================================================================
 
 const styles = {
+	// Frame, fill and header band follow the look (themes/lookStyles: the
+	// --rr-ui-* variables, through commonStyles.card / cardHeader).
 	// Header — composes commonStyles.cardHeader, keeping its themed
 	// --rr-bg-titleBar-inactive fill (the header color develop shipped, which
 	// resolves to a real per-theme tint everywhere — the vscode theme maps it to
@@ -77,7 +79,7 @@ const styles = {
 	header: {
 		...commonStyles.cardHeader,
 		justifyContent: 'flex-start',
-		borderBottom: '1px solid var(--rr-border)',
+		borderBottom: '1px solid var(--rr-ui-card-border, var(--rr-border))',
 		fontSize: 13.5,
 		fontWeight: 700,
 	} as CSSProperties,
@@ -130,7 +132,7 @@ const styles = {
 		cursor: 'pointer',
 		borderWidth: 1,
 		borderStyle: 'solid',
-		borderColor: hovered ? 'var(--rr-border-hover)' : 'var(--rr-border)',
+		borderColor: hovered ? 'var(--rr-border-hover)' : 'var(--rr-ui-card-border, var(--rr-border))',
 	}),
 };
 

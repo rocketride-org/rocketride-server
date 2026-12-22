@@ -21,7 +21,9 @@
 // SOFTWARE.
 
 /**
- * SettingsProvider's own import graph registers the Agent Connections group.
+ * SettingsProvider's own import graph registers the Agent Connections
+ * section, and the settings page opens the section a link names when it is
+ * listed, else the first section.
  *
  * Every Settings host (the cloud's overlay, VS Code's Settings tab) mounts
  * SettingsProvider, and the group is registered by a module it imports for
@@ -29,12 +31,19 @@
  * does, and finds the group registered: no app module loaded, nothing
  * registered by hand. The stylesheets its imports pull in (DataGrid's
  * Tabulator theme) load as nothing here, as a bundler would load them as CSS.
+ * The page is drawn by a shallow render (util/testShallow). Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { test } from 'node:test';
+import React from 'react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
+
+import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
+import { find, shallow } from '../util/testShallow';
+import type { SettingsPageProps } from './SettingsProvider';
 
 // =============================================================================
 // FIXTURES
@@ -47,16 +56,59 @@ import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 // THE PROVIDER'S IMPORT
 // =============================================================================
 
-test('loading SettingsProvider, as every Settings host does, registers the Agent Connections group at order 25', async () => {
+test('loading SettingsProvider, as every Settings host does, registers the Agent Connections section at order 25', async () => {
 	// Step 1: nothing is registered before the provider loads
 	const { getRegisteredSettingsSections } = await import('../components/workspace/settingsSections');
 	assert.deepEqual(getRegisteredSettingsSections(), []);
 
-	// Step 2: the provider's own imports register the group
+	// Step 2: the provider's own imports register it: one section, in no group, with no count
 	await import('./SettingsProvider');
 	const sections = getRegisteredSettingsSections();
 	assert.deepEqual(
-		sections.map((section) => ({ id: section.id, group: section.group?.label, order: section.order })),
-		[{ id: CONNECTIONS_LANDING_SECTION, group: 'Agent Connections', order: 25 }],
+		sections.map((section) => ({ id: section.id, title: section.title, group: section.group, order: section.order, count: section.count })),
+		[{ id: CONNECTIONS_LANDING_SECTION, title: 'Agent Connections', group: undefined, order: 25, count: undefined }],
 	);
+});
+
+// =============================================================================
+// THE SECTION A LINK OPENS
+// =============================================================================
+
+/**
+ * The section the settings page opens for a linked id, as its nav marks it
+ * active: the page drawn with no schema sections, the host's own rich
+ * sections first (General, Billing), then the registered Agent Connections.
+ *
+ * @param initialSectionId - The id the link names.
+ * @returns The active nav id.
+ */
+async function opened(initialSectionId: string): Promise<string> {
+	const { SettingsPage } = await import('./SettingsProvider');
+	/** A host's rich section that draws only its name, at its place in the nav. */
+	const rich = (id: string, title: string, order: number) => ({ id, title, order, render: () => React.createElement('span', null, title) });
+	const page = shallow(SettingsPage as (props: SettingsPageProps) => React.ReactElement, {
+		registry: { sections: [], schemas: new Map(), defaults: {} },
+		overrides: {},
+		updateSetting: () => undefined,
+		extraSections: [rich('general', 'General', 5), rich('billing', 'Billing', 6)],
+		initialSectionId,
+	});
+	const nav = find(page.render(), (element) => element.type === SidebarMenu);
+	assert.ok(nav, 'no nav');
+	return (nav.props as { activeId: string }).activeId;
+}
+
+test('a linked section that is listed opens as it is', async () => {
+	assert.equal(await opened(CONNECTIONS_LANDING_SECTION), CONNECTIONS_LANDING_SECTION);
+	assert.equal(await opened('billing'), 'billing');
+});
+
+test('a linked id no section has opens the first section the nav draws, whatever the id begins with', async () => {
+	// An id that begins with a listed section's id, or with the part of one before its ":"
+	assert.equal(await opened('agent-connections:anything'), 'general');
+	assert.equal(await opened('billing:invoice:7'), 'general');
+	// An id like no section's
+	assert.equal(await opened('nothing:here'), 'general');
+	assert.equal(await opened('nothing'), 'general');
+	assert.equal(await opened('agent:x'), 'general');
 });

@@ -21,10 +21,10 @@ API version `2022-11-28`) with Bearer-token auth and a 30-second request timeout
 responses are stripped of noisy fields (`node_id`, `_links`, gravatar data, etc.) so the
 agent gets compact, useful output.
 
-Authentication is **required**: the pipeline fails to start without a GitHub connection
-(personal access token mode), a GitHub App configuration or a `credentialMap`. Write
-operations are **allowed by default**; enable **read-only mode** to block every mutating
-tool when the agent should only inspect.
+Authentication is **required**: the node always runs on a **GitHub connection**, which
+holds a personal access token or a GitHub App, and the pipeline fails to start without
+one. Write operations are **allowed by default**; enable **read-only mode** to block every
+mutating tool when the agent should only inspect.
 
 ## Example pipelines
 
@@ -204,17 +204,17 @@ its message reads `GitHub returned an unexpected response body; expected a list.
 `an object.`; for `graphql`, GitHub's own `message` when the body has one).
 Authentication, transport, or JSON decoding failures have `status: null` and a fixed
 message without exception details; for a write the message says the write may or may not
-have been applied. When no credential serves the call's repository (no `credentialMap`
-match, or a GitHub App not installed there), the failure has `status: null` and a
-message naming the repository, never a credential or the map. When a failure's `status`
+have been applied. When the connection's GitHub App is not installed on the call's
+repository, the failure has `status: null` and a message naming the repository, never a
+credential. When a failure's `status`
 is not null, it is GitHub's HTTP status, so a rate limit GitHub answered with HTTP 200
 keeps status 200. Invalid tool inputs raise validation errors before any request, naming
 the tool: `page` must be an integer of at least 1, `per_page` must be an integer and is
 clamped to 1 to 100 (default 30), and `repo` must be `owner/repo`; `null` for an
 optional input means its default. Rate limits are waited out within a configurable
 budget (see [Rate-limit retries](#rate-limit-retries)); when the budget or the retry
-count runs out, the failure also carries `retry_after`. Credentials stay in node
-configuration and are not tool arguments.
+count runs out, the failure also carries `retry_after`. Credentials stay in the GitHub
+connection and are not tool arguments.
 
 `repo_tree` reads `ref` (a branch, tag or SHA; default `HEAD`, the default branch). Its
 `data` contains `sha`, `tree`, `truncated`, `complete`, and `walked`. `sha` is the SHA the
@@ -384,7 +384,7 @@ App auth, without a request.
 
 ## Configuration
 
-An authentication method with its credentials (see Authentication), a default
+The node's GitHub connection (see [Authentication](#authentication)), a default
 repository, a read-only switch, a tool allowlist, a GraphQL mutation switch, a GraphQL
 response cap and a rate-limit retry budget. The behavioral ones are detailed below.
 
@@ -540,45 +540,51 @@ failures raise.
 
 ## Authentication
 
-Two methods, selected with `authType`, or a `credentialMap` that gives each repository
-or organization its own credential of either kind. Either way the credential is sent as an
-`Authorization: Bearer` header on every request; there is no unauthenticated mode.
-Credentials are never tool arguments, so no client call carries one.
+The node always runs on a **GitHub connection**: its services file declares the `github`
+credential type with no condition, and the node's own settings hold no credential. A
+pipeline names the connection in the node's config (`"connection": "GitHub"`); the
+connection is added in **Settings > Agent Connections** by a person, a team or the
+workspace. When the node starts it fetches the connection from the server, once, and
+holds what it holds for the run; a connection changed later is used when the node next
+starts. The credential is sent as an `Authorization: Bearer` header on every request;
+there is no unauthenticated mode. Credentials are never tool arguments, so no client call
+carries one.
 
-| Mode | Holds the credential | Reaches GitHub |
+A GitHub connection holds exactly one of two credentials:
+
+| The connection holds | Fields | The node sends |
 | --- | --- | --- |
-| Personal Access Token, no `credentialMap` | the node's GitHub connection | directly, with the connection's token |
-| Personal Access Token with a `credentialMap` | the map's rows, and `token` for the repositories no row names | directly |
-| GitHub App (`authType: app`), with or without a map | the node's App settings, and the map's rows | directly |
+| A personal access token | `pat` | the token, as given |
+| A GitHub App | `appId`, `privateKey`, and an optional `installationId` | installation tokens it mints with the App |
 
-### Connection
+The connection type's `oneOf` says so when the connection is saved, and the node checks it
+again at start, before anything is sent: a connection holding a token and an App ID or
+private key together, or neither, stops the pipeline with a message saying which to keep or
+add, and never a value. The installation ID is read with the App only. A token with spaces
+or line breaks in it stops the pipeline at start, without the token. A field of the
+connection that holds `<REDACTED>` (the mark left where a credential was taken out) stops
+the pipeline at start, before anything is sent, with a message naming the field and never
+its value; for an uploaded key file the decoded text is checked as well.
 
-A personal access token node with no `credentialMap` holds no token in its config. Its
-service declares the shared `github` credential type with `when` (`authType` `pat`,
-`credentialMap` empty), so such a node uses a **GitHub connection** chosen in **Settings >
-Agent Connections** (by a person, a team or the workspace). When the node starts it fetches
-the connection's personal access token from the server, once, and sends it to GitHub as
-`Authorization: Bearer` like any other token. A connection changed later is used when the
-node next starts. A GitHub App node, and a node with a `credentialMap`, ask for no
-connection and run as before.
+- **What the connection reaches:** everything its token or its App's installations can, in
+  every repository and organization they reach. The node's own checks (`readOnly`,
+  `graphqlAllowMutations`, the tool allowlist) still apply. Give the token or the App only
+  the repositories and permissions the node should have.
+- **One connection, one account:** the node uses one credential for every call. A pipeline
+  that reaches repositories of two GitHub accounts uses two GitHub nodes, each on its own
+  connection.
 
-- **What the connection reaches:** everything the token can, in every repository and
-  organization the token reaches. The node's own checks (`readOnly`,
-  `graphqlAllowMutations`, the tool allowlist) still apply. Give the token only the
-  repositories and permissions the node should have (a fine-grained token limited to them).
+### Personal access token
 
-### Personal Access Token (`authType: pat`, default)
+Classic tokens need the `repo`, `issues`, `pull_requests`, and `workflows` scopes; a
+fine-grained token scoped to only the repositories the agent needs is the safer choice. A
+token is the simplest option for individual or development use, but it is tied to one
+person's account and must be rotated by hand.
 
-Create a GitHub connection with a GitHub Personal Access Token (see
-[Connection](#connection)). Classic tokens need the `repo`, `issues`, `pull_requests`, and
-`workflows` scopes; a fine-grained token scoped to only the repositories the agent needs is
-the safer choice. A PAT is the simplest option for individual or development use, but it
-is tied to one person's account and must be rotated by hand. The node's own `token` field
-is read only beside a `credentialMap`, for the repositories no row names.
+### GitHub App installation token
 
-### GitHub App installation token (`authType: app`)
-
-The option for unattended pipelines against an organization's repositories. Configure:
+The option for unattended pipelines against an organization's repositories. The
+connection holds:
 
 - `appId`: the numeric App ID from the GitHub App's settings page.
 - `privateKey`: the PEM private key generated for the App (RSA; uploaded as a file).
@@ -587,11 +593,11 @@ The option for unattended pipelines against an organization's repositories. Conf
   to find the installation per repository, below.
 
 An App ID that is a number of 0 or less, and an installation ID that is not a number
-greater than 0, are refused when the pipeline is validated, published or started, in the
-setting's words, so such a pipeline never reaches a call. An App ID that is not a number
-(a client ID) is taken, as GitHub takes it.
+greater than 0, are refused by the connection screen when the connection is saved, in the
+field's words, and by the node at pipeline start, before any request. An App ID that is
+not a number (a client ID) is taken, as GitHub takes it.
 
-Give the App the repository permissions that match the PAT scopes above: Contents,
+Give the App the repository permissions that match the token scopes above: Contents,
 Issues, Pull requests and Actions (read, or read and write for the write tools;
 `pr_request_reviewers` and `pr_remove_requested_reviewers` need Pull requests (write),
 and `issue_add_labels` needs Issues (write), or Pull requests (write) on a pull request).
@@ -600,10 +606,9 @@ and the file tools need Workflows (write) to change a file under `.github/workfl
 An App with fewer permissions gets `403 Resource not accessible by integration` on the
 first tool that needs them. An installation token has no user behind it:
 `user_get_repos` without a `username` lists the repositories the installation can
-access instead of a user's repositories. The MCP credentials catalog lists the node as a
-GitHub connection node (Personal Access Token mode); App auth is configured on the node.
+access instead of a user's repositories.
 
-`user_get` uses `GET /user` with a PAT. In App mode it signs an App JWT for
+`user_get` uses `GET /user` with a token. With an App it signs an App JWT for
 `GET /app` and returns the App's slug as `login` and `"App"` as `type`; this is the
 App identity, not the installation owner or a human user. Every other tool uses an
 installation token. A 200 whose body names no user (no `login`) or no App (no `slug`)
@@ -624,13 +629,11 @@ Without an `installationId`, the node finds the installation from the call's rep
 installation ID per repository for the run, and caches and refreshes a token per
 installation as above, so one pipeline can read repositories in several organizations
 where the App is installed, each with its own installation's token. The repository is the
-call's `repo`, else `defaultRepo`. Whenever the repository chooses the credential (here, or
-with a `credentialMap`), it must be exactly `owner/repo`: one slash and no empty or dot-only
-parts. Anything else (`acme/app/`, `/acme/app`) fails before any request, with a message
-that does not repeat it, so it cannot fall through to a less specific entry. A
-nonempty `defaultRepo` that is not exactly `owner/repo` is refused when the pipeline is
-validated, published or started, and when a call sends one, before it can select a
-credential or cause a request.
+call's `repo`, else `defaultRepo`. It must be exactly `owner/repo`: one slash and no empty
+or dot-only parts. Anything else (`acme/app/`, `/acme/app`) fails before any request, with
+a message that does not repeat it. A nonempty `defaultRepo` that is not exactly
+`owner/repo` is refused when the pipeline is validated, published or started, and when a
+call sends one, before it can select an installation or cause a request.
 
 - **The App is not installed on the repository:** GitHub answers 404 and the call fails
   with a message naming the repository. Envelope tools return it as a result with
@@ -649,120 +652,47 @@ credential or cause a request.
 - **The call has no repository:** `graphql` and `installation_repos` take an optional
   `repo` for this, and they, `user_get_repos` and the two searches fall back to
   `defaultRepo`; with neither, the call fails with a message saying so. `user_get` also
-  takes `repo`, but needs no installation: it signs an App JWT for `GET /app`, so under
-  the node's App credential it works without a repository, and it fails without one only
-  when no credential serves such a call (a `credentialMap` with no default row and no
-  node credential).
+  takes `repo`, but needs no installation: it signs an App JWT for `GET /app`, so it works
+  without a repository.
 - **Organization tools under GitHub App auth need `installationId`:** `org_list_repos` and
   `user_invite` name an organization, not a repository, and the node does not look
-  installations up by organization, so they need an `installationId` on the node or on the
-  `credentialMap` entry they match.
+  installations up by organization, so they need an `installationId` on the connection.
 - `installation_repos` reports the `installation_id` it used, so a client can see which
   installation served a repository.
 
-### Credential map (`credentialMap`)
+A credential reaches what GitHub lets it reach, and `graphql`, `search_code` and
+`search_issues` take queries that can name other repositories, so scope the credential on
+GitHub (a fine-grained token, the App installation's repositories) to what it should reach.
 
-For an app that needs a different credential per repository or organization. In the canvas
-form the map is a list of rows: **Add** a row, type the repository or owner in **Repository
-or owner** and the credential in **Credential**, a masked field like the token field; the
-delete icon removes a row. In a pipeline file it is the same list of rows, each with a
-`credentialRepository` and a `credentialValue` written as text (the map is a secret
-setting):
-
-```json
-[
-  {"credentialRepository": "acme/payments", "credentialValue": "github_pat_payments..."},
-  {"credentialRepository": "acme/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\", \"installationId\": \"7890123\"}"},
-  {"credentialRepository": "partner-org/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\"}"},
-  {"credentialRepository": "*", "credentialValue": "github_pat_default..."}
-]
-```
-
-- **Keys** (a row's repository) are an exact `owner/repo`, an owner
-  wildcard `owner/*`, or the default `*`.
-  They are not case sensitive, like GitHub names.
-- **Values** are a token or the JSON text of a GitHub App
-  credential: `appId`, `privateKey` (PEM text or a data URL, decoded like the node's own
-  key) and an optional `installationId`; without one, the installation is found per
-  repository as above. The canvas value input is one line: paste compact JSON with
-  the PEM's line breaks escaped as `\n`, or use a data URL for the key. Literal line
-  breaks do not belong inside a JSON string pasted into the canvas.
-- **Hand-written pipelines** write the map as rows too. The field is a list, so an object
-  of strings or the whole map as JSON text is refused when the pipeline's config is
-  checked ("expects array"), before the node reads it; a row's credential is text, so an
-  App credential is written as its JSON text, not as an object.
-- **Saved secure maps:** when the engine has encrypted the list, the canvas shows
-  "Saved securely" and preserves it while other settings are edited, including maps
-  stored in the selected profile. "Replace saved entries" starts an empty replacement
-  list; saving replaces all previous entries. Cancel leaves the saved map intact.
-- **Matching:** each call uses the most specific entry for its repository: the exact
-  `owner/repo`, then `owner/*`, then `*`. Organization tools (`org_list_repos`,
-  `user_invite`) match `org/*`, then `*`. A call without a repository uses `*`, else the
-  node's own credential.
-- **No match and no default:** the call fails with a message naming the repository; it
-  never echoes the map or its keys.
-- **Checked at pipeline start:** these all stop the pipeline with a message that names the
-  entry (by its key, or a key by its position) and never prints a value:
-  - a key that is none of the three forms;
-  - a row without a repository or without a credential (a row with neither is ignored), a
-    row with other fields, or a repository repeated in two rows;
-  - a value that is neither form, or a token with spaces or line breaks;
-  - unknown fields in an App object (counted, not named);
-  - a malformed or non-RSA private key;
-  - two keys that differ only in case;
-  - `<REDACTED>` in place of a credential. It is refused naming the entry and the
-    node's Credential map setting, without printing the value. The node's own token (with a
-    map), App ID and private key, and the token of its GitHub connection, are refused the
-    same way, naming the setting or the connection.
-
-  The messages contain no asterisk, because the engine splits error text on it: they say
-  "the default entry" and "the entry for owner acme".
-- **The node's own credential is the default** when the map has no `*` entry: repositories
-  no entry matches use the node's `token` or GitHub App. A map with its own `*` entry and a
-  node credential together stop the pipeline at start, with a message naming what to
-  remove: the `*` entry, or the node's credential fields.
-- Each entry keeps its own installation and token caches.
-
-The map chooses which credential a call uses; it is not an access list. A credential
-reaches what GitHub lets it reach, and `graphql`, `search_code` and `search_issues` take
-queries that can name other repositories, so scope each credential on GitHub
-(fine-grained tokens, the App installation's repositories) to what it should reach.
-
-A REST path that could move the request to another repository than the one whose
-credential it carries is refused before anything is sent, and the request is otherwise sent
-with the path as given. The check decodes the path completely first (`%2e`, `%252e` and
-deeper encodings alike), then splits it on `/` and `\`, and refuses it when a part is `.`
-or `..`, or is empty between two separators (`a//b`):
+A REST path that could move the request to another repository than the one the call names
+is refused before anything is sent, and the request is otherwise sent with the path as
+given. The check decodes the path completely first (`%2e`, `%252e` and deeper encodings
+alike), then splits it on `/` and `\`, and refuses it when a part is `.` or `..`, or is
+empty between two separators (`a//b`):
 
 - **Refused:** `../x`, `docs/%2e%2e/x`, `x%2F..%2Fevil` (one raw part that decodes to
   `x/../evil`), the same with `%252F`, `x\..\evil`, `docs//x`; and a ref such as
   `x/../evil`, which `repo_tree` sends as `x%2F..%2Fevil`.
 - **Not refused:** dots inside a name (`a..b`, `..foo`, `a.b`, `...`), a trailing slash, a
-  ref with a slash (`release/next`, sent as `release%2Fnext` directly to GitHub, and
-  resolved to its SHA first on the connection), and `x%2Fy` in a file path,
-  which GitHub reads as the path `x/y`, since a git file name cannot hold a slash (on the
-  connection it is sent as `x/y`).
+  ref with a slash (`release/next`, sent as `release%2Fnext`), and `x%2Fy` in a file path,
+  which GitHub reads as the path `x/y`, since a git file name cannot hold a slash.
 - **Refused although git allows the name:** a file whose name decodes to `.` or `..`
   (`%2e%2e`), or has `.` or `..` between backslashes (`x\..\y`). Such a file cannot be
   read through the node.
 
 ### Credentials per user (user-owned runs)
 
-Without a map, the token is the GitHub connection's, chosen per person, team or workspace
-(see [Connection](#connection)): in a user-owned run each user's own connection applies, so
-each user supplies their own credential and the client never holds it. A credential
-written in the node's settings (a `token` beside a `credentialMap`, a GitHub App's
-`privateKey`, or a `credentialMap` value) is the same for every run of the pipeline. A
-`${...}` is text nothing fills: in a `credentialMap` value it is sent to GitHub as the
-token's text (see [Credential map](#credential-map-credentialmap)). A `token` with spaces or line breaks
-stops the run at start.
+The credential is the GitHub connection's, found by its name for the person, team or
+workspace: in a user-owned run each user's own connection of that name applies, so each
+user supplies their own credential and the client never holds it. A `${...}` in a
+connection's token is text nothing fills: it is sent to GitHub as the token's text.
 
 ### Credentials never reach a result
 
 No tool result or error message holds a token, private key, App JWT, installation token or
 `Authorization` header. Every tool the engine runs goes through one wrapper that replaces
-each credential the node holds (configured tokens and keys, `credentialMap` ones included,
-and every installation token minted so far, the last 64 per installation, including ones
+each credential the node holds (its connection's token or private key, as stored and as
+decoded, and every installation token minted so far, the last 64 per installation, including ones
 replaced or dropped, since a request sent with one may still be answered) and every token
 the call used with `[REDACTED]` in its result and in any error it raises. An error that held
 a credential is raised again with the text redacted and nothing chained to it; a GitHub API
@@ -849,21 +779,13 @@ pytest nodes/test/tool_github/test_app_auth_live.py -v
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `github.appId` | `string` | **App ID**<br/>The numeric App ID from your GitHub App's settings page. | `""` |
-| `github.authType` | `string` | **Authentication method**<br/>Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos. | `"pat"` |
-| `github.credentialMap` | `array` | **Credential map**<br/>Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts. | `[]` |
-| `github.credentialRepository` | `string` | **Repository or owner**<br/>owner/repo for one repository, owner/* for every repository of that owner, or * for the default used when no other row matches. Not case sensitive. | `""` |
-| `github.credentialValue` | `string` | **Credential**<br/>A personal access token, or the JSON text of a GitHub App credential: {"appId": ..., "privateKey": ..., "installationId": optional}. | `""` |
-| `github.defaultRepo` | `string` | **Default Repository**<br/>Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value. | `""` |
-| `github.graphqlAllowMutations` | `boolean` | **GraphQL mutations**<br/>With read-only mode off, lets graphql run a document that contains a mutation operation. Off by default: a mutation can do anything the credential allows, such as merging a pull request, deleting a branch or changing branch protection, far more than the write tools. Read-only mode refuses mutations whatever this says. | `false` |
-| `github.graphqlMaxResponseBytes` | `integer` | **GraphQL response cap (bytes)**<br/>Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB). | `4194304` |
-| `github.installationId` | `string` | **Installation ID**<br/>The installation ID for the org/account where the App is installed (found in the installation's settings URL). Leave empty to find the installation per repository (GET /repos/{owner}/{repo}/installation), so one pipeline can reach repositories in every organization where the App is installed. | `""` |
-| `github.privateKey` | `string` | **App Private Key (.pem)**<br/>Upload the PEM private key generated for your GitHub App. Used to sign short-lived JWTs; never sent to GitHub directly. | `""` |
-| `github.rateLimitBudgetSeconds` | `integer` | **Rate-limit wait budget (seconds)**<br/>Total time one call of graphql, a repository read (repo_tree, repo_contributors, repo_languages, label_list, user_get, installation_repos) or an envelope write (pr_request_reviewers, pr_remove_requested_reviewers, issue_add_labels) may spend waiting out GitHub rate limits, across every request it makes: a repo_tree walk shares it among its subtree reads. A wait that does not fit is not started, and the call returns the rate-limit error with retry_after. When GitHub names no wait the waits are 60, 120, then 240 seconds, so the default allows one such retry; raise it to allow more. 0 never retries after a rate limit. The call blocks for the whole wait, so the maximum is 600 (ten minutes). | `60` |
-| `github.rateLimitMaxRetries` | `integer` | **Rate-limit retries**<br/>Retries of each request after its first attempt when GitHub answers it with a rate limit, within the call's wait budget: 3 retries means up to 4 attempts. 0 never retries. A write is retried only after a rate-limit answer, which GitHub sends instead of processing the request, never after a timeout or any other failure. | `3` |
-| `github.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, all write operations (file create/edit/delete, issue create, PR create, etc.) are blocked. Safe for agents that should only read. | `false` |
-| `github.token` | `string` | **Personal Access Token (with a credential map)**<br/>Read only when the credential map has rows: the token for the repositories no row names (a * row replaces it). Without a credential map the node holds no token: it reaches GitHub through its GitHub connection (Settings > Agent Connections), and this field is not read. | `""` |
-| `github.tools` | `array` | **Tools**<br/>Which tools this node publishes to the agent and accepts calls for: pick them from the list, one checkbox per tool, in the order of the README's tool tables. With none picked every tool is published. Fewer tools keep the agent's prompt small. Read-only mode still blocks the write tools whatever is picked. | `[]` |
+| `defaultRepo` | `string` | **Default Repository**<br/>Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value. | `""` |
+| `readOnly` | `boolean` | **Read-only mode**<br/>When enabled, all write operations (file create/edit/delete, issue create, PR create, etc.) are blocked. Safe for agents that should only read. | `false` |
+| `tools` | `array<string>` | **Tools**<br/>Which tools this node publishes to the agent and accepts calls for: pick them from the list, one checkbox per tool, in the order of the README's tool tables. With none picked every tool is published. Fewer tools keep the agent's prompt small. Read-only mode still blocks the write tools whatever is picked. | `[]` |
+| `graphqlAllowMutations` | `boolean` | **GraphQL mutations**<br/>With read-only mode off, lets graphql run a document that contains a mutation operation. Off by default: a mutation can do anything the credential allows, such as merging a pull request, deleting a branch or changing branch protection, far more than the write tools. Read-only mode refuses mutations whatever this says. | `false` |
+| `graphqlMaxResponseBytes` | `integer` | **GraphQL response cap (bytes)**<br/>Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB). | `4194304` |
+| `rateLimitBudgetSeconds` | `integer` | **Rate-limit wait budget (seconds)**<br/>Total time one call of graphql, a repository read (repo_tree, repo_contributors, repo_languages, label_list, user_get, installation_repos) or an envelope write (pr_request_reviewers, pr_remove_requested_reviewers, issue_add_labels) may spend waiting out GitHub rate limits, across every request it makes: a repo_tree walk shares it among its subtree reads. A wait that does not fit is not started, and the call returns the rate-limit error with retry_after. When GitHub names no wait the waits are 60, 120, then 240 seconds, so the default allows one such retry; raise it to allow more. 0 never retries after a rate limit. The call blocks for the whole wait, so the maximum is 600 (ten minutes). | `60` |
+| `rateLimitMaxRetries` | `integer` | **Rate-limit retries**<br/>Retries of each request after its first attempt when GitHub answers it with a rate limit, within the call's wait budget: 3 retries means up to 4 attempts. 0 never retries. A write is retried only after a rate-limit answer, which GitHub sends instead of processing the request, never after a timeout or any other failure. | `3` |
 
 ## Dependencies
 

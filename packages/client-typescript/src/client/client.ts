@@ -29,11 +29,13 @@ import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import type { ConnectionUse, UnavailableUse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, NodeConnection, AppPipeRef,PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
+import { ConsentApi } from './consent.js';
 import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
@@ -101,6 +103,12 @@ interface MonitorRetry {
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
 
+/** The same refusal for `use()`, which takes no address itself: `submit()` does. */
+const TEAM_OPTION_RETIRED_START = `${TEAM_OPTION_RETIRED}, with submit(); a run started here is your own`;
+
+/** The same refusal for `getTaskToken()`, which takes no address: its `teamId` names the team. */
+const TEAM_OPTION_RETIRED_TOKEN = 'team= is retired: pass teamId (=team/<tid>, as a deployment row carries it)';
+
 /**
  * Refuse the retired per-call `team` option.
  *
@@ -110,14 +118,16 @@ const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/.
  * is a caller still writing the old form and is told what to write instead.
  * `submit()`, `tool()` and `interfaces()` lost the option from their types,
  * and refuse it too when an untyped caller still sends it, rather than drop
- * it and land on another rung.
+ * it and land on another rung; `use()` and `getTaskToken()` never had it and
+ * refuse it for the same reason.
  *
  * @param team - What the caller passed in the retired slot
+ * @param message - What to write instead, for a call that takes no address itself
  * @throws Error when `team` is anything but `undefined`, `null` or `''`
  */
-function refuseTeamOption(team: unknown): void {
+function refuseTeamOption(team: unknown, message: string = TEAM_OPTION_RETIRED): void {
 	if (team !== undefined && team !== null && team !== '') {
-		throw new Error(TEAM_OPTION_RETIRED);
+		throw new Error(message);
 	}
 }
 
@@ -756,16 +766,18 @@ export class DataPipe {
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
  *   result's `token`); a restart keeps the id, so the subscription stays.
- * - `{ projectId, source }` — monitors the CALLER's own dev run of the
- *   project/source (the server binds the connection's user identity).
+ * - `{ projectId, source }` — monitors the CALLER's own run of a pipeline
+ *   they sent for the project/source (runKind `'dev'`; the server binds the
+ *   connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
  * - `{ runKind: 'deploy', projectId, source }` — monitors the CALLER's own
  *   PERSONAL (@me) deploy run: deploy-kind but user-owned, the one case
  *   teamId-presence cannot express.
  *
  * teamId present always addresses the team's deploy continuum (runKind is
- * ignored there); absent, the optional runKind selects between your dev
- * run (default) and your personal deploy run. teamId also takes a row's
+ * ignored there); absent, the optional runKind selects between your run of
+ * a pipeline you sent (`'dev'`, the default) and your personal deploy run.
+ * teamId also takes a row's
  * audience as the server returned it (`=org/<oid>` watches the org's run).
  * `version` subscribes a PINNED run (a version other than its rung's
  * published one), which publishes under its own key.
@@ -968,6 +980,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
+
+	/** Lazily-created consent API namespace. */
+	private _consent?: ConsentApi;
 
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
@@ -2045,19 +2060,25 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * An app's own pipe validates by reference too (`app` in place of
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
-	 * version exactly as a run does, and checks its connections, and records
-	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+	 * version exactly as a run does, and checks its connections.
 	 * A by-reference validate answers its diagnostics only (no `pipeline` or
 	 * `component`): the pipe is the publisher's, not the caller's;
 	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
+	 * Each node that needs a connection now is looked up as a start would:
+	 * the name its config gives (`"connection": "<name>"`), found as the
+	 * caller's own, else their home team's, else the organization's. The
+	 * answer's `credentials` says, per node, whether it can run on that
+	 * connection and, if not, why. Validation writes nothing.
+	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @param options.source - Optional override for the source component ID
+	 * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
 	 * @returns Promise resolving to validation result with errors, warnings,
 	 *          and resolved component; `credentials` (when any node needs one) says, per node,
-	 *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
-	 * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+	 *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
+	 * @throws Error when not exactly one of pipeline or app is given, `app` lacks `appId` or `version`, or `app` comes with `appId`
 	 * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
 	 *         (JSON would carry it as `null`)
 	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
@@ -2077,16 +2098,20 @@ export class RocketRideClient extends DAPClient {
 	 * `errors` and `warnings` are ALWAYS arrays — a clean pipeline returns
 	 * them empty, never absent.
 	 */
-	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string }): Promise<ValidationResult> {
-		const { pipeline, app, source } = options;
+	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string; appId?: string }): Promise<ValidationResult> {
+		const { pipeline, app, source, appId } = options;
 		if ((pipeline === undefined) === (app === undefined)) {
 			throw new Error('Pass exactly one of pipeline or app');
 		}
+		if (app !== undefined) refuseBesideApp({ appId });
 		// A non-finite setting would be validated as null: refused, by where it is, before the call
 		if (pipeline !== undefined) refuseNonFinite(pipeline, 'the pipeline');
 		const args: Record<string, unknown> = app !== undefined ? { app: appArgument(app) } : { pipeline };
 		if (source !== undefined) {
 			args.source = source;
+		}
+		if (appId !== undefined) {
+			args.appId = appId;
 		}
 		try {
 			const result = await this.call<ValidationResult>('rrext_validate', args);
@@ -2123,12 +2148,41 @@ export class RocketRideClient extends DAPClient {
 	 * `{ pipeline: { ... } }`. `project_id` is REQUIRED: a spec without one is
 	 * refused with `invalid_argument` naming the field.
 	 *
-	 * A spec call addresses your own `@spec` rung. The server looks for your live
-	 * control with the same `project_id` and the same resolved configuration and
-	 * reuses it (the same `token` comes back); otherwise it creates one. A spec
-	 * whose configuration differs under the same `project_id` is a NEW control
-	 * on the same engine, and the earlier one lives until it is stopped or its
-	 * idle ttl ends.
+	 * A pipeline you send runs as your own run, on `@me`. The server answers the
+	 * call with what already serves that pipe for you:
+	 * - Nothing serves it: a new run of yours starts (`converged: 'started'`,
+	 *   `reused: false`).
+	 * - Your run of the pipe runs the same pipeline: it answers as it is, and
+	 *   the same `token` comes back.
+	 * - Your run of the pipe runs another pipeline: it is restarted in place with
+	 *   the one you sent, with this call's `ttl` and `pipelineTraceLevel`. It
+	 *   keeps its `token` and your monitors; requests already open finish on
+	 *   what they opened on. A run you reached by name from a published pipe
+	 *   becomes your own run of the pipeline you sent.
+	 * In the last two cases the reply has `converged: 'none'` and `reused: true`.
+	 * Only your own run is ever changed by what you send: other people's runs of
+	 * the same pipe are never touched.
+	 *
+	 * "The same pipeline" compares the resolved configuration, the roots, the
+	 * parameters, the pipeline's shape and the version of every node. The name,
+	 * description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+	 * compared.
+	 *
+	 * Runs of the same pipeline shape and node versions share one engine,
+	 * whoever started them. A shared engine runs on standard settings: the
+	 * `threads` and `args` you pass are not applied, and the reply lists them in
+	 * `ignored`. The builder's Play runs on an engine of its own, where they
+	 * apply. While your Play run of a pipe is live, it answers your other calls
+	 * for that pipe as it is, except a call by name that names a version, with
+	 * `pipeline` in `ignored` when the pipeline differs. A pipeline whose source drives itself (a scan or a listener)
+	 * keeps an engine of its own, paid by its owner.
+	 *
+	 * Every start and restart checks your organization's credit, and is refused
+	 * with `OUT_OF_CREDITS` when it has none left. A call that would start a
+	 * new run is refused with `TASK_ENGINE_UNAVAILABLE` when your organization
+	 * already has as many active runs as its plan allows; the message names
+	 * the limit. An idle run counts until its ttl ends. Open source sets no
+	 * such limit.
 	 *
 	 * An app that runs its own pipeline passes its `appId` (its registry name,
 	 * `developerId.slug`). It is attribution only: the server checks its
@@ -2149,9 +2203,15 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
 	 * The server loads the pipe from that version of the app, which must be
 	 * one it serves you, and runs it only when it is one of the `.pipe` files
-	 * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
-	 * the connections your organization chose for the app, and a body-sent
-	 * run of the same app never shares its control. In an app on the shell
+	 * the version shipped, unchanged (see {@link AppPipeRef}). A body-sent run
+	 * of the same app never shares its control.
+	 *
+	 * Each node that takes a connection uses the one its config names
+	 * (`"connection": "<name>"`), found as your own, else your home team's,
+	 * else the organization's. A node that names none, a name that finds no
+	 * connection, and a connection that is disabled or does not allow what the
+	 * node asks for refuse the start with `TASK_AUTH_REQUIRED`, every such
+	 * node listed in the exception's `missing`. In an app on the shell
 	 * loaded from a deployed version, pass only `pipe`: the app's client fills
 	 * `appId` and the version the shell loaded. A dev preview has no version
 	 * (the server serves only deployed versions and holds no dev state), so
@@ -2164,19 +2224,21 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
 	 * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
 	 * @param options.source - Override pipeline source
-	 * @param options.threads - Number of threads for execution (omit to let the server decide)
-	 * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
-	 * @param options.args - Command line arguments to pass to pipeline
+	 * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
+	 * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+	 * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
 	 * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
+	 * @param options.sentFrom - The app whose code sent this run, `developerId.slug`. The shell sets it on every run an app's client sends, whatever the call passes; the server keeps it on the run, and a run sent from an app published outside your organization asks for consent before it uses your connections. The mark is a convention, not a boundary: an app's code runs in the shell's own page and can send a run without it, which is then yours, so it labels the runs of honest apps and cannot stop a hostile one. Leave it unset outside the shell
 	 *
-	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
+	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app. `reused` and `converged` say whether a run of yours answered (`true`, `'none'`) or this call started one (`false`, `'started'`); `ignored` lists what of the call was not applied; `credentials` names the connection each node uses (`{ id, name, level }` by node id)
 	 * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+	 * @throws CommandException with code `TASK_AUTH_REQUIRED` when a node cannot run on the connection it names, each such node in `missing`
 	 * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
-	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
+	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` or `sentFrom` is not `developerId.slug`
 	 *
 	 * @example
 	 * ```typescript
@@ -2212,9 +2274,14 @@ export class RocketRideClient extends DAPClient {
 			appId?: string;
 			/** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
 			app?: AppPipeRef;
+			/** The app whose code sent this run (`developerId.slug`): set by the shell for an app's client; leave it unset outside the shell. */
+			sentFrom?: string;
 		} = {}
-	): Promise<Record<string, unknown> & { token: string }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app } = options;
+	): Promise<Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> }> {
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app, sentFrom } = options;
+
+		// An untyped caller's team would be dropped and the run started on their own rung
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_START);
 
 		// Validate required parameters
 		if (app !== undefined) {
@@ -2286,6 +2353,10 @@ export class RocketRideClient extends DAPClient {
 		if (appId !== undefined) {
 			arguments_.appId = appId;
 		}
+		// The app whose code sent the run: the server keeps it on the run
+		if (sentFrom !== undefined) {
+			arguments_.sentFrom = sentFrom;
+		}
 		// Derive display name from filepath if not explicitly provided
 		const nameSource = filepath ?? app?.pipe;
 		const effectiveName = name ?? (nameSource ? nameSource.replace(/^.*[\\/]/, '').replace(/\.pipe(?:\.json)?$/, '') : undefined);
@@ -2308,7 +2379,7 @@ export class RocketRideClient extends DAPClient {
 			this.debugMessage(`Pipeline execution started successfully, control id: ${controlId}`);
 
 			// Type assertion to ensure token is present
-			return responseBody as Record<string, unknown> & { token: string };
+			return responseBody as Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> };
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
 			this.debugMessage(`Pipeline execution failed: ${errorMsg}`);
@@ -2320,20 +2391,37 @@ export class RocketRideClient extends DAPClient {
 	 * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
 	 *
 	 * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
-	 * `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through the
-	 * fixed rungs: your live `@spec` control (attach only), your `@me` deployment, the
-	 * first team in your team order that publishes it, then `@public`. A rooted one
-	 * walks only the rung its root names and never falls through: `@me/`, `@spec/`,
-	 * `@public/`, `@<team>/` or `=team/<tid>/` (one of your teams). A published rung
-	 * starts from its artifact when nothing is live. A `pipeline`/`filepath` addresses your own `@spec` rung: the control
-	 * with the same `project_id` and resolved configuration is reused, otherwise
-	 * one is created (`converged: 'started'`); a different configuration under
-	 * the same `project_id` is a new control on the same engine. `project_id`
-	 * is REQUIRED on a spec call (`invalid_argument` naming the field).
+	 * `[<root>/]developerId.pipelineId[.source]`. A name call is resolved rung
+	 * by rung: `@me`, the teams in your team order, `@org`, then `@public`. On
+	 * each rung your run there (on `@me`, one you sent included) answers as it
+	 * is, else that rung's publication starts one, before any later rung is
+	 * looked at. A name with a `:<version>` (`acme.docBrain:2`) is always
+	 * answered by a run of that published version, never by a run you sent or
+	 * your Play run, which are left as they are and keep answering your calls
+	 * that name no version. Different versions can be live at once, each on a
+	 * run of its own. A rooted name walks only the rung its root
+	 * names and never falls through: `@me/`, `@public/`, `@<team>/` or
+	 * `=team/<tid>/` (one of your teams).
+	 *
+	 * A `pipeline`/`filepath` runs as your own run, on `@me`, by the same rules
+	 * as `use()`: nothing serves the pipe for you, and a new run starts
+	 * (`converged: 'started'`); your run of it runs the same pipeline, and it
+	 * answers as it is; it runs another pipeline, and it is restarted in place
+	 * with the one you sent, keeping its `token`, except your Play run, which
+	 * answers as it runs (both `converged: 'none'`). A
+	 * run you reached by name from a published pipe becomes your own run of the
+	 * pipeline you sent. Only your own run is ever changed by what you send.
+	 * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
+	 * field).
 	 *
 	 * The pipeline stays up after the call and expires on its idle ttl.
-	 * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
-	 * ignores them and lists them in `ignored`. `appId` names the app a spec is
+	 * `ttl` and `appId` apply to spec calls only; a name call ignores them and
+	 * lists them in `ignored`. Runs of the same pipeline shape and node versions
+	 * share one engine on standard settings: on a shared engine `threads` and
+	 * `args` are not applied and are listed in `ignored`. The builder's Play
+	 * runs on an engine of its own, where they apply.
+	 * Credit and your organization's limit on active runs are checked as on
+	 * `use()`. `appId` names the app a spec is
 	 * run for, exactly as on `use()`: attribution only, the server runs the
 	 * spec in the app's namespace and stamps the usage with it; a named
 	 * pipeline's usage is attributed to its own publication, whoever calls it.
@@ -2362,12 +2450,13 @@ export class RocketRideClient extends DAPClient {
 	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
 	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
-	 * @param options.threads - Engine threads (spec calls only)
-	 * @param options.args - Engine arguments (spec calls only)
+	 * @param options.threads - Engine threads (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+	 * @param options.args - Engine arguments (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
+	 * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
 	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
 	 *
@@ -2396,11 +2485,13 @@ export class RocketRideClient extends DAPClient {
 			appId?: string;
 			/** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
 			app?: AppPipeRef;
+			/** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
+			sentFrom?: string;
 		} = {}
 	): Promise<SUBMIT_RESULT> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
-		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app } = options;
+		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app, sentFrom } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
 		if ([name, pipeline, filepath, app].filter((value) => value !== undefined).length !== 1) {
@@ -2448,7 +2539,7 @@ export class RocketRideClient extends DAPClient {
 		// From the flag captured with the payload, never from `options.data` again (see above) and
 		// never from `data`, which is already encoded and so never a string
 		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId, sentFrom };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2550,11 +2641,13 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
-	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
+	 * @param options.sentFrom - The app whose code sends the new pipeline, `developerId.slug`, as on {@link use}: set by the shell for an app's client; leave it unset outside the shell. A run is restarted only from where it was sent from.
 	 * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
 	 *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
+	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` (`field: 'sentFrom'`) when the run was sent from another app, or from none
 	 */
-	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
+	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string; sentFrom?: string }): Promise<void> {
 		// Step 1: the type keeps `token` optional so code written for SDK 1.x
 		// compiles; the server no longer resolves the run from project/source,
 		// so a missing id is refused here with the way to get one
@@ -2574,6 +2667,7 @@ export class RocketRideClient extends DAPClient {
 				source: options.source,
 				pipeline: options.pipeline,
 				...(options.teamId ? { teamId: options.teamId } : {}),
+				...(options.sentFrom !== undefined ? { sentFrom: options.sentFrom } : {}),
 			});
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2619,8 +2713,10 @@ export class RocketRideClient extends DAPClient {
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
 	 *
-	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-	 * omit it to resolve your own dev run.
+	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+	 * Omit it and the first run that answers is resolved: your own run of a
+	 * pipeline you sent, your own deployment's, your teams' in team order,
+	 * your organization's, then yours on the store, so it may be a deployment's.
 	 *
 	 * THROWS when there is no such run, and when there is one the caller may
 	 * not see: the server resolves the run and checks `task.monitor` through
@@ -2628,13 +2724,20 @@ export class RocketRideClient extends DAPClient {
 	 * rather than as a value. There is no "not found" return to read -- a
 	 * successful answer always carries the control id.
 	 *
-	 * @param options.projectId - The project identifier.
+	 * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+	 *   row has it); your run of another publisher's store pipeline is found by the full name only.
 	 * @param options.source - The source component identifier.
-	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+	 *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+	 *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+	 *   the first run that answers (above).
 	 * @returns The control id.
 	 * @throws CommandException - No such run, or one this caller may not monitor.
+	 * @throws Error when an untyped caller passes the retired `team`, before anything is sent
 	 */
 	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
+		// An untyped caller's team would be dropped and the id of their own run returned
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_TOKEN);
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
@@ -4491,12 +4594,13 @@ export class RocketRideClient extends DAPClient {
 	 * (`buildStatus` — 'ok' = servable bytes exist — plus the `buildPhase`
 	 * it reached and `buildEndedAt`), and the `rungs` naming the audiences
 	 * serving it. No error text rides the rail: build detail is served on
-	 * demand by the build-log verb.
+	 * demand by the build-log verb. `uses` is what the version uses, absent
+	 * for a version that records nothing.
 	 *
 	 * @param appId - App id
 	 * @returns Rail entries, newest first
 	 */
-	async listDeployments(appId: string): Promise<Array<{ registryVersion: number; appVersion: string; sha256: string; publishedAt: number; author: string; message: string; state: string; buildStatus: string; buildPhase: string; buildEndedAt?: number | null; rungs: string[]; deletable?: boolean }>> {
+	async listDeployments(appId: string): Promise<Array<{ registryVersion: number; appVersion: string; sha256: string; publishedAt: number; author: string; message: string; state: string; buildStatus: string; buildPhase: string; buildEndedAt?: number | null; rungs: string[]; deletable?: boolean; uses?: ConnectionUse[] }>> {
 		const body = await this.call('rrext_deploy_app', { subcommand: 'versions', appId });
 		return (body as any)?.versions ?? [];
 	}
@@ -4570,9 +4674,13 @@ export class RocketRideClient extends DAPClient {
 	 * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
 	 *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
 	 *                 and '@user' are refused; '@org' (org admins) is the org rung
-	 * @returns The binding row ({audience, version, state, artifactState, ...})
+	 * @returns The binding row ({audience, version, state, artifactState, ...}); `uses`, what the version
+	 *          uses, and `unavailable`, the entries of `uses` no connection at the audience's levels provides,
+	 *          each with its `reason` (a warning: the publish went ahead; `deploy.uses()` asks the same before
+	 *          the publish). Both absent for a version that records nothing;
+	 *          `unavailable` also when the server could not check
 	 */
-	async publishApp(appId: string, registryVersion: number, target: string): Promise<{ publish: Record<string, unknown> }> {
+	async publishApp(appId: string, registryVersion: number, target: string): Promise<{ publish: Record<string, unknown>; uses?: ConnectionUse[]; unavailable?: UnavailableUse[] }> {
 		return (await this.call('rrext_deploy_app', { subcommand: 'publish', appId, version: registryVersion, target })) as any;
 	}
 
@@ -5292,14 +5400,15 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Lazily-initialised credentials API namespace: the signed-in person's
-	 * keyring, choosing a connection per node at each level and managing
-	 * their connections.
+	 * connections. A node names its connection in its config
+	 * (`"connection": "<name>"`); a run finds that name as the caller's own,
+	 * else their home team's, else the organization's.
 	 *
 	 * @example
 	 * ```typescript
-	 * const [agent] = await client.credentials.agents();
-	 * const [mine] = await client.credentials.list({ scope: 'user' });
-	 * await client.credentials.choose(agent.key, 'qdrant_1', [{ level: { kind: 'user' }, connectionId: mine.id }]);
+	 * // Add a connection a node can name, then see which one each name finds for you.
+	 * await client.credentials.create({ type: 'anthropic', scope: 'user', name: 'Anthropic', secretFields: { apikey } });
+	 * const used = (await client.credentials.list({ type: 'anthropic' })).filter((c) => c.used);
 	 * ```
 	 */
 	get credentials(): CredentialsApi {
@@ -5307,6 +5416,26 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
+	}
+
+	/**
+	 * Lazily-initialised consent API namespace: a connection owner's answers.
+	 * A start that would hand a connection to an agent from another
+	 * organization, or to a node that is not a platform node, before its owner
+	 * allowed it is refused with the question (`DAPException.consent`).
+	 *
+	 * @example
+	 * ```typescript
+	 * // Allow what a refused start asked, then start again.
+	 * await client.consent.answer(ConsentApi.answerFor(err.consent));
+	 * const { grants, requests } = await client.consent.list();
+	 * ```
+	 */
+	get consent(): ConsentApi {
+		if (!this._consent) {
+			this._consent = new ConsentApi(this);
+		}
+		return this._consent;
 	}
 
 	/**

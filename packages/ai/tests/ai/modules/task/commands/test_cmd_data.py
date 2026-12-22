@@ -698,7 +698,7 @@ async def test_the_stamp_names_the_control_and_its_request(catalog, engines, eng
         'user-a',
         'org-1',
         control.address,
-        'spec',
+        'me',
     )
     assert stamp['controlId'] == control.control_id and is_control_id(stamp['controlId'])
     assert stamp['teamId'] == control.env_team
@@ -774,10 +774,10 @@ async def test_an_open_naming_no_level_takes_the_controls_and_a_later_frame_cann
 async def test_a_control_that_asked_no_level_runs_untraced_on_an_engine_another_control_started_traced(
     catalog, engines, engine_log
 ):
-    """One owner's two runs share a private engine: the level the first asked for never reaches the second's pipes."""
+    """One owner's two isolated runs share a private engine: the level the first asked for never reaches the second's."""
     ts = _server()
-    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full')
-    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'))
+    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full', args=['--isolated'])
+    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'), args=['--isolated'])
     assert traced.task is quiet.task and not quiet.task.shared
     assert quiet.trace_level is None
 
@@ -1162,7 +1162,7 @@ def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
 
 def _stamp_units(prepare) -> float:
     """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
-    control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
+    control = MagicMock(address='acme.docBrain.webhook_1', rung='me', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
@@ -2010,7 +2010,6 @@ async def _teams_control(ts):
         user_id='user-a',
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',

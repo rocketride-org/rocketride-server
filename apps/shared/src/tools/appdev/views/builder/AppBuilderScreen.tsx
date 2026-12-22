@@ -237,7 +237,7 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 				)}
 				{visited.has('deploy') && (
 					<div style={layer('deploy')}>
-						<DeployView host={host} app={app} active={shown === 'deploy'} />
+						<DeployView host={host} app={app} active={shown === 'deploy'} publishCheck={host.publishCheck} />
 					</div>
 				)}
 			</div>

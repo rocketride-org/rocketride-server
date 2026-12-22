@@ -28,7 +28,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
-| `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools, Pipeline Tool), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. Any other value is a load error. It reaches clients in the services catalog. |
+| `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools, Pipeline Tool), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. A node that declares neither this, nor the class `source`, nor a `_source` lane is no source: a schedule or a run-now of it is refused (a node with a `mode` setting may also be marked `"mode": "Source"` in the pipeline). Any other value is a load error. It reaches clients in the services catalog. |
 | `path`                |          | Module path of the implementation, e.g. `nodes.llm_openai`.             |
 | `prefix`              |          | Path segment, `source`-mode nodes only. |
 | `description`         |          | A string, or an array of strings concatenated as-is (embed `\n` where a line break is wanted). |
@@ -113,9 +113,39 @@ Each entry is one of:
 ## Property notations
 
 - **Plain field** — `type`, `title`, `description`, `default`, plus the flags
-  `hidden`, `secret`, `readonly`, `required`. Standard constraints also apply:
+  `hidden`, `secret`, `readonly`, `required`, `deprecated`. `secret` marks a
+  field of a connection's form (a property a `credentials` block lists); a
+  node's own settings hold no secret (see
+  [`credentials`](#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned)).
+  `advanced` marks a setting few people change (a timeout, a limit, a tuning
+  number): the node panel draws it under one closed "More options" line below
+  the other settings, a selector with its chosen branch and a group with its
+  children. The line opens by itself when a setting under it holds a value or
+  shows a problem. The flag changes only where the field is drawn: the value,
+  its default and its validation are unchanged, and the engine passes the flag
+  through as it does the others. Keep it off a setting that decides what an
+  agent may do (read-only, allow delete, allowed methods) and off a
+  connection's fields; a flagged setting that is required with no default is
+  drawn with the others regardless. Do not add a switch of the node's own
+  that shows or hides settings ("Advanced mode", "Show advanced settings"):
+  flag the settings instead.
+  Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+- **Empty text** — the `default` stands in for a field left out, outside a list
+  only, and never for empty text. A field stored under a branch that is not
+  selected is not checked and does not reach the node (in a row of a list, storing
+  such a branch is an error, but `null` in its place counts as not stored and the
+  row is left as it is). Elsewhere empty text is an error in:
+  - a `required` field, unless its type is one the engine does not check, such as
+    `upload`;
+  - a selector outside a list: its value must name a branch;
+  - a `string` field outside a list, with no `enum`, whose `default` is not empty
+    and whose `minLength` or `pattern` refuses empty text.
+
+  In any other field it reaches the node as written, even past a `minLength`. A
+  `constant` outside a list always holds its `default`. A group of fields is
+  not a field: outside a list, any text in its place is a type error.
 - **`pattern` and `patternDescription`** — `pattern` is the form a string value
   must have, and it is enforced: the engine refuses a value its leaf's pattern
   refuses while the config resolves, and the node panel refuses it before the
@@ -193,16 +223,35 @@ Each entry is one of:
   read the same either way.
 - **`type: "constant"`** — a fixed, non-editable value baked into the schema
   (e.g. a discriminator field).
-- **`type: "oauth2"`** — an OAuth login action; the UI drives the flow and
-  supplies the resulting credentials. `"options"` may carry hints such as
-  `scopes`.
+- **`type: "oauth2"`** — a sign-in grant. It is a field of a sign-in
+  connection's form only (the `google` and `microsoft` types, in
+  `core/services.common.google.json` and `core/services.common.microsoft.json`),
+  never a node setting: the person signs in on the connection screen, the grant
+  is stored as the connection's secret field, and the server refreshes it.
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
 - **`env`** — never declared: no field names a variable its value would be
   filled from (nothing fills a `${...}` placeholder), and the forms lint's
-  `env-variable` rule refuses one. A secret belongs in the node's connection
-  when its services file has a `credentials` block, and otherwise in a
-  setting marked `"secret": true`; any other value is written in the setting.
+  `env-variable` rule refuses one. A secret is a field of the node's
+  connection (its `credentials` block); any other value is written in the
+  setting.
+- **`deprecated`** — `"deprecated": true` on a field, a group, a selector
+  branch (`"claude-opus-4-1": { "title": "Claude Opus 4.1", "deprecated": true, ... }`),
+  or a list choice as a third member (`["echo", "Echo", { "deprecated": true }]`).
+  What is deprecated keeps working where a pipeline already uses it, and is
+  not offered: the settings form hides a deprecated field unless a value
+  is stored for it, and then marks it "(deprecated)"; a dropdown or checkbox
+  list leaves out a deprecated choice; a connection's allowed part shows a
+  deprecated choice only while the connection allows it, in its place and
+  marked "(deprecated)", so it can be unticked. It is never a default: a
+  deprecated declared default gives way to the first choice that is not
+  deprecated (the engine orders a selector's branches alphabetically). A
+  deprecated field is never required. Validation gives a warning, never an
+  error (`<Title> is deprecated`, `<Title>: "<choice title>" is deprecated`);
+  Save, Play, a run and a request accept it. The flag reaches the client on
+  the served schema (`ServiceProperty.deprecated` in the TypeScript SDK,
+  `SERVICE_PROPERTY` in Python), and `rocketlib.config.default_of` is the one
+  default rule.
 - **`param`** — `"param": true` makes the property a per-call parameter: a
   pipeline may expose it in its `parameters` map, and each call may then send
   its own value, which the node reads from `self.settings` (never
@@ -293,30 +342,79 @@ not add one to a node, and do not edit one.
 
 ## `credentials`: the node's connection type, and every place a type is pinned
 
-`"credentials": { "type": "<type>" }` makes the node hold no key in its
-config: in `beginGlobal` it reads the fields of the connection the caller's
-levels chose with the credential call (`self.server.credentials(type)`) and
-builds its own client. The node declares the type's form itself, in the same
-block: `"properties"` (the fields its connection holds, as any service's
-properties are written), and optionally `"label"`, `"description"` and
-`"oneOf"`. Every node that names the same type declares the same form: the
-same fields, defined the same and listed in the same order, and the same
-label, description and `"oneOf"` groups. Nothing is merged: the engine refuses
-two forms of one type that differ in any of these, naming both nodes and how
-they differ. Write the label and description out in each form: a form without
-a label takes its node's title, which differs between nodes. Two such forms
-among the folders the engine walks stop the engine's start, and with it the
-server's: the message names both folders. This is wider than before: a folder
-on disk declaring a shipped type with no label, with one more field, or with
-its fields in another order used to be merged into the type, and now stops the
-start. An operator removes or corrects the folder the message names (an
-unmarked folder an earlier install left in `nodes/` included). A node the server
-does not carry (one it knows from the node rail) is held to the form of the server's
-own nodes of its type: one whose form differs is refused, and only that node
-is unavailable. A
-field's short name is what the node reads from the fields it is handed. The
-type is pinned in several tests, and a change that misses one fails the gate.
-Change a type, or convert a node onto a new one, in one pass over:
+A node's own settings never hold a secret: no API key, token, password,
+private key, passphrase, webhook URL that is itself the secret, sign-in grant,
+or connection string with a login in it. A node that needs one declares a
+connection type in its `credentials` block, and the secret (with the fields
+that go with it: a host, a port, a user) is a field of that type's form:
+
+```jsonc
+"credentials": {
+	"type": "anthropic",
+	"label": "Anthropic",
+	"description": "The Anthropic API, with an API key.",
+	"properties": ["llm_anthropic.apikey"],
+	"scopes": [{ "field": "model" }]
+}
+```
+
+- **`type`** names the connection type; **`properties`** are its fields, as
+  any service's properties are written; **`label`** is what people see, and the
+  type's **standard name** is made from it (characters other than letters,
+  digits, space, `-`, `_` and `.` become spaces: `SharePoint (app)` gives
+  `SharePoint app`). Optional: **`description`**, **`oneOf`**, **`when`**
+  ([below](#credentialswhen-one-auth-mode-on-a-connection)) and **`scopes`**
+  ([below](#credentialsscopes-what-a-connection-may-narrow)).
+- **The pipeline names the connection.** A node that takes a connection holds
+  its name at the root of its config, `"connection": "<name>"`, by convention
+  first. `connection` is no property of the node: a services file that declares
+  a root setting or group named `connection`, or a root selector choice named
+  `connection` that has properties, is refused when it loads. No parameter can
+  target it. A `connection` key on a node that takes none (no block, or a `when`
+  that does not hold) is refused as an unknown key at validate and start.
+- **The node reads the connection in code.** In `beginGlobal`, call
+  `self.server.credentials('<type>')` and build the client from what it
+  returns; the server has already found the connection by the name the
+  pipeline gives, for whoever runs it:
+
+  ```python
+  creds = self.server.credentials('anthropic')
+  self.client = Anthropic(api_key=creds.fields['apikey'])
+  ```
+
+  The returned `Credential` (`rocketlib.credentials`) is read-only: `fields`
+  (by short name), `type`, `scopes` (what the connection allows, by setting),
+  `name` (the connection's name) and `level` (`user`, `team` or `org`).
+  `allows(setting, value)`, `require(setting, value)` and `only(setting)`
+  check a use (below). A refused fetch raises `CredentialRefused` with the
+  server's sentence and a `code`. Unit tests use
+  `rocketlib.testing.credentials.StandInServer(grants, scopes=None, names=None)`.
+- **A node whose other mode needs no secret at all** (a database with
+  authentication off, a request with no auth) keeps a selector with that mode
+  and a connection mode, and its block's `when` names the connection mode. A
+  node with two ways in that both need a secret (a bot token or a webhook URL)
+  takes both as fields of its one connection type and uses what the
+  connection holds.
+- A pipeline that stores a value in a setting the node does not declare (a
+  key field, for instance) is refused at validate, start and publish, naming
+  the setting.
+
+The node declares the type's form itself, in the same block. Every node that
+names the same type declares the same form: the same fields, defined the same
+and listed in the same order, and the same label, description and `"oneOf"`
+groups. Nothing is merged: the engine refuses two forms of one type that
+differ in any of these, naming both nodes and how they differ. Write the label
+and description out in each form: a form without a label takes its node's
+title, which differs between nodes. Two such forms among the folders the
+engine walks stop the engine's start, and with it the server's: the message
+names both folders. An operator removes or corrects the folder the message
+names (an unmarked folder left in `nodes/` by an install included). A node the
+server does not carry (one it knows from the node rail) is held to the form of
+the server's own nodes of its type: one whose form differs is refused, and only
+that node is unavailable. A field's short name is what the node reads from the
+fields it is handed. The type is pinned in several tests, and a change that
+misses one fails the gate. Change a type, or convert a node onto a new one, in
+one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
    the same type. A type exists only while some node declares its form.
@@ -376,10 +474,15 @@ keep working with none:
 
 ```jsonc
 "credentials": {
-  "type": "github",
-  "when": { "authType": ["pat"], "credentialMap": [null] }
+  "type": "http",
+  "label": "HTTP API",
+  "properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken"],
+  "when": { "authType": ["connection"] }
 }
 ```
+
+(`tool_http_request`, shortened: with `authType` `none` the caller supplies
+auth per request and the node takes no connection.)
 
 - **Keys** are ROOT settings of the node (a leaf at the top of its
   `properties`, not in a group or a selector's branch), and never a
@@ -393,17 +496,7 @@ keep working with none:
   type's secret is trimmed) and a node reads whitespace as no value. It may
   sit beside texts: `["x", null]` holds for `"x"` or for an empty key.
 - **A written value** is what the server decides on: nothing fills a
-  `${...}` placeholder. A Slack pipe whose `webhookUrl` is written in its
-  Incoming Webhook URL setting is in webhook mode, so `{"webhookUrl": [null]}`
-  does not apply to it; one that leaves the setting empty runs as a bot on its
-  Slack connection.
-- **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
-  it (whether it is set); its text is never compared. It is set only by a
-  value in the config's tree. A `secureParameters` block an earlier engine
-  sealed is never read: the engine and the resolver skip it unopened, so a
-  setting that lived only in it is empty, and a node whose mode it chose (a
-  Slack pipe saved with its webhook URL) needs its connection until the
-  setting is entered again.
+  `${...}` placeholder.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
   declares with no default and the config does not set is empty, as the
@@ -423,38 +516,98 @@ catalog and the node store load (each bad declaration logged), and refuses a
 bad one where any bad `credentials` block is refused.
 
 When the declaration does not apply, the node is exactly a node whose service
-declares no credential: no connection is asked, nothing is refused at
-validate or start, it is not in the run's requirements or in Settings ›
-Agent Connections, and its `self.server.credentials(type)` call is refused
-(`credential.get: not_declared: the node does not declare this credential
-type`). One
-function decides (`task_credentials.node_credential`); the shell asks the
-server, never the services file.
+declares no credential: it takes no connection and names none (a
+`connection` key is refused), validation lists no entry for it, nothing is
+refused at start, it is not in the version's record of what it uses, and its
+`self.server.credentials(type)` call is refused (`credential.get:
+not_declared: the node does not declare this credential type`). One function
+decides (`task_credentials.node_credential`). The service answer a client
+reads (`getService`, the services list, the catalog) carries the block's
+`when`, so the canvas decides the same way without a round trip.
 
-A node that uses `when` is pinned with the rest of its type: item 9 of the
+A node that uses `when` is pinned with the rest of its type: item 7 of the
 [checklist](#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned).
 
-## `connectionOwned`: settings owned by a node's connection
+## `credentials.scopes`: what a connection may narrow
 
-When a node runs on an Agent Connection, a property whose value is now supplied by the connection (such as a self-hosted API URL or gateway URL) can declare `connectionOwned` in its `propertyDefinitions` entry. Validate, start, and publish refuse any non-empty value outside the allowed defaults while the node's `credentials` declaration applies.
+A node's author says which of the node's own root settings a connection may
+narrow. `services.json`:
 
-Two shapes are accepted (`task_credentials._parse_connection_owned`):
+```jsonc
+"scopes": [{ "field": "model" }]
+```
 
-1. **String**: the refusal message shown to the user. Only empty values and the property's own `default` (if non-empty) are allowed.
-   ```jsonc
-   "connectionOwned": "tool_tenki runs on a Luxor Sandbox connection, so its gateway URL is the connection's; clear this field and set it on the connection instead"
-   ```
-2. **Object** (`{ message, defaults?, defaultScheme? }`):
-   - `message` (required, non-empty string): the refusal message shown to the user.
-   - `defaults` (optional list of strings): additional allowed default spellings beside the property's own `default` (for example, legacy cloud endpoint URLs kept for backward compatibility).
-   - `defaultScheme` (optional string, e.g. `"https"`): the scheme added to a configured value written without one, before comparing. When `defaultScheme` is set, or a default starts with `http://` or `https://`, both the configured value and that default are normalized through `endpoint_identity` before comparing (so trailing slashes, default ports, or casing differences on the default cloud URL are still accepted). This holds for the string shape too. Any other default must equal the trimmed configured value exactly.
+Each entry is `{ "field": "<root setting>" }` and nothing else. A string entry
+(`"write"`), any other member (`perCall`, `map`), a field that is no setting of
+the node, or a field named twice is refused when the service loads. The setting
+may be a parameter: a caller may pass a value with each request. The block
+holds no allowed values. They are held in the connection, by setting name. A
+connection in the keyring:
+
+```json
+{ "scopes": { "model": ["claude-haiku-5-5", "claude-sonnet-5-5"] } }
+```
+
+How the node declares the setting decides what a connection stores for it:
+
+| The setting is | Kind | The connection stores |
+|---|---|---|
+| an enum, a selector, or an array of enum | `choice` | `"*"` (every choice, including ones added later) or a list of the choices' values |
+| a number with `minimum` and `maximum` | `number` | `{ "min": n, "max": m }` inside the declared range |
+| text, or an array of text | `text` | a list of values; one holding `*`, `?`, `[` or `]` is a pattern (`logs-*`) |
+
+A setting absent from the connection's map allows nothing. A new connection
+starts allowing everything: `"*"` for each choice setting, the whole declared
+range for a number, and `["*"]` for each text setting (every value the
+setting's text rule keeps; on a `"segment": true` setting, every name without
+`/`). Where one type serves several services (an OpenAI key serves chat,
+embedding, vision and speech nodes), `types()` answers each choice setting
+with the union of the choices every service declares, each tagged with its
+service. The connection screen draws the allowed part from this declaration,
+and the node screen offers only what the selected connection allows.
+
+**The node checks every use.** The server checks the value the pipeline stores
+at start and in validation, but a caller may pass another one with a request,
+so the node checks each value it is about to use, through the one shared
+comparison (`ai.common.scopes.allows`):
+
+```python
+creds = self.server.credentials('anthropic')
+creds.require('model', model)  # raises CredentialRefused, code 'not_allowed'
+```
+
+`require` refuses with `<connection name> (<whose>) does not allow <value>`;
+`allows(setting, value)` answers without raising; a list value (an array
+setting) is allowed when every member is. A node that stores no value for a
+narrowed setting, and has no declared default for it, uses
+`creds.only(setting)`: the one value the connection allows when it allows
+exactly one exact value, else `None`. The start refuses such a node
+`not_allowed` only when the connection allows nothing for the setting; when it
+allows several, the start passes and validation warns that each call must name
+a value, so the node must check the value a call names (`require`) and refuse a
+call that names none before it uses the setting. A setting with a declared
+default and no stored value is not checked at start: the node checks the value
+it actually uses, on each use. Only a stored value is judged at start. The model nodes check in their shared base class,
+`ai.common.chat.ChatBase`. The node test framework starts every node that
+declares a scoped setting on a connection that allows one value, asks for
+another, and fails the node if it is not refused.
+
+**May write.** Whether a database connection may be used to write is no
+scope. The PostgreSQL, MySQL and MariaDB forms carry a plain boolean field
+`mayWrite` ("May write", true for a new connection: one that must only read
+sets it to false). A connection that holds a
+read-only login (`readUser`, `readPassword`) hands it always, and its main
+login (`user`, `password`) only when `mayWrite` is true. A connection with no
+read-only login hands its main login whatever `mayWrite` says, to read with:
+the node checks `mayWrite` before every write.
 
 ## Full example
 
 `nodes/src/nodes/tool_oura/services.json` is a small complete example:
-metadata + a local `propertyDefinitions` block + a flat `properties` list,
-including a `secret` field that, left empty, the node's Oura connection
-(`credentials`) stands in for.
+metadata + a local `propertyDefinitions` block holding only its connection's
+field (the access token, `"secret": true`, which only the `credentials` block
+lists) + a `properties` list with no setting of its own + the `credentials`
+block of its Oura connection.
 
 `nodes/src/nodes/store_qdrant/services.json` is the larger one: `lanes` +
 local `propertyDefinitions` that alias global `vector.*` properties under

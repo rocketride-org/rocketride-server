@@ -49,7 +49,7 @@ CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
 # ============================================================================
 
 
-async def _dispatch(ttl, *, audience='=team/team-1', billing='', controls=None):
+async def _dispatch(ttl, *, audience='=team/team-1', billing='', controls=None, launch=None):
     """Run a dispatch with a capture stub in place of the DAP request.
 
     Args:
@@ -59,6 +59,7 @@ async def _dispatch(ttl, *, audience='=team/team-1', billing='', controls=None):
         controls: The live registry the server answers ``control_by_key``
             from, by control id; defaults to the one deploy control this
             dispatch starts.
+        launch: An isolated name call's ``threads`` and ``args``, or None.
 
     Returns:
         Dict with the execute ``arguments``, the synthetic ``account_info``,
@@ -101,6 +102,7 @@ async def _dispatch(ttl, *, audience='=team/team-1', billing='', controls=None):
             deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id='proj-1'),
             trigger='schedule',
             ttl=ttl,
+            launch=launch,
         )
     captured['server'] = server
     return captured
@@ -133,6 +135,16 @@ async def test_the_pipeline_rides_alongside_ttl_and_the_team_does_not():
     assert arguments['pipeline'] == {'schema': 2, 'components': []}
     assert set(arguments) == {'pipeline', 'ttl'}
     assert (captured['attribution'].rung, captured['attribution'].team_id) == ('team', 'team-1')
+
+
+@pytest.mark.asyncio
+async def test_an_isolated_name_calls_threads_and_args_ride_the_execute_arguments():
+    """An isolated name call's own engine settings reach the start as it sent them; no other start carries any."""
+    arguments = (await _dispatch(None, launch={'threads': 4, 'args': ['--isolated']}))['arguments']
+    assert (arguments['threads'], arguments['args']) == (4, ['--isolated'])
+
+    arguments = (await _dispatch(None, launch={'args': ['--isolated']}))['arguments']
+    assert arguments['args'] == ['--isolated'] and 'threads' not in arguments
 
 
 @pytest.mark.asyncio

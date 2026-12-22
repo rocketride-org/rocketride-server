@@ -25,11 +25,12 @@
 bedrock save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the checks that need no provider: the AWS
-keys are not blank, the token limit is positive and the model
-id has the shape Bedrock names models with. Nothing here calls AWS or installs
-anything: keys AWS refuses, a region it cannot be reached in or a model it does
-not have are reported when the pipeline first calls the model.
+resolver (``self.config``), then the checks that need no provider: the token
+limit is positive and the model id has the shape Bedrock names models with. The
+AWS keys are the node's AWS connection's, which only a start
+fetches. Nothing here calls AWS or installs anything: keys AWS refuses, a region
+it cannot be reached in or a model it does not have are reported when the
+pipeline first calls the model.
 """
 
 import re
@@ -60,12 +61,6 @@ class IValidator(IValidatorBase):
         config = self.config.overlay(None)
         if syntaxOnly:
             return
-
-        # AWS's SDK would take a blank key as none and fall back to the engine's own AWS
-        # identity. The schema's "required" refuses an empty key or one of spaces before
-        # this line; this names one again should a key ever reach here blank
-        if not str(config.get('accessKey') or '').strip() or not str(config.get('secretKey') or '').strip():
-            warning("Amazon Bedrock: no AWS key: set the node's Access key and Secret key.")
 
         model = config.get('customModel') or config.get('model')
         modelTotalTokens = config.get('modelTotalTokens')
