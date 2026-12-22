@@ -93,7 +93,7 @@ There are four ways to run the engine. Pick one:
 The engine ships as a container image. If a container named `rocketride-engine` already exists (the VS Code extension creates one with this name), do not remove it. Either use that engine and skip this step, or give this one another name and host port. Then run:
 
 ```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
+docker run -d -i --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   --restart unless-stopped \

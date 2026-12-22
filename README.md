@@ -140,7 +140,7 @@ rocketride login --uri https://api.rocketride.ai
 Run the engine in Docker. The engine reads its key from `RR_APIKEY`; clients send the same `rr_` key as `ROCKETRIDE_APIKEY`:
 
 ```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
+docker run -d -i --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   -e RR_APIKEY=rr_local \
