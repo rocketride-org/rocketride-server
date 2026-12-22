@@ -46,6 +46,7 @@ from depends import depends
 # user is merely opening the node's settings panel.
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+from redis import ConnectionPool
 from redis.exceptions import RedisError
 
 from rocketlib import debug, warning
@@ -441,11 +442,11 @@ class IGlobal(GraphGlobalBase):
         # A URL the parser cannot read is refused in fixed words: its own could quote part of the password
         try:
             if not password:
-                return FalkorDB.from_url(url, **trust)
+                return _client_from_url(url, **trust)
 
             # The connection's password field is the one that counts, so drop whatever the
             # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
-            return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+            return _client_from_url(_url_without_password(url), password=password, **trust)
         except ValueError:
             raise ValueError(URL_UNREADABLE) from None
 
@@ -487,6 +488,20 @@ class IGlobal(GraphGlobalBase):
 def _resolve_graph_name(config: Dict[str, Any]) -> str:
     """Read 'graph' from config, falling back to DEFAULT_GRAPH when absent or blank."""
     return str(config.get('graph') or DEFAULT_GRAPH).strip() or DEFAULT_GRAPH
+
+
+def _client_from_url(url: str, **kwargs: Any) -> FalkorDB:
+    """Open a client that owns its connection pool, as a host-and-port one does.
+
+    ``FalkorDB.from_url`` leaves the pool to a temporary client: collecting that one disconnects the pool, even while
+    the returned client reads a reply, and closing the returned client leaves the pool's sockets open.
+    """
+    # falkor:// and falkors:// are FalkorDB's names for redis:// and rediss://
+    if url.startswith('falkor'):
+        url = url.replace('falkor', 'redis', 1)
+    client = FalkorDB(connection_pool=ConnectionPool.from_url(url, decode_responses=True, **kwargs))
+    client.connection.auto_close_connection_pool = True
+    return client
 
 
 def _operator_ca() -> Dict[str, Any]:

@@ -33,6 +33,7 @@ modules stubbed, mirroring ``test_vectordb_tool_mixin.py``.
 from __future__ import annotations
 
 import datetime
+import gc
 import json
 import importlib.util
 import sys
@@ -41,6 +42,7 @@ import types
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import urlsplit
 
 import pytest
 import rocketlib as _real_rocketlib
@@ -57,6 +59,23 @@ _NODE_DIR = _REPO / 'nodes' / 'src' / 'nodes' / 'graph_falkordb'
 
 class _StubRedisError(Exception):
     pass
+
+
+class _StubPool:
+    """redis.ConnectionPool as a URL opens it: what it was opened with, and how often it was disconnected."""
+
+    def __init__(self, url, kwargs):
+        self.url = url
+        self.kwargs = kwargs
+        self.disconnects = 0
+
+    @classmethod
+    def from_url(cls, url, **kwargs):
+        urlsplit(url).port  # noqa: B018 - read for its ValueError, as redis-py's parse_url does
+        return cls(url, kwargs)
+
+    def disconnect(self):
+        self.disconnects += 1
 
 
 class _StubBase:
@@ -130,6 +149,7 @@ def _install_stubs() -> None:
     redis_exceptions.RedisError = _StubRedisError
     redis = types.ModuleType('redis')
     redis.exceptions = redis_exceptions
+    redis.ConnectionPool = _StubPool
 
     sys.modules.update(
         {
@@ -1103,16 +1123,10 @@ class _RecordingFalkorDB:
     last_kwargs = None
     last_url = None
 
-    def __init__(self, **kwargs):
-        _RecordingFalkorDB.last_kwargs = kwargs
-        _RecordingFalkorDB.last_url = None
-
-    @classmethod
-    def from_url(cls, url, **kwargs):
-        instance = cls.__new__(cls)
-        _RecordingFalkorDB.last_url = url
-        _RecordingFalkorDB.last_kwargs = kwargs
-        return instance
+    def __init__(self, connection_pool=None, **kwargs):
+        self.connection = types.SimpleNamespace()
+        _RecordingFalkorDB.last_kwargs = connection_pool.kwargs if connection_pool else kwargs
+        _RecordingFalkorDB.last_url = connection_pool.url if connection_pool else None
 
 
 @pytest.fixture
@@ -1127,7 +1141,7 @@ class _GraphListingFalkorDB:
     """Fake client exposing only list_graphs(), for the #2155 graph-existence checks.
 
     ``graphs_to_list`` is class-level (mirroring _RecordingFalkorDB's last_kwargs/
-    last_url) so a test can set it before either constructor path runs.
+    last_url) so a test can set it before the constructor runs.
     """
 
     graphs_to_list: list = ['agent']
@@ -1135,10 +1149,6 @@ class _GraphListingFalkorDB:
 
     def __init__(self, **kwargs):
         pass
-
-    @classmethod
-    def from_url(cls, url, **kwargs):
-        return cls()
 
     def list_graphs(self):
         if type(self).raise_on_list is not None:
@@ -1170,25 +1180,13 @@ def test_a_host_and_port_connection_builds_the_client_from_them(recording_client
     }
 
 
-class _ParsingFalkorDB:
-    """A client whose from_url reads the URL's port as redis-py does (urllib), so a bad port raises its own words."""
-
-    @classmethod
-    def from_url(cls, url, **kwargs):
-        from urllib.parse import urlsplit
-
-        urlsplit(url).port  # noqa: B018 - read for its ValueError, as redis-py's parse_url does
-        return cls.__new__(cls)
-
-
 @pytest.mark.parametrize('password', ['', 'current'], ids=['url-only', 'password-field'])
-def test_a_url_the_parser_cannot_read_is_refused_in_fixed_words_never_its_own(monkeypatch, password):
+def test_a_url_the_parser_cannot_read_is_refused_in_fixed_words_never_its_own(recording_client, password):
     """A password holding an unescaped / ends the host inside it, and the parser's words quote that part of it.
 
     The server masks whole values only, so a fragment would reach the caller; the node says, in fixed words, that the
     URL could not be read and what to check.
     """
-    monkeypatch.setattr(_glb_mod, 'FalkorDB', _ParsingFalkorDB)
     url = 'falkor://falkordb:pw-start/rest-of-it@falkor.example.com:6379'
 
     with pytest.raises(ValueError) as refused:
@@ -1203,24 +1201,70 @@ def test_a_url_connection_connects_from_its_url(recording_client):
     url = 'falkor://falkordb:s3cret@r-6jissuruar.instance-ytljliglb.us-east-1.aws.cloud:53939'
     _glb_mod.IGlobal._connect({'url': f'  {url}  '})
 
-    # No password field set -> the URL is passed through untouched.
-    assert recording_client.last_url == url
-    assert recording_client.last_kwargs == {}
+    # No password field set -> only the scheme changes: redis-py does not know falkor://.
+    assert recording_client.last_url == url.replace('falkor://', 'redis://')
+    assert recording_client.last_kwargs == {'decode_responses': True}
+
+
+class _OwningRedis:
+    """redis.Redis as a pool sees it: closed or collected, it disconnects the pool only when it owns it."""
+
+    def __init__(self, pool, owns):
+        self.connection_pool = pool
+        self.auto_close_connection_pool = owns
+
+    def close(self):
+        if self.auto_close_connection_pool:
+            self.connection_pool.disconnect()
+
+    __del__ = close
+
+
+class _PoolSharingFalkorDB:
+    """The falkordb client's two ways in: a pool it is given is not its own, and from_url's belongs to a temporary."""
+
+    def __init__(self, connection_pool):
+        self.connection = _OwningRedis(connection_pool, owns=False)
+
+    @classmethod
+    def from_url(cls, url, **kwargs):
+        temporary = _OwningRedis(_StubPool(url, kwargs), owns=True)
+        # A host whose first address refuses leaves the temporary in a reference cycle, for the collector to find
+        temporary.cycle = temporary
+        return cls(temporary.connection_pool)
+
+    def close(self):
+        self.connection.close()
+
+
+@pytest.mark.parametrize('password', ['', 'current'], ids=['url-only', 'password-field'])
+def test_a_url_clients_pool_stays_connected_until_the_node_closes_it(monkeypatch, password):
+    """Red on FalkorDB.from_url: a garbage collection cut the reply being read, and the close left the pool open."""
+    monkeypatch.setattr(_glb_mod, 'FalkorDB', _PoolSharingFalkorDB)
+    glb = _glb_mod.IGlobal()
+    glb.client = _glb_mod.IGlobal._connect({'url': 'falkor://host:6379', 'password': password})
+    pool = glb.client.connection.connection_pool
+
+    gc.collect()
+    assert pool.disconnects == 0
+
+    glb._close_driver()
+    assert pool.disconnects >= 1
 
 
 def test_password_field_replaces_the_one_embedded_in_the_url(recording_client):
     """The field is the single source of truth: redis-py must not prefer the URL."""
     _glb_mod.IGlobal._connect({'url': 'falkor://falkordb:stale@host:53939', 'password': 'current'})
 
-    assert recording_client.last_url == 'falkor://falkordb@host:53939'
-    assert recording_client.last_kwargs == {'password': 'current'}
+    assert recording_client.last_url == 'redis://falkordb@host:53939'
+    assert recording_client.last_kwargs == {'password': 'current', 'decode_responses': True}
 
 
 def test_password_field_fills_in_a_url_without_credentials(recording_client):
     _glb_mod.IGlobal._connect({'url': 'falkor://falkordb@host:53939', 'password': 'secret'})
 
-    assert recording_client.last_url == 'falkor://falkordb@host:53939'
-    assert recording_client.last_kwargs == {'password': 'secret'}
+    assert recording_client.last_url == 'redis://falkordb@host:53939'
+    assert recording_client.last_kwargs == {'password': 'secret', 'decode_responses': True}
 
 
 def test_a_tls_connection_trusts_the_operator_ca(monkeypatch, recording_client):
@@ -1236,14 +1280,16 @@ def test_a_tls_connection_trusts_the_operator_ca(monkeypatch, recording_client):
     assert kwargs['ssl_ca_data'] == pem.strip()
 
     _glb_mod.IGlobal._connect({'url': 'rediss://falkordb@host:53939', 'password': 'secret'})
-    assert recording_client.last_kwargs == {'password': 'secret', 'ssl_ca_data': pem.strip()}
+    trusted = {'decode_responses': True, 'ssl_ca_data': pem.strip()}
+    assert recording_client.last_kwargs == {'password': 'secret', **trusted}
     # falkors:// is falkordb's own spelling of TLS, as rediss:// is
     _glb_mod.IGlobal._connect({'url': 'falkors://falkordb@host:53939'})
-    assert recording_client.last_kwargs == {'ssl_ca_data': pem.strip()}
+    assert recording_client.last_url == 'rediss://falkordb@host:53939'
+    assert recording_client.last_kwargs == trusted
 
     # A plain redis:// URL is not TLS: nothing is added
     _glb_mod.IGlobal._connect({'url': 'redis://falkordb@host:53939'})
-    assert recording_client.last_kwargs == {}
+    assert recording_client.last_kwargs == {'decode_responses': True}
 
 
 @pytest.mark.parametrize(

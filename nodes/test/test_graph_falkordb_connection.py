@@ -99,13 +99,12 @@ def opened(monkeypatch):
     class _Client:
         """A FalkorDB client that records how it was opened, on a server holding the graph "agent"."""
 
-        def __init__(self, **kwargs):
-            record.append(('kwargs', kwargs))
-
-        @classmethod
-        def from_url(cls, url, **kwargs):
-            record.append(('url', url, kwargs))
-            return cls.__new__(cls)
+        def __init__(self, connection_pool=None, **kwargs):
+            self.connection = types.SimpleNamespace()
+            if connection_pool is None:
+                record.append(('kwargs', kwargs))
+            else:
+                record.append(('url', connection_pool.url, connection_pool.kwargs))
 
         def list_graphs(self):
             return ['agent']
@@ -207,7 +206,7 @@ def test_a_connection_with_a_url_is_opened_from_its_url(opened):
     node = _node(ON_CONNECTION, served)
     node.beginGlobal()
     assert served.fetches == ['falkordb']
-    assert opened == [('url', URL, {})]
+    assert opened == [('url', URL.replace('falkors://', 'rediss://'), {'decode_responses': True})]
     node.endGlobal()
 
 
@@ -215,7 +214,7 @@ def test_a_connections_password_replaces_the_one_its_url_carries(opened):
     served = StandInServer({'falkordb': {'url': 'falkor://default:stale@db.example.com:6380', 'password': SECRET}})
     node = _node(ON_CONNECTION, served)
     node.beginGlobal()
-    assert opened == [('url', 'falkor://default@db.example.com:6380', {'password': SECRET})]
+    assert opened == [('url', 'redis://default@db.example.com:6380', {'password': SECRET, 'decode_responses': True})]
     node.endGlobal()
 
 
