@@ -36,7 +36,14 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from ai.modules.task.interfaces import SOURCE_KINDS, pipe_interfaces, pipe_sources, schedule_refusal, takes_data
+from ai.modules.task.interfaces import (
+    SOURCE_KINDS,
+    pipe_interfaces,
+    pipe_sources,
+    schedule_refusal,
+    source_kind,
+    takes_data,
+)
 
 # ==== Fixtures =================================================================
 
@@ -472,7 +479,10 @@ async def test_the_servers_own_catalog_keeps_the_marks_the_rule_reads():
         assert NOT_A_SOURCE not in await _refusals(entry), name
     request = '"it" is a request source: its callers start it, so it takes no schedule or run-now'
     assert await _refusals(known['rocketride.webhook']) == [request] * 3
-    # The Pipeline Tool declares no kind (it is no top-level source); its _source lane alone keeps it a source here
+    # The Pipeline Tool declares no kind (it is no top-level source); its _source lane alone keeps it a source here,
+    # and with no kind it reads as a scan, not a request source: source_endpoint_problems refuses it before this rule
     assert 'sourceKind' not in known['rocketride.tool_pipe']
+    assert source_kind(known['rocketride.tool_pipe']) == 'scan'
+    assert await _refusals(known['rocketride.tool_pipe']) == [None] * 3
     parse = await services_catalog.lookup_for(None)('rocketride.parse')
     assert await _refusals(parse) == [NOT_A_SOURCE] * 3

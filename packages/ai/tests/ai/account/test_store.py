@@ -2793,7 +2793,7 @@ class TestStoreIntegration:
             await asyncio.wait_for(write_task, 5.0)
         # The delete stands: the fenced-out write neither recreated the file nor left a temporary
         assert not store._get_full_path('rejected.bin').exists()
-        assert [p.name for p in Path(temp_dir).iterdir() if p.name.endswith('.bin')] == []
+        assert [p.name for p in Path(temp_dir).rglob('.rr-create-*.new')] == []
 
     @pytest.mark.asyncio
     async def test_a_delete_in_another_letter_case_fences_an_in_flight_write(self, temp_dir, monkeypatch):
