@@ -14,8 +14,9 @@ Qdrant, and returns answers.
 
 ## What you need
 
-- An OpenAI API key
-- A running [Qdrant](https://qdrant.tech) instance (local Docker or Qdrant Cloud)
+- An OpenAI API key, held in an OpenAI connection
+- A running [Qdrant](https://qdrant.tech) instance (local Docker or Qdrant Cloud),
+  reached through a Qdrant connection
 - The RocketRide engine running ([self-hosted](/operate/self-hosting) or [Cloud](/operate/cloud))
 
 ## The pipeline
@@ -52,7 +53,9 @@ Save this as `rag.pipe`:
     {
       "id": "embed_1",
       "provider": "rocketride.embedding_openai",
-      "config": {},
+      "config": {
+        "connection": "OpenAI"
+      },
       "input": [
         { "lane": "documents", "from": "prep_1" },
         { "lane": "questions", "from": "source_1" }
@@ -62,6 +65,7 @@ Save this as `rag.pipe`:
       "id": "store_1",
       "provider": "rocketride.qdrant",
       "config": {
+        "connection": "Qdrant",
         "collection": "rag-docs"
       },
       "input": [
@@ -73,7 +77,8 @@ Save this as `rag.pipe`:
       "id": "llm_1",
       "provider": "rocketride.llm_openai",
       "config": {
-        "model": "gpt-4o"
+        "connection": "OpenAI",
+        "model": "gpt-6.2-sol"
       },
       "input": [
         { "lane": "questions", "from": "store_1" }
@@ -100,32 +105,35 @@ Save this as `rag.pipe`:
 | `prep_1` | `rocketride.preprocessor_langchain` | Splits the text into chunks and emits them on the `documents` lane. |
 | `embed_1` | `rocketride.embedding_openai` | Turns document chunks into vectors using `text-embedding-3-small` and emits `documents` (vectors + metadata). Also embeds incoming questions before retrieval. |
 | `store_1` | `rocketride.qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
-| `llm_1` | `rocketride.llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
+| `llm_1` | `rocketride.llm_openai` | Receives the question + retrieved context and generates an answer using GPT-6.2 Sol. |
 | `target_1` | `rocketride.response_answers` | Returns the answer to the caller. |
 
-The Qdrant server and its API key are not in the pipeline: they belong to a
-Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
-and key, list the `rag-docs` collection in it, and choose it for `store_1`. The
-connection grants the collections it lists: this pipeline always uses
-`rag-docs`, the collection `store_1` names, so the connection must list it. A
-collection the connection does not list is refused.
+The pipeline holds no key. Each node that reaches an outside service names a
+connection in its config: `store_1` names `Qdrant`, and `embed_1` and `llm_1`
+name `OpenAI`. You, your home team or your workspace must have a connection of
+each type by that name; the run uses yours if you have one, else your home
+team's, else the workspace's.
 
-The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
-Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
+- **Qdrant**: add a Qdrant connection called `Qdrant` in Settings > Agent
+  Connections, with your Qdrant URL and key. Under what it allows, list the
+  `rag-docs` collection: a connection allows only the collections it lists, and
+  this pipeline always uses `rag-docs`. In the keyring, its `scopes` is
+  `{ "collection": ["rag-docs"] }`. A collection the connection does not list is
+  refused.
+- **OpenAI**: add an OpenAI connection called `OpenAI`, with your API key.
 
-To answer with Claude, replace `llm_1` with an `llm_anthropic` node and choose
-an Anthropic connection for it. Save and validate the edited `rag.pipe` before
-you choose: until then, Agent Connections keeps the OpenAI requirement it
-recorded for `llm_1` and refuses an Anthropic connection. The embedding node
-stays `embedding_openai`, so the OpenAI connection is still needed for the
-vectors:
+To answer with Claude, replace `llm_1` with an `llm_anthropic` node that names an
+Anthropic connection, and add an Anthropic connection called `Anthropic`. The
+embedding node stays `embedding_openai`, so the OpenAI connection is still needed
+for the vectors. In the pipeline file:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_anthropic",
   "config": {
-    "model": "claude-sonnet-4-6"
+    "connection": "Anthropic",
+    "model": "claude-sonnet-5-5"
   },
   "input": [
     { "lane": "questions", "from": "store_1" }
@@ -135,8 +143,7 @@ vectors:
 
 ## Start the pipeline
 
-Validate the pipeline first. Validating records which connection each node
-needs, so the pipeline then appears in Settings > Agent Connections:
+Validate the pipeline first:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
@@ -146,15 +153,11 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./rag.pipe
 ```
 
-The first `validate` reports the file as `invalid`, names each node that has no
-connection, and exits with status 1. A node shows `no OpenAI connection yet:
-create one` when you have no connection of its type, or `no connection chosen`
-when you have one but have not chosen it for this node. That is expected: it
-still records what the pipeline needs.
-
-Choose the Qdrant and OpenAI connections described above (for the Claude
-variant, OpenAI for `embed_1` and Anthropic for `llm_1`), validate again (it
-now reports `valid`), then start it:
+When a node's name finds no connection you may use, `validate` reports the file
+as `invalid`, exits with status 1, and names each such node, such as
+`connection: store_1: no Qdrant connection called "Qdrant" is available to you`.
+Add the connections described above, validate again (it reports `valid`), then
+start it:
 
 ```bash
 rocketride start --pipeline ./rag.pipe
@@ -210,7 +213,7 @@ curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'
 ```
 
-The pipeline retrieves the relevant chunks from Qdrant and asks the model in `llm_1` (GPT-4o, or Claude if you swapped it in). The
+The pipeline retrieves the relevant chunks from Qdrant and asks the model in `llm_1` (GPT-6.2 Sol, or Claude if you swapped it in). The
 answer comes back in the `answers` array of the JSON reply, as shown on the
 [webhook pipeline](/examples/webhook-pipeline) page.
 

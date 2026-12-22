@@ -20,6 +20,8 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from rocketlib import IGlobalBase
+from rocketlib.testing.credentials import StandInServer
 
 from test.mocks.redis_fake import FakeRedis
 
@@ -31,14 +33,16 @@ NODE_ID = 'memory_1'
 ALICE = Owner(orgId='org-a', userId='alice')
 BOB = Owner(orgId='org-a', userId='bob')
 
-#: The same two owners on the redis branch: both controls point at one Redis.
-ALICE_REDIS = Owner(orgId='org-a', userId='alice', config=(('backend', 'redis'),))
-BOB_REDIS = Owner(orgId='org-a', userId='bob', config=(('backend', 'redis'),))
+#: The same two owners on the redis branch: both controls name one Redis connection.
+ALICE_REDIS = Owner(
+    orgId='org-a', userId='alice', config=(('connection', 'Persistent memory Redis'), ('backend', 'redis'))
+)
+BOB_REDIS = Owner(orgId='org-a', userId='bob', config=(('connection', 'Persistent memory Redis'), ('backend', 'redis')))
 
 
 @pytest.fixture
 def one_redis(monkeypatch):
-    """Every control's pool reaches one fake Redis server; the redis client package is never installed."""
+    """Every control's connection names one fake Redis server; the redis client package is never installed."""
     server = FakeRedis()
     redis = ModuleType('redis')
     redis.Redis = lambda **kwargs: server
@@ -46,6 +50,8 @@ def one_redis(monkeypatch):
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
+    # Each replica imports its own copy of the node, so the stand-in answers self.server on their shared base
+    monkeypatch.setattr(IGlobalBase, 'server', StandInServer({'memory_redis': {'host': 'cache.example.com'}}))
     return server
 
 

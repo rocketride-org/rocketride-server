@@ -24,16 +24,17 @@
 """
 The SMB share a Text Output node writes to: its settings, their checks and its own sessions.
 
-One ``SmbTarget`` is one configuration's share. The node's ``IGlobal`` holds
-one for a caller's writes, and ``IValidator`` builds one to check a stored
-configuration; both read the same rules here, so a start refuses what
-validation refuses.
+One ``SmbTarget`` is one configuration's share: the server and login of the
+node's SMB share connection, and the node's own store path. The node's
+``IGlobal`` holds one for a caller's writes, and ``IValidator`` builds one to
+check the node's own settings; both read the same rules here, so a start
+refuses what validation refuses.
 """
 
 import errno
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from depends import depends  # type: ignore
 
@@ -89,7 +90,7 @@ class SmbTarget:
     """One configuration's SMB share: the settings, their checks, and connections and sessions of its own."""
 
     CREDENTIALS_REQUIRED = (
-        'SMB share needs a user name and password; '
+        'The SMB share connection needs a user name and password; '
         "the node does not connect with the engine's own account when they are empty"
     )
 
@@ -97,39 +98,17 @@ class SmbTarget:
         'Text Output does not anonymize in a pipeline; turn anonymization off and place the Anonymize node before it'
     )
 
-    # NtStatus codes that mean the configuration itself is wrong: the credential
-    # was rejected, the account may not use the share, or the share/path is not
-    # there. Anything else (timeouts, dropped transports) says the validating host
-    # cannot reach the server, which is not the user's mistake.
-    #
-    # Classified on NtStatus rather than errno on purpose. SMBOSError maps only a
-    # handful of statuses onto errno and leaves the rest at 0, and
-    # STATUS_ACCESS_DENIED is one of the unmapped ones. Note also that errno EPERM
-    # comes from STATUS_SHARING_VIOLATION ("file in use by another process"), which
-    # is transient and must NOT reject a configuration.
-    _CONFIG_ERROR_STATUS_NAMES = (
-        'STATUS_ACCESS_DENIED',
-        'STATUS_LOGON_FAILURE',
-        'STATUS_WRONG_PASSWORD',
-        'STATUS_PASSWORD_EXPIRED',
-        'STATUS_PRIVILEGE_NOT_HELD',
-        'STATUS_BAD_NETWORK_NAME',
-        'STATUS_OBJECT_NAME_NOT_FOUND',
-        'STATUS_OBJECT_PATH_NOT_FOUND',
-        'STATUS_NOT_FOUND',
-    )
-
-    def __init__(self, config: Any):
+    def __init__(self, config: Any, connection: Mapping[str, Any]):
         """
-        Read the share's settings from a resolved configuration.
+        Read the share's settings from a resolved configuration and the node's SMB share connection.
 
         Args:
-            config: The node's resolved configuration (``self.config``): ``server``, ``username``,
-                ``password``, ``storePath`` and ``anonymize``.
+            config: The node's resolved configuration (``self.config``): ``storePath`` and ``anonymize``.
+            connection: The SMB share connection's fields: ``server``, ``username`` and ``password``.
         """
-        self.smb_server: Optional[str] = config.get('server')
-        self.username: Optional[str] = config.get('username')
-        self.password: Optional[str] = config.get('password')
+        self.smb_server: Optional[str] = connection.get('server')
+        self.username: Optional[str] = connection.get('username')
+        self.password: Optional[str] = connection.get('password')
         self.store_path: Optional[str] = config.get('storePath')
         self.anonymize: bool = bool(config.get('anonymize', False))
         # This target's own SMB connections and sessions, never smbclient's
@@ -163,10 +142,10 @@ class SmbTarget:
 
     def check_settings(self) -> None:
         """
-        Check every setting's syntax; nothing is connected.
+        Check every value's syntax, the connection's and the node's own; nothing is connected.
 
         Raises:
-            ValueError: The first setting that is missing or not valid, in words naming it.
+            ValueError: The first value that is missing or not valid, in words naming it.
         """
         # RFC-1123
         IP_REGEX = (
@@ -181,6 +160,15 @@ class SmbTarget:
         self.smb_credentials()
         SmbTarget.validate_param('User Name', self.username, validator=SmbTarget.validate_smb_username)
         SmbTarget.validate_param('Password', self.password, max_length=127)
+        self.check_node_settings()
+
+    def check_node_settings(self) -> None:
+        """
+        Check the node's own settings' syntax: the store path and the anonymize switch; nothing is connected.
+
+        Raises:
+            ValueError: The first setting that is missing or not valid, in words naming it.
+        """
         SmbTarget.validate_param(
             'Store Path', self.store_path, min_lenght=3, max_length=256, validator=SmbTarget.validate_smb_path
         )
@@ -188,53 +176,6 @@ class SmbTarget:
         # of its own, so a setting that promises masking is refused, never ignored
         if self.anonymize:
             raise ValueError(SmbTarget.ANONYMIZE_NOT_APPLIED)
-
-    def probe(self) -> None:
-        """
-        Sign in and verify the share on a session of the probe's own, closed before returning.
-
-        Raises:
-            Exception: The sign-in or the share check failed.
-        """
-        # The probe keeps its session in a cache of its own and closes it,
-        # so validation never leaves a session in the process
-        probe_cache: dict = {}
-        try:
-            self.connect(connection_cache=probe_cache)
-        finally:
-            SmbTarget.close_connection_cache(probe_cache)
-
-    @staticmethod
-    def is_smb_config_error(exc: BaseException) -> bool:
-        """Whether a connect() failure means the configuration is wrong.
-
-        Args:
-            exc (Exception): the exception raised by connect().
-
-        Returns:
-            True when the failure is a configuration mistake the user must fix,
-            False when it only says this host could not reach the server.
-        """
-        try:
-            from smbprotocol.exceptions import SMBAuthenticationError
-            from smbprotocol.header import NtStatus
-        except Exception:
-            # smbprotocol unavailable: nothing can be classified, so do not
-            # reject the configuration on the strength of a guess.
-            return False
-
-        # A rejected credential is raised during session setup as its own class,
-        # which derives from SMBException and is NOT an OSError, so it carries no
-        # errno and would slip past any errno-based check.
-        if isinstance(exc, SMBAuthenticationError):
-            return True
-
-        ntstatus = getattr(exc, 'ntstatus', None)
-        if ntstatus is None:
-            return False
-
-        expected = {getattr(NtStatus, name) for name in SmbTarget._CONFIG_ERROR_STATUS_NAMES if hasattr(NtStatus, name)}
-        return ntstatus in expected
 
     def connect(self, connection_cache: Optional[dict] = None) -> None:
         """Authenticate and test connection to the target share.
@@ -254,9 +195,9 @@ class SmbTarget:
         session_args = self.smb_session_args(connection_cache)
 
         # Register the credential against this server only. ClientConfig is a
-        # process-wide singleton, so using it here would let one target's
-        # validation overwrite the credential another target is already
-        # connected with, in any process that runs both.
+        # process-wide singleton, so using it here would let one target
+        # overwrite the credential another target is already connected with,
+        # in any process that runs both.
         #
         # The protocol stays "negotiate", so a server that accepts only
         # Kerberos still works. With a user name and password given, the
@@ -324,8 +265,7 @@ class SmbTarget:
         in a cache of its own, opened in open() and closed in close().
 
         Args:
-            connection_cache (dict): a cache to use instead of the target's own
-                (the validation probe's).
+            connection_cache (dict): a cache to use instead of the target's own.
 
         Returns:
             The ``username``, ``password`` and ``connection_cache`` keyword arguments.
