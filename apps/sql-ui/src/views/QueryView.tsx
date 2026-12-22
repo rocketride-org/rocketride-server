@@ -976,7 +976,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="ghost"
 							pressed={savedOpen}
 							ariaExpanded={savedOpen}
-							title="Save the editor's statement, or open one saved on this connection"
+							title="Save the editor's statement, or open one saved on this database"
 							onClick={() => { setHistoryOpen(false); setSavedOpen((open) => !open); }}
 						>
 							Saved
@@ -1155,7 +1155,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onRerun={rerunEntry}
 			/>
 
-			{/* Statements saved on this connection. */}
+			{/* Statements saved on this database. */}
 			<SavedQueriesPanel
 				store={savedQueries}
 				endpoint={endpoint}
