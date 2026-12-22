@@ -20,13 +20,13 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""A run refused for credentials points at where they are chosen (R104-R5).
+"""A run refused for credentials points at where connections are made.
 
-``TASK_AUTH_REQUIRED`` carries, beside ``code`` and ``missing``, the agent's
-``pipelineKey`` and, on a host with a public origin (``RR_APP_URL``, SaaS
-only), ``authUrl``: the cloud's Settings at that agent's Agent Connections
-page, through the shell's ``settings`` deep link. OSS and desktop engines
-send the refusal without a URL. No other code carries either field.
+``TASK_AUTH_REQUIRED`` carries, beside ``code`` and ``missing``, a ``reason``
+when it has no entry (``publisher_left``) and, on a host with a public origin
+(``RR_APP_URL``, SaaS only), ``authUrl``: the cloud's Settings at the Agent
+Connections page, through the shell's ``settings`` deep link. OSS and desktop
+engines send the refusal without a URL. No other code carries either field.
 """
 
 from __future__ import annotations
@@ -37,7 +37,16 @@ from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.types import TaskError, connections_url
 
 APP_URL = 'https://app.example.com'
-MISSING = [{'node': 'qdrant_1', 'type': 'qdrant', 'reason': 'no connection chosen'}]
+MISSING = [
+    {
+        'node': 'qdrant_1',
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'name': 'Docs',
+        'reason': 'name_not_found',
+        'text': 'no Qdrant connection called "Docs" is available to you',
+    }
+]
 
 
 def _refusal(**fields) -> TaskError:
@@ -52,62 +61,49 @@ def _query(url: str) -> dict:
     return {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
 
 
-def test_with_a_public_origin_the_refusal_points_at_the_agents_page(monkeypatch):
-    """``authUrl`` opens Rocket Builder with Settings at the agent's section, its key escaped once more for the URL."""
+def test_with_a_public_origin_the_refusal_points_at_the_agent_connections_page(monkeypatch):
+    """``authUrl`` opens Rocket Builder with Settings at Agent Connections, as a whole: no agent is named."""
     monkeypatch.setenv('RR_APP_URL', APP_URL + '/')
-
-    refusal = _refusal(pipelineKey='dev:docBrain')
-
-    expected = f'{APP_URL}/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain'
-    assert refusal.authUrl == expected
-    # What the shell reads back: the section id agentConnectionsSection('dev:docBrain') builds
-    query = _query(refusal.authUrl)
-    assert query == {'appid': 'rocketride.pipeBuilder', 'settings': 'agent-connections:agent:dev%3AdocBrain'}
-    assert refusal.wire_fields() == {'missing': MISSING, 'pipelineKey': 'dev:docBrain', 'authUrl': refusal.authUrl}
-
-
-def test_without_a_public_origin_the_refusal_carries_no_url(monkeypatch):
-    """OSS and desktop: ``missing`` and ``pipelineKey`` only, so a client opens its own Settings."""
-    monkeypatch.delenv('RR_APP_URL', raising=False)
-
-    refusal = _refusal(pipelineKey='dev:docBrain')
-
-    assert not hasattr(refusal, 'authUrl')
-    assert refusal.wire_fields() == {'missing': MISSING, 'pipelineKey': 'dev:docBrain'}
-    assert connections_url('dev:docBrain') is None
-
-
-def test_a_refusal_without_a_pipeline_key_points_at_the_agents_list(monkeypatch):
-    """No key to open: the link lands on the group's Agents page, and no ``pipelineKey`` rides."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
 
     refusal = _refusal()
 
-    assert _query(refusal.authUrl)['settings'] == 'agent-connections:agents'
-    assert 'pipelineKey' not in refusal.wire_fields()
+    assert refusal.authUrl == f'{APP_URL}/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents'
+    assert _query(refusal.authUrl) == {'appid': 'rocketride.pipeBuilder', 'settings': 'agent-connections:agents'}
+    assert refusal.wire_fields() == {'missing': MISSING, 'authUrl': refusal.authUrl}
 
 
-def test_a_key_is_escaped_as_the_ui_escapes_it(monkeypatch):
-    """Every character ``encodeURIComponent`` leaves alone stays, every other is escaped, so the section ids match."""
-    monkeypatch.setenv('RR_APP_URL', APP_URL)
+def test_without_a_public_origin_the_refusal_carries_no_url(monkeypatch):
+    """OSS and desktop: ``missing`` only, so a client opens its own Settings."""
+    monkeypatch.delenv('RR_APP_URL', raising=False)
 
-    section = _query(connections_url("app:acme.docs/p_1-x.y!~*'() z"))['settings']
+    refusal = _refusal()
 
-    assert section == "agent-connections:agent:app%3Aacme.docs%2Fp_1-x.y!~*'()%20z"
+    assert not hasattr(refusal, 'authUrl')
+    assert refusal.wire_fields() == {'missing': MISSING}
+    assert connections_url() is None
+
+
+def test_a_departed_publishers_refusal_carries_its_reason_and_no_entry(monkeypatch):
+    """A personal publication's unattended run whose publisher left: ``reason`` beside an empty ``missing``."""
+    monkeypatch.delenv('RR_APP_URL', raising=False)
+
+    refusal = TaskError(TaskError.AUTH_REQUIRED, 'The publisher left', reason='publisher_left', missing=[])
+
+    assert refusal.wire_fields() == {'missing': [], 'reason': 'publisher_left'}
 
 
 def test_a_url_the_raise_names_is_kept(monkeypatch):
     """A raise that names its own ``authUrl`` is not overwritten by the derived one."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)
 
-    assert _refusal(pipelineKey='k', authUrl='https://elsewhere.example/x').authUrl == 'https://elsewhere.example/x'
+    assert _refusal(authUrl='https://elsewhere.example/x').authUrl == 'https://elsewhere.example/x'
 
 
 def test_no_other_code_carries_the_url(monkeypatch):
-    """Only the credential refusal points at Agent Connections."""
+    """Only the credential refusal points at Agent Connections, and only it carries a reason on the wire."""
     monkeypatch.setenv('RR_APP_URL', APP_URL)
 
-    error = TaskError(TaskError.INVALID_ARGUMENT, 'bad pipeline', field='pipeline', pipelineKey='k')
+    error = TaskError(TaskError.INVALID_ARGUMENT, 'bad pipeline', field='pipeline', reason='publisher_left')
 
     assert not hasattr(error, 'authUrl')
     assert error.wire_fields() == {'field': 'pipeline'}
@@ -118,11 +114,11 @@ def test_the_error_packet_carries_the_fields(monkeypatch):
     monkeypatch.setenv('RR_APP_URL', APP_URL)
     conn = TaskConn.__new__(TaskConn)
 
-    packet = conn.build_exception({'seq': 7, 'command': 'execute'}, _refusal(pipelineKey='acme.docBrain'))
+    packet = conn.build_exception({'seq': 7, 'command': 'execute'}, _refusal())
 
     assert packet['success'] is False and packet['code'] == TaskError.AUTH_REQUIRED
-    assert packet['missing'] == MISSING and packet['pipelineKey'] == 'acme.docBrain'
-    assert _query(packet['authUrl'])['settings'] == 'agent-connections:agent:acme.docBrain'
+    assert packet['missing'] == MISSING and 'pipelineKey' not in packet
+    assert _query(packet['authUrl'])['settings'] == 'agent-connections:agents'
 
 
 def test_an_invalid_argument_names_its_field_on_the_wire_never_a_value():

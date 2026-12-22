@@ -19,12 +19,11 @@ operation sets `supportsAllDrives` so shared-drive items work transparently.
 
 | Field | Notes |
 |-------|-------|
-| `google.authType` | `service` (service account) or `user` (OAuth). |
-| `google.serviceKey` / `google.adminEmail` | Service account JSON key; `adminEmail` enables domain-wide delegation (impersonate that user) and sets the account's own domain for the sharing gate. |
-| `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
-| `drive.access` | `readonly` or `write` (default). Resolved by the shared `DRIVE` spec in `core/google_access.py`; scopes are never hand-entered. |
-| `drive.allowPublicSharing` | Off by default. Gate for anyone-with-link and external-domain grants (see Sharing gate). |
-| `drive.allowHardDelete` | Off by default. Gate for `file_delete` (permanent delete, bypasses Trash, irreversible). |
+| `connection` | The node's connection, by name: a Google connection, or a Google Cloud connection for Google Drive (app) (see Setup). The node holds no credential of its own. |
+| `actAsUser` | Google Drive (app) only: the Google Workspace user the node acts for, through the service account's domain-wide delegation. Empty, it acts as the service account itself and reaches only what is shared with the account's email. |
+| `driveAccess` | `readonly` or `write` (default). Resolved by the shared `DRIVE` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level. |
+| `allowPublicSharing` | Off by default. Gate for anyone-with-link and external-domain grants (see Sharing gate). A pipeline parameter a caller may set and an agent may not. |
+| `allowHardDelete` | Off by default. Gate for `file_delete` (permanent delete, bypasses Trash, irreversible). A pipeline parameter a caller may set and an agent may not. |
 
 ### Access tiers → scopes
 
@@ -44,9 +43,9 @@ operation sets `supportsAllDrives` so shared-drive items work transparently.
   `file_trash`, `file_untrash`, `folder_create`, `permission_update`,
   `permission_delete`, `permission_create`.
 - **Gated:** `file_delete` (permanent delete).
-- **Diagnostics:** `check_connection` probes the Drive API with a live call;
-  for user OAuth it also verifies that granted scopes cover the configured
-  access tier (service-account auth has no per-user scope grant to check).
+- **Diagnostics:** `check_connection` probes the Drive API with a live call
+  and checks that the scopes the Google sign-in granted cover the configured
+  access level.
 
 ### Download vs. export (native files)
 
@@ -64,9 +63,10 @@ workflow.
 ### Sharing gate (`permission_create` + `allowPublicSharing`)
 
 Granting access is gated so an agent cannot silently make files public or share
-them externally. The account's **own domain** is resolved from `adminEmail`
-(service auth) or from the user token's `hd`/`email` claim (user auth); when it
-can't be determined it is **unknown**.
+them externally. The account's **own domain** is resolved from the `hd`
+(hosted domain) or `email` the server serves with the sign-in's token; a
+consumer domain (`gmail.com`, `googlemail.com`) and a domain that can't be
+determined are **unknown**.
 
 | Grant `type` | Requires `allowPublicSharing`? |
 |--------------|--------------------------------|
@@ -101,10 +101,31 @@ search to one shared drive; `drives_list` enumerates accessible shared drives;
 
 ## Setup
 
-Authenticate with either a Google **service account** (`google.serviceKey` JSON,
-optionally `google.adminEmail` for domain-wide delegation) or **user OAuth**
-(click sign-in to populate `google.userToken`). The Drive API must be enabled on
-the Google Cloud project backing the credential.
+The node takes a **Google** connection, named in its config:
+
+```jsonc
+"config": { "connection": "Google", "driveAccess": "readonly" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Google. The connection says which levels of
+`driveAccess` it allows, and signing in asks Google for exactly those. The
+server keeps the sign-in fresh and hands the node a short-lived access token
+only. When the pipeline starts, a node whose `driveAccess` the connection does
+not allow is refused (reason `not_allowed`). The node acts as the Google
+account that signed in.
+
+**Google Drive (app)** (`tool_drive_app`) is for runs with no one signing in (a
+schedule, a webhook). It takes a **Google Cloud** connection instead: a Google
+Cloud service account's JSON key, which also serves the Firestore, Cloud Storage
+and Vertex AI Vector Search nodes. It acts for the Google Workspace user
+`actAsUser` names, through the account's domain-wide delegation, authorized for
+this node's scopes in the Google Workspace Admin console. Empty, it acts as the
+service account itself and reaches only what is shared with the account's email.
+
+```jsonc
+"config": { "connection": "Google Cloud", "actAsUser": "ana@example.com", "driveAccess": "readonly" }
+```
 
 ## Limits
 
@@ -132,9 +153,14 @@ file_trash    { "fileId": "1AbC..." }
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `check_connection`; if scopes are missing,
-  disconnect and reconnect the Google account at the required access tier.
-- **`access` is read-only:** write operations raise `GoogleAccessError`; raise
-  `drive.access` to `write`.
+  allow the level on the Google connection and sign in again there.
+- **Start refused `not_allowed`:** the Google connection does not allow the
+  node's `driveAccess`; allow it on the connection and sign in again, or lower
+  the node's level.
+- **Start refused `sign_in_needed`:** Google does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`driveAccess` is read-only:** write operations raise `GoogleAccessError`;
+  raise `driveAccess` to `write`.
 - **Sharing refused:** the grant is public/external and `allowPublicSharing` is
   off — enable it, or grant to an internal user/domain.
 - **Delete refused:** `file_delete` needs `allowHardDelete`; use `file_trash`
