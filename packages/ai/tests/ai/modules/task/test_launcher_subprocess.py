@@ -38,6 +38,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -606,10 +607,18 @@ async def test_descendant_holding_stdout_ends_with_launch(mode):
         assert await asyncio.wait_for(proc.stdout.read(), timeout=5) == b''
         import psutil
 
-        try:
-            assert psutil.Process(helper_pid).status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
-        except psutil.NoSuchProcess:
-            pass
+        # The kernel closes a killed process's files (the EOF above) before it turns zombie,
+        # so the descendant may still read as running for a moment: wait, bounded, for it to end.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                status = psutil.Process(helper_pid).status()
+            except psutil.NoSuchProcess:
+                break
+            if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                break
+            assert time.monotonic() < deadline, f'descendant {helper_pid} still {status} after the launch ended'
+            await asyncio.sleep(0.02)
     finally:
         if proc.returncode is None:
             launch.kill()
