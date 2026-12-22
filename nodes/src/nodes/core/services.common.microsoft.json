@@ -4,33 +4,30 @@
 //
 {
 	"propertyDefinitions": {
-		"microsoft.authType": {
-			"type": "string",
-			"title": "Authentication Type",
-			"default": "service",
-			"readonly": true,
-			"enum": {
-				// The app's tenant, client ID and secret are a Microsoft 365 users
-				// connection's (the services' "credentials" block, when authType is
-				// service): the node keeps only the user it acts as
-				"service": {
-					"title": "App (client credentials)",
-					"properties": ["microsoft.userPrincipalName"]
-				},
-				"user": {
-					"title": "User",
-					"properties": ["microsoft.userAuth"]
-				}
-			}
-		},
-		"microsoft.userAuth": {
-			"title": "Login with Microsoft",
-			"type": "oauth2"
+		//
+		//	THE MICROSOFT 365 SIGN-IN CONNECTION'S FIELD. Every Microsoft 365
+		//	sign-in service lists it in its "credentials" block, so the
+		//	"microsoft" type has one form wherever it is declared.
+		//
+		//	"grant" is what Microsoft's sign-in returned: the tokens, as JSON.
+		//	It is set by signing in on the connection screen, never typed, and
+		//	the server keeps it fresh: a node is served the access token alone.
+		//	What the connection allows is kept beside it, by each service's
+		//	access setting (excelAccess, wordAccess, onedriveAccess,
+		//	outlookMailAccess, outlookCalendarAccess), and the sign-in asks
+		//	Microsoft for exactly that.
+		//
+		"microsoft.grant": {
+			"type": "oauth2",
+			"title": "Microsoft account",
+			"description": "Sign in with Microsoft. The sign-in asks Microsoft for the accesses this connection allows, and the server keeps its token fresh.",
+			"secret": true,
+			"required": true
 		},
 		"microsoft.userPrincipalName": {
 			"type": "string",
 			"title": "Acting User (UPN)",
-			"description": "User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication. It must be one of the users the node's Microsoft 365 users connection lists, spelled exactly as the connection spells it (Settings > Agent Connections)."
+			"description": "User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it."
 		}
 	}
 }

@@ -42,8 +42,10 @@
 
 import React, { ReactElement } from 'react';
 import { Settings } from 'lucide-react';
+import type { IConnectionProblem } from 'shell';
 
 import { Option } from 'shared/types/ui';
+import { gearOf } from 'shared/tools/pipelines/connectionCheck';
 import ConditionalRender from '../../../ConditionalRender';
 import { Icon } from '../../../../util/Icon';
 import MoreMenu from './more-menu';
@@ -91,6 +93,8 @@ interface INodeHeaderProps {
 	documentation?: string;
 	/** When false the settings icon turns red to indicate invalid configuration. */
 	formDataValid?: boolean;
+	/** What stops the node's connection from serving it: the gear turns red and says why. */
+	connectionProblem?: IConnectionProblem | null;
 	/** If set, the node belongs to a group and an "ungroup" option is added. */
 	parentId?: string;
 	/** Optional click handler for the header row. */
@@ -99,8 +103,10 @@ interface INodeHeaderProps {
 	classType?: string[];
 	/** Number of pipeline errors to display as a red badge on the title. */
 	errorCount?: number;
-	/** Number of pipeline warnings to display as an orange badge on the title. */
+	/** Number of warnings to display as an orange badge on the title: the node's settings' and a source's run's. */
 	warningCount?: number;
+	/** The badge's title: the sentences of the node's settings' warnings, one per line. */
+	warningTitle?: string;
 	/** Callback when error/warning badge is clicked (opens status page). */
 	onBadgeClick?: () => void;
 	/** Whether this node's service is flagged as experimental. */
@@ -119,7 +125,7 @@ interface INodeHeaderProps {
  * @param props - Node identity, metadata, and an optional click handler.
  * @returns The fully rendered header bar element.
  */
-export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, parentId: _parentId, handleClick, classType, errorCount, warningCount, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
+export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, connectionProblem = null, parentId: _parentId, handleClick, classType, errorCount, warningCount, warningTitle, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
 	// ========================================================================
 	// FlowContext state and actions
 	// ========================================================================
@@ -190,6 +196,10 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 	// Hide the edit gear when hideEdit is set or nodeType is missing
 	const showEdit = !(hideEdit || !nodeType);
 
+	// The gear: red for settings that are not valid or a connection that
+	// cannot serve the node, the connection's sentence as its tooltip
+	const gear = gearOf(formDataValid, connectionProblem);
+
 	// Build the subtitle from class type tags (e.g. "AGENT · TOOL")
 	const subtitleText = classType?.length ? classType.join(' · ') : undefined;
 
@@ -215,6 +225,7 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 				{warningCount != null && warningCount > 0 && (
 					<span
 						style={styles.warningBadge}
+						title={warningTitle}
 						onClick={(e: React.MouseEvent) => {
 							e.stopPropagation();
 							onBadgeClick?.();
@@ -261,13 +272,13 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 			<div style={styles.boxEdit}>
 				<ConditionalRender condition={showEdit}>
 					{/* Raw button: the shell has no borderless icon-only button (Button's ghost variant draws a border and padding) */}
-					<button aria-label="Edit node" style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
+					<button aria-label="Edit node" title={gear.title} style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
 						<Settings
 							size={16}
 							style={{
 								...styles.editIcon,
-								// Red gear when form data is invalid; otherwise let editIcon.color stand
-								...(formDataValid === false ? { color: 'var(--rr-color-error)' } : {}),
+								// Red gear when the node cannot run as it is; otherwise let editIcon.color stand
+								...(gear.red ? { color: 'var(--rr-color-error)' } : {}),
 							}}
 						/>
 					</button>

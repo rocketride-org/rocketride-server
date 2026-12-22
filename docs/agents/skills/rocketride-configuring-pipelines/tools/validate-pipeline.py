@@ -267,20 +267,20 @@ def static_validate(path):
                     errors.append(f'lane {lane!r}: {frm!r} does not output it (edge {frm}->{cid})')
                 if lane not in in_lanes(entry) and in_lanes(entry):
                     errors.append(f'lane {lane!r}: {cid!r} does not accept it (edge {frm}->{cid})')
-        # 9. a secret field holding ${...} can never work (nothing fills it: the node gets that text as its key);
-        # a written key is valid where the node has no connection, so it is a warning, not an error
+        # 9. no node holds a secret in its settings: a key is a field of the node's connection, which the
+        # config names ("connection": "<name>"); a ${...} is never filled, and a written key is never read
         for k, v in flatten(c.get('config') or {}):
             if not (is_secret_key(k) and isinstance(v, str) and v):
                 continue
             if '${' in v:
                 errors.append(
-                    f'{cid!r} config {k}: holds a ${{...}}, which nothing fills, so the node would get that text as its key'
-                    ' — choose a connection for the node (Settings > Agent Connections), or write the key itself'
+                    f'{cid!r} config {k}: holds a ${{...}}, which nothing fills'
+                    ' — remove it and name the connection that holds the key ("connection": "<name>")'
                 )
             else:
-                warnings.append(
-                    f'{cid!r} config {k}: a key written in the pipeline — choose a connection for the node'
-                    ' (Settings > Agent Connections) where it has one'
+                errors.append(
+                    f'{cid!r} config {k}: a key written in the pipeline — remove it and name the connection'
+                    ' that holds the key ("connection": "<name>")'
                 )
     # source resolution, mirroring the task server: the `source` passed at launch wins, then
     # the top-level `source` field, else exactly one component with config.mode == "Source"

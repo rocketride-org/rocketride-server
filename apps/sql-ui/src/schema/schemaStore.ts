@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// SCHEMA STORE — per-connection schema snapshots (App + Sidebar shared state)
+// SCHEMA STORE — per-database schema snapshots (App + Sidebar shared state)
 // =============================================================================
 //
 // Module-level store (admin-ui navigation pattern): the shell mounts App and
@@ -38,7 +38,7 @@ import type { SqlSchemaResponse, SqlSession, SqlDialect } from '../connect';
 // STATE
 // =============================================================================
 
-/** Snapshot lifecycle for one connection's schema. */
+/** Snapshot lifecycle for one database's schema. */
 export type SchemaStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 /**
@@ -53,7 +53,7 @@ export type SchemaStatus = 'idle' | 'loading' | 'ready' | 'error';
  */
 export type RefreshToolState = 'unknown' | 'available' | 'suspect' | 'unavailable';
 
-/** One connection's schema snapshot. */
+/** One database's schema snapshot. */
 export interface SchemaState {
 	/** Snapshot lifecycle state. */
 	status: SchemaStatus;
@@ -76,7 +76,7 @@ export interface SchemaState {
 	refreshTool: RefreshToolState;
 }
 
-/** The idle placeholder returned for connections with no snapshot yet. */
+/** The idle placeholder returned for databases with no snapshot yet. */
 const IDLE_SCHEMA: SchemaState = {
 	status: 'idle',
 	schema: null,
@@ -93,7 +93,7 @@ let snapshots: Record<string, SchemaState> = {};
 const listeners = new Set<() => void>();
 
 /**
- * Replace one connection's snapshot and notify subscribers.
+ * Replace one database's snapshot and notify subscribers.
  *
  * @param key - The endpoint key.
  * @param next - The new snapshot for that key.
@@ -107,13 +107,13 @@ function setSnapshot(key: string, next: SchemaState): void {
 // ACTIONS
 // =============================================================================
 
-/** The refresh currently running for a connection, and how strong it is. */
+/** The refresh currently running for a database, and how strong it is. */
 const inFlight = new Map<string, { promise: Promise<void>; fresh: boolean }>();
 
 /**
- * Refresh one connection's schema snapshot (dialect + full reflection).
+ * Refresh one database's schema snapshot (dialect + full reflection).
  *
- * Concurrent refreshes of the same connection are SERIALISED rather than
+ * Concurrent refreshes of the same database are SERIALISED rather than
  * dropped: a caller always gets back a promise that settles when a read at
  * least as strong as the one it asked for has landed. An ordinary read joins
  * whatever is running, but a `fresh` request cannot be answered by a plain
@@ -127,7 +127,7 @@ const inFlight = new Map<string, { promise: Promise<void>; fresh: boolean }>();
  * — the resulting snapshot carries {@link SchemaState.stale} when the call
  * fell back to the task-start reflection.
  *
- * @param session - The connection's session (from the caller's SqlEnv).
+ * @param session - The database's session (from the caller's SqlEnv).
  * @param opts - Optional refresh options.
  * @param opts.fresh - Re-reflect the database rather than re-reading the
  *                     task-start snapshot.
@@ -155,7 +155,7 @@ export function refreshSchema(session: SqlSession, opts?: { fresh?: boolean }): 
  * Perform one refresh. Never rejects: a failure lands in the snapshot's
  * error field, which is what every view reads.
  *
- * @param session - The connection's session.
+ * @param session - The database's session.
  * @param fresh - Whether to ask the node to re-reflect the database.
  */
 async function runRefresh(session: SqlSession, fresh: boolean): Promise<void> {
@@ -222,10 +222,10 @@ function subscribe(cb: () => void): () => void {
 }
 
 /**
- * Subscribe to one connection's schema snapshot.
+ * Subscribe to one database's schema snapshot.
  *
  * @param key - The endpoint key (null returns the idle placeholder).
- * @returns The snapshot for that connection.
+ * @returns The snapshot for that database.
  */
 export function useSchema(key: string | null): SchemaState {
 	return useSyncExternalStore(

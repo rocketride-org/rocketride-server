@@ -38,7 +38,7 @@ The registered tool names are the bare method names `get_data`, `get_schema`, `g
 
 ## Configuration
 
-Configure the endpoint, database, credentials, and an accurate database description before using natural-language queries. The description and reflected schema are provided to the LLM, so improve it when generated AQL targets the wrong collections or relationships.
+Choose an ArangoDB connection (see Authentication below), then configure the database and an accurate database description before using natural-language queries. The description and reflected schema are provided to the LLM, so improve it when generated AQL targets the wrong collections or relationships.
 
 ### Database description and validation attempts
 
@@ -50,9 +50,7 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ## Authentication
 
-The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client.
-
-The `connection` method signs in with an ArangoDB connection, chosen in Settings > Agent Connections. The connection holds the server's endpoint (several hosts of one cluster separated by commas), a user (empty is `root`), and exactly one of a password or a bearer/JWT token. The node fetches it once when it starts and sends the login only to the connection's endpoint; the node's own `endpoint` is not used, and its `database` still is. Only this method asks for a connection: a node on `userpass` (an empty password included, a login ArangoDB accepts) or `token` uses its own settings and runs as before.
+The node always signs in with an ArangoDB connection, chosen in Settings > Agent Connections. The connection holds the server's endpoint (several hosts of one cluster separated by commas), a user (empty is `root`), and one of a password or a bearer/JWT token. For a server with authentication off, or a user whose password is empty, turn on the connection's **No password** switch and leave the password and the token empty: the node sends the user with an empty password. A connection holding both, or neither without the switch, is refused when the node starts, and so is a login written into the endpoint (`https://user:password@host`): it belongs in the connection's user and password. The node fetches it once when it starts and sends the login only to the connection's endpoint; its `database` is its own.
 
 Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
 
@@ -79,17 +77,11 @@ Every question on the `questions` lane takes the natural-language path, whatever
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `arangodb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly. | `false` |
-| `arangodb.auth_method` | `string` | **Authentication** | `"userpass"` |
-| `arangodb.database` | `string` | **Database name**<br/>Name of the ArangoDB database to query. '_system' is the built-in default — point this at your application database. | `"_system"` |
-| `arangodb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its collections, graphs and domain — this helps the LLM generate more accurate AQL queries. | `""` |
-| `arangodb.endpoint` | `string` | **Connection endpoint**<br/>HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS). | `"http://localhost:8529"` |
-| `arangodb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query | `5` |
-| `arangodb.max_execute_rows` | `integer` | **Max result rows**<br/>Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results. | `25000` |
-| `arangodb.password` | `string` | **Password**<br/>Password to authenticate with the ArangoDB instance. |  |
-| `arangodb.profile` | `string` |  | `"default"` |
-| `arangodb.token` | `string` | **Bearer token**<br/>JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). |  |
-| `arangodb.user` | `string` | **User**<br/>Username to authenticate with ArangoDB. Defaults to 'root'. | `"root"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its collections, graphs and domain - this helps the LLM generate more accurate AQL queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of the ArangoDB database to query. '_system' is the built-in default - point this at your application database. | `"_system"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query | `5` |
+| `max_execute_rows` | `integer` | **Max result rows**<br/>Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results. | `25000` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly. | `false` |
 
 ## Dependencies
 

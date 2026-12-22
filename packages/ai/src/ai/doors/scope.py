@@ -35,7 +35,8 @@ every scope is in the caller's own org, whichever org published what it
 calls.
 
 A REQUEST WITH A CALLER (a webhook, a chat, every request source), on any
-rung (``@spec``, ``@me``, a team, ``@org``, ``@public``):
+rung (``@me``, where a pipeline the caller sends runs too, a team, ``@org``,
+``@public``):
 
 ====================  =================================================
 word                  scope
@@ -196,7 +197,7 @@ def scope_word(word: Any) -> Tuple[str, str]:
         return WORD_TEAM, ''
 
     # Step 5: the rest through the root grammar: @me, @org, or a team by name;
-    # @spec and @public (and the retired @user) are no storage scopes
+    # @public is no storage scope, and the retired @spec and @user are no roots
     try:
         root = parse_root(word)
     except RootError as e:

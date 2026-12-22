@@ -1,9 +1,14 @@
-# Word tool node (`tool_word`)
+# Word tool node (`tool_word`, `tool_word_app`)
 
 Exposes a docx round-trip over the Microsoft Graph drive content API as agent
 tools: read text, create a document from paragraphs, append text, find/replace
 text, and export to PDF. Operates on `.docx` files in the acting user's
 OneDrive, editing them in-process with `python-docx`.
+
+Two services share this package: **Word** (`tool_word`) acts as the person who
+signed in on its Microsoft 365 connection, and **Word (app)** (`tool_word_app`)
+acts as an Entra app for the user its Acting User names. Both offer the same
+tools.
 
 ## What it does
 
@@ -25,11 +30,9 @@ else's edit. On a conflict, re-read with `word_read_text` and retry.
 
 | Field | Notes |
 |-------|-------|
-| `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). See the parent README's Connection section. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
-| `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
-| `word.access` | `readonly` or `write` (default). Resolved by the shared `WORD` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
+| `connection` | The node's connection, by name: a Microsoft 365 connection for Word, a Microsoft 365 users (app) connection for Word (app). See Setup. |
+| `userPrincipalName` | Word (app) only: the Acting User's UPN (app-only calls target `/users/{upn}`); a user the connection allows, spelled as the connection lists it. |
+| `wordAccess` | `readonly` or `write` (default). Resolved by the shared `WORD` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. For Word, the connection must allow the level. |
 
 ### Access tiers → scopes
 
@@ -50,8 +53,8 @@ There are no destructive gate flags.
   paragraphs and table cells, `If-Match`-guarded, returns a replacement
   count), `word_export_pdf` (server-side PDF conversion, uploaded beside the
   source; returns file metadata, never the PDF bytes).
-- **Diagnostics:** `word_check_connection` verifies that granted OAuth scopes
-  cover the configured access tier.
+- **Diagnostics:** `word_check_connection` probes Graph and, for Word, checks
+  that the scopes the sign-in granted cover the configured access level.
 
 ### `word_replace_text` approach
 
@@ -80,23 +83,42 @@ alike), scanning each paragraph's *original* text exactly once:
 
 ## Setup
 
-Authenticate with either an **Entra app** (client-credentials flow, held by a
-Microsoft 365 users connection, acting as `microsoft.userPrincipalName`; see
-the parent README's Connection section) or **user OAuth** (click sign-in to populate
-`microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
-setup shared by every Microsoft 365 tool service. The Graph permission the
-app needs depends on the auth mode:
+**Word** takes a **Microsoft 365** connection, named in its config:
 
-| Auth mode | Tier | Graph permission |
+```jsonc
+"config": { "connection": "Microsoft 365", "wordAccess": "write" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Microsoft. The connection says which levels of
+`wordAccess` it allows, and signing in asks Microsoft for exactly those. The
+server keeps the sign-in fresh and hands the node a short-lived access token
+only. When the pipeline starts, a node whose `wordAccess` the connection does
+not allow is refused (reason `not_allowed`). The node acts as the person who
+signed in (`/me`).
+
+**Word (app)** takes a **Microsoft 365 users (app)** connection: an Entra
+app's tenant ID, client ID and client secret, and the users it allows. The
+node acts as the user its `userPrincipalName` names, which the connection must
+allow:
+
+```jsonc
+"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "wordAccess": "write" }
+```
+
+The Graph permission differs by service:
+
+| Service | Tier | Graph permission |
 | --- | --- | --- |
-| User OAuth (delegated) | `readonly` | `Files.Read` |
-| User OAuth (delegated) | `write` | `Files.ReadWrite` |
-| Entra app (application, admin consent) | `readonly` | `Files.Read.All` |
-| Entra app (application, admin consent) | `write` | `Files.ReadWrite.All` |
+| Word (delegated, asked for by the sign-in) | `readonly` | `Files.Read` |
+| Word (delegated, asked for by the sign-in) | `write` | `Files.ReadWrite` |
+| Word (app) (application, admin consent) | `readonly` | `Files.Read.All` |
+| Word (app) (application, admin consent) | `write` | `Files.ReadWrite.All` |
 
 Application permissions always require admin consent. Unlike the Excel
 workbook API, Word's drive-item download/upload/convert calls work app-only,
-so both auth modes are fully supported.
+so both services are fully supported. See the parent README's Authentication
+section for both connections.
 
 ## Limits
 
@@ -134,10 +156,14 @@ word_replace_text      { "file": "Docs/report.docx", "find": "DRAFT",
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `word_check_connection`; if scopes are
-  missing, disconnect and reconnect the Microsoft account (user auth) or
-  grant/consent the Entra app permission (service auth) at the required tier.
-- **`access` is read-only:** write tools raise `MicrosoftAccessError`; raise
-  `word.access` to `write`.
+  missing, allow the level on the Microsoft 365 connection and sign in again
+  there (Word), or grant and consent the Entra app permission (Word (app)).
+- **Start refused `not_allowed`:** the connection does not allow the node's
+  `wordAccess` (Word) or its `userPrincipalName` (Word (app)).
+- **Start refused `sign_in_needed`:** Microsoft does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`wordAccess` is read-only:** write tools raise `MicrosoftAccessError`;
+  raise `wordAccess` to `write`.
 - **Conflict / 409 / 412 errors:** the file changed since it was downloaded
   (someone else edited it, or a prior call's upload already advanced the
   eTag). Call `word_read_text` to get the current content and retry the edit.

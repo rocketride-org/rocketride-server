@@ -24,26 +24,29 @@
 """
 Google Cloud Storage tool node - global (shared) state.
 
-The node reads Cloud Storage through a Google Cloud Storage connection
-(the ``google_storage`` type): a service account's key and the buckets the
-connection may read. The node fetches its key when the pipeline starts and
-builds google-cloud-storage from it, read only.
+The node reads Cloud Storage through a Google Cloud connection (the
+``google_cloud`` type, which other Google Cloud nodes share): a service
+account's key, Cloud Storage's endpoint and its CA, and the buckets the
+connection may read. The node fetches it when the pipeline starts and builds
+google-cloud-storage from it, read only.
 
-The bucket is a per-call parameter: a call naming a bucket the connection
-does not list is refused before anything is sent (:meth:`IGlobal.may_read`).
+The bucket is a per-call parameter and the setting the connection scopes: a
+call naming a bucket the connection does not allow is refused before anything
+is sent (:meth:`IGlobal.may_read`).
 The prefix and the download cap are per-call parameters too.
 ``gcp.projectId`` is kept and passed to the client; none of the calls the
 node makes sends it.
 
 The client is always built with an endpoint (Cloud Storage's, or the
-connection's Custom endpoint for an emulator or a private deployment), which
-wins over ``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE``.
+connection's Cloud Storage endpoint for an emulator or a private deployment),
+which wins over ``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE``.
 
 The client sends on a session of the node's own (:func:`own_session`), which
 takes no proxy, certificate bundle or ``.netrc`` login from the engine's
-environment and keeps no cookie, and so does the token refresh under it. A
-Custom endpoint's CA, when the connection names one, is trusted by both beside
-the usual roots and the operator's CA; with no Custom endpoint it is not used.
+environment and keeps no cookie, and so does the token refresh under it. The
+endpoint's CA, when the connection names one, is trusted by both beside the
+usual roots and the operator's CA; with no Cloud Storage endpoint it is not
+used.
 """
 
 from __future__ import annotations
@@ -68,7 +71,7 @@ try:
 except ImportError:
     storage = None
 
-#: Cloud Storage's JSON API, unless the connection names a custom endpoint
+#: Cloud Storage's JSON API, unless the connection names a Cloud Storage endpoint
 GCS_API = 'https://storage.googleapis.com'
 
 #: The node only reads
@@ -77,7 +80,7 @@ _GCS_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
 #: What a Cloud Storage bucket name holds: lowercase letters, digits, dashes, underscores and dots,
 #: starting and ending with a letter or a digit. Nothing else is a bucket name, and the SDK writes
 #: the name into the request path as it is given, so a name holding anything else is refused before
-#: the connection's list is consulted (see IGlobal.may_read and is_bucket_name).
+#: the connection is asked (see IGlobal.may_read and is_bucket_name).
 BUCKET_CHARACTERS = re.compile(r'[a-z0-9][a-z0-9._-]*[a-z0-9]')
 
 #: How long a bucket name may be: 63 characters, or 222 for a domain-named bucket (one holding
@@ -183,7 +186,7 @@ def own_session(credentials: Any, ca_file: str = '') -> Any:
     session.cookies.set_policy(cookies_refused())
     # Nothing from the environment, and the operator's outbound proxy and CA bundle, as the refresh session
     # takes them (no_cookie_session), so the bucket calls and the token refresh go the same way
-    # With a custom endpoint's CA, both verify against its roots file: that CA with certifi's roots and the
+    # With the endpoint's CA, both verify against its roots file: that CA with certifi's roots and the
     # operator's (requests takes its roots as one file)
     outbound_session(session, ca_file)
     if ca_file:
@@ -215,11 +218,11 @@ class IGlobal(IGlobalBase):
     #: The session the client sends on (:func:`own_session`), closed with it
     session: Any = None
 
-    #: The buckets the connection may read (a name may be a pattern: *, ?, [abc], [!x])
-    buckets: tuple = ()
+    #: The node's connection, which says which buckets (``bucketName``) a call may read
+    connection: Any = None
 
     def beginGlobal(self) -> None:
-        """Fetch the node's google_storage connection and build the storage client from its service account key."""
+        """Fetch the node's Google Cloud connection and build the storage client from its service account key."""
         if storage is None:
             raise ImportError('google-cloud-storage is not installed.')
 
@@ -227,16 +230,17 @@ class IGlobal(IGlobalBase):
         from google.api_core.client_options import ClientOptions
         from google.oauth2 import service_account
 
-        creds = self.server.credentials('google_storage')
-        self.buckets = tuple(creds.fields.get('scopes') or ())
+        creds = self.server.credentials('google_cloud')
+        self.connection = creds
         info = json.loads(creds.fields['serviceAccountKey'])
         # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
         if isinstance(info, dict) and not info.get('token_uri'):
             info['token_uri'] = GOOGLE_TOKEN_URI
         credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
-        # A Custom endpoint's own CA; Cloud Storage's API holds a public certificate, so with none it is not used
-        custom = str(creds.fields.get('customEndpoint') or '').strip()
-        ca = str(creds.fields.get('caCertificate') or '').strip() if custom else ''
+        # The Cloud Storage endpoint's own CA; Cloud Storage's API holds a public certificate, so with none it is not
+        # used
+        custom = str(creds.fields.get('storageEndpoint') or '').strip()
+        ca = str(creds.fields.get('storageCaCertificate') or '').strip() if custom else ''
         try:
             # Every request the client makes goes on _http: its JSON calls (google/cloud/_http/__init__.py:167, :394)
             # and its downloads (google/cloud/storage/blob.py:890), and its close closes it (storage/client.py:324)
@@ -245,7 +249,7 @@ class IGlobal(IGlobalBase):
                 self.client = storage.Client(
                     project=project_of(self.config),
                     credentials=credentials,
-                    client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
+                    client_options=ClientOptions(api_endpoint=custom or GCS_API),
                     _http=session,
                 )
             except BaseException:
@@ -268,7 +272,7 @@ class IGlobal(IGlobalBase):
         own, so the CA is trusted beside them, never instead. endGlobal removes it.
 
         Args:
-            ca: The connection's CA (PEM text), used with a Custom endpoint only; '' for none.
+            ca: The connection's CA (PEM text), used with a Cloud Storage endpoint only; '' for none.
 
         Returns:
             The file's path; '' when there is no CA, and no file is written.
@@ -294,30 +298,31 @@ class IGlobal(IGlobalBase):
 
     def may_read(self, bucket: str) -> bool:
         """
-        Whether the connection lists ``bucket``, by the one rule every type's list is read by.
+        Whether the connection allows ``bucket``, by the one rule every connection is read by.
 
-        ``scopes_admit`` is what the server reads a connection's list with, so a bucket is
-        admitted here exactly where the server would admit it: a name the list holds, or a
-        pattern of the shared grammar that names it.
+        The connection's own ``allows`` is the comparison the server makes too, so a bucket is
+        admitted here exactly where the server would admit it: a name the connection allows, or
+        a pattern of the shared grammar that names it.
 
         A name that is not a bucket name is refused before that (:func:`is_bucket_name`). Cloud
         Storage names hold lowercase letters, digits, dashes, underscores and dots and nothing
         else, and the SDK builds its path by writing the name into it ("/b/" + name), so a name
-        holding a "#" would end the URL there: a list of "*-public" would admit "secret#-public"
-        and the request would read the bucket "secret", which the list does not cover.
+        holding a "#" would end the URL there: allowing "*-public" would admit "secret#-public"
+        and the request would read the bucket "secret", which the connection does not allow.
 
         Args:
             bucket: The bucket a call asks for.
 
         Returns:
-            True when the name is a bucket name and the connection's list admits it.
+            True when the name is a bucket name and the connection allows it.
         """
-        # deferred: an engine-path import, as the node's other shared imports are
-        from ai.common.scopes import scopes_admit
-
         if not is_bucket_name(bucket):
             return False
-        return scopes_admit(self.buckets, bucket)
+        return self.connection.allows('bucketName', bucket)
+
+    def only_bucket(self) -> Optional[str]:
+        """The one bucket the connection allows, for a call that names none; None when it allows no one bucket."""
+        return self.connection.only('bucketName')
 
     def gcs_client(self) -> Any:
         """The shared storage client (an accessor: instances read IGlobal through methods)."""
@@ -331,7 +336,7 @@ class IGlobal(IGlobalBase):
         closed even when the client's own close raises (closing it twice is harmless), and the
         CA file is removed even when a close raises.
         """
-        client, self.client = self.client, None
+        client, self.client, self.connection = self.client, None, None
         session, self.session = self.session, None
         try:
             if client is not None:

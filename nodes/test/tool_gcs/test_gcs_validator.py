@@ -25,7 +25,7 @@
 
 The engine imports IValidator alone in CONFIG mode. The node holds no key, so
 there is nothing of one to build or parse while a person edits the node: the
-service account key is checked when its Google Cloud Storage connection is
+service account key is checked when its Google Cloud connection is
 saved, and a run with no connection is refused at start.
 """
 
