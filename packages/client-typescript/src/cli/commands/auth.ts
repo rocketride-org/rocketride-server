@@ -592,7 +592,12 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		const hint = uri === CONST_DEFAULT_WEB_LOCAL ? `this is the local default address; start the local server, or point ${ENV_DEV_URI} in .env (or --uri) at your server: \`rocketride init --uri <server>\` sets it` : `check the server address (${ENV_DEV_URI} in .env, or --uri)`;
 		// A refused connection and a timeout are named, in the Python CLI's words: the socket's own text differs by language and system
 		const message = err instanceof Error ? err.message : String(err);
-		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : message.startsWith('Connection timeout after') ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : message;
+		// The socket's timeout and the probe request's timeout read alike, as Python's TimeoutError does for both
+		// An address the URL parser cannot read (a raw / ? # or @ in its password) comes back quoted in the error
+		const rest = uri.includes('://') ? uri.slice(uri.indexOf('://') + 3) : uri;
+		const userinfo = rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
+		const quotesCredential = userinfo.split(/[:/?#@]/).some((piece) => piece && message.includes(piece));
+		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : quotesCredential ? 'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)' : message;
 		return out.fail(`Cannot reach the server at ${shown}: ${reason}`, hint);
 	}
 	const mode = (info.capabilities || []).includes('saas') ? 'cloud' : 'self-hosted';

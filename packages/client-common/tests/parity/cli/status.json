@@ -31,6 +31,16 @@
 		}
 	},
 	{
+		"name": "status-password-in-a-bad-address",
+		"why": "A raw / in the address's password makes the address unreadable, and the parser's error quotes the password: neither CLI prints it.",
+		"argv": ["status", "--uri", "http://ci:s3cr/et@127.0.0.1:9", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "Cannot reach the server at {DEAD}: the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)", "hint": "check the server address (ROCKETRIDE_URI in .env, or --uri)" } }
+		}
+	},
+	{
 		"name": "status-no-key",
 		"why": "With no API key, status still checks the server, then exits 1 naming the variable to set.",
 		"argv": ["status", "--uri", "{URI}"],

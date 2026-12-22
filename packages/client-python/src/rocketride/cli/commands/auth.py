@@ -44,6 +44,7 @@ import asyncio
 import html
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -875,11 +876,11 @@ async def run_init(args) -> int:
 STATUS_TIMEOUT_MS = 15000
 
 
-def _unreachable_reason(err: BaseException) -> str:
+def _unreachable_reason(err: BaseException, uri: str) -> str:
     """
     Why the probe failed, in the same words as the TypeScript CLI: a refused connection and a
     timeout are named, since the socket's own text differs by language and system; anything else
-    is the error's own message.
+    is the error's own message, unless it quotes part of the address's ``user:password@``.
     """
     seen, cause = set(), err
     while cause is not None and id(cause) not in seen:
@@ -889,7 +890,14 @@ def _unreachable_reason(err: BaseException) -> str:
             return f'no answer within {STATUS_TIMEOUT_MS // 1000} seconds'
         seen.add(id(cause))
         cause = cause.__cause__ or cause.__context__
-    return str(err)
+    reason = str(err)
+    # An address the URL parser cannot read (a raw / ? # or @ in its password) comes back quoted in the error
+    _, sep, rest = (uri or '').partition('://')
+    rest = rest if sep else (uri or '')
+    userinfo = rest[: max(rest.rfind('@'), 0)]
+    if any(piece and piece in reason for piece in re.split(r'[:/?#@]', userinfo)):
+        return 'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)'
+    return reason
 
 
 async def run_status(args) -> int:
@@ -924,7 +932,7 @@ async def run_status(args) -> int:
                 hint = f'this is the local default address; start the local server, or point {ENV_DEV_URI} in .env (or --uri) at your server: `rocketride init --uri <server>` sets it'
             else:
                 hint = f'check the server address ({ENV_DEV_URI} in .env, or --uri)'
-            return out.fail(f'Cannot reach the server at {shown}: {_unreachable_reason(err)}', hint)
+            return out.fail(f'Cannot reach the server at {shown}: {_unreachable_reason(err, uri)}', hint)
         mode = 'cloud' if 'saas' in (info.get('capabilities') or []) else 'self-hosted'
         version = info.get('version') or ''
         out.line(f'Server: {shown} ({mode}{f", version {version}" if version else ""})')
