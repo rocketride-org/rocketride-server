@@ -739,6 +739,22 @@ install_llvm_tarball() {
         if ! as_user curl -fSL --retry 3 -o "$tmp/llvm.tar.xz" "$url"; then
             as_user rm -rf "$tmp"; echo "ERROR: failed to download the LLVM toolchain"; exit 1
         fi
+        # The archive is unpacked and run as the compiler, so only a pinned digest
+        # may let it through. A release without a pin here is refused, never trusted.
+        local want
+        case "$pin/$arch" in
+            18.1.8/x86_64)        want=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36 ;;
+            18.1.8/aarch64|18.1.8/arm64) want=dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999 ;;
+            *) want="" ;;
+        esac
+        if [ -z "$want" ]; then
+            as_user rm -rf "$tmp"
+            echo "ERROR: no pinned sha256 for the LLVM $pin ($arch) tarball; add one to install_llvm_tarball, or install LLVM $MIN_CLANG-$MAX_CLANG manually"; exit 1
+        fi
+        if ! (cd "$tmp" && echo "$want  llvm.tar.xz" | sha256sum -c -) >/dev/null 2>&1; then
+            as_user rm -rf "$tmp"
+            echo "ERROR: the downloaded LLVM $pin tarball failed its sha256 check; it was discarded"; exit 1
+        fi
         echo "→ unpacking into $prefix ..."
         as_user mkdir -p "$prefix"
         if ! as_user tar -xJf "$tmp/llvm.tar.xz" -C "$prefix" --strip-components=1; then

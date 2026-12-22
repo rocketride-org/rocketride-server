@@ -316,9 +316,10 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
 The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
 `alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
 `std::range_error` is destroyed; the LLVM release does not. CI therefore builds
-without `--system-compiler`, so `scripts/compiler-unix.sh` downloads the release
-into `~/toolchains/llvm-18`. On a machine whose system clang the build takes,
-expect these reports.
+without `--system-compiler`. The Sanitizers job runs on a runner with no usable
+system clang, so `scripts/compiler-unix.sh` downloads the release (checked against
+a pinned sha256) into `~/toolchains/llvm-18`, and the job fails if that directory
+is missing. On a machine whose system clang the build takes, expect these reports.
 
 CI runs this build and these tests in a separate job, on pull requests that
 change C++ files and carry the `ci:sanitize` label (add the label, then push),
