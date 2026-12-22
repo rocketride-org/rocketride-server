@@ -90,13 +90,13 @@ Bright Data's Web Scraper API (dataset scrapes) is not exposed by this node.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_brightdata.allowRender` | `boolean` | **Allow JavaScript Rendering**<br/>Let the agent ask for a page to be rendered with JavaScript before it is returned | `false` |
-| `tool_brightdata.allowedDomains` | `string` | **Allowed Domains**<br/>Comma-separated domains brightdata_fetch may fetch, subdomains included, e.g. example.com, docs.example.org. Empty allows any domain. | `""` |
-| `tool_brightdata.defaultCountry` | `string` | **Default Country**<br/>Two-letter country code requests come from when the agent gives none, e.g. us. Leave empty for Bright Data's default. | `""` |
-| `tool_brightdata.maxContentBytes` | `integer` | **Max Content Bytes**<br/>Largest page, in UTF-8 bytes, that brightdata_fetch returns; longer pages are cut and flagged truncated | `200000` |
-| `tool_brightdata.maxResults` | `integer` | **Max Results**<br/>Number of search results returned when the agent gives none (1-20) | `10` |
-| `tool_brightdata.serpZone` | `string` | **SERP Zone**<br/>Name of a SERP API zone. Required for brightdata_search. | `""` |
-| `tool_brightdata.unlockerZone` | `string` | **Web Unlocker Zone**<br/>Name of a Web Unlocker API zone. Required for brightdata_fetch. | `""` |
+| `unlockerZone` | `string` | **Web Unlocker Zone**<br/>Name of a Web Unlocker API zone. Required for brightdata_fetch. | `""` |
+| `serpZone` | `string` | **SERP Zone**<br/>Name of a SERP API zone. Required for brightdata_search. | `""` |
+| `defaultCountry` | `string` | **Default Country**<br/>Two-letter country code requests come from when the agent gives none, e.g. us. Leave empty for Bright Data's default. | `""` |
+| `maxResults` | `integer` | **Max Results**<br/>Number of search results returned when the agent gives none (1-20) | `10` |
+| `maxContentBytes` | `integer` | **Max Content Bytes**<br/>Largest page, in UTF-8 bytes, that brightdata_fetch returns; longer pages are cut and flagged truncated | `200000` |
+| `allowedDomains` | `string` | **Allowed Domains**<br/>Comma-separated domains brightdata_fetch may fetch, subdomains included, e.g. example.com, docs.example.org. Empty allows any domain. | `""` |
+| `allowRender` | `boolean` | **Allow JavaScript Rendering**<br/>Let the agent ask for a page to be rendered with JavaScript before it is returned | `false` |
 
 ## Dependencies
 
