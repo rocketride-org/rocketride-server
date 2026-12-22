@@ -1121,7 +1121,7 @@ class CredentialUnavailable(CredentialRefused):
     """The request could not be made: ``no_node`` to ask for, or ``no_channel``."""
 
 class Credential(Mapping[str, Any]):
-    """What the server served: a read-only mapping, with ``fields`` and ``type`` as attributes too."""
+    """What the server served: a read-only mapping, with ``fields``, ``type``, ``scopes``, ``name`` and ``level`` as attributes too."""
 
     def __init__(self, body: Mapping[str, Any]) -> None: ...
     @property
@@ -1132,13 +1132,34 @@ class Credential(Mapping[str, Any]):
     def type(self) -> str:
         """The credential type served."""
         ...
+    @property
+    def scopes(self) -> Mapping[str, Any]:
+        """What the connection allows, by setting name, read-only."""
+        ...
+    @property
+    def name(self) -> str:
+        """The connection's name."""
+        ...
+    @property
+    def level(self) -> str:
+        """Whose the connection is: ``user``, ``team`` or ``org``."""
+        ...
+    def allows(self, setting: str, value: Any) -> bool:
+        """Whether the connection allows a value for one of the node's settings."""
+        ...
+    def require(self, setting: str, value: Any) -> None:
+        """Refuse (``CredentialRefused``, code ``not_allowed``) a value the connection does not allow."""
+        ...
+    def only(self, setting: str) -> Any:
+        """The one value the connection allows for a setting when it allows exactly one exact value, else None."""
+        ...
 
 class BindingServer:
     """``self.server``: the engine's server, plus ``credentials`` for this node's credential."""
 
     def __init__(self, global_server: NodeServer, owner: Any = None) -> None: ...
     def __getattr__(self, name: str) -> Any: ...
-    def credentials(self, type: str, scopes: Iterable[str] = ()) -> Credential:
+    def credentials(self, type: str) -> Credential:
         """Ask the server for this node's credential; blocks for one round trip."""
         ...
 

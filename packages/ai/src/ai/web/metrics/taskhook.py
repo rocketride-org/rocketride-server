@@ -49,10 +49,11 @@ The parent process (``TaskMetrics``) replaces its previous snapshot on each
 report — values are running totals.
 
 Between ``_taskMetricsBegin`` and ``_taskMetricsEnd`` a snapshot also goes out
-every ``CONST_BILLING_REPORT_INTERVAL`` seconds while a request is open, so a
-long request (one object for minutes, a child process still running) reaches
-the parent's billing report without waiting for its object to end. Each
-snapshot carries the engine's own CPU figures (``EngineCpuReader``). The
+every ``CONST_ENGINE_SNAPSHOT_INTERVAL`` seconds while a request is open, so a
+long request (one object for minutes, a step still running, a child process
+still running) reaches the parent's billing report without waiting for its
+object to end, with the CPU it used so far. Each snapshot carries the
+engine's own CPU figures (``EngineCpuReader``). The
 task's first object sends one before it runs: the parent's starting point
 for the engine's CPU, so startup is never charged.
 """
@@ -64,7 +65,7 @@ from rocketlib import Entry, debug
 from rocketlib import monitorMetrics as _monitor
 from rocketlib.process import _CHILDREN, _ENGINE_POOLS
 
-from ai.constants import CONST_BILLING_REPORT_INTERVAL
+from ai.constants import CONST_ENGINE_SNAPSHOT_INTERVAL
 
 from .cpu import EngineCpuReader
 
@@ -131,7 +132,7 @@ class _PeriodicReport:
                 debug(f'[metrics] Periodic snapshot failed: {e}')
 
 
-_periodic = _PeriodicReport(CONST_BILLING_REPORT_INTERVAL)
+_periodic = _PeriodicReport(CONST_ENGINE_SNAPSHOT_INTERVAL)
 
 
 # ============================================================================

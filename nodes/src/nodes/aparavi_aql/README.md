@@ -50,26 +50,10 @@ and description.
 
 ## Configuration
 
-The single built-in profile has no endpoint defaults. Supply the Aparavi server
-connection, then describe the data in terms that help the required LLM select
-the correct fixed STORE fields. Query retry count and result limit are fixed in
-the implementation rather than configurable fields.
-
-### Aparavi Server URL
-
-Provide the base URL of the Aparavi server, including its scheme, for example
-https://aparavi.example.com. The node removes a trailing slash before adding
-its database-query path. Change this value when the target Aparavi deployment
-changes; an empty or unreachable URL leaves the tool client uninitialized or
-causes its HTTP calls to return errors after a 30-second timeout.
-
-### Username and password
-
-Username and Password are sent as HTTP Basic Auth on every Aparavi
-database-query request. Set them to credentials accepted by the configured
-server. Change both together when switching servers or users; a mismatched
-endpoint and credentials becomes an API HTTP or connection error returned by
-get_data after its retry loop.
+Name the node's Aparavi connection (see [Authentication](#authentication)),
+then describe the data in terms that help the required LLM select the correct
+fixed STORE fields. Query retry count and result limit are fixed in the
+implementation rather than configurable fields.
 
 ### Data description
 
@@ -81,30 +65,32 @@ table in the generated-query prompt.
 
 ## Authentication
 
-The node uses HTTP Basic Auth with the configured username and password for
-the Aparavi database-query API. It sends POST requests to
-/server/api/v3/database/query and does not use a separate token field.
+The node always uses the server and login an **Aparavi** connection holds
+(Settings → Agent Connections → Add connection → Aparavi, for yourself, your
+team or the workspace), named in the node's settings. The connection holds:
 
-### Agent Connections
+- **Aparavi Server URL**: the base URL of the Aparavi server, including its
+  scheme, for example https://aparavi.example.com. The node removes a trailing
+  slash before adding its database-query path. An unreachable URL makes its
+  HTTP calls return errors after a 30-second timeout. A login written into the
+  URL (`https://user:password@host`) is refused: it belongs in the two fields
+  below.
+- **Username** and **Password**: both required, sent as HTTP Basic Auth on
+  every Aparavi database-query request (POST /server/api/v3/database/query), and
+  only to the connection's server. A login the server refuses becomes an API
+  HTTP error returned by get_data after its retry loop. That error names the
+  status and the node's Aparavi connection, never the server's address.
 
-With the server URL and the password both empty, the node holds no login of
-its own: it uses the server and login an **Aparavi** connection holds
-(Settings → Agent Connections → Add connection → Aparavi, then choose it for
-the node, for yourself, your team or the workspace). The connection names the
-server URL, a username and a password. The node fetches the connection when
-the pipeline starts and keeps its client, for that caller only, until the
-pipeline ends; the login goes only to the connection's server, never to a URL
-set on the node. A username set on the node beside a connection must be the
-connection's, or the pipeline fails to start saying so. A pipeline whose node
-has neither a URL nor a connection fails to start with a sentence naming what
-to do. Every pipeline saved with a server URL runs exactly as before and asks
-for no connection.
+The node fetches the connection when the pipeline starts and keeps its client,
+for that caller only, until the pipeline ends. A pipeline whose node names no
+connection, or one that cannot be had, or one with an empty URL, username or
+password, fails to start with a sentence naming what to do.
 
 ## Limitations
 
 This node runs on the RocketRide engine host and does not support remote
-execution. The engine host must be able to reach the configured Aparavi server
-using the supplied Basic Auth credentials. It only retrieves from the fixed
+execution. The engine host must be able to reach the connection's Aparavi
+server. It only retrieves from the fixed
 STORE schema: the safety check permits one SELECT statement, rejects embedded
 multi-statement input, and blocks mutation and execution keywords before
 sending AQL to the server. The API request uses a fixed 250-object limit and a
@@ -132,11 +118,7 @@ returned rows.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `aparavi.db_description` | `string` | **Data description**<br/>What is this data used for? Describe its content and purpose, this helps the LLM generate more accurate AQL queries. | `""` |
-| `aparavi.password` | `string` | **Password**<br/>Aparavi login password |  |
-| `aparavi.profile` | `string` |  | `"default"` |
-| `aparavi.url` | `string` | **Aparavi Server URL**<br/>Base URL of the Aparavi server, e.g. https://aparavi.example.com | `""` |
-| `aparavi.user` | `string` | **Username**<br/>Aparavi login username | `""` |
+| `db_description` | `string` | **Data description**<br/>What is this data used for? Describe its content and purpose, this helps the LLM generate more accurate AQL queries. | `""` |
 
 ## Source
 

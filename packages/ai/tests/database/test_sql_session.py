@@ -290,7 +290,10 @@ class _SessionInstance(DatabaseInstanceBase):
 def _recorded():
     """An instance on an open pipe, with settings on its IGlobal and the recording session behind it."""
     inst = _SessionInstance.__new__(_SessionInstance)
-    inst.IGlobal = SimpleNamespace(allow_execute=True, max_execute_rows=9, max_validation_attempts=1, table='t')
+    # A connection that may write: the insert lane goes through the session too
+    inst.IGlobal = SimpleNamespace(
+        allow_execute=True, max_execute_rows=9, max_validation_attempts=1, table='t', may_write=True
+    )
     inst.instance = SimpleNamespace(pipe=SimpleNamespace(currentObject=object()))
     inst.session = _RecordingSession()
     return inst

@@ -38,3 +38,8 @@ test('a list without Source Control shows none in either mode, and nothing is ad
 	assert.deepEqual(railModules(list, { manualCommit: true }), list);
 	assert.deepEqual(railModules(list, { manualCommit: false }), list);
 });
+
+test('Builder mode shows the Agent and Pipelines, whatever the list holds', () => {
+	assert.deepEqual(railModules(LIST, { manualCommit: true, builder: true }), ['builtin.agent', 'builtin.pipelines']);
+	assert.deepEqual(railModules([], { manualCommit: false, builder: true }), ['builtin.agent', 'builtin.pipelines']);
+});

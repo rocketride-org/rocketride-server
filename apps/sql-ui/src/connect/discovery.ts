@@ -22,14 +22,14 @@
 // =============================================================================
 // DISCOVERY — database nodes by pipe address and node id (plan 3.6)
 //
-// A connection needs two facts: the ADDRESS to call and the NODE to call on
+// A database needs two facts: the ADDRESS to call and the NODE to call on
 // it. Both come from the shared pipe picker (`shared/components/pipe-picker`):
 // the caller's own-org publications or a store search, then the picked
 // pipe's `interfaces(address)` filtered to the `database` classType. Nothing
 // is read from running tasks, no provider list lives here, and a pipe nobody
 // has used recently is found exactly like a busy one: the first statement
 // starts its engine. This module holds the catalog word and turns a choice
-// into the endpoint a saved connection binds to.
+// into the endpoint a saved database binds to.
 // =============================================================================
 
 import type { SqlEndpoint } from './types';

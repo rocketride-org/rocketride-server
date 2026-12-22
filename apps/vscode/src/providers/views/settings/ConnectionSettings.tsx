@@ -137,9 +137,6 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = (props) => 
 
 	return (
 		<div style={wrapperStyle} id="developmentSection">
-			<div style={S.pageHeader}>
-				<h2 style={S.pageTitle}>Development</h2>
-			</div>
 			<div style={S.sectionDescription}>Where pipelines run during development. Cloud and Direct Connect modes require authentication.</div>
 			<div style={S.formGrid}>
 				<ConnectionConfig

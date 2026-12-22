@@ -58,8 +58,12 @@ export type FlowNode = Node<INodeData>;
 import { getNodesFromProject, getEdgesFromNodes, getProjectComponents, generateNodeId, DEFAULT_EDGE } from '../util/graph';
 import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
+import { useFlowConnections } from './FlowConnectionsContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
 import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
+import { credentialsOf, withInitialConnection } from '../../../../connectionCheck';
+import { takeOpenNode, watchOpenNode } from '../../../../openNodeRequest';
+import type { IConfigTree } from 'shell';
 
 // =============================================================================
 // Quick-add state (click handle → popup → create + connect)
@@ -308,15 +312,26 @@ function projectContentSig(project?: { components?: unknown } | null): string {
  * Must be nested inside FlowPreferencesProvider and FlowProjectProvider
  * so it can read isLocked, currentProject, servicesJson, etc.
  */
+/**
+ * The notice the canvas shows when nodes it loaded or added have a red gear, for their settings or their connection.
+ *
+ * @param count - How many nodes.
+ * @returns The sentence.
+ */
+export function redGearNotice(count: number): string {
+	return count === 1 ? '1 node needs its settings or a connection. Look for the red gear' : `${count} nodes need their settings or a connection. Look for the red gear`;
+}
+
 export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactElement {
 	const { isLocked, projectLayout, updateProjectLayout } = useFlowPreferences();
-	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState } = useFlowProject();
+	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState, isReadonly } = useFlowProject();
+	const { connections, types: connectionTypes, forgetValidations, problemOf } = useFlowConnections();
 
 	// --- ReactFlow hooks ---------------------------------------------------
 
 	const [nodes, setNodes, onNodesChangeInternal] = useNodesState<FlowNode>([]);
 	const [edges, setEdges, onEdgesChangeInternal] = useEdgesState<Edge>([]);
-	const { screenToFlowPosition, getNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
+	const { screenToFlowPosition, getInternalNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
 	const updateNodeInternals = useUpdateNodeInternals();
 
 	// --- Refs --------------------------------------------------------------
@@ -374,6 +389,21 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	/** Ref to the latest nodes array so deferred callbacks always read current state. */
 	const nodesRef = useRef(nodes);
 	nodesRef.current = nodes;
+
+	// The load notice, counted again once the connections are known and the loaded nodes are drawn: a node whose
+	// connection cannot serve it has a red gear too. `before` is the node list the load replaced, so a recount never
+	// reads it
+	const loadNoticeRef = useRef<{ shown: number; before: FlowNode[] } | null>(null);
+	useEffect(() => {
+		const pending = loadNoticeRef.current;
+		if (!pending || connections === null || nodes === pending.before) return;
+		loadNoticeRef.current = null;
+		const count = nodes.filter((node) => {
+			const data = node.data as { provider?: string; config?: IConfigTree; formDataValid?: boolean } | undefined;
+			return data?.formDataValid === false || problemOf(node.id, data?.provider ? servicesJson?.[data.provider] : undefined, data?.config) !== null;
+		}).length;
+		if (count > pending.shown) setConfigSnackbar(redGearNotice(count));
+	}, [connections, nodes, problemOf, servicesJson]);
 
 	/** Ref to the latest edges array so callbacks avoid stale closures. */
 	const edgesRef = useRef(edges);
@@ -784,10 +814,12 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 			// The persisted config. Defaults are NEVER written (they are ghosts in
 			// the form, plan §5.6.2); a fresh node stores only its constant
-			// markers (`mode: Source`), which the source lists key on.
+			// markers (`mode: Source`), which the source lists key on, and,
+			// when it takes a connection, the name it starts with.
 			const service = servicesJson?.[data.provider];
 			let formDataValid = getInitialFormDataValid(data);
-			const config = data.config && Object.keys(data.config).length > 0 ? { ...data.config } : { ...constantMarkers(service) };
+			const stored = data.config && Object.keys(data.config).length > 0 ? { ...data.config } : { ...constantMarkers(service) };
+			const config = withInitialConnection(credentialsOf(service), stored, connectionTypes, connections);
 
 			// Non-configurable definitions never flag the node as needing
 			// configuration; configurable ones take the resolver's verdict.
@@ -826,7 +858,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 			return id;
 		},
-		[isLocked, nodes, screenToFlowPosition, setNodes, getInitialFormDataValid, servicesJson, onContentUpdated]
+		[isLocked, nodes, screenToFlowPosition, setNodes, getInitialFormDataValid, servicesJson, connectionTypes, connections, onContentUpdated]
 	);
 
 	const updateNode = useCallback(
@@ -894,6 +926,9 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// reused by generateNodeId, so a lingering binding would otherwise
 			// attach itself to the next node of that provider
 			const deletedIds = new Set(deletedNodes.map((node) => node.id));
+			// What the server said about a deleted node's connection goes too:
+			// its id may be given to the next node of the provider
+			forgetValidations([...deletedIds]);
 			const kept = Object.entries(parametersRef.current).filter(([, target]) => !deletedIds.has(target.split('.')[0]));
 			const droppedBindings = kept.length !== Object.keys(parametersRef.current).length;
 			if (droppedBindings) setParameters(Object.fromEntries(kept));
@@ -902,25 +937,45 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				onContentUpdated();
 			}
 		},
-		[edges, setEdges, setParameters, onContentUpdated]
+		[edges, setEdges, setParameters, forgetValidations, onContentUpdated]
 	);
 
 	// =====================================================================
 	// Viewport
 	// =====================================================================
 
+	// Centres on the node's canvas position: a node in a group stores its position relative to the group
 	const focusOnNode = useCallback(
 		(nodeId: string) => {
-			const node = getNode(nodeId);
-			if (node?.position) {
-				setCenter(node.position.x + 200, node.position.y, {
+			const position = getInternalNode(nodeId)?.internals.positionAbsolute;
+			if (position) {
+				setCenter(position.x + 200, position.y, {
 					zoom: 2,
 					duration: 800,
 				});
 			}
 		},
-		[getNode, setCenter]
+		[getInternalNode, setCenter]
 	);
+
+	// A node another screen asked to open (the Publish dialog's "Choose another…"): taken for this
+	// pipeline when the canvas is drawn or when the request arrives, and opened once the canvas holds it
+	const [wantedNodeId, setWantedNodeId] = useState<string | undefined>(undefined);
+	// A readonly canvas (a published version in its drawer) takes none: the node opens where it can be changed
+	const projectIdForRequests = isReadonly ? undefined : currentProject?.project_id;
+	useEffect(() => {
+		const waiting = takeOpenNode(projectIdForRequests);
+		if (waiting) setWantedNodeId(waiting);
+		return watchOpenNode((request) => {
+			if (request.projectId === projectIdForRequests) setWantedNodeId(takeOpenNode(projectIdForRequests));
+		});
+	}, [projectIdForRequests]);
+	useEffect(() => {
+		if (!wantedNodeId || !isFlowReady || !nodes.some((node) => node.id === wantedNodeId)) return;
+		focusOnNode(wantedNodeId);
+		setEditingNodeId(wantedNodeId);
+		setWantedNodeId(undefined);
+	}, [wantedNodeId, isFlowReady, nodes, focusOnNode]);
 
 	// =====================================================================
 	// Persistence
@@ -974,6 +1029,10 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			parametersRef.current = { ...(project.parameters ?? {}) };
 			setParametersState(parametersRef.current);
 
+			// What the server said about the nodes' connections was said of
+			// the pipeline before this load; each gear's own check speaks
+			forgetValidations();
+
 			const sortedNodes = sortNodesParentFirst(newNodes as FlowNode[]);
 			const newEdges = getEdgesFromNodes(sortedNodes);
 
@@ -999,7 +1058,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 			return unconfigured;
 		},
-		[loadCanvas, updateProjectLayout, servicesJson]
+		[loadCanvas, updateProjectLayout, servicesJson, forgetValidations]
 	);
 
 	// --- Detect when ReactFlow has measured all nodes -----------------------
@@ -1085,12 +1144,10 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		loadedContentSig.current = incomingSig;
 		lastSentVersion.current = incomingVersion;
 		lastLoadedProjectId.current = incomingProjectId;
+		const before = nodesRef.current;
 		const unconfigured = loadData(currentProject);
-		if (unconfigured > 0) {
-			setConfigSnackbar(unconfigured === 1
-				? '1 node needs configuration. Look for the red gear'
-				: `${unconfigured} nodes need configuration. Look for the red gear`);
-		}
+		loadNoticeRef.current = { shown: unconfigured, before };
+		if (unconfigured > 0) setConfigSnackbar(redGearNotice(unconfigured));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [incomingVersion, incomingProjectId, incomingSig]);
 
@@ -1134,11 +1191,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			unconfigured = updated.filter((n) => (n.data as any)?.formDataValid === false).length;
 		}
 
-		if (unconfigured > 0) {
-			setConfigSnackbar(unconfigured === 1
-				? '1 node needs configuration. Look for the red gear'
-				: `${unconfigured} nodes need configuration. Look for the red gear`);
-		}
+		if (unconfigured > 0) setConfigSnackbar(redGearNotice(unconfigured));
 
 		// Force handle re-registration — invoke-target handles depend on
 		// servicesJson (classType) and may not exist when flowReady fires.

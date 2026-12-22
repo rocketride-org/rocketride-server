@@ -46,7 +46,7 @@ is off unless `DISCORD_LIVE=1` is set; a normal run collects and skips them.
   only when the `DISCORD_E2E_PG_*` variables and `ROCKETRIDE_DISCORD_PG_PASSWORD`
   are set in the harness's environment. The capture node holds no login of its
   own: each case adds a `postgres` connection with those values to the keyring,
-  chooses it for the node at the person's own level, and deletes it after:
+  names it in the node's config, and deletes it after:
   - F32: with no capture table yet, the check before the first insert creates
     `discord_events`, and the question and answer land with the configured
     `captureSource`.
@@ -101,7 +101,7 @@ path, id or token is stored in the repo.
 | `DISCORD_LIVE_IDS_FILE` | all | JSON file with the id map below |
 | `DISCORD_LIVE_<KEY>` | L1, L2 | overrides one top-level key of the id map, e.g. `DISCORD_LIVE_GUILDID` |
 | `ROCKETRIDE_URI` | L3, L4 | engine to run the pipes on |
-| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test, written into the node's settings of each pipe the harness starts |
+| `ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` | L3, L4 | token of the bot under test, held in the Discord connection the harness adds and each pipe it starts names |
 | `DISCORD_E2E_<KEY>` | L3, L4 | overrides one key of the id map's `engine` block, e.g. `DISCORD_E2E_SUPPORTCHANNELID` |
 | `DISCORD_E2E_FULL` | L4 | `1` to run the full suite |
 | `DISCORD_E2E_ENGINE_LOG` | L4, optional; required for F34 | engine log file, grepped for evidence |
@@ -142,13 +142,17 @@ skips the rest with a reason):
 }
 ```
 
-In L3 and L4 the harness starts every pipe with the discord node in settings
-mode: the token of the bot under test (`ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN`
-in the harness's environment) goes in the node's Bot Token, and the guild and
-support channel ids (and, in L3, `teamRoleId` as the role the answers may
+In L3 and L4 the harness adds a `discord` connection of the signed-in person's
+own, under a fresh name, holding the token of the bot under test
+(`ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN` in the harness's environment); every
+pipe it starts names that connection in the discord node's config, and the
+connection is deleted when the engine session closes. The guild and support
+channel ids (and, in L3, `teamRoleId` as the role the answers may
 mention) come from the id map's `engine` block. Nothing is set on the engine
-for them. L3's OpenAI node (`llm_openai_1` in `engine_min.pipe`) takes its key
-from an OpenAI connection chosen for it in Settings > Agent Connections.
+for them. L3's OpenAI node (`llm_openai_1` in `engine_min.pipe`) names the
+connection `OpenAI`: the person the harness signs in as needs an OpenAI
+connection of that name (their own, their home team's or the organization's)
+in Settings > Agent Connections.
 
 `ROCKETRIDE_DISCORD_PG_PASSWORD` (the password of `DISCORD_E2E_PG_USER`) is
 read from the harness's environment too: F32..F34 put it in the capture node's

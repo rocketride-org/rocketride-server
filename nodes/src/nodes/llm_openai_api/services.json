@@ -104,7 +104,8 @@
 			"tool": false,
 			"type": "string",
 			"title": "Model",
-			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)"
+			"description": "Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b)",
+			"placeholder": "The model's name on your server, such as llama3.1"
 		},
 		"llm_openai_api.modelTotalTokens": { "param": true, "tool": false, "type": "number", "title": "Tokens", "description": "Total Tokens", "minimum": 1, "default": 32768 },
 		"llm_openai_api.modelOutputTokens": {
@@ -145,7 +146,8 @@
 		"type": "openai_compatible",
 		"label": "OpenAI-compatible server",
 		"description": "Any server with the OpenAI API, at its own URL, with an API key or none.",
-		"properties": ["llm_openai_api.url", "llm_openai_api.caCertificate", "llm_openai_api.apikey"]
+		"properties": ["llm_openai_api.url", "llm_openai_api.caCertificate", "llm_openai_api.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -157,8 +159,9 @@
 	"test": {
 		"profiles": ["default"],
 		"config": { "model": "mock-model" },
-		// A dummy server and key: the mocked SDK sends nothing
-		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
+		// A dummy server and key: the mocked SDK sends nothing.
+		// The model is free text here, so what it allows is a list
+		"connection": { "fields": { "url": "https://llm.example.com/v1" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": ["*"] } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

@@ -30,7 +30,6 @@ from __future__ import annotations
 import io
 import json
 import sys
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -83,50 +82,11 @@ def _resp(body: dict, status: int = 200, headers: dict | None = None):
     return m
 
 
-def _set_oauth_broker(monkeypatch, value):
-    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
-    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
-    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
-
-
-class TestHostValidation:
-    def test_refresh_url_rejects_untrusted_host(self):
-        with pytest.raises(ValueError, match='not a trusted OAuth broker'):
-            gc.resolve_refresh_url(SVC, 'https://evil.example.com/refresh')
-
-    def test_refresh_url_accepts_builtin_and_server_broker(self, monkeypatch):
-        assert gc.resolve_refresh_url(SVC, 'https://oauth2.rocketride.ai/microsoft/refresh')
-        # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
-        _set_oauth_broker(monkeypatch, 'https://broker.corp.local')
-        assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
-
-    def test_refresh_url_accepts_schemeless_server_broker(self, monkeypatch):
-        _set_oauth_broker(monkeypatch, 'broker.corp.local')
-        assert gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
-
-    def test_refresh_url_ignores_the_broker_variable_in_the_environment(self, monkeypatch):
-        # The node reads the task's command line, never the environment
-        _set_oauth_broker(monkeypatch, None)
-        monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.corp.local')
-        with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
-            gc.resolve_refresh_url(SVC, 'https://broker.corp.local/refresh')
-
-    def test_refresh_url_rejects_http_scheme(self):
-        with pytest.raises(ValueError):
-            gc.resolve_refresh_url(SVC, 'http://oauth2.rocketride.ai/refresh')
-
-    def test_token_uri_must_be_microsoftonline(self):
-        with pytest.raises(ValueError, match='login.microsoftonline.com'):
-            gc.resolve_token_uri(SVC, 'https://evil.example.com/token')
-        ok = gc.resolve_token_uri(SVC, 'https://login.microsoftonline.com/common/oauth2/v2.0/token')
-        assert ok.startswith('https://login.microsoftonline.com')
-
-
 class TestAppOnlyAuth:
     CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
 
     def test_acquires_and_caches_token(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
+        auth = gc.app_auth(SVC, self.CFG)
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T', 'expires_in': 3600})) as u:
             assert auth.token() == 'T'
             assert auth.token() == 'T'  # cached, no second POST
@@ -136,7 +96,7 @@ class TestAppOnlyAuth:
             assert b'client_credentials' in req.data and b'.default' in req.data
 
     def test_expired_token_reacquired(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
+        auth = gc.app_auth(SVC, self.CFG)
         now = 1_700_000_000.0
         with mock.patch.object(gc._time, 'time', return_value=now):
             with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T1', 'expires_in': 3600})):
@@ -148,10 +108,10 @@ class TestAppOnlyAuth:
 
     def test_missing_config_fails_loud(self):
         with pytest.raises(ValueError, match='tenantId'):
-            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'})
+            gc.app_auth(SVC, {'clientId': 'c', 'clientSecret': 's'})
 
     def test_token_http_error_response_is_closed(self):
-        auth = gc.build_auth(SVC, 'service', self.CFG)
+        auth = gc.app_auth(SVC, self.CFG)
         body = io.BytesIO(b'rejected')
         err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
         with mock.patch.object(gc, '_urlopen', side_effect=err):
@@ -160,79 +120,30 @@ class TestAppOnlyAuth:
         assert body.closed
 
 
-class TestBrokerUserAuth:
-    def _payload(self, **over):
-        p = {
-            'access_token': 'A',
-            'refresh_token': 'R',
-            'token_uri': 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-            'oauth_server_url': 'https://oauth2.rocketride.ai/microsoft/refresh',
-            'expiry_date': int((time.time() - 10) * 1000),  # already expired
-            'scope': 'Files.ReadWrite Mail.Read',
-        }
-        p.update(over)
-        return {'userAuth': json.dumps(p)}
+class TestSignedInAuth:
+    """A sign-in connection's token: the node never refreshes it, it reads what the calling instance renewed."""
 
-    def test_refresh_posts_refresh_token_to_broker(self):
-        auth = gc.build_auth(SVC, 'user', self._payload())
-        with mock.patch.object(
-            gc, '_urlopen', return_value=_resp({'access_token': 'B', 'expiry_date': int((time.time() + 3600) * 1000)})
-        ) as u:
-            assert auth.token() == 'B'
-            req = u.call_args[0][0]
-            assert req.full_url == 'https://oauth2.rocketride.ai/microsoft/refresh'
-            assert json.loads(req.data) == {'refresh_token': 'R'}
+    @staticmethod
+    def _signin(**grant):
+        from nodes.core.signin import SignIn
 
-    def test_refresh_200_without_token_is_contract_violation(self):
-        auth = gc.build_auth(SVC, 'user', self._payload())
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'ok': True})):
-            with pytest.raises(ValueError, match='no access token'):
-                auth.token()
+        return SignIn('microsoft', {'fields': {'grant': json.dumps({'access_token': 'A', **grant})}})
 
-    def test_refresh_http_error_is_rejection(self):
-        auth = gc.build_auth(SVC, 'user', self._payload())
-        body = io.BytesIO(b'rejected')
-        err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
-        with mock.patch.object(gc, '_urlopen', side_effect=err):
-            with pytest.raises(ValueError, match='rejected by the broker'):
-                auth.token()
-        assert body.closed
-
-    def test_expired_without_refresh_path_fails_now(self):
-        cfg = self._payload(oauth_server_url=None, refresh_token=None)
-        with pytest.raises(ValueError, match='expired'):
-            gc.build_auth(SVC, 'user', cfg)
-
-    def test_a_tier_the_grant_lacks_is_refused_per_call(self):
-        with pytest.raises(ValueError, match='Mail.Send'):
-            gc.require_token_scopes(SVC, self._payload(), ['Mail.Send'])
-
-    def test_scope_report_reads_payload(self):
-        granted, ok, missing = gc.token_scope_report(SVC, self._payload(), ['Files.Read'])
-        assert 'Files.ReadWrite' in granted and ok and missing == []
-
-    def test_token_expiring_within_leeway_is_refreshed(self):
-        # 30s of life left is inside the 60s leeway: refresh now rather than
-        # risk the token dying mid-request (401 is fatal, not retried).
-        cfg = self._payload(expiry_date=int((time.time() + 30) * 1000))
-        with mock.patch.object(
-            gc, '_urlopen', return_value=_resp({'access_token': 'B', 'expiry_date': int((time.time() + 3600) * 1000)})
-        ) as u:
-            assert gc.build_auth(SVC, 'user', cfg).token() == 'B'
-            assert u.call_count == 1
-
-    def test_numeric_string_expiry_date_is_normalized(self):
-        # JSON-in-a-string config may carry expiry_date as a numeric string;
-        # build_auth must coerce it once so BrokerUserAuth never divides a str.
-        cfg = self._payload(expiry_date=str(int((time.time() + 3600) * 1000)))
+    def test_the_token_is_the_sign_ins(self):
         with mock.patch.object(gc, '_urlopen') as u:
-            assert gc.build_auth(SVC, 'user', cfg).token() == 'A'
+            assert gc.SignedInAuth(self._signin()).token() == 'A'
             assert u.call_count == 0
 
-    def test_garbage_expiry_date_raises_readable_error(self):
-        cfg = self._payload(expiry_date='not-a-number')
-        with pytest.raises(ValueError, match='Excel.*Please disconnect and reconnect your Microsoft account'):
-            gc.build_auth(SVC, 'user', cfg)
+    def test_a_tier_the_sign_in_lacks_is_refused_per_call(self):
+        with pytest.raises(ValueError, match='Mail.Send'):
+            gc.require_granted(SVC, self._signin(scope='Files.ReadWrite Mail.Read').scopes, ['Mail.Send'])
+
+    def test_scope_report_reads_the_grant(self):
+        covered, missing = gc.scope_report(SVC, self._signin(scope='Files.ReadWrite Mail.Read').scopes, ['Files.Read'])
+        assert covered and missing == []
+
+    def test_a_grant_naming_no_scope_is_not_judged(self):
+        assert gc.scope_report(SVC, self._signin().scopes, ['Mail.Send']) == (True, [])
 
 
 class TestRedirectAuthStripping:
@@ -263,14 +174,14 @@ class TestRedirectAuthStripping:
 
 class TestUserBase:
     def test_user_auth_is_me(self):
-        assert gc.user_base({'authType': 'user'}) == '/me'
+        assert gc.user_base({}, True) == '/me'
 
     def test_app_auth_targets_upn(self):
-        assert gc.user_base({'authType': 'service', 'userPrincipalName': 'a@b.com'}) == '/users/a@b.com'
+        assert gc.user_base({'userPrincipalName': 'a@b.com'}, False) == '/users/a@b.com'
 
     def test_app_auth_without_upn_fails(self):
         with pytest.raises(ValueError, match='Acting User'):
-            gc.user_base({'authType': 'service'})
+            gc.user_base({}, False)
 
 
 class TestRequest:
