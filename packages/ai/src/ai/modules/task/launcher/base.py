@@ -326,7 +326,7 @@ async def reap(process: asyncio.subprocess.Process, pipes: Sequence[int] = (1, 2
     has closed, and a process the child left behind (a helper of ``kubectl`` or
     ``docker``) can hold one open for as long as it lives. So this waits for the
     exit itself, gives the output ``CONST_PIPE_GRACE`` seconds to end, then
-    closes this side of the pipes still being read: their readers get what had
+    closes this side of the pipes still open: their readers get what had
     arrived.
 
     Args:
@@ -347,10 +347,34 @@ async def reap(process: asyncio.subprocess.Process, pipes: Sequence[int] = (1, 2
         while any(not pipe.is_closing() for pipe in output) and time.monotonic() < deadline:
             await asyncio.sleep(0.01)
         for pipe in output:
-            # A paused pipe has output nobody has taken yet: it is left for its reader
-            if pipe.is_reading():
-                pipe.close()
+            # A paused one too: what had arrived stays readable, and wait() needs it closed
+            pipe.close()
     await process.wait()
+
+
+async def reap_reading(process: asyncio.subprocess.Process, read: Awaitable[Any], pipes: Sequence[int] = (1, 2)) -> Any:
+    """
+    ``reap`` while ``read`` takes the child's output, and return what it read.
+
+    A cancel of the caller ends the read too, before it is raised: a stream
+    takes one reader at a time, and a roll-back reads the same one again.
+
+    Args:
+        process: The child, killed or ending.
+        read: The read of its output.
+        pipes: As for ``reap``.
+
+    Returns:
+        What ``read`` returned.
+    """
+    reading = asyncio.ensure_future(read)
+    try:
+        await reap(process, pipes)
+        return await reading
+    finally:
+        if not reading.done():
+            reading.cancel()
+            await asyncio.wait([reading])
 
 
 async def reap_said(process: asyncio.subprocess.Process) -> bytes:
@@ -363,9 +387,7 @@ async def reap_said(process: asyncio.subprocess.Process) -> bytes:
     Returns:
         Its stderr, as far as it arrived.
     """
-    reading = asyncio.ensure_future(process.communicate())
-    await reap(process)
-    _, said = await reading
+    _, said = await reap_reading(process, process.communicate())
     return said
 
 

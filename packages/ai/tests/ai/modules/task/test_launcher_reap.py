@@ -97,3 +97,34 @@ async def test_a_command_that_times_out_returns_while_its_pipes_are_held(holders
     error = module.DockerError if cli == 'docker' else module.K8sError
     with pytest.raises(error, match='timed out'):
         await asyncio.wait_for(runner.run(['version'], timeout=1), LIMIT)
+
+
+@pytest.mark.parametrize('first', ['reap_said', 'start_refusal'])
+async def test_stderr_can_be_read_again_after_a_cancelled_read(holders, monkeypatch, first):
+    """A start cancelled while it reads is rolled back, which reads the same stderr again."""
+    monkeypatch.setattr(base, 'CONST_PIPE_GRACE', 1)
+    process = await _start(holders, 0)
+    read = base.reap_said(process) if first == 'reap_said' else dk._start_refusal(process, str)
+    reading = asyncio.ensure_future(read)
+    await asyncio.sleep(0.3)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+    await asyncio.wait_for(base.reap_said(process), LIMIT)
+
+
+async def test_output_nobody_takes_does_not_hold_the_reap(holders):
+    """A pipe paused on a full buffer is closed too, and what had arrived can still be read."""
+    loud = CHILD.replace("write('refused')", "write('x' * 40000)")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        loud,
+        '0',
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=1024,
+    )
+    holders.append(int(await process.stdout.readline()))
+    await asyncio.wait_for(base.reap(process), LIMIT)
+    assert (await asyncio.wait_for(process.stderr.read(), LIMIT)).startswith(b'xxx')
