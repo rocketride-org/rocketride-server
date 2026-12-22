@@ -496,12 +496,11 @@ describe('a refused monitor restore (R403)', () => {
 	});
 
 	it('a monitor request is not written when a trace callback ends the session just before the write', async () => {
-		let client: RocketRideClient | undefined;
 		let loggingOut: Promise<void> | undefined;
-		client = makeClient({
+		const client: RocketRideClient = makeClient({
 			onTrace: (traceType, message) => {
 				// The first monitor request's trace logs out, before the request is written
-				if (traceType === 0 && message.command === 'rrext_monitor' && !loggingOut) loggingOut = client!.logout().catch(() => undefined);
+				if (traceType === 0 && message.command === 'rrext_monitor' && !loggingOut) loggingOut = client.logout().catch(() => undefined);
 			},
 		});
 		const login = loginOutcome(client.login('trace-logout'));
