@@ -24,6 +24,7 @@
 
 import { TransportBase } from './TransportBase.js';
 import { DAPMessage } from '../types/index.js';
+import { ConnectionException } from '../exceptions/index.js';
 import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT, STREAM_EVENT } from '../constants.js';
 
 let NodeWebSocket: typeof import('ws') | undefined;
@@ -344,7 +345,9 @@ export class TransportWebSocket extends TransportBase {
 
 	private async _handlePreOpenFailure(epoch: ConnectionEpoch, error: Error): Promise<void> {
 		if (!this._owns(epoch)) return;
-		this._invalidateEpoch(epoch, error);
+		// A connect that never opens (refused, no such host, TLS, timeout, bad address) is a
+		// ConnectionException, as the docs promise, not a plain Error
+		this._invalidateEpoch(epoch, error instanceof ConnectionException ? error : new ConnectionException({ message: error.message }));
 		await this._cleanupEpoch(epoch);
 	}
 

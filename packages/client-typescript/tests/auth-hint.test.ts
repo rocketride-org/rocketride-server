@@ -147,6 +147,21 @@ test.each([
 	}
 });
 
+test('a setEnv() map without a key falls back to the process ROCKETRIDE_APIKEY, as in Python', async () => {
+	const { client, sent } = keyClient(undefined, '');
+	const saved = process.env.ROCKETRIDE_APIKEY;
+	process.env.ROCKETRIDE_APIKEY = 'PROCESS';
+	try {
+		client.setEnv({});
+		await client.connect();
+		assert.deepEqual(sent, ['PROCESS']);
+	} finally {
+		if (saved === undefined) delete process.env.ROCKETRIDE_APIKEY;
+		else process.env.ROCKETRIDE_APIKEY = saved;
+		await client.detach();
+	}
+});
+
 test('a key given with setEnv() is sent without the whitespace around it', async () => {
 	const { client, sent } = keyClient('CTOR', 'ENV');
 	try {

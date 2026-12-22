@@ -2255,6 +2255,15 @@ describe('RocketRideClient URI normalization', () => {
 		const client = new RocketRideClient({ auth: 'test-key', uri: inputUri });
 		expect((client as any)._uri).toBe(expectedUri);
 	});
+
+	it('falls back to ROCKETRIDE_URI when uri is empty', () => {
+		const client = new RocketRideClient({ auth: 'test-key', uri: '', env: { ROCKETRIDE_URI: 'ws://localhost:5614' } });
+		expect((client as any)._uri).toBe('ws://localhost:5614/task/service');
+	});
+
+	it.each(['ws://', 'wss://', 'http://'])('refuses %s, which has no hostname', (inputUri) => {
+		expect(() => new RocketRideClient({ auth: 'test-key', uri: inputUri })).toThrow(`Invalid URI '${inputUri}': missing hostname`);
+	});
 });
 
 describe('RocketRideClient sendFiles concurrency', () => {

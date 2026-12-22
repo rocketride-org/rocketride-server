@@ -24,6 +24,7 @@
 
 import { EventEmitter } from 'node:events';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
+import { ConnectionException } from '../src/client/exceptions';
 import type { DAPMessage } from '../src/client/types';
 
 /**
@@ -661,7 +662,10 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 			if (failure === 'error') harness.error(socket, new Error('pre-open failure'));
 			else harness.close(socket, 1006, 'pre-open close');
 
-			await expect(connected).resolves.toMatchObject({ status: 'rejected' });
+			const result = await connected;
+			expect(result).toMatchObject({ status: 'rejected' });
+			// A connect that never opens is the documented ConnectionException
+			expect((result as { error: unknown }).error).toBeInstanceOf(ConnectionException);
 			await transport.disconnect();
 			const internals = transport as unknown as {
 				_connectionTimeout?: ReturnType<typeof setTimeout>;

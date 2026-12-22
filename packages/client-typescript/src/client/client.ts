@@ -1061,7 +1061,9 @@ export class RocketRideClient extends DAPClient {
 			}
 		}
 
-		const { auth = config.auth, uri = config.uri || clientEnv.ROCKETRIDE_URI || CONST_DEFAULT_WEB_CLOUD, onEvent, onConnected, onDisconnected, onConnectError, persist, module } = config;
+		const { auth, onEvent, onConnected, onDisconnected, onConnectError, persist, module } = config;
+		// Not a destructuring default: that applies only to undefined, so uri: '' would skip the fallbacks
+		const uri = config.uri?.trim() || clientEnv.ROCKETRIDE_URI?.trim() || CONST_DEFAULT_WEB_CLOUD;
 
 		// Create unique client identifier
 		const clientName = module || `CLIENT-${clientId++}`;
@@ -1227,6 +1229,9 @@ export class RocketRideClient extends DAPClient {
 			const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
+			// 'ws://' plus the path would parse as a host named "task": refuse a URI with no host, as Python does
+			const authority = httpUrl.replace(/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//, '').split(/[/?#]/, 1)[0] ?? '';
+			if (!authority.replace(/^.*@/, '').replace(/:\d*$/, '')) throw new Error(`Invalid URI '${uri}': missing hostname`);
 			return `${httpUrl}${path}`;
 		}
 	}
@@ -1278,10 +1283,12 @@ export class RocketRideClient extends DAPClient {
 				)
 			);
 		}
-		const envKey = this._env['ROCKETRIDE_APIKEY'];
-		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
+		// The configured env's key, else (as Python reads os.environ at login) the process's: setEnv() or
+		// config.env replacing the map never drops a ROCKETRIDE_APIKEY the process has
+		const processKey = typeof window === 'undefined' && typeof process !== 'undefined' ? process.env?.ROCKETRIDE_APIKEY : undefined;
+		const envCredential = [this._env['ROCKETRIDE_APIKEY'], processKey].find((key) => typeof key === 'string' && key.trim() !== '');
 		// A key passed in code wins over ROCKETRIDE_APIKEY, as in Python: the login arg, then the key the last
-		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env.
+		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env, then the process env.
 		// Whitespace around a key is never part of it: a .env saved on Windows or a key mounted from a secret
 		// file ends it with a line break, which the server never matches. Whitespace inside it is kept.
 		return (credential || this._setEnvKey || this._apikey || envCredential || '').trim();
