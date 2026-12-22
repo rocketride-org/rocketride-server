@@ -15,7 +15,7 @@ into a single line. This page shows the exact same change through both lenses.
 Someone upgraded a RAG pipeline in one commit:
 
 - **Swapped the LLM** from OpenAI to Anthropic (`rocketride.llm_openai` →
-  `rocketride.llm_anthropic`, with its `model` changed from `gpt-4o` to `claude-sonnet-4-6`).
+  `rocketride.llm_anthropic`, with its `model` changed from `gpt-6.2-sol` to `claude-sonnet-5-5`).
 - **Tightened the prompt** — added a "cite your sources" instruction.
 - **Inserted a reranker** (`rocketride.rerank_cohere`) between retrieval and the prompt, so
   the retrieved context now flows `qdrant_1 → reranker_1 → prompt_1` instead of
@@ -68,7 +68,7 @@ elided):
 +      "id": "reranker_1",
 +      "provider": "rocketride.rerank_cohere",
 +      "config": {
-+        "profile": "rerank-v3.5",
++        "profile": "rerank-v5.0-pro",
 +        "top_n": 5
 +      },
 +      "input": [
@@ -111,8 +111,8 @@ elided):
 -      "provider": "rocketride.llm_openai",
 +      "provider": "rocketride.llm_anthropic",
        "config": {
--        "model": "gpt-4o"
-+        "model": "claude-sonnet-4-6"
+-        "model": "gpt-6.2-sol"
++        "model": "claude-sonnet-5-5"
        },
        "input": [
          {
@@ -158,7 +158,7 @@ Edges
 
 Config
   llm_1
-    ~ config.model: gpt-4o -> claude-sonnet-4-6
+    ~ config.model: gpt-6.2-sol -> claude-sonnet-5-5
   prompt_1
     ~ config.instructions[0]: Answer using only the retrieved context. -> Answer using only the retrieved context. Cite the source document for every claim.
 
@@ -193,7 +193,7 @@ the CI job below posts on the pull request:
 
 | Node | Field | Change |
 | --- | --- | --- |
-| `llm_1` | `config.model` | `gpt-4o` → `claude-sonnet-4-6` |
+| `llm_1` | `config.model` | `gpt-6.2-sol` → `claude-sonnet-5-5` |
 | `prompt_1` | `config.instructions[0]` | `Answer using only the retrieved context.` → `Answer using only the retrieved context. Cite the source document for every claim.` |
 
 _Layout (ui/viewport) changed._

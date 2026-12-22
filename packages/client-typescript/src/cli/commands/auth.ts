@@ -146,7 +146,7 @@ export function openBrowser(url: string): void {
  * light/dark setting onto these palettes — the web app's own default.
  */
 export const CALLBACK_PALETTES = {
-	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.40)', border: 'rgba(255,255,255,0.08)', buttonBg: '#00b9ec', buttonFg: '#ffffff', success: '#229954', error: '#f44336' },
+	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.60)', border: 'rgba(255,255,255,0.08)', buttonBg: '#00b9ec', buttonFg: '#ffffff', success: '#229954', error: '#f44336' },
 	light: { bg: '#f0efe9', paper: '#e8e7e1', text: '#0a0a0a', muted: 'rgba(10,10,10,0.62)', border: 'rgba(0,0,0,0.15)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
 } as const;
 

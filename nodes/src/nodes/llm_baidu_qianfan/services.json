@@ -133,27 +133,44 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Baidu Qianfan model selection",
-			"default": "ernie-4.5-turbo-128k",
+			"default": "ernie-5.1",
 			"enum": {
+				"ernie-light-dt-1.0": {
+					"title": "ERNIE-Light-DT-1.0",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"ernie-5.1": {
+					"title": "ERNIE 5.1",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"ernie-5.0-thinking-preview": {
+					"title": "ERNIE-5.0-Thinking-Preview",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 8192 }
+					]
+				},
 				"ernie-4.5-turbo-128k": {
-					"title": "ERNIE 4.5 Turbo 128K",
+					"title": "ERNIE-4.5-Turbo-128K",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"ernie-4.5-turbo-32k": {
-					"title": "ERNIE 4.5 Turbo 32K",
+					"title": "ERNIE-4.5-Turbo-32K",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 32768 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
-					]
-				},
-				"ernie-5.0-thinking-preview": {
-					"title": "ERNIE 5.0 Thinking Preview",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 8192 }
 					]
 				},
 				"custom": {
@@ -175,7 +192,8 @@
 		"type": "qianfan",
 		"label": "Baidu Qianfan",
 		"description": "The Baidu Qianfan API, with an API key.",
-		"properties": ["llm_baidu_qianfan.apikey", "llm_baidu_qianfan.region"]
+		"properties": ["llm_baidu_qianfan.apikey", "llm_baidu_qianfan.region"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -186,9 +204,9 @@
 	//		rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["ernie-4.5-turbo-128k"],
+		"profiles": ["ernie-5.1"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "fields": { "region": "china" }, "secretFields": { "apikey": "mock-baidu-qianfan-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "fields": { "region": "china" }, "secretFields": { "apikey": "mock-baidu-qianfan-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

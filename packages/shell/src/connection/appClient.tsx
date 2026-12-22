@@ -54,6 +54,18 @@
 // (the registry version the shell loaded the app from), so the server loads
 // the pipe from exactly the version whose UI is running. A call's own
 // members win, as with `appId`.
+//
+// Every use(), submit() and restart() that sends a pipeline to run, as a
+// body or by reference, also says which app sent it: `sentFrom` is always
+// the scope's app, whatever the call passes. The server keeps it on the run,
+// and consent asks about an app published outside the person's organization
+// before its runs use their connections. `appId` labels whom a run is FOR;
+// `sentFrom` says where it CAME FROM. A name call and a validation send no
+// pipeline to run and carry no mark.
+//
+// This is a convention, not a boundary: app code runs in the shell's own
+// realm and can reach the unmarked client (getClient()) or the session's
+// token. It marks honest apps and accidents only.
 // =============================================================================
 
 import React, { createContext, useContext, useMemo } from 'react';
@@ -70,6 +82,7 @@ interface ISpecOptions {
 	pipeline?: unknown;
 	filepath?: string;
 	app?: { appId?: string; pipe: string; version?: number };
+	sentFrom?: string;
 }
 
 /** Props for {@link AppClientScope}. */
@@ -145,6 +158,22 @@ function stamped<T extends ISpecOptions>(options: T | undefined, app: StampedApp
 }
 
 /**
+ * The options with the app that sent them: a call that sends a pipeline to
+ * run (a body or the app's pipe by reference) carries `sentFrom`, always the
+ * scope's app; a call's own value is replaced, and an unset one filled. A
+ * name call sends no pipeline and is left alone.
+ *
+ * @param options - The call's options.
+ * @param app - The app the scope stamps.
+ * @returns The options to send.
+ */
+function marked<T extends ISpecOptions>(options: T | undefined, app: StampedApp): T | undefined {
+	if (!options) return options;
+	if (options.pipeline === undefined && options.filepath === undefined && options.app === undefined) return options;
+	return { ...options, sentFrom: app.appId };
+}
+
+/**
  * Why a call naming an app pipe cannot be sent: the call names no version, and
  * either it names another app (whose version this scope does not know) or the
  * scope has none. The scope has none when the app's running code came
@@ -177,8 +206,9 @@ const views = new WeakMap<RocketRideClient, Map<string, RocketRideClient>>();
  * A view of `client` that stamps the app on its spec runs.
  *
  * `use()`, `submit()` and `validate()` add the app (see {@link stamped});
- * every other member is the client's own, bound to it, so state, monitors and
- * events stay the shared client's.
+ * `use()`, `submit()` and `restart()` say the app sent them (see
+ * {@link marked}); every other member is the client's own, bound to it, so
+ * state, monitors and events stay the shared client's.
  *
  * @param client - The shared client.
  * @param appId - A stampable app id (see {@link stampableAppId}).
@@ -210,17 +240,19 @@ export function appClientView(client: RocketRideClient, appId: string, version?:
 function createView(client: RocketRideClient, app: StampedApp): RocketRideClient {
 	const use: RocketRideClient['use'] = (options) => {
 		const refusal = unversionedAppPipe(options, app);
-		return refusal ? Promise.reject(refusal) : client.use(stamped(options, app));
+		return refusal ? Promise.reject(refusal) : client.use(marked(stamped(options, app), app));
 	};
 	const submit: RocketRideClient['submit'] = (options) => {
 		const refusal = unversionedAppPipe(options, app);
-		return refusal ? Promise.reject(refusal) : client.submit(stamped(options, app));
+		return refusal ? Promise.reject(refusal) : client.submit(marked(stamped(options, app), app));
 	};
-	// validate() takes no appId: only an app pipe it names is stamped
+	// validate() takes no appId and runs nothing: only an app pipe it names is stamped
 	const validate: RocketRideClient['validate'] = (options) => {
 		const refusal = unversionedAppPipe(options, app);
 		return refusal ? Promise.reject(refusal) : client.validate(options.app !== undefined ? stamped(options, app)! : options);
 	};
+	// restart() puts a new pipeline on a run: the app sent it
+	const restart: RocketRideClient['restart'] = (options) => client.restart({ ...options, sentFrom: app.appId });
 
 	// Each method bound once, so `view.on === view.on` holds as it does on the client
 	const bound = new WeakMap<object, unknown>();
@@ -230,6 +262,7 @@ function createView(client: RocketRideClient, app: StampedApp): RocketRideClient
 			if (prop === 'use') return use;
 			if (prop === 'submit') return submit;
 			if (prop === 'validate') return validate;
+			if (prop === 'restart') return restart;
 			const value: unknown = Reflect.get(target, prop, target);
 			if (typeof value !== 'function') return value;
 			let method = bound.get(value);

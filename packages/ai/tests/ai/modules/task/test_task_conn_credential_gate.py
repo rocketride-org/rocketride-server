@@ -410,9 +410,13 @@ def _team_run(address, task_id):
         userId='owner-1',
         teamId='team-1',
         orgId='org-1',
+        # Its paying org, as the registry indexes it (TaskControl.billing)
+        billing=SimpleNamespace(org_id='org-1', team_id='team-1', user_id='owner-1'),
         deployment=None,
         registered_at=0.0,
         live=True,
+        # No stop has begun ending it
+        stopping=0,
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
         run_ended=False,
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),

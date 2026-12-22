@@ -22,19 +22,21 @@ For every node in the approved topology, in order:
 2. **State what the schema says** before filling: the **required** fields, any **conditional**
    rules in prose ("if `batch_size` set, `max_batch_wait_ms` is required"), and the selector
    (`model`, `profile`, ...) and its branches for LLM/embedding/store nodes. (Forcing function 10.)
-3. **Fill only fields the schema defines.** A node whose schema has no key field (LLM, embedding,
-   store and the other connection-backed nodes) takes its key from the connection chosen for it in
-   Settings > Agent Connections: write no key at all. A node that can also take its own key
-   (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
-   runs on its connection too — never a literal key in a shared pipeline, never a
-   `${ROCKETRIDE_...}` placeholder (nothing fills one). A node with no connection
-   (no `credentials` block, such as `llm_bedrock`) takes its key in its own
-   setting (`accessKey`/`secretKey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
-   credentials are configured out-of-band — `list_integrations` reports per-integration readiness
-   and (with a `name`) returns concrete setup steps to relay to the user. An LLM node selects its model with
-   its `model` selector (other nodes name theirs in the schema, e.g. `embedding_transformer`'s `profile`):
+3. **Fill only fields the schema defines.** No node holds a key. A node whose schema has a
+   `credentials` block (and whose `when`, if any, holds for its config) takes a connection: write
+   `"connection": "<name>"` as the first key of its config, by default the type's standard name
+   (`credentials.label` with characters other than letters, digits, space, `-`, `_`, `.` turned
+   into spaces: `OpenAI`, `Qdrant`, `Telegram bot`). Never a literal key, never a
+   `${ROCKETRIDE_...}` placeholder (nothing fills one). A node that takes no connection names
+   none. Every other value is written in the node's setting; a setting the connection narrows
+   (`credentials.scopes`, such as `model`) must hold a value the connection allows. Secret
+   **values** never travel through tools or the model: over MCP, connections are set up
+   out-of-band — `list_integrations` reports per-integration readiness (`connectionType`,
+   `connectionName`, `status`) and (with a `name`) returns concrete setup steps to relay to the
+   user. An LLM node selects its model with its `model` selector (other nodes name theirs in the
+   schema, e.g. `embedding_transformer`'s `profile`). Pipeline file:
    ```json
-   "config": { "model": "gpt-5" }
+   "config": { "connection": "OpenAI", "model": "gpt-5" }
    ```
    Source nodes need the full source config, not `{}`:
    `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`.
@@ -44,9 +46,9 @@ For every node in the approved topology, in order:
    ```json
    "config": { "model": "gpt-5", "apikey": "sk-...", "max_tokens": 4096 }
    ```
-   Three bugs in one line: an **`apikey` the LLM schema no longer has** (a literal or a
-   placeholder, it is never used: remove it and choose a connection for the node),
-   **no `profile` wrapper**, and **`max_tokens` is not a real field** (the schema calls it
+   Three bugs in one line: an **`apikey` the LLM schema does not have** (a literal or a
+   placeholder: remove it and name the node's connection, `"connection": "OpenAI"`),
+   **no `connection`**, and **`max_tokens` is not a real field** (the schema calls it
    `modelTotalTokens`). Validate, start and publish refuse this line, naming `apikey` and
    `max_tokens` as settings the schema does not declare. Fetch the schema, then copy the `<Good>`
    shape — never type config from memory.
@@ -91,7 +93,7 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 | "I'll run the checklist once at the end" | Per node, as a gate, stated yes/no. A checklist skimmed once is a checklist skipped. |
 | "validate() erred but I fixed it in the text" | A fix you didn't re-validate is a guess. Re-call validate() until errors == []. |
 | "Zero errors but warnings — ship it" | Read each warning; fix or justify. Warnings are often the real bug. |
-| "Hardcode the key just for the test" | Never on a node with a connection: its key is the connection chosen for it, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
+| "Hardcode the key just for the test" | Never on a node with a connection: its key is its connection, and a literal key leaks. A node with no connection takes its key in its own setting. A `${...}` placeholder is never filled. |
 | "Skip the cost gate, it's a small run" | Present Gate C.5 regardless; let the user decide. |
 
 ## Supporting files

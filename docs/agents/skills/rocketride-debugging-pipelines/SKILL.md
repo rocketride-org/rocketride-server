@@ -17,8 +17,7 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    `projectId` + `source` returned by `run_pipeline`/`run_dropper_pipe` (never the task token):
    `log_chapters` to find the run → `log_read` for paged events (≤200/page; follow the cursor) →
    `log_traces` to list per-object traces → `log_trace` for one object's full per-node
-   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 7 days dev / 30 days
-   deploy. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
+   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 30 days. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
    traces** — re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
    `get_traces()` / `get_trace()` (Python) or `getTraces()` / `getTrace()` (TypeScript)
    (`client.log`); a `'flow'` monitor subscription shows a running run's `apaevt_flow` events
@@ -34,8 +33,13 @@ fix to the right phase. No re-running until the cause is identified and the fix 
      blocking I/O → fix the run code in `rocketride-running-pipelines`.
    - **Data** — empty/garbage input, wrong response key (`KeyError`) → check input + `result_types`.
 4. **Propose a specific fix** tied to the evidence: "Node `llm_1` failed: `Invalid API key`. Its
-   OpenAI connection holds a wrong or revoked key (or none is chosen: `TASK_AUTH_REQUIRED`). Fix:
-   update or choose the connection in Settings > Agent Connections, re-validate, re-run." Route to
+   OpenAI connection holds a wrong or revoked key (or its name finds none: `TASK_AUTH_REQUIRED`,
+   reason `name_not_found`). Fix: update the key, or add a connection of that name, in Settings >
+   Agent Connections, re-validate, re-run." A `TASK_AUTH_REQUIRED` refusal lists each node in
+   `missing` with a `reason` and a sentence (`no_connection_name`, `name_not_found`,
+   `connection_disabled`, `sign_in_needed`, `not_allowed`, `connection_mismatch`, `no_keyring`,
+   `unavailable`, `consent_needed`, `admin_consent_needed`); ROCKETRIDE_PIPELINES.md
+   "Connections" gives the fix for each. Route to
    the owning phase. **Do not re-run until the fix is made and `validate()` is clean again.**
 
 ## Common diagnoses (full table in ERROR_TABLE.md)
