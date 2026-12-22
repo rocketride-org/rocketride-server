@@ -68,7 +68,7 @@ CLANG_ALT_VERSION=""        # versioned clang to force via update-alternatives (
 LLVM_APT_VERSION=""         # apt.llvm.org clang major to add when the distro archive lacks it (--system-compiler)
 LLVM_APT_KEY_FILE="scripts/assets/llvm-snapshot.asc"  # vendored apt.llvm.org signing key (repo-root relative; the script cd's there)
 LLVM_TARBALL_PREFIX="$REAL_HOME/toolchains/llvm"  # user-local install root (no root needed to unpack)
-LLVM_TARBALL_FALLBACK="18.1.8"  # used only if the latest 18.x can't be discovered online
+LLVM_TARBALL_FALLBACK="18.1.8"  # the LLVM 18 release to unpack; to move it, change it and its sha256 digests in install_llvm_tarball together
 DUMP_SYMS_DIR="$REAL_HOME/toolchains/bin"  # user-local bin for build tools (dump_syms); on the build PATH via tasks.js
 DUMP_SYMS_VERSION="v2.3.7"  # pinned: the releases/latest API is unauthenticated and rate-limited on CI
 
@@ -714,11 +714,8 @@ install_llvm_tarball() {
             *) echo "ERROR: no prebuilt LLVM tarball for arch $arch; install one manually from https://github.com/llvm/llvm-project/releases"; exit 1 ;;
         esac
 
-        # Latest ver.x point release (no rc); fall back to a known-good pin offline.
-        local pin
-        pin=$(git ls-remote --tags --refs https://github.com/llvm/llvm-project.git "llvmorg-$ver.*" 2>/dev/null \
-              | grep -oE "llvmorg-$ver\.[0-9]+\.[0-9]+$" | sed 's/llvmorg-//' | sort -V | tail -1)
-        [ -z "$pin" ] && pin="$LLVM_TARBALL_FALLBACK"
+        # The reviewed release, not "the latest ver.x": only its bytes have a digest below.
+        local pin="$LLVM_TARBALL_FALLBACK"
 
         local url
         url=$(curl -fsSL "https://api.github.com/repos/llvm/llvm-project/releases/tags/llvmorg-$pin" 2>/dev/null \
@@ -810,10 +807,27 @@ install_dump_syms() {
     # but is IP-rate-limited, and a throttled reply silently skipped the install.
     local url="https://github.com/mozilla/dump_syms/releases/download/$DUMP_SYMS_VERSION/$asset"
 
+    # The binary is run on every build, so only a pinned digest lets it through.
+    local want
+    case "$DUMP_SYMS_VERSION/$asset" in
+        v2.3.7/dump_syms-x86_64-unknown-linux-gnu.tar.xz) want=928f9902244f63be4b3b0acf56963ecad97b7227ecfd9ee645d73683f75a9285 ;;
+        v2.3.7/dump_syms-aarch64-apple-darwin.tar.xz)     want=a96949068ccc62d5dfe9f642e15ecc62910217c661e256eb91e2d0e6266895e7 ;;
+        v2.3.7/dump_syms-x86_64-apple-darwin.tar.xz)      want=4aded3cddac80aed06db65bab1c3d8228c0608296d7fa4168ab0eb12f2022683 ;;
+        *) want="" ;;
+    esac
+    if [ -z "$want" ]; then
+        echo "⚠ no pinned sha256 for dump_syms $DUMP_SYMS_VERSION ($asset) — skipping (symbols won't be generated)"; return 0
+    fi
+
     echo "→ downloading dump_syms ($arch)..."
     local tmp; tmp=$(as_user mktemp -d)
     if ! as_user curl -fSL --retry 3 -o "$tmp/ds.tar.xz" "$url"; then
         as_user rm -rf "$tmp"; echo "⚠ failed to download dump_syms — skipping (symbols won't be generated)"; return 0
+    fi
+    local got
+    if command_exists sha256sum; then got=$(sha256sum "$tmp/ds.tar.xz" | cut -d' ' -f1); else got=$(shasum -a 256 "$tmp/ds.tar.xz" | cut -d' ' -f1); fi
+    if [ "$got" != "$want" ]; then
+        as_user rm -rf "$tmp"; echo "⚠ dump_syms failed its sha256 check — discarded, skipping (symbols won't be generated)"; return 0
     fi
     as_user mkdir -p "$DUMP_SYMS_DIR"
     as_user tar -xJf "$tmp/ds.tar.xz" -C "$tmp"
