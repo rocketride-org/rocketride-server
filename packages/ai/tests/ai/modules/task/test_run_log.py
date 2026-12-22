@@ -2048,7 +2048,7 @@ async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dr
     await live_writer._drain_uploads()
     live_writer.append(stamp(output_event('in-active-during-age-evict')))
     active_during_evict = int(live_writer._active_start_seq)
-    cutoff_shift = run_log.history_seconds(KIND) + 1000
+    cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
     for seg in live_writer._control['segments']:
         seg['startTime'] -= cutoff_shift
         seg['endTime'] -= cutoff_shift
