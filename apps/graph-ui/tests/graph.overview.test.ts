@@ -83,4 +83,11 @@ describe('overview', () => {
 		assert.deepEqual(notes('falkordb', 199, 99), []);
 		assert.deepEqual(notes('neo4j', 200, 100), []);
 	});
+
+	it('counts a FalkorDB pattern with an unlabelled end towards the cap', () => {
+		const rows = Array.from({ length: 100 }, (_, i) => ({ type: 'T', start: i === 0 ? '' : 'A', end: `B${i}` }));
+		const view = overviewOf(parseSchema({ labels: ['A'], relationships: rows }), 'falkordb');
+		assert.equal(view.tiles.find((t) => t.id === 'patterns')?.value, 99);
+		assert.deepEqual(view.capped, ['The node lists at most 100 patterns, so there may be more patterns and relationship types.']);
+	});
 });

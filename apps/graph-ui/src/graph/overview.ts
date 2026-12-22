@@ -52,21 +52,26 @@ export interface IOverview {
 	capped: string[];
 }
 
-/** The most a node's `get_schema` lists of one tile, and what to say at that count. */
+/** The most a node's `get_schema` lists of one thing, and what to say at that count. */
 interface ISchemaCap {
-	tile: IOverviewTile['id'];
+	count: (schema: SchemaView) => number;
 	most: number;
 	note: string;
 }
 
-const LABEL_CAP: ISchemaCap = { tile: 'labels', most: 200, note: 'The node lists at most 200 labels, so there may be more.' };
+const LABEL_CAP: ISchemaCap = { count: (schema) => schema.labels.length, most: 200, note: 'The node lists at most 200 labels, so there may be more.' };
 
-/** The caps the nodes apply (SCHEMA_LABEL_LIMIT and SCHEMA_REL_LIMIT there); Neo4j has none. */
+/**
+ * The caps, SCHEMA_LABEL_LIMIT and SCHEMA_REL_LIMIT: AGE's are in
+ * packages/ai/src/ai/doors/graph.py, FalkorDB's in
+ * nodes/src/nodes/graph_falkordb/IGlobal.py. Neo4j has none.
+ */
 const SCHEMA_CAPS: Record<CypherDialect, ISchemaCap[]> = {
 	neo4j: [],
-	age: [LABEL_CAP, { tile: 'types', most: 100, note: 'The node lists at most 100 relationship types, so there may be more.' }],
-	// FalkorDB cuts the (type, start, end) list, which can drop whole types.
-	falkordb: [LABEL_CAP, { tile: 'patterns', most: 100, note: 'The node lists at most 100 patterns, so there may be more patterns and relationship types.' }],
+	age: [LABEL_CAP, { count: (schema) => schema.relationshipTypes.length, most: 100, note: 'The node lists at most 100 relationship types, so there may be more.' }],
+	// FalkorDB cuts the (type, start, end) rows, which can drop whole types. The
+	// rows are counted, not the patterns shown, which leave out unlabelled ends.
+	falkordb: [LABEL_CAP, { count: (schema) => schema.relationshipRows, most: 100, note: 'The node lists at most 100 patterns, so there may be more patterns and relationship types.' }],
 };
 
 /**
@@ -82,16 +87,15 @@ export function overviewOf(schema: SchemaView, dialect: CypherDialect): IOvervie
 	for (const t of schema.relationshipTypes) {
 		patterns += t.ends.length;
 	}
-	const tiles: IOverviewTile[] = [
-		{ id: 'labels', label: 'Labels', value: schema.labels.length },
-		{ id: 'types', label: 'Relationship types', value: schema.relationshipTypes.length },
-		{ id: 'keys', label: 'Property keys', value: keys.size },
-		{ id: 'patterns', label: 'Patterns', value: patterns },
-	];
 	return {
-		tiles,
+		tiles: [
+			{ id: 'labels', label: 'Labels', value: schema.labels.length },
+			{ id: 'types', label: 'Relationship types', value: schema.relationshipTypes.length },
+			{ id: 'keys', label: 'Property keys', value: keys.size },
+			{ id: 'patterns', label: 'Patterns', value: patterns },
+		],
 		labels: schema.labels.map((l) => ({ name: l.name, properties: l.properties.map((p) => (p.type ? `${p.name} (${p.type})` : p.name)).join(', ') })),
 		types: schema.relationshipTypes.map((t) => ({ type: t.type, ends: t.ends.join(', ') })),
-		capped: SCHEMA_CAPS[dialect].filter((cap) => tiles.some((tile) => tile.id === cap.tile && tile.value >= cap.most)).map((cap) => cap.note),
+		capped: SCHEMA_CAPS[dialect].filter((cap) => cap.count(schema) >= cap.most).map((cap) => cap.note),
 	};
 }
