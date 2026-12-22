@@ -52,7 +52,7 @@ describe('parseSchema', () => {
 	});
 
 	it('never throws on an answer of another shape', () => {
-		for (const junk of [null, 'x', [], { labels: 'Person' }, { labels: [1, ''], nodes: [], relationships: [{ type: 2 }, null] }]) assert.deepEqual(parseSchema(junk), { labels: [], relationshipTypes: [] });
+		for (const junk of [null, 'x', [], { labels: 'Person' }, { labels: [1, ''], nodes: [], relationships: [{ type: 2 }, null] }]) assert.deepEqual(parseSchema(junk), { labels: [], relationshipTypes: [], relationshipRows: 0 });
 	});
 });
 
