@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-21T16:09:49.957Z
-// Source commit: 77bc203f570df5a63cf7da1db9ab18eff1c3f97d
+// Generated:     2026-12-22T11:36:46.221Z
+// Source commit: f5300f4028f7f0f726432057eb2a3b2b7da3ca85
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:remint
+// Produced by:   ./builder shell:freeze
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -180,7 +180,8 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
+     * `TASK_COMPLETED`, `TASK_STOPPED` (also a data request to a task that is
+     * stopping); `TASK_AUTH_REQUIRED` when nodes
      * have no connection to use, listed in `missing`, with `authUrl` and
      * `pipelineKey`); classify on it rather than on the message text, which
      * is written for people and may be reworded.
