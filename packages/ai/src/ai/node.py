@@ -975,8 +975,10 @@ def run():
     import ai.web.metrics  # noqa: F401
 
     # Inject mock modules path if set (for testing): RR_MOCK, which the server
-    # hands its engines by name. Imported here, not at the top: importing
-    # ai.common resolves its requirements, which this process does later anyway
+    # hands its engines by name. One that is not a folder stops the task here,
+    # rather than letting the nodes load the real libraries. Imported here, not
+    # at the top: importing ai.common resolves its requirements, which this
+    # process does later anyway
     from ai.common.server_env import mocks_path
 
     mock_path = mocks_path()
