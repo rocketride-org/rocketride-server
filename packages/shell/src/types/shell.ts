@@ -291,8 +291,10 @@ export interface ShellConnectionEventMap {
 	 * to payment (used by the web pricing page); omit it to show the picker.
 	 * The optional `promo` carries a discount code already validated on the
 	 * pricing page, so the skipped-picker checkout still applies the discount.
+	 * The optional `team` names the team the app goes to once paid (an admin
+	 * approving a member's request), so the checkout can say so.
 	 */
-	'shell:subscribe': { app: ShellAppEntry; plan?: CheckoutPlan; promo?: PromoValidation | null };
+	'shell:subscribe': { app: ShellAppEntry; plan?: CheckoutPlan; promo?: PromoValidation | null; team?: string };
 
 	/**
 	 * The user closed the CheckoutModal for `appId` without subscribing.
@@ -313,6 +315,12 @@ export interface ShellConnectionEventMap {
 
 	/** Navigate back to the My Apps launcher screen. */
 	'shell:myApps': Record<string, never>;
+
+	/**
+	 * A request for an app was sent, cancelled, approved or declined. The
+	 * bell reads its lines again, so its dot follows at once.
+	 */
+	'shell:requestsChanged': Record<string, never>;
 
 	/**
 	 * A product-telemetry fact the shell observed (`auth:complete`). The shell

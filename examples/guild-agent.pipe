@@ -27,11 +27,11 @@
       "provider": "rocketride.tool_guild",
       "name": "Guild.ai",
       "config": {
+        "connection": "Guild",
         "type": "rocketride.tool_guild",
         "owner": "your-guild-owner",
         "workspace": "your-workspace",
         "agent": "your-agent",
-        "baseUrl": "https://app.guild.ai",
         "resultMode": "wait",
         "timeout": 300
       },

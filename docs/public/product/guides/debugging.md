@@ -128,7 +128,7 @@ for track in timeline['chapters']:
     print(track['beginTime'], track.get('endTime'), track.get('outcome'))
 ```
 
-Runs are kept for up to 7 days on a dev stream and up to 30 days on a deployment. See
+Runs are kept for up to 30 days. See
 [Run logs](/clients/python/logs) and [Observability](/guides/observability).
 To send traces and metrics to your own tooling, use the
 [OpenTelemetry bridge](/clients/python/otel-bridge).

@@ -39,7 +39,10 @@ NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_pinecone'
 PACKAGE = '_store_pinecone_under_test'
 
 #: A connection as the server serves it, by short field names.
-FIELDS = {'apikey': 'pcsk_the-key', 'scopes': ['rocketride']}
+FIELDS = {'apikey': 'pcsk_the-key'}
+
+#: What that connection allows: the node's default collection.
+SCOPES = {'collection': ['rocketride']}
 
 #: The sentence a connection holding a blank key is refused with.
 NO_KEY = 'Pinecone: no API key: check the connection chosen for this node in Agent Connections'
@@ -63,15 +66,15 @@ def _branches(service: dict) -> dict:
 # =============================================================================
 
 
-def test_the_service_declares_a_pinecone_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
+def test_the_service_declares_a_pinecone_credential_scoped_by_its_collection():
+    """The collection is scoped: each call's is checked against what the node's connection allows."""
     declared = _service().get('credentials') or {}
 
     assert {k: v for k, v in declared.items() if k != 'description'} == {
         'type': 'pinecone',
         'label': 'Pinecone',
-        'properties': ['pinecone.apikey', 'pinecone.scopes'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
+        'properties': ['pinecone.apikey'],
+        'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
@@ -85,18 +88,12 @@ def test_neither_index_type_holds_the_key():
         assert properties == [{'base': 'vector.score', 'param': True}, 'pinecone.collection', 'pinecone.serverName']
 
 
-def test_the_connection_holds_a_secret_key_and_the_collections_it_may_reach():
-    """The connection's form: the key (a required secret, by its base) and the collections, modelled on astra's."""
+def test_the_connection_holds_a_secret_key_and_no_field_for_what_it_allows():
+    """The connection's form is the key (a required secret, by its base); what it allows is kept beside its fields."""
     definitions = _service()['propertyDefinitions']
 
     assert definitions['pinecone.apikey'] == {'base': 'vector.apikey', 'required': True}
-    assert definitions.get('pinecone.scopes') == {
-        'type': 'array',
-        'title': 'Collections',
-        'description': 'The collections this connection may reach. With none listed it reaches none.',
-        'item': {'name': 'collection', 'type': 'string', 'title': 'Collection'},
-        'default': [],
-    }
+    assert 'pinecone.scopes' not in definitions
 
 
 def test_the_services_file_has_no_legacy_section():
@@ -110,7 +107,7 @@ def test_the_test_connection_lists_the_collection_the_test_node_uses():
     connection = service['test'].get('connection') or {}
     collection = service['propertyDefinitions']['pinecone.collection']['default']
 
-    assert collection in connection.get('fields', {}).get('scopes', [])
+    assert collection in connection.get('scopes', {}).get('collection', [])
     assert set(connection.get('secretFields', {})) == {'apikey'}
 
 
@@ -123,14 +120,14 @@ class _StoreGlobalBase:
     """The store base as the node's IGlobal uses it: it fetches the node's connection, when it names one, and builds one client."""
 
     CREDENTIAL_TYPE = ''
-    CREDENTIAL_TARGET = ''
-    scopes = ()
+    SCOPED_SETTINGS = ()
+    connection = None
 
     def beginGlobal(self):
         creds = None
         if self.CREDENTIAL_TYPE:
             creds = self.server.credentials(self.CREDENTIAL_TYPE)
-            self.scopes = tuple(creds.fields.get('scopes') or ())
+            self.connection = creds
         self.client = self._build_client(creds)
 
     def endGlobal(self):
@@ -185,7 +182,7 @@ def _prepared(monkeypatch, fields=None, refuse=None):
     from rocketlib.testing.credentials import StandInServer
 
     IGlobal, driver = _load_iglobal(monkeypatch)
-    server = StandInServer({'pinecone': dict(FIELDS if fields is None else fields)})
+    server = StandInServer({'pinecone': dict(FIELDS if fields is None else fields)}, scopes={'pinecone': SCOPES})
     if refuse is not None:
         server.refuse('pinecone', *refuse)
 
@@ -209,10 +206,10 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, driver, server = _begun(monkeypatch, fields={**FIELDS, 'apikey': f'  {FIELDS["apikey"]} '})
 
-    assert server.fetches == [('pinecone', ())]
+    assert server.fetches == ['pinecone']
     driver.Pinecone.assert_called_once_with(api_key=FIELDS['apikey'])
     assert iglobal.client is driver.Pinecone.return_value
-    assert iglobal.scopes == ('rocketride',)
+    assert iglobal.connection.allows('collection', 'rocketride')
 
 
 @pytest.mark.parametrize('apikey', ['', '   '], ids=['empty', 'spaces'])
@@ -224,7 +221,7 @@ def test_a_blank_key_in_the_connection_is_refused_before_any_client_is_built(api
             iglobal.beginGlobal()
 
     assert str(refused.value) == NO_KEY
-    assert server.fetches == [('pinecone', ())]
+    assert server.fetches == ['pinecone']
     assert driver.Pinecone.call_count == 0
     assert iglobal.client is None
 
@@ -265,15 +262,15 @@ def test_a_config_that_still_holds_the_key_does_not_resolve(profile):
         resolveConfig(schema, {'profile': profile, 'apikey': 'pcsk_a-saved-key', 'collection': 'docs'})
 
 
-def test_a_call_naming_a_collection_the_connection_does_not_list_is_refused(monkeypatch):
-    """The real store base: a listed collection opens its store on the caller's client; another is refused first."""
-    from ai.common.targets import TargetRefused
+def test_a_call_naming_a_collection_the_connection_does_not_allow_is_refused(monkeypatch):
+    """The real store base: an allowed collection opens its store on the caller's client; another is refused first."""
+    from rocketlib.credentials import CredentialRefused
     from rocketlib.testing.credentials import StandInServer
 
     from nodes.store_pinecone.IGlobal import IGlobal
 
-    # What makes the store base judge a call's collection against the connection's list
-    assert (IGlobal.CREDENTIAL_TYPE, IGlobal.CREDENTIAL_TARGET) == ('pinecone', 'collection')
+    # What makes the store base judge a call's collection against the connection
+    assert (IGlobal.CREDENTIAL_TYPE, IGlobal.SCOPED_SETTINGS) == ('pinecone', ('collection',))
 
     # The driver's requirements are installed in the engine; the check that installs them is not run here
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *_args: None))
@@ -289,17 +286,21 @@ def test_a_call_naming_a_collection_the_connection_does_not_list_is_refused(monk
     glb = _Global()
     glb.glb = types.SimpleNamespace(logicalType='rocketride.pinecone', connConfig={}, id='store_1', name='store_1')
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
-    glb.server = StandInServer({'pinecone': {'apikey': FIELDS['apikey'], 'scopes': ['docs']}})
+    glb.server = StandInServer(
+        {'pinecone': {'apikey': FIELDS['apikey']}},
+        scopes={'pinecone': {'collection': ['docs']}},
+        names={'pinecone': 'Docs'},
+    )
     schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     glb.beginGlobal()
     try:
         listed = glb.store_for(resolveConfig(schema, {'collection': 'docs'}))
-        with pytest.raises(TargetRefused) as refused:
+        with pytest.raises(CredentialRefused) as refused:
             glb.store_for(resolveConfig(schema, {'collection': 'other'}))
     finally:
         glb.endGlobal()
 
     assert isinstance(listed, driver.Store) and listed.client is pinecone.return_value
-    assert str(refused.value) == "This connection does not cover the collection 'other': it covers 'docs'"
+    assert str(refused.value) == 'Docs (yours) does not allow other'
     pinecone.assert_called_once_with(api_key=FIELDS['apikey'])

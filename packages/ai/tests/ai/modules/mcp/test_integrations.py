@@ -112,6 +112,9 @@ def test_list_integrations_description_names_the_set_on_the_node_status_and_no_v
     assert 'Entries include setup instructions you can relay to the user.' in tool.description
     assert 'status "set on the node"' in tool.description
     assert 'stored with the pipeline' in tool.description
+    # A coding agent names the connection in the node's config; no default is used
+    assert '"connection": "<name>"' in tool.description
+    assert 'default' not in tool.description.lower()
     for text in (tool.description, registry.hints('list_integrations').reason):
         assert 'variable' not in text.lower()
 
@@ -447,16 +450,19 @@ def _openai_record(**extra):
     """A credentials.list record whose non-secret fields carry values no reply may repeat."""
     return {
         'id': 'conn-1',
-        'name': 'Team OpenAI',
+        'name': 'OpenAI',
         'scope': 'team',
         'scopeId': 'team-secret-id',
         'scopeName': 'Research',
+        'teamId': 'team-secret-id',
         'type': 'openai',
         'origin': 'https://private.example',
         'status': 'active',
         'fields': {'url': 'https://private.example'},
         'scopes': [],
         'canEdit': False,
+        # The caller's own lookup of the name finds it
+        'used': True,
         **extra,
     }
 
@@ -465,16 +471,14 @@ def _connection_engine(definitions=None, **overrides):
     kwargs = {
         # xai is not served here; anthropic is served but nobody has one
         'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
-        # The record is the caller's home team's, so it serves their own runs
         'credential_records': [_openai_record()],
-        'credential_context': {'homeTeam': {'id': 'team-secret-id', 'name': 'Research'}},
     }
     kwargs.update(overrides)
     return _engine(_connection_definitions() if definitions is None else definitions, **kwargs)
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_lists_connection_nodes_with_their_readiness():
+async def test_list_integrations_lists_connection_nodes_with_their_readiness_by_name():
     engine = _connection_engine()
     registry = ToolRegistry()
     integrations.register(registry)
@@ -486,18 +490,16 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
         'name': 'llm_openai',
         'title': 'OpenAI',
         'status': 'connected',
-        'connection': 'openai',
+        'connectionType': 'openai',
+        'connectionName': 'OpenAI',
     }
     assert by_name['llm_anthropic']['status'] == 'available'
     assert by_name['llm_xai']['status'] == 'unavailable here'
     # The secret-only nodes keep their own status and carry no connection
     assert by_name['rocketride.store_pinecone']['status'] == 'set on the node'
-    assert 'connection' not in by_name['rocketride.store_pinecone']
-    # Three round trips whatever the number of types: types, one unfiltered
-    # list and the context
-    assert engine.credential_types_calls == 1
-    assert engine.credential_list_calls == 1
-    assert engine.credential_context_calls == 1
+    assert not {'connection', 'connectionType', 'connectionName'} & set(by_name['rocketride.store_pinecone'])
+    # Two round trips whatever the number of types: types and one unfiltered list
+    assert (engine.credential_types_calls, engine.credential_list_calls) == (1, 1)
 
 
 @pytest.mark.asyncio
@@ -509,7 +511,7 @@ async def test_list_integrations_lists_a_secret_only_node_through_its_block_once
     engine = _connection_engine(
         definitions,
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}, {'type': 'pinecone', 'label': 'Pinecone'}],
-        credential_records=[_openai_record(id='conn-2', name='Vectors', type='pinecone', scope='user')],
+        credential_records=[_openai_record(id='conn-2', name='Pinecone', type='pinecone', scope='user')],
     )
     registry = ToolRegistry()
     integrations.register(registry)
@@ -521,21 +523,21 @@ async def test_list_integrations_lists_a_secret_only_node_through_its_block_once
         'name': 'rocketride.store_pinecone',
         'title': 'Pinecone',
         'status': 'connected',
-        'connection': 'pinecone',
+        'connectionType': 'pinecone',
+        'connectionName': 'Pinecone',
     }
     assert detail['fields'] == []
-    assert detail['connection'] == 'pinecone'
-    assert detail['setup']['connections'] == [{'id': 'conn-2', 'name': 'Vectors', 'level': 'user'}]
+    assert detail['connectionType'] == 'pinecone'
+    assert detail['setup']['connections'] == [{'id': 'conn-2', 'name': 'Pinecone', 'level': 'user', 'status': 'active'}]
     assert 'settings' not in detail['setup']
     # The node without a block is still set on the node
     assert rows['rocketride.store_qdrant']['status'] == 'set on the node'
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_does_not_count_a_team_the_caller_only_administers():
-    # The caller administers 'team-secret-id' but their home team is another:
-    # the ladder never resolves their runs to the administered team
-    engine = _connection_engine(credential_context={'homeTeam': {'id': 'team-other', 'name': 'Other'}})
+async def test_list_integrations_does_not_count_a_row_the_callers_lookup_does_not_find():
+    # A team the caller only administers, or a team's they have overridden: list answers it as not used
+    engine = _connection_engine(credential_records=[_openai_record(used=False)])
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -546,8 +548,20 @@ async def test_list_integrations_does_not_count_a_team_the_caller_only_administe
 
 
 @pytest.mark.asyncio
-async def test_list_integrations_a_failed_context_read_is_unconfirmed():
-    engine = _connection_engine(credential_context=RuntimeError('no session'))
+async def test_list_integrations_does_not_count_a_connection_under_another_name():
+    engine = _connection_engine(credential_records=[_openai_record(name='Team OpenAI')])
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'llm_openai'})
+
+    assert result['status'] == 'available'
+    assert '"connection": "<name>"' in result['setup']['how']
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_a_failed_list_read_is_unconfirmed():
+    engine = _connection_engine(credential_records=RuntimeError('no session'))
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -582,11 +596,11 @@ async def test_list_integrations_detail_of_a_connection_node_names_connections_o
 
     assert result['ok'] is True
     assert result['status'] == 'connected'
-    assert result['connection'] == 'openai'
+    assert (result['connectionType'], result['connectionName']) == ('openai', 'OpenAI')
     assert result['scopes'] == []
     assert result['fields'] == []
     assert 'wiring' not in result
-    assert result['setup']['connections'] == [{'id': 'conn-1', 'name': 'Team OpenAI', 'level': 'team'}]
+    assert result['setup']['connections'] == [{'id': 'conn-1', 'name': 'OpenAI', 'level': 'team', 'status': 'active'}]
     assert 'Settings > Agent Connections' in result['setup']['how']
     # No value of the connection reaches the model: not its fields, origin or owner
     reply = json.dumps(result)

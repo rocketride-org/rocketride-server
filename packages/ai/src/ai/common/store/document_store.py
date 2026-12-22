@@ -845,9 +845,13 @@ class VectorStoreToolMixin:
         store node but the managed ones). A string value is parsed like a
         config switch, so ``'false'`` and ``'0'`` are off rather than truthy; an empty or
         unrecognised string falls back to the class default, never to on.
+        Off, whatever the setting says, when the caller's connection handed the
+        node no write login (its IGlobal's ``may_write``).
         """
         from ai.common.utils import parse_bool
 
+        if getattr(getattr(self, 'IGlobal', None), 'may_write', True) is False:
+            return False
         default = parse_bool(getattr(getattr(self, 'IGlobal', None), 'allow_write', True), default=True)
         return parse_bool(self._vectordb_setting('allow_write', default), default=default)
 

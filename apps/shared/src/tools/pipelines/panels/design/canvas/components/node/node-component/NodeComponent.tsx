@@ -54,11 +54,13 @@ import { Edge, Position } from '@xyflow/react';
 import { useFlowGraph } from '../../../context/FlowGraphContext';
 import { useFlowProject } from '../../../context/FlowProjectContext';
 import { useFlowPreferences } from '../../../context/FlowPreferencesContext';
+import { useFlowConnections } from '../../../context/FlowConnectionsContext';
 import ConditionalRender from '../../ConditionalRender';
 import { INodeData, IService, IServiceCatalog, IServiceLane, INodeLayout, IServiceCapabilities, ITaskState } from '../../../types';
 import { openToolNotesFor } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { pipelineExampleParams } from 'shared/tools/pipelines/panels/params/callExamples';
 import { sourceInputLanes } from 'shared/tools/pipelines/panels/params/callBody';
+import { configWarningsOf, warningBadgeOf } from 'shared/tools/pipelines/nodeWarnings';
 
 import NodeTop from './top';
 import NodeHeader from './header';
@@ -149,6 +151,12 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	const displayTitle = data.name || service?.title;
 	const displayDescription = data.description || service?.description;
 
+	// What stops this node's connection from serving it, by the one check the
+	// node panel's Save and the "Connections required" dialog also use; it is
+	// recomputed whenever the node's config or the connections change
+	const { problemOf } = useFlowConnections();
+	const connectionProblem = problemOf(id, service, data.config);
+
 	// What the endpoint modal and a source's opened links are called: the
 	// pipeline's display name (its `name`) with this node's title beside it
 	const { currentProject } = useFlowProject();
@@ -201,11 +209,15 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 		return Math.max(taskStatus.failedCount || 0, taskStatus.errors?.length || 0);
 	}, [isSourceNode, taskStatus]);
 
-	/** Warning count for the source node badge. */
-	const warningCount = useMemo(() => {
+	/** Warning count of a source node's run. */
+	const runWarningCount = useMemo(() => {
 		if (!isSourceNode || !taskStatus) return 0;
 		return taskStatus.warnings?.length || 0;
 	}, [isSourceNode, taskStatus]);
+
+	/** The warning badge: what the node's settings warn of (a deprecated choice in use), and a source's run warnings. */
+	const settingsWarnings = useMemo(() => configWarningsOf(service as never, data.config, data.provider), [service, data.config, data.provider]);
+	const warningBadge = warningBadgeOf(runWarningCount, settingsWarnings);
 
 	// =========================================================================
 	// Section visibility flags — drive the bottom cap background color
@@ -263,14 +275,15 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 	return (
 		<>
-			{/* Play/stop button on source nodes — slides out from the left edge */}
-			{isSourceNode && <RunButton nodeId={id} />}
+			{/* Play/stop button on source nodes — slides out from the left edge; on a
+			    request source it presses the start, so the place to ask opens when ready */}
+			{isSourceNode && <RunButton nodeId={id} {...(startTool.button ? { start: { onStart: startTool.onStart, busy: startTool.busy } } : {})} />}
 
 			{/* Top cap + optional invoke target diamond */}
 			<NodeTop id={id} edges={edges} isInvocable={isInvocable} setQuickAddState={isLocked ? undefined : setQuickAddState} />
 
 			{/* Header — icon, title, class type, gear, overflow menu, error badge */}
-			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={isSourceNode ? warningCount : undefined} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} paramCount={paramCount} />
+			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} connectionProblem={connectionProblem} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={warningBadge.count} warningTitle={warningBadge.title} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} paramCount={paramCount} />
 			{children}
 
 			{/* Data lanes — input/output handles */}

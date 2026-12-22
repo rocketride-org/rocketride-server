@@ -17,11 +17,12 @@ Flow: `chat_1 → embedding_1 → qdrant_1 → llm_1 → response_1`
 | chat_1 | rocketride.chat (source) | `_source` → `questions` | conversational input (`client.chat()`) |
 | embedding_1 | rocketride.embedding_transformer | `questions` → `questions` | vectorize the query (profile `miniAll`) |
 | qdrant_1 | rocketride.qdrant (search) | `questions` → `questions` | retrieve context (collection `docs`, written in; its server is a connection) |
-| llm_1 | rocketride.llm_openai | `questions` → `answers` | answer with context (model `gpt-4o`) |
+| llm_1 | rocketride.llm_openai | `questions` → `answers` | answer with context (model `gpt-6.2-sol`) |
 | response_1 | rocketride.response_answers | `answers` → — | return the answer |
 
 Notes: the query embedding model must match the one used to ingest the docs. The LLM key is an
-OpenAI connection, chosen for `llm_1` in Settings > Agent Connections. Ingest the docs first with
+OpenAI connection, which `llm_1` names (`"connection": "OpenAI"`); `qdrant_1` names a Qdrant
+connection the same way (`"connection": "Qdrant"`). Ingest the docs first with
 `document-ingestion.pipe`.
 
 ---

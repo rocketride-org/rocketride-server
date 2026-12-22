@@ -10,9 +10,10 @@
 	//
 	// Optional:
 	//     Local property definitions. Authentication and the store mode are
-	//     selectors: the user name and password exist on the basic-auth
-	//     branch, the embedding dimension and score on the vector-store
-	//     branch. Everything else is stored flat.
+	//     selectors: basic authentication's server, user and password are its
+	//     OpenSearch connection's (see "credentials" below), the embedding
+	//     dimension and score are the vector-store branch's. Everything else is
+	//     stored flat.
 	//
 	"propertyDefinitions": {
 		"opensearch.host": {
@@ -26,17 +27,6 @@
 			"type": "string",
 			"description": "The name of the collection to use for the OpenSearch index. Only lowercase letters, numbers, and underscores are allowed.",
 			"default": "rocketride"
-		},
-		"opensearch.username": {
-			"title": "Username",
-			"type": "string",
-			"default": "admin"
-		},
-		"opensearch.password": {
-			"title": "Password",
-			"type": "string",
-			"secret": true,
-			"required": true
 		},
 		"opensearch_connection.url": {
 			"title": "URL",
@@ -92,12 +82,14 @@
 			]
 		},
 		"opensearch.search": {
+			"advanced": true,
 			"title": "Customize Indexing Search Behavior",
 			"type": "boolean",
 			"default": false,
 			"description": "Customize the search behavior of the index with the options below. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs."
 		},
 		"opensearch.matchOperator": {
+			"advanced": true,
 			"type": "string",
 			"title": "Match Operator",
 			"description": ["Controls how multiple query terms are matched: ", "'or' (default) matches documents containing ANY of the query terms, ", "'and' matches documents containing ALL of the query terms, ", "'exact' requires the exact phrase to appear in order (phrase matching)."],
@@ -109,6 +101,7 @@
 			]
 		},
 		"opensearch.slop": {
+			"advanced": true,
 			"title": "Slop",
 			"type": "integer",
 			"default": 0,
@@ -116,12 +109,14 @@
 			"description": "The number of words to allow between terms when exact phrase search is enabled."
 		},
 		"opensearch.highlight": {
+			"advanced": true,
 			"title": "Return contextual snippets",
 			"type": "boolean",
 			"default": false,
 			"description": "Use the unified highlighter to return snippets around matches."
 		},
 		"opensearch.fragment_size": {
+			"advanced": true,
 			"title": "Snippet size (characters)",
 			"type": "integer",
 			"default": 250,
@@ -140,18 +135,15 @@
 			"name": "auth",
 			"type": "string",
 			"title": "Authentication",
-			"description": "How the node signs in to the server. With basic authentication the host is reached over HTTPS. With an OpenSearch connection the server, user and password are the connection's (Settings > Agent Connections), reached over HTTPS at the connection's URL; the Host above is not used.",
+			"description": "How the node signs in to the server. With basic authentication the server, user and password are the node's OpenSearch connection's (Settings > Agent Connections), reached over HTTPS at the connection's URL; the Host above is not used. With no authentication the node reaches the Host above and sends no login.",
 			"default": "basic",
 			"enum": {
+				// The server, user and password are the node's OpenSearch connection's
 				"basic": {
-					"title": "Basic authentication",
-					"properties": ["opensearch.username", "opensearch.password"]
+					"title": "Basic authentication (OpenSearch connection)"
 				},
 				"none": {
 					"title": "No authentication"
-				},
-				"connection": {
-					"title": "OpenSearch connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -241,18 +233,18 @@
 	},
 	//
 	// Optional:
-	//     The connection mode (auth "connection"): an OpenSearch connection the
+	//     Basic authentication's connection: an OpenSearch connection the
 	//     server holds, its URL, user, password and an optional CA. The node
 	//     fetches it when it starts, with self.server.credentials('opensearch'),
 	//     and signs in only to the connection's server over HTTPS, never to the
-	//     node's Host. basic and none, and every stored pipeline, ask for no
-	//     connection and run as before.
+	//     node's Host. No authentication holds no secret and takes no
+	//     connection. "when" names the selector only.
 	//
 	"credentials": {
 		"type": "opensearch",
 		"label": "OpenSearch",
 		"description": "An OpenSearch cluster, with a user and password (basic authentication) and, for a cluster behind a private CA, that CA's certificate. The node signs in only to the connection's server, over HTTPS.",
 		"properties": ["opensearch_connection.url", "opensearch_connection.username", "opensearch_connection.password", "opensearch_connection.caCertificate"],
-		"when": { "auth": ["connection"] }
+		"when": { "auth": ["basic"] }
 	}
 }
