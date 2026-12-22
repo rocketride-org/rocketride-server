@@ -134,12 +134,14 @@
 			]
 		},
 		"elasticsearch.search": {
+			"advanced": true,
 			"title": "Customize Indexing Search Behavior",
 			"type": "boolean",
 			"default": false,
 			"description": "Customize the search behavior of the index with the options below. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs."
 		},
 		"elasticsearch.matchOperator": {
+			"advanced": true,
 			"type": "string",
 			"title": "Match Operator",
 			"description": ["Controls how multiple query terms are matched: ", "'or' (default) matches documents containing ANY of the query terms, ", "'and' matches documents containing ALL of the query terms, ", "'exact' requires the exact phrase to appear in order (phrase matching)."],
@@ -151,6 +153,7 @@
 			]
 		},
 		"elasticsearch.slop": {
+			"advanced": true,
 			"title": "Slop",
 			"type": "integer",
 			"default": 0,
@@ -158,12 +161,14 @@
 			"description": "The number of words to allow between terms when exact phrase search is enabled."
 		},
 		"elasticsearch.highlight": {
+			"advanced": true,
 			"title": "Return contextual snippets",
 			"type": "boolean",
 			"default": false,
 			"description": "Use the unified highlighter to return snippets around matches."
 		},
 		"elasticsearch.fragment_size": {
+			"advanced": true,
 			"title": "Snippet size (characters)",
 			"type": "integer",
 			"default": 250,

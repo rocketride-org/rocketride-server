@@ -92,10 +92,15 @@ export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence
  * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
  * A Question sent with a broken turn rule is refused when the engine reads it.
  * `provider_error` gives only the exception type; the full text is in the engine log.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
  */
 export interface AnswerError {
 	code: 'tools_unsupported' | 'invalid_request' | 'provider_error';
 	message: string;
+	/** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+	reason?: 'not_allowed';
 }
 
 /**

@@ -31,10 +31,11 @@
  * fake host built from the in-memory workspace.
  */
 
+import type { ComponentType, ReactNode } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice } from './model';
+import type { ModelChoice, Provider, ProviderId, ProviderOffer } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -367,6 +368,74 @@ export interface AgentHost {
 	 * telemetry (tests) leave it out, and nothing is reported. Each turn binds it with turnReport.
 	 */
 	readonly report?: AgentReport;
+	/**
+	 * A start screen a new conversation shows in place of its chat while the thread is empty, with its own
+	 * prompt box (the composer is drawn from the first message on). `shown()` says, live, whether the host wants it now
+	 * (rocket-ui: Builder mode); when it is false, or the host leaves this out, the stock welcome shows.
+	 */
+	startScreen?: AgentStartScreen;
+}
+
+/** What a conversation's start screen is drawn with: the conversation it starts. */
+export interface AgentStartViewProps {
+	/** The conversation (its tab is the static doc `tool:agent/<id>`). */
+	readonly sessionId: string;
+	/** True while nothing can be sent (no connection). */
+	readonly disabled: boolean;
+	/**
+	 * The conversation's unsent text, held by the chat and shared with its composer: text typed here
+	 * is still in the box when it is drawn again, and is in the composer when the composer is drawn.
+	 */
+	readonly draft?: { get(): string; set(text: string): void };
+	/** Sends the first message of this conversation; the thread then replaces the start screen. */
+	onSend(text: string): void;
+	/** The conversation's model, so the start screen can connect a provider and show the picker. */
+	readonly model: AgentStartModel;
+}
+
+/** The conversation's model, as its start screen connects and shows it. */
+export interface AgentStartModel {
+	/**
+	 * The model a turn would ask, by the turn's rule (AgentSession.modelAmong): among `providers`, the
+	 * conversation's own model or the last pick first, else the default of a provider among `ready`, else the
+	 * conversation's model as it stands. The conversation's own model on a provider in `unread` is kept, as the
+	 * turn keeps it. It can answer now only when its provider is among `ready`. Undefined when none would be
+	 * taken and the conversation has no model.
+	 *
+	 * @param providers - Every provider the model menu shows.
+	 * @param ready - Those whose connection can serve now.
+	 * @param unread - The providers left out of `providers` because their node could not be read.
+	 */
+	pick(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[]): ModelChoice | undefined;
+	/** Sets the conversation's model for its next turn; it is also the last pick, which a new conversation starts from. */
+	set(choice: ModelChoice): void;
+	/** The conversation's model picker, as the composer shows it. */
+	readonly picker: ReactNode;
+	/**
+	 * Opens the connection screen over the conversation for a connection of the type and the name: the one the
+	 * name finds for the person, or a new one of that type with that name offered; on the choices of `service`
+	 * (the provider's chat node). A new connection saved there starts the conversation on that provider.
+	 */
+	openConnection(type: string, name: string, service: string): void;
+	/**
+	 * Adds the person's own connection of the provider's type from its key alone, under the type's standard
+	 * name, then starts the conversation on the provider's default model.
+	 *
+	 * @param provider - A provider whose type takes only a key (the shell's keyFieldOf), and that has no connection of its name yet.
+	 * @param key - The key, as pasted.
+	 * @throws The server's refusal, or why it was not sent; the message never holds the key.
+	 */
+	addKey(provider: ProviderOffer, key: string): Promise<void>;
+}
+
+/** A host's start screen for an empty conversation (AgentHost.startScreen). */
+export interface AgentStartScreen {
+	/** Whether the start screen shows now (read through useSyncExternalStore). */
+	shown(): boolean;
+	/** Calls `onChange` whenever `shown()` may have changed; returns the unsubscribe. */
+	subscribe(onChange: () => void): () => void;
+	/** The start screen itself. */
+	readonly View: ComponentType<AgentStartViewProps>;
 }
 
 // =============================================================================

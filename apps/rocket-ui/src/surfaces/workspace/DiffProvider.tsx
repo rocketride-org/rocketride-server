@@ -75,9 +75,10 @@ const S = {
 		fontSize: 12,
 		lineHeight: 1.6,
 		whiteSpace: 'pre',
+		// The change kind's colour at 18%, so the text stays readable over it
 		background:
-			type === 'add' ? 'var(--rr-scm-added-bg, rgba(129, 184, 139, 0.18))'
-			: type === 'del' ? 'var(--rr-scm-deleted-bg, rgba(199, 78, 57, 0.18))'
+			type === 'add' ? 'color-mix(in srgb, var(--rr-scm-added) 18%, transparent)'
+			: type === 'del' ? 'color-mix(in srgb, var(--rr-scm-deleted) 18%, transparent)'
 			: 'transparent',
 		color: 'var(--rr-text-primary)',
 	}),
@@ -154,8 +155,8 @@ const DiffProvider: React.FC<DiffProviderProps> = ({ path }) => {
 		<div style={S.container}>
 			<div style={S.header}>
 				<span style={commonStyles.textEllipsis}>{path}</span>
-				<span style={S.stat('var(--rr-scm-added, #81b88b)')}>+{added}</span>
-				<span style={S.stat('var(--rr-scm-deleted, #c74e39)')}>-{deleted}</span>
+				<span style={S.stat('var(--rr-scm-added)')}>+{added}</span>
+				<span style={S.stat('var(--rr-scm-deleted)')}>-{deleted}</span>
 			</div>
 			<div style={S.body}>
 				{error && <div style={S.empty}>Could not compute the diff: {error}</div>}

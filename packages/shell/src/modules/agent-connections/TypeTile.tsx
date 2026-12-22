@@ -21,13 +21,14 @@
 // SOFTWARE.
 
 /**
- * TypeTile — a credential type's small letter tile: the nav icon of a
- * service, the avatar of the node and connection panels, and the leading
- * mark of a node row. The catalog carries no brand colour per type, so the
- * tile uses the theme's quiet widget tokens and the type's initials.
+ * TypeTile — a credential type's small tile: the mark beside a type's
+ * heading in the connections list and the avatar of the connection pane. It draws the
+ * service's logo in the theme's ink when the services summary has a
+ * one-colour icon for the type, else the type's initials on an ink tile.
  */
 
 import { CSSProperties, ReactElement } from 'react';
+import { useTypeLogo } from './serviceLogos';
 
 // =============================================================================
 // STYLES
@@ -43,12 +44,28 @@ const styles = {
 		alignItems: 'center',
 		justifyContent: 'center',
 		flex: 'none',
-		fontSize: Math.max(8, Math.round(size * 0.45)),
+		fontSize: size >= 28 ? 13 : size >= 20 ? 11 : Math.max(8, Math.round(size * 0.5)),
 		fontWeight: 700,
 		lineHeight: 1,
-		background: 'var(--rr-bg-widget-header)',
-		color: 'var(--rr-text-secondary)',
-		border: '1px solid var(--rr-border)',
+		// Ink with the page's own colour for the letters, as an app's mark
+		background: 'var(--rr-text-primary)',
+		color: 'var(--rr-bg-card)',
+	}),
+	// A logo: no tile behind it, the drawing as a mask over the text's ink, filling the square (the sidebar's tool-icon mask)
+	logo: (size: number, mask: string): CSSProperties => ({
+		width: size,
+		height: size,
+		display: 'inline-flex',
+		flex: 'none',
+		backgroundColor: 'var(--rr-text-primary)',
+		WebkitMaskImage: mask,
+		maskImage: mask,
+		WebkitMaskSize: 'contain',
+		maskSize: 'contain',
+		WebkitMaskRepeat: 'no-repeat',
+		maskRepeat: 'no-repeat',
+		WebkitMaskPosition: 'center',
+		maskPosition: 'center',
 	}),
 };
 
@@ -78,18 +95,22 @@ export function tileInitials(label: string): string {
 export interface ITypeTileProps {
 	/** The type's display name. */
 	label: string;
+	/** The type id (`anthropic`), for its logo; without one the tile shows letters. */
+	type?: string;
 	/** Edge length in px (default 16). */
 	size?: number;
 }
 
 /**
- * Renders a type's letter tile.
+ * Renders a type's logo, or its letter tile when it has none.
  *
  * @param props - {@link ITypeTileProps}.
  * @returns The tile.
  */
-export function TypeTile({ label, size = 16 }: ITypeTileProps): ReactElement {
+export function TypeTile({ label, type, size = 16 }: ITypeTileProps): ReactElement {
+	const logo = useTypeLogo(type);
 	// A custom tile: the shell has no logo/tile control
+	if (logo) return <span style={styles.logo(size, logo)} aria-hidden="true" />;
 	return (
 		<span style={styles.tile(size)} aria-hidden="true">
 			{tileInitials(label)}

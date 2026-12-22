@@ -103,6 +103,104 @@ def test_normalize_error_uses_dap_failure_message_when_present():
     assert result['hint'] is None
 
 
+def _auth_required(missing):
+    """A start refused for want of connections, as the SDK raises it: its DAP result attached."""
+    exc = RuntimeError('2 nodes cannot run')
+    exc.dap_result = {
+        'success': False,
+        'message': '2 nodes cannot run: "llm_1" names no connection; "db_1" ...',
+        'code': 'TASK_AUTH_REQUIRED',
+        'missing': missing,
+        'authUrl': 'https://app.example/settings/connections',
+    }
+    return exc
+
+
+#: One node naming none, one naming a name nothing has, one whose connection does not allow what it asks.
+MISSING = [
+    {
+        'node': 'llm_1',
+        'type': 'openai',
+        'label': 'OpenAI',
+        'reason': 'no_connection_name',
+        'text': 'names no connection',
+    },
+    {
+        'node': 'db_1',
+        'type': 'postgres',
+        'label': 'PostgreSQL',
+        'name': 'Sales DB',
+        'reason': 'name_not_found',
+        'text': 'no PostgreSQL connection called "Sales DB" is available to you',
+    },
+    {
+        'node': 'store_1',
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'name': 'Vectors',
+        'reason': 'not_allowed',
+        'level': 'team',
+        'credentialId': 'c9',
+        'scopes': [{'field': 'collection', 'value': 'invoices'}],
+        'text': "Vectors (your team's) does not allow invoices",
+    },
+]
+
+
+def test_a_start_refused_for_want_of_connections_carries_its_code_and_every_missing_node():
+    result = normalize_error(_auth_required(MISSING))
+
+    assert result.get('code') == 'TASK_AUTH_REQUIRED'
+    assert result.get('missing') == MISSING
+    assert result['ok'] is False and result['message'].startswith('2 nodes cannot run')
+    # The hint says how a coding agent fixes it: a name in each node's config
+    assert '"connection": "<name>"' in (result['hint'] or '')
+
+
+def test_a_missing_entry_keeps_only_its_known_fields_and_drops_what_is_no_entry():
+    entries = [{**MISSING[0], 'secret': 'sk-never-sent', 'fields': {'url': 'https://private.example'}}, 'llm_2', None]
+
+    result = normalize_error(_auth_required(entries))
+
+    assert result.get('missing') == [MISSING[0]]
+    assert 'sk-never-sent' not in str(result) and 'private.example' not in str(result)
+
+
+def test_a_not_allowed_entry_keeps_each_setting_and_its_plain_value_and_nothing_else():
+    scopes = [
+        {'field': 'collection', 'value': 'invoices'},
+        {'field': 'tables', 'value': ['orders', 'refunds']},
+        {'field': 'size', 'value': 8},
+        {'field': 'model', 'value': None},
+        {'field': 'database', 'value': 'sales', 'secret': 'sk-never-sent'},
+        {'field': 'bucket', 'value': {'url': 'https://private.example'}},
+        {'field': 'paths', 'value': [{'url': 'https://private.example'}]},
+        {'value': 'no-setting'},
+        'invoices',
+    ]
+
+    result = normalize_error(_auth_required([{**MISSING[2], 'scopes': scopes}]))
+
+    assert result['missing'][0].get('scopes') == [
+        {'field': 'collection', 'value': 'invoices'},
+        {'field': 'tables', 'value': ['orders', 'refunds']},
+        {'field': 'size', 'value': 8},
+        {'field': 'model', 'value': None},
+        {'field': 'database', 'value': 'sales'},
+    ]
+    assert 'sk-never-sent' not in str(result) and 'private.example' not in str(result)
+
+
+def test_a_refusal_with_another_code_carries_the_code_and_no_missing():
+    exc = RuntimeError('gone')
+    exc.dap_result = {'success': False, 'message': 'no such task', 'code': 'TASK_NOT_REGISTERED'}
+
+    result = normalize_error(exc)
+
+    assert result.get('code') == 'TASK_NOT_REGISTERED'
+    assert 'missing' not in result
+
+
 def test_bad_shape():
     result = _bad('name is required', 'pass a name')
 

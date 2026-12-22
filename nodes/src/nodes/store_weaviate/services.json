@@ -78,12 +78,13 @@
 		"profiles": ["local"],
 		//
 		// The connection the test adds to the keyring and chooses for the
-		// node: the fields of the node's connection form, as
-		// rrext_credentials create takes them
+		// node: the fields of the node's connection form and what it allows,
+		// as rrext_credentials create takes them
 		//
 		"connection": {
 			// No key: the local test Weaviate takes none, and the node sends none
-			"fields": { "url": "http://localhost:8080", "scopes": ["ROCKETRIDE"] }
+			"fields": { "url": "http://localhost:8080" },
+			"scopes": { "collection": ["ROCKETRIDE"] }
 		},
 		"cases": [
 			{
@@ -156,18 +157,12 @@
 			"type": "integer",
 			"title": "gRPC Port",
 			"description": "Your own server's gRPC port; not used for Weaviate Cloud.",
-			"default": 50051
+			"default": 50051,
+			"advanced": true
 		},
 		"weaviate.apikey": {
 			"base": "vector.apikey",
 			"description": "The cluster's API key (Weaviate Cloud), or your own server's if it takes one. Weaviate Cloud needs one; leave it empty for your own server that takes none: the node then sends none."
-		},
-		"weaviate.scopes": {
-			"type": "array",
-			"title": "Collections",
-			"description": "The collections this connection may reach. With none listed it reaches none.",
-			"item": { "name": "collection", "type": "string", "title": "Collection" },
-			"default": []
 		},
 		"weaviate.serverName": {
 			"type": "string",
@@ -213,7 +208,7 @@
 		"type": "weaviate",
 		"label": "Weaviate",
 		"description": "A Weaviate Cloud cluster or your own Weaviate server: its URL (your own server's with its HTTP port; a URL with no port is reached on 8080), the gRPC port of your own server, its API key if it takes one, and the collections the connection may reach.",
-		"properties": ["weaviate.url", "weaviate.grpcPort", "weaviate.apikey", "weaviate.scopes"],
-		"scopes": [{ "field": "collection", "perCall": true }]
+		"properties": ["weaviate.url", "weaviate.grpcPort", "weaviate.apikey"],
+		"scopes": [{ "field": "collection", "segment": true }]
 	}
 }

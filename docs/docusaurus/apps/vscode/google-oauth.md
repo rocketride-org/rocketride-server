@@ -3,97 +3,87 @@ title: Google Account Sign-In
 sidebar_position: 4
 ---
 
-# Google account sign-in (node OAuth)
+# Google account sign-in (sign-in connections)
 
-Nodes that talk to Google services (for example the Gmail tool) offer a
-"Login with Google" button in the node config panel. Google's consent screen
-cannot render inside a VS Code webview, so the extension opens the system
-browser and receives the resulting tokens through a deep link.
+The Google Workspace nodes (Gmail, Drive, Docs, Calendar, Sheets) reach Google
+through a Google sign-in connection (type `google`, standard name `Google`),
+never through a token in the node's settings. A person signs in with their
+Google account on the connection screen, and the node names the connection in
+the pipeline file. Pipeline file:
 
-## Flow
+```json
+{
+  "id": "gmail_1",
+  "provider": "rocketride.tool_gmail",
+  "config": { "connection": "Google", "gmailAccess": "readonly" }
+}
+```
 
-1. The webview asks the host to open the hosted OAuth broker URL.
-2. The extension opens the system browser at the broker
-   (`https://oauth2.rocketride.ai/google?...`), passing the node's service
-   config, a `baseURL` return address, and an explicit `scope` parameter for
-   the node's selected access tier. Scopes are keyed by the node's provider
-   (see `SERVICE_TIER_SCOPES` in `LoginWithGoogleButton.tsx`, mirroring the
-   per-service `AccessSpec`s in `google_access.py`); an unknown provider or
-   tier sends no `scope` parameter. The broker grants identity
-   (`openid email profile`) plus exactly the requested scopes — least
-   privilege — validated against an allowlist (unknown scopes are rejected
-   with `400 invalid_scope`). Requests without a `scope` parameter fall back
-   to the broker's legacy default consent (identity + Drive), which never
-   includes Gmail.
-3. The user completes Google's consent screen. The broker exchanges the code
-   using its own verified Google application; no client secret ever reaches
-   the extension or the pipeline config.
-4. The broker redirects to the bounce page
-   (`https://api.rocketride.ai/auth/vscode/google`), which forwards the result
-   to the editor deep link `vscode://rocketride.rocketride/auth/google`.
-5. The extension routes the tokens to the **live** editor for the document
-   that started the login (resolved at delivery time — the original webview
-   may have been recycled during the browser round-trip). If no live editor
-   exists, the tokens are held and redelivered after the next editor load;
-   undelivered tokens expire after 5 minutes. After the webview applies the
-   tokens, the host saves the document, so the tokens reach the `.pipe` file
-   without a manual save.
+The run finds the name as the person's own Google connection, else their home
+team's, else the workspace's. The sign-in grant is a secret field of the
+connection, kept in the server's keyring. It is never in a pipeline file and
+never a node setting.
 
-## Host and webview contract
+For runs with no one signing in (schedules, webhooks), Gmail, Drive, Docs,
+Calendar and Sheets each have an `(app)` node (`tool_gmail_app`, ...,
+`tool_sheets_app`). It takes a Google Cloud connection (type `google_cloud`,
+standard name `Google Cloud`) that holds a service account's JSON key, and acts
+for the Google Workspace user its **Act as user** setting names, through the
+account's domain-wide delegation (Gmail (app) always names one). The same
+connection serves the Firestore, Cloud Storage and Vertex AI Vector Search nodes.
 
-Messages exchanged between the extension host and the pipeline editor webview:
+## Signing in
 
-| Direction | Message | Payload | Purpose |
-| --- | --- | --- | --- |
-| host to webview | `project:load` | `oauthReturnUrl: string` | The `baseURL` the webview passes to the broker. In VS Code this is the bounce page URL carrying the editor's URI scheme (`?scheme=vscode`, `vscode-insiders`, etc.). Sent on every load; a load also clears any webview-held pending tokens — but the host redelivers undelivered broker tokens right after the load, so a reload during the browser trip does not lose them. |
-| webview to host | `project:openExternal` | `url: string` | Ask the host to open the broker URL in the system browser. The host registers a one-shot token waiter keyed by the URL's `node_id` before opening. If the browser fails to open, the waiter is unregistered and an error is shown. |
-| host to webview | `project:oauthTokens` | `tokens: string, state: string` | Raw broker result, delivered to the current live webview for the originating document. `state` is JSON echoing the originating `node_id`; the config panel applies tokens only to the matching node, then clears them. The host saves the document after the first `project:contentChanged` that follows a delivery (one-shot), so no manual save is needed. |
+1. In Settings > Agent Connections (or from the node's Connection field), add
+   a Google connection. Its name is offered as `Google`.
+2. Tick the accesses the connection allows (for example Gmail `readonly`),
+   then click **Sign in with Google**.
+3. The sign-in runs through RocketRide's OAuth broker
+   (`https://oauth2.rocketride.ai/google`), asking for the scopes of every
+   access the connection allows, plus identity (`openid email profile`). The
+   broker checks each scope against an allowlist (an unknown one is refused
+   with `400 invalid_scope`). On the web it opens in a window of its own, so
+   the connection screen and its unsaved changes stay as they are. In VS
+   Code, Google's consent screen cannot render inside a webview, so the
+   extension opens the system browser, and the return comes back through the
+   editor's deep link `<uriScheme>://rocketride.rocketride/auth/google`.
+4. The broker exchanges the code with its own verified Google application; no
+   client secret reaches the editor. The grant becomes the connection's secret
+   field `grant`, and the accesses the grant covers become what the connection
+   allows. Save the connection.
 
-The deep link handled by the extension is
-`<uriScheme>://rocketride.rocketride/auth/google` with query parameters
-`tokens`, `state`, and on failure `oauth_error` / `error` /
-`error_description` (see `CloudAuthProvider.handleProviderOAuth`, the shared Google/Microsoft handler).
-
-## Saved config shape
-
-Tokens land at the node config **root**: `authType: "user"` and
-`userToken: "<JSON token string>"`. Node configs are flat — the engine reads
-`cfg.get('authType')` / `cfg.get('userToken')` at the top level, and the
-generated form schema names dotted `services.json` field ids (for example
-`google.userToken`) by their last component. The `parameters.*` locations some
-widgets also read are legacy and are never written by this flow.
-
-The token is a value written in the node's config and stored with the
-pipeline. No account variable or `${...}` placeholder carries it: nothing
-fills a placeholder in a pipeline, so "Login with
-Google" on the node is the way a node signs in as a person. A node that should
-run as a service account instead (Google Sheets) takes a Google Sheets
-connection (`authType: "connection"`), chosen in Settings > Agent Connections.
+Signing in again on the same connection replaces the grant and what it
+allows. To use a wider access later, tick it and sign in again.
 
 ## Scopes and access tiers
 
-The granted scopes are fixed at consent time. Raising a node's access tier
-after connecting (for example `modify` → `send`) requires disconnecting and
-reconnecting the Google account so the new tier's scopes are consented.
-Lowering the tier does not: the engine's scope check treats
-`https://mail.google.com/` as covering every Gmail scope and `gmail.modify`
-as covering `gmail.readonly` (`missing_scopes` in `core/google_access.py`).
-Tokens without a `scope` field are accepted (fail-open, for older tokens).
+Each Google node has an access setting (`gmailAccess`, `driveAccess`,
+`docsAccess`, `calendarAccess`, `sheetsAccess`). The node's `services.json`
+declares it as the setting a connection narrows
+(`"scopes": [{ "field": "gmailAccess" }]`), and the connection holds which
+values it allows. A connection in the keyring:
 
-## Limitation
+```json
+{ "scopes": { "gmailAccess": ["readonly", "modify"] } }
+```
 
-Tokens are applied by the node config panel. If the panel is closed when the
-deep link returns, the tokens stay pending in the editor until the panel is
-reopened for the node that started the login (or until the editor reloads and
-the redelivery expires). There is also no disconnect affordance yet — the
-login button disables once authenticated; clearing a token currently means
-editing the `.pipe` by hand.
+A node whose access the connection does not allow is refused when the run
+starts (`not_allowed`). The node screen offers only the accesses the
+connection allows. The per-service tiers are the `AccessSpec`s in
+`nodes/src/nodes/core/google_access.py`; `https://mail.google.com/` covers
+every Gmail scope and `gmail.modify` covers `gmail.readonly`
+(`missing_scopes`).
 
 ## Token refresh
 
-The saved token carries an `oauth_server_url` pointing at the broker's
-`/refresh` endpoint. At runtime the engine only honors that URL when it is
-`https` and its host is a known broker host; self-hosted deployments can add
-their own broker host by setting `RR_OAUTH_BROKER_URL` on the RocketRide
-server, which hands it to each task it starts; the node reads it from there,
-never from the engine's environment.
+The server keeps the grant fresh. When a node asks for its connection and the
+access token is missing or expires within five minutes, the server refreshes
+it (through the grant's broker, `https` only and only a known broker host,
+which a self-hosted server extends with `RR_OAUTH_BROKER_URL`; or through
+Google's own token endpoint when the grant carries the client's id and
+secret), stores the new grant in the connection, and serves it. The node is
+handed the access token alone, never the refresh token. When Google or the
+broker refuses the refresh, the connection is marked as needing sign-in, and
+every run that names it is refused with `sign_in_needed` (`<name> (<whose>)
+needs signing in again`) until its owner signs in again on the connection
+screen.

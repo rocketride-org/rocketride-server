@@ -24,8 +24,8 @@
 ``run_view``: THE one rule of who sees a run.
 
 The caller sees their own run (and the owner their run with no caller); an
-org admin sees every run of their org, members' personal runs included, and
-nothing of another org; the team view (``team.admin`` or ``task.monitor`` on
+org admin sees every run of their org, members' personal runs included, sent
+or published, and nothing of another org; the team view (``team.admin`` or ``task.monitor`` on
 the run's team) sees that team's runs and never a member's personal run;
 nobody else sees anything. sys.admin and internal see every run.
 """
@@ -56,17 +56,19 @@ def _person(user_id='user-a', *, teams=None, org='org-1', org_admin=False, sys_p
     )
 
 
-def _run(*, owner_kind='team', caller='user-a', team='team-1', org='org-1', owner=None, run_kind=None):
+def _run(*, owner_kind='team', caller='user-a', team='team-1', org='org-1', owner=None, sent=None):
     """
-    A run as run_view reads it: owner kind and id, run kind, caller, ledger team and paying org.
+    A run as run_view reads it: owner kind and id, where its pipeline came from, caller, ledger team and paying org.
 
-    Every run is stamped with its org, a personal one included (caller_attribution).
+    ``sent`` is a pipeline the caller sent (no deployment); by default a user-owned run is one and any other
+    serves a publication. Every run is stamped with its org, a personal one included.
     """
     owner_id = owner or {'team': team, 'org': org, 'user': caller}[owner_kind]
+    sent = owner_kind == 'user' if sent is None else sent
     return SimpleNamespace(
         owner_kind=owner_kind,
         owner_id=owner_id,
-        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
+        deployment=None if sent else SimpleNamespace(team_id=f'={owner_kind}/{owner_id}'),
         caller_id=caller,
         teamId=team if owner_kind != 'org' else '',
         orgId=org,
@@ -129,16 +131,15 @@ def test_a_plain_member_sees_no_one_elses_run():
 # =============================================================================
 
 
-def test_an_org_admin_sees_the_orgs_runs_a_members_me_run_included_and_never_their_dev_run():
-    """org.admin sees team, org and members' @me runs of their active org; a member's personal dev run is theirs."""
-    # Failing first: the org view took every run stamped with the org, a member's dev run included
+def test_an_org_admin_sees_the_orgs_runs_a_members_sent_and_me_runs_included():
+    """org.admin sees team, org and members' runs of their active org: a member's sent run as their @me run."""
     admin = _person('user-z', teams={}, org_admin=True)
     assert run_view(admin, _run(owner_kind='team', caller='user-a')) == RUN_VIEW_ORG
     assert run_view(admin, _run(owner_kind='org', caller='user-a', org='org-1')) == RUN_VIEW_ORG
-    assert run_view(admin, _run(owner_kind='user', caller='user-a', run_kind='deploy')) == RUN_VIEW_ORG
-    assert run_view(admin, _run(owner_kind='user', caller='', owner='user-a', run_kind='deploy')) == RUN_VIEW_ORG
-    assert run_view(admin, _run(owner_kind='user', caller='user-a', run_kind='dev')) is None
-    assert run_view(admin, _run(owner_kind='user', caller='', owner='user-a', run_kind='dev')) is None
+    assert run_view(admin, _run(owner_kind='user', caller='user-a', sent=False)) == RUN_VIEW_ORG
+    assert run_view(admin, _run(owner_kind='user', caller='', owner='user-a', sent=False)) == RUN_VIEW_ORG
+    assert run_view(admin, _run(owner_kind='user', caller='user-a', sent=True)) == RUN_VIEW_ORG
+    assert run_view(admin, _run(owner_kind='user', caller='', owner='user-a', sent=True)) == RUN_VIEW_ORG
 
 
 def test_an_org_admin_of_another_org_sees_nothing():

@@ -6,13 +6,14 @@
 """Unit tests for text_output built the way the engine builds a pipe filter (no live SMB server).
 
 As a filter the node has no endpoint: the engine starts its ``IGlobal`` from the
-resolved configuration (``self.config``) and hands each ``IInstance`` that
-global as its only collaborator. These tests build exactly that, with the
-configuration as a plain mapping put where ``IGlobalBase.config`` caches its
-resolved view, and check:
+resolved configuration (``self.config``) and the node's SMB share connection,
+and hands each ``IInstance`` that global as its only collaborator. These tests
+build exactly that, with the configuration as a plain mapping put where
+``IGlobalBase.config`` caches its resolved view and the connection served by
+rocketlib's ``StandInServer``, and check:
 
 * an object runs open -> writeText -> close onto ``//server/storePath/<relative>.txt``,
-  signed in as the configured user on the global's own session cache;
+  signed in as the connection's user on the global's own session cache;
 * the relative path is derived from the object's own path (``relative_target_path``);
 * an object that carries no instance tags (a webhook's) is written without a
   compare against the share;
@@ -29,6 +30,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -125,23 +127,27 @@ def smb_calls(monkeypatch):
 
 def node_config(**overrides):
     """The node's resolved configuration, what ``self.config`` serves: a plain mapping read with ``.get``."""
-    username, password = USER
-    config = {
-        'server': SERVER,
-        'username': username,
-        'password': password,
-        'storePath': STORE_PATH,
-        'anonymize': False,
-    }
+    config = {'storePath': STORE_PATH, 'anonymize': False}
     config.update(overrides)
     return config
 
 
-def start_global(**overrides):
-    """Build and start an IGlobal as the engine does for a filter: from its config alone."""
-    glb = IGlobal()
+#: The node's SMB share connection, as the server serves its fields
+CONNECTION = {'server': SERVER, 'username': USER[0], 'password': USER[1]}
+
+
+def make_global(**overrides):
+    """Build an IGlobal on its config and its SMB share connection, as the engine does for a filter."""
+    # ``server`` is a read-only property on the base: served on a class of this global's own
+    glb = type('IGlobalOnConnection', (IGlobal,), {'server': StandInServer({'smb': CONNECTION})})()
     # The seam IGlobalBase.config reads: its cached node-facing view
     glb._config_restricted = node_config(**overrides)
+    return glb
+
+
+def start_global(**overrides):
+    """Build and start an IGlobal as the engine does for a filter."""
+    glb = make_global(**overrides)
     glb.beginGlobal()
     return glb
 
@@ -346,7 +352,7 @@ def test_relative_target_path_refuses_a_path_with_no_name(source):
 
 
 def test_check_settings_refuses_anonymize():
-    target = SmbTarget(node_config(anonymize=True))
+    target = SmbTarget(node_config(anonymize=True), CONNECTION)
 
     with pytest.raises(ValueError) as refused:
         target.check_settings()
@@ -355,8 +361,7 @@ def test_check_settings_refuses_anonymize():
 
 
 def test_start_refuses_anonymize_before_reaching_the_share(smb_calls):
-    glb = IGlobal()
-    glb._config_restricted = node_config(anonymize=True)
+    glb = make_global(anonymize=True)
 
     with pytest.raises(ValueError, match='does not anonymize'):
         glb.beginGlobal()

@@ -26,12 +26,13 @@
 server loads the pipe from a version it serves the caller, checks it is one
 the version recorded at deploy and that its bytes are unchanged, and runs it
 on a control marked by-reference on the trusted side: its index key ends in
-``#ref`` and its connection choices are kept under ``app:<appId>/<project_id>``.
+``#ref``. Its nodes name their connections as any pipeline's do, each name
+looked up on the caller's own levels.
 
 Every refusal path has its test here: not entitled, a version without
 ``metadata.pipes``, a pipe not listed, a digest mismatch, a token override or
-a body beside ``app``; and the two guards: ``#ref`` isolation from a
-body-sent control, and ``app:`` keys only on a by-reference control.
+a body beside ``app``; and the guards: ``#ref`` isolation from a body-sent
+control, and a by-reference mark never taken from the arguments.
 """
 
 from __future__ import annotations
@@ -49,16 +50,12 @@ import ai.account.app_deploy as app_deploy_mod
 from ai.account.store import Store
 from ai.modules.task import app_pipe
 from ai.modules.task.task_control import REF_SUFFIX, AppPipeRef, TaskControl, control_key
-from ai.modules.task.task_credentials import (
-    app_key_for,
-    is_dev_key,
-    pipeline_key,
-)
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
 from tests.ai.account.test_app_build import _TextBlobStore
 
+from . import test_connection_names as names_tests
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import _caller, _pipeline, _server
 
@@ -68,6 +65,9 @@ clock = sharing.clock
 deployments = sharing.deployments
 engines = sharing.engines
 serving = sharing.serving
+# A store node that names its connection, and the keyring its name is looked up in
+stores = names_tests.stores
+ring = names_tests.ring
 
 #: A store app in another organization's namespace (the caller's is ``acme``)
 APP = 'store.viewer'
@@ -193,13 +193,33 @@ async def test_a_by_reference_run_runs_the_versions_pipe_marked_as_the_apps(cata
         app_id=APP, version=VERSION, path=PIPE, project_id='docBrain', org_id='org-pub'
     )
     assert (control.app_id, control.developer_id, body['address']) == (APP, 'store', APP_ADDRESS)
-    assert control.index_key == f'spec.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
+    assert control.index_key == f'me.user-a.user-a.{APP_ADDRESS}@{APP}{REF_SUFFIX}.{VERSION}'
     assert control.pipeline['project_id'] == 'docBrain' and control.pipeline['name'] == 'Doc brain'
     # The entitlement asked for the version the call named; the registry read in the org whose tree serves it
     assert app_version.asked == [(APP, VERSION)]
     assert app_version.entries == [('org-pub', APP, VERSION)]
-    # Its connection choices are the app's
-    assert pipeline_key(control) == f'app:{APP}/docBrain'
+
+
+@pytest.mark.asyncio
+async def test_a_by_reference_runs_node_names_its_connection_looked_up_on_the_callers_levels(
+    catalog, engines, deployments, app_version, stores, ring
+):
+    """The app's pipe names its node's connection as any pipeline does: the caller's own, by that name."""
+    shipped = {'pipeline': _pipeline(extra=names_tests._node(connection='Docs'))}
+    pipe_bytes = json.dumps(shipped).encode('utf-8')
+    app_version.files[f'{CONTENT}/source/{PIPE}'] = pipe_bytes
+    app_version.pipes = [{'path': PIPE, 'projectId': 'docBrain', 'sha256': hashlib.sha256(pipe_bytes).hexdigest()}]
+    ring.add(names_tests._row('row-theirs', 'user', 'DOCS'), 'user-a')
+
+    ts = _server()
+    body = await _execute(_conn(ts), app=_app())
+
+    control = ts._task_control[body['token']]
+    assert control.by_reference is not None
+    assert control.credentials['store_1'].account.row_id == 'row-theirs'
+    assert body['credentials'] == {'store_1': {'id': 'row-theirs', 'name': 'DOCS', 'level': 'user'}}
+    assert ring.levels_asked() == [[('user', 'user-a'), ('team', 'team-1'), ('org', 'org-1')]]
+    assert [arguments['name'] for name, arguments in ring.calls if name == 'named'] == ['Docs']
 
 
 @pytest.mark.asyncio
@@ -210,7 +230,7 @@ async def test_a_by_reference_submit_delivers_through_the_apps_control(
     ts = _server()
     body = await _submit(_conn(ts), app=_app(), data=b'hello')
 
-    assert (body['answer'], body['resolved'], body['appId'], body['address']) == ('ok', '@spec', APP, APP_ADDRESS)
+    assert (body['answer'], body['resolved'], body['appId'], body['address']) == ('ok', '@me', APP, APP_ADDRESS)
     assert ts._task_control[body['token']].by_reference is not None
     with pytest.raises(TaskError) as err:
         await _submit(_conn(ts), app=_app(), pipeline=_pipeline(), data=b'hello')
@@ -505,18 +525,20 @@ async def test_a_body_sent_run_of_the_same_app_and_address_never_attaches_to_the
     assert body_control.by_reference is None
 
 
-def test_the_ref_suffix_is_a_by_reference_spec_runs_alone():
-    """The key of a body-sent app run is unchanged; #ref.<version> needs an app and the spec rung, one key per version."""
-    plain = control_key('spec', 'user-a', APP_ADDRESS, app_id=APP)
-    assert plain == f'spec.user-a.{APP_ADDRESS}@{APP}'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3) == f'{plain}#ref.3'
-    assert control_key('spec', 'user-a', APP_ADDRESS, app_id=APP, ref_version=4) == f'{plain}#ref.4'
+def test_the_ref_suffix_is_a_by_reference_sent_runs_alone():
+    """The key of a body-sent app run is unchanged; #ref.<version> needs an app and the me rung, one key per version."""
+    plain = control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP)
+    assert plain == f'me.user-a.user-a.{APP_ADDRESS}@{APP}'
+    assert control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP, ref_version=3) == f'{plain}#ref.3'
+    assert control_key('me', 'user-a', APP_ADDRESS, 'user-a', app_id=APP, ref_version=4) == f'{plain}#ref.4'
     with pytest.raises(ValueError):
-        control_key('spec', 'user-a', APP_ADDRESS, ref_version=3)
+        control_key('me', 'user-a', APP_ADDRESS, 'user-a', ref_version=3)
     with pytest.raises(ValueError):
-        control_key('me', 'user-a', APP_ADDRESS, app_id=APP, ref_version=3)
+        control_key('team', 'team-1', APP_ADDRESS, 'user-a', app_id=APP, ref_version=3)
     # A restart's identity copy keeps the mark, so both keys stay
-    control = TaskControl(rung='spec', userId='user-a', address=APP_ADDRESS, app_id=APP, by_reference=_ref())
+    control = TaskControl(
+        rung='me', userId='user-a', caller_id='user-a', address=APP_ADDRESS, app_id=APP, by_reference=_ref()
+    )
     copied = control.identity_copy()
     assert (copied.by_reference, copied.index_key) == (control.by_reference, control.index_key)
 
@@ -553,9 +575,10 @@ async def test_a_by_reference_call_for_one_version_never_attaches_to_anothers_co
 
 @pytest.mark.asyncio
 async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin(catalog, engines, monkeypatch):
-    """The gate's twin recheck (two starts that passed the lookup together) never hands a v4 start the v3 control.
+    """Two starts that passed the lookup together never hand a v4 start the v3 control.
 
-    The same race within one version does collapse onto the twin (useExisting), which shows the twin path is reached.
+    The same race within one version does collapse onto one control (useExisting): the second start waits in the
+    pipe's admission behind the first and reads the lookup again there.
     """
     from ai.modules.task.types import EngineState
 
@@ -596,13 +619,14 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
         monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
         release.clear()
-        # A body run of the app on the same engine holds the start gate while both by-reference starts queue
+        # A body run of the app on the same engine holds the start gate while both by-reference starts wait
         holder = asyncio.ensure_future(start(ts, _copy()))
         launches = [
             asyncio.ensure_future(start(ts, _pipeline(instructions=[f'v{n}-{i}']), _ref(n)))
             for i, n in enumerate(versions)
         ]
-        while len(arrivals) < 3:
+        # Every start waits: at the engine's gate, or behind another start of its pipe in the admission
+        while len(arrivals) + sum(gate.users - 1 for gate in ts._engines._control_starts.values()) < 3:
             await asyncio.sleep(0)
         release.set()
         _, *controls = await asyncio.gather(holder, *launches)
@@ -618,23 +642,13 @@ async def test_concurrent_by_reference_starts_of_two_versions_never_share_a_twin
 
 
 # =============================================================================
-# app: KEYS ONLY ON BY-REFERENCE CONTROLS
+# THE BY-REFERENCE MARK IS THE SERVER'S ALONE
 # =============================================================================
-
-
-def test_only_a_by_reference_control_keys_by_the_app():
-    """Decision 4: a body run naming the app keys as dev work; the server's own load keys as the app's."""
-    body = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP)
-    by_ref = TaskControl(developer_id='store', project_id='docBrain', run_kind='dev', app_id=APP, by_reference=_ref())
-    assert pipeline_key(body) == 'dev:docBrain'
-    assert pipeline_key(by_ref) == app_key_for(APP, 'docBrain') == f'app:{APP}/docBrain'
-    # The app's key is the org's: recorded for nobody, shown to every member
-    assert is_dev_key(pipeline_key(body)) and not is_dev_key(pipeline_key(by_ref))
 
 
 @pytest.mark.asyncio
 async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engines, deployments, app_version):
-    """A body call that sends anything shaped like the mark is still a body call: dev key, no #ref."""
+    """A body call that sends anything shaped like the mark is still a body call: no mark, no #ref."""
     ts = _server()
     forged = {'appId': APP, 'version': VERSION, 'path': PIPE, 'project_id': 'docBrain'}
     body = await _execute(
@@ -642,18 +656,7 @@ async def test_the_by_reference_mark_is_never_taken_from_arguments(catalog, engi
     )
     control = ts._task_control[body['token']]
     assert control.by_reference is None and REF_SUFFIX not in control.index_key
-    assert pipeline_key(control) == 'dev:docBrain'
-
-
-@pytest.mark.asyncio
-async def test_an_overlong_app_key_is_refused_cleanly(catalog, engines, deployments, app_version):
-    """app: + appId + / + project id over the keyring's 255 is the run's own refusal, before any keyring read."""
-    from ai.modules.task.task_credentials import MAX_PIPELINE_KEY, overlong_key
-
-    long_app = 'store.' + 'v' * 240
-    assert overlong_key(app_key_for(long_app, 'docBrain')) is not None
-    assert len(app_key_for(long_app, 'docBrain')) > MAX_PIPELINE_KEY
-    assert overlong_key(app_key_for(APP, 'docBrain')) is None
+    assert app_version.asked == []
 
 
 # =============================================================================
