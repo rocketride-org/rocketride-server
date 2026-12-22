@@ -209,6 +209,16 @@ jobs:
             --values deploy/helm/rocketride/tests/values_test.yaml \
             | kubeconform -strict -summary -kubernetes-version 1.29.0
 
+  # A pull request into develop does not build or test on its pushes: develop
+  # merges through the merge queue, and the queue's run (the `merge_group`
+  # event) builds and tests the pull request on top of the develop it will land
+  # on, on every platform, before it merges. The pushes run the quick jobs only
+  # (lint, secrets, the shell contract), so they no longer wait behind builds.
+  # The ci:full label asks for the build and every suite on the pull request
+  # itself: like ci:test, it is read when the pull request is pushed to, so add
+  # the label, then push. A manual run (Run workflow, on any branch) does the
+  # same without a pull request. Pull requests into stage, main, release/** and
+  # feat/named-pipes-v3 build and test on every push, as before.
   build:
     name: Build
     needs: [init, changes]
@@ -216,7 +226,10 @@ jobs:
       !cancelled() &&
       needs.init.result == 'success' &&
       github.event_name != 'schedule' &&
-      (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
+      (github.event_name != 'pull_request' ||
+       (needs.changes.outputs.code == 'true' &&
+        (github.event.pull_request.base.ref != 'develop' ||
+         contains(github.event.pull_request.labels.*.name, 'ci:full'))))
     uses: ./.github/workflows/_build.yaml
     permissions:
       contents: read
@@ -418,7 +431,9 @@ jobs:
           gitleaks version
       - name: Run gitleaks
         run: |
-          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          # A merge queue run has neither a pull request nor a pushed-from
+          # commit: its base is the commit the queue built this group on.
+          BASE="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
           gitleaks detect --config .gitleaks.toml --verbose --redact --log-opts="${BASE}..HEAD"
 
   # ---------------------------------------------------------------------------
@@ -607,6 +622,10 @@ jobs:
                      || contains(fromJSON('["develop", "stage", "main"]'), github.event.pull_request.base.ref)
                      || startsWith(github.event.pull_request.base.ref, 'release/')
                      || contains(github.event.pull_request.labels.*.name, 'ci:test') }}
+          # A pull request into develop without the ci:full label: see `build`.
+          BUILD_DEFERRED: ${{ github.event_name == 'pull_request'
+                          && github.event.pull_request.base.ref == 'develop'
+                          && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "❌ One or more CI jobs failed or were cancelled."
@@ -619,19 +638,8 @@ jobs:
             echo "❌ Built without tests (pull request into a feature branch). Push to this branch after it targets develop, or add the ci:test label and push, to run the suite."
             exit 1
           fi
+          if [[ "$BUILD_DEFERRED" == "true" && "${{ needs.build.result }}" == "skipped" ]]; then
+            echo "::notice::No build or tests ran on this push. The merge queue builds and tests this pull request on every platform before it merges. To run them here, add the ci:full label and push."
+          fi
           echo "✅ All CI checks passed (or were correctly skipped)."
           echo "Results: init=${{ needs.init.result }}, changes=${{ needs.changes.result }}, build=${{ needs.build.result }}, helm-changes=${{ needs.helm-changes.result }}, helm-lint=${{ needs.helm-lint.result }}, ruff-check=${{ needs['ruff-check'].result }}, eslint-scripts=${{ needs['eslint-scripts'].result }}, gitleaks=${{ needs.gitleaks.result }}, shell-contract=${{ needs['shell-contract'].result }}"
-
-  # ---------------------------------------------------------------------------
-  #  Discord — update PR embed with final check counts after CI completes.
-  # ---------------------------------------------------------------------------
-  discord-notify:
-    needs: [ci-ok]
-    if: always() && github.event_name == 'pull_request'
-    uses: ./.github/workflows/discord-pr.yml
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-      checks: read
-    secrets: inherit
