@@ -1,0 +1,75 @@
+{
+	"title": "Outlook Calendar (app)",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_outlook_calendar_app://",
+	"classType": ["tool"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	//
+	// Required:
+	//		The same package as Outlook Calendar: the node reads its provider to know it
+	//		acts as an app through a Microsoft 365 users connection.
+	//
+	"path": "nodes.tool_microsoft_365.outlook_calendar",
+	"prefix": "outlook_calendar",
+	"icon": "outlook_calendar.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_calendar",
+	"description": ["Exposes Microsoft Outlook Calendar operations as agent tools.", "List and read events (including calendarView expansion of recurrences), create/update/delete events, respond to invitations, find meeting times, get free/busy schedules, list and create calendars, and delta-sync a calendar view, on the acting user's calendar via the Microsoft Graph calendar API.", "Authenticates as an Entra app through a Microsoft 365 users connection."],
+	"tile": ["Outlook Calendar (${parameters.outlook_calendar.outlookCalendarAccess})"],
+	"lanes": {},
+	//
+	// Optional:
+	//		Local property definitions: the fields of the Microsoft 365 users
+	//		connection (the app registration), and the
+	//		node's own settings. The Acting User is the shared microsoft.userPrincipalName.
+	//
+	"propertyDefinitions": {
+		"outlook_calendar.tenantId": {
+			"type": "string",
+			"title": "Tenant ID",
+			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
+			"required": true
+		},
+		"outlook_calendar.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The app registration's Application (client) ID.",
+			"required": true
+		},
+		"outlook_calendar.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "A client secret of the app registration: its Value, not its Secret ID.",
+			"secret": true,
+			"required": true
+		},
+		"outlook_calendar.outlookCalendarAccess": {
+			"type": "string",
+			"title": "Access level",
+			"description": "Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default): create/update/delete events, respond to invitations, and create calendars.",
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "microsoft.userPrincipalName", "outlook_calendar.outlookCalendarAccess"],
+	//
+	// Optional:
+	//		The fields of this node's Microsoft 365 users connection: the app
+	//		registration (its tenant, client ID and client secret), defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('microsoft_users'). The users the app may act
+	//		as are what the connection allows of userPrincipalName: the node
+	//		refuses to start for any other.
+	//
+	"credentials": {
+		"type": "microsoft_users",
+		"label": "Microsoft 365 users (app)",
+		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
+		"properties": ["outlook_calendar.tenantId", "outlook_calendar.clientId", "outlook_calendar.clientSecret"],
+		"scopes": [{ "field": "userPrincipalName", "segment": true }]
+	}
+}

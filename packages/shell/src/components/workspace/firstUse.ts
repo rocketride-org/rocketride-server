@@ -44,7 +44,7 @@ import { ConnectionManager } from '../../connection/connection';
 import { SHELL_PARTITION } from '../../workspace/workspaceStore';
 import { realmPrefsHub, typedPrefs } from './prefsStore';
 import { usePref } from './usePref';
-import type { FirstUseRecord, ShellPrefsMap } from './prefsStore';
+import type { FirstUseRecord, ShellPrefsMap, TypedPrefsStore } from './prefsStore';
 import { useOptionalWorkspace } from './WorkspaceContext';
 
 // =============================================================================
@@ -130,6 +130,27 @@ function subscribeTours(cb: () => void): () => void {
 }
 
 // =============================================================================
+// FORGET — for testing a first visit again
+// =============================================================================
+
+/**
+ * The shell partition's store, through the realm's one prefs hub.
+ *
+ * @returns The store the first-use record lives in.
+ */
+function shellPrefs(): TypedPrefsStore<ShellPrefsMap> {
+	return typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION));
+}
+
+/**
+ * Forgets the whole first-use record of this workspace, as if it had never
+ * been used: the answer, the name step and every app's tour.
+ */
+export function forgetFirstUse(): void {
+	shellPrefs().set('firstUse', {});
+}
+
+// =============================================================================
 // HOOK
 // =============================================================================
 
@@ -143,8 +164,7 @@ function subscribeTours(cb: () => void): () => void {
  */
 export function useFirstUse(): IFirstUse {
 	const workspace = useOptionalWorkspace();
-	// The shell partition's store, through the realm's one prefs hub.
-	const prefs = useMemo(() => typedPrefs<ShellPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(SHELL_PARTITION)), []);
+	const prefs = useMemo(shellPrefs, []);
 	const record = usePref(prefs, 'firstUse');
 	const ready = !!workspace?.loaded;
 

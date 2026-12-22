@@ -99,7 +99,7 @@ export async function findListing(client: RocketRideClient, pipe: string): Promi
  * Everything the Playground needs about one agent.
  *
  * @param client - The realm's client.
- * @param address - The address the connection was opened with (bare or naming a source).
+ * @param address - The address the agent was opened with (bare or naming a source).
  * @returns The agent.
  */
 export async function loadAgent(client: RocketRideClient, address: string): Promise<AgentInfo> {
@@ -127,15 +127,27 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 	};
 }
 
+// =============================================================================
+// FACTS
+// =============================================================================
+
 /**
- * The developer line: publisher, version, rung and team.
+ * The developer line the header shows in Advanced: publisher, then the person's own sent run, or the
+ * publication's version (when the answer has one) and the rung and team it answered on.
+ * A sent run is on `me` with no version. A run on any other rung is a publication's, and its live
+ * control may answer with no version, so the rung is shown whenever the run is not a sent one.
+ * A team is shown by the name the server gives this reader (`@Development`).
  *
  * @param agent - The agent.
  * @returns The line.
  */
-export function factsLine(agent: AgentInfo): string {
+export function factsLine(agent: Pick<AgentInfo, 'pipe' | 'listing' | 'rung' | 'version' | 'team'>): string {
 	const parts = [agent.listing.publisher ?? agent.pipe.split('.')[0]];
-	parts.push(agent.version === null ? 'your Play run' : `v${agent.version}`);
-	if (agent.rung !== 'spec') parts.push(agent.rung === 'team' && agent.team ? agent.team : agent.rung);
+	if (agent.rung === 'me' && agent.version === null) {
+		parts.push('your Play run');
+		return parts.join(' · ');
+	}
+	if (agent.version !== null) parts.push(`v${agent.version}`);
+	parts.push(agent.rung === 'team' && agent.team ? agent.team : agent.rung);
 	return parts.join(' · ');
 }

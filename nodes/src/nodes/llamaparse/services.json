@@ -59,12 +59,11 @@
 			"type": "string",
 			"title": "LVM Model",
 			"description": "The LVM model to use for parsing when LVM or agentic modes are selected.",
-			"default": "anthropic-sonnet-4.0",
+			"default": "openai-gpt4o",
 			"enum": [
-				["anthropic-sonnet-4.0", "Anthropic Sonnet 4.0"],
-				["anthropic-sonnet-3.5", "Anthropic Sonnet 3.5"],
-				["gpt-4o", "GPT-4o"],
-				["gpt-4o-mini", "GPT-4o Mini"]
+				["openai-gpt4o", "GPT-4o"],
+				["openai-gpt-4o-mini", "GPT-4o mini"],
+				["anthropic-sonnet-3.5", "Claude Sonnet 3.5", { "deprecated": true }]
 			]
 		},
 		"llamaparse.system_prompt_append": {
@@ -89,7 +88,7 @@
 			"title": "Advanced Configuration (JSON)",
 			"description": "Enter LlamaParse options in JSON format. The region, the address and the LlamaParse key are the connection's: base_url, api_key, custom_client, check_for_updates and a name LlamaParse 0.6.94 does not have are refused. Keys you set here for LlamaParse to use (vendor_multimodal_api_key, gpt4o_api_key, azure_openai_key) are sent to LlamaParse as part of the job and are stored in the node's settings, not masked. For more information, see: <a href='https://developers.llamaindex.ai/llamaparse/parse/v1/presets_and_modes/advance_parsing_modes/' target='_blank'>LlamaParse Documentation</a>",
 			"format": "textarea",
-			"default": "{\n  \"parse_mode\": \"parse_page_with_llm\",\n  \"spreadsheet_extract_sub_tables\": false,\n  \"system_prompt_append\": \"\",\n  \"vendor_multimodal_model_name\": \"anthropic-sonnet-4.0\"\n}"
+			"default": "{\n  \"parse_mode\": \"parse_page_with_llm\",\n  \"spreadsheet_extract_sub_tables\": false,\n  \"system_prompt_append\": \"\",\n  \"vendor_multimodal_model_name\": \"openai-gpt4o\"\n}"
 		}
 	},
 	//

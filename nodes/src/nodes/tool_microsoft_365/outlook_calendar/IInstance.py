@@ -63,6 +63,7 @@ from ai.common.utils import (
     require_str,
     require_str_list,
 )
+from ai.common.utils.url_path import path_segment
 
 from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
@@ -71,7 +72,6 @@ from .client import (
     EVENT_SELECT,
     MAX_TOP,
     SERVICE,
-    _seg,
     attendee_list,
     clean_calendar,
     clean_event,
@@ -95,14 +95,14 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
 
     def _event(self, event_id: str) -> str:
-        return f'{self._base()}/events/{_seg(event_id)}'
+        return f'{self._base()}/events/{path_segment(event_id)}'
 
     def _calendar_events_base(self, calendar: str) -> str:
         """Return the events-container path: the default calendar, or a specific one by id."""
-        return f'{self._base()}/calendars/{_seg(calendar)}' if calendar else self._base()
+        return f'{self._base()}/calendars/{path_segment(calendar)}' if calendar else self._base()
 
     def _delta_link(self, link: str, op: str) -> str:
         """
