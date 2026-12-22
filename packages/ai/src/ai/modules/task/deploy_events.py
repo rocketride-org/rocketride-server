@@ -65,8 +65,8 @@ from ai.account.server_bus import (
     TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
+    TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
-    TOPIC_VERSION_DELETED,
     ServerBusError,
     server_bus,
 )
@@ -91,10 +91,11 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         server: The DAP server (``broadcast_server_event`` provider).
         org_id: The org whose connections receive the event (the scope).
         team_id: The mutated deployment's audience (plan 2.5; '' for
-            registry-only actions such as publish). It rides the event as
+            registry-only actions: a pipeline's add and delete, an app's build
+            and review changes). It rides the event as
             ``teamId``, the wire's name for it, and again as ``audience``.
         project_id: The mutated deployment's registry name.
-        action: What changed ('publish', 'deploy', 'run', 'errored',
+        action: What changed ('add', 'delete', 'deploy', 'run', 'errored',
             a state name, ...) — advisory; receivers re-fetch either way.
     """
     try:
@@ -103,12 +104,6 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         invalidate_app_serving(project_id)
     except Exception as e:
         error(f'[DEPLOY] {project_id}: serving-cache invalidation failed: {e}')
-    # What its served versions need, recomputed whole: every deploy, publish,
-    # review and build change reaches this event (R76 gap 1). Its own task: the
-    # broadcast below never waits for a registry read, and never raises for it
-    from .served_requirements import schedule_serve_change
-
-    schedule_serve_change(org_id, project_id, action)
     try:
         # Local import: rocketride is the client SDK package — imported
         # lazily so module import never depends on it.
@@ -189,8 +184,8 @@ async def _publish_release(
     Args:
         server: The task server (its ``bus_sender_id`` lets its own
             subscription skip the message), or None.
-        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``,
-            ``doors.retire_target`` or ``deployments.version_deleted``.
+        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``, or
+            ``doors.retire_target``.
         payload: Exactly the topic's fields.
         what: What was released, for the log line.
         left: What the other processes keep when the publish fails, for the
@@ -229,7 +224,7 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
     The publisher's kill switch (plan 7.2): each control that resolved
     through the deployment drops its hold, and an engine stops once nobody
     holds it. A hold of a control that did not resolve through it (the
-    owner's own @spec run of identical content) keeps its engine. Any other
+    owner's own sent run of identical content) keeps its engine. Any other
     action releases nothing. A failure is logged and never fails the state
     change that triggered it, like every deploy event.
 
@@ -258,66 +253,6 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
         TOPIC_HOLDS_RELEASE_DEPLOYMENT,
         {'org_id': org_id, 'team_id': team_id, 'project_id': project_id},
         f'{team_id}/{project_id}',
-    )
-
-
-async def version_was_deleted(org_id: str, project_id: str, version: int) -> bool:
-    """
-    Whether the project's history says ``version`` was deleted.
-
-    Asked of the history and not of the registry's list of versions, where a
-    number not yet given out, and a project that could not be read, are
-    absent too.
-
-    Args:
-        org_id: The registry's org.
-        project_id: The pipeline.
-        version: The version.
-
-    Returns:
-        True when the history has its delete line; False when it has none, or
-        could not be read (said in the log).
-    """
-    # Deferred: the account singleton loads after this module
-    from ai.account import account
-
-    try:
-        trail = await account.deployments_history(
-            org_id, project_id, None, {'filters': {'action': 'delete', 'version': version}, 'page': 1, 'page_size': 1}
-        )
-        rows = trail.get('rows') or []
-        return any(row.get('action') == 'delete' and row.get('version') == version for row in rows)
-    except Exception as e:
-        warning(f'[DEPLOY] {project_id} v{version}: whether it was deleted could not be read: {type(e).__name__}')
-        return False
-
-
-async def refuse_deleted_version(server: Any, org_id: str, project_id: str, version: int) -> None:
-    """After a version left the registry: refuse new requests on its runs, in every server process.
-
-    Nothing is stopped: no place publishes the version (the delete is refused
-    while one does), so its runs are ones a call has yet to move, or ones a
-    call named with ``:N``. What is open on them finishes, and each ends by
-    its own ttl. This process refuses first; then the delete is published on
-    the server bus (``TOPIC_VERSION_DELETED``). Best-effort like every deploy
-    event: a failure is logged and never raised into the delete.
-
-    Args:
-        server: The task server.
-        org_id: The registry's org.
-        project_id: The pipeline.
-        version: The deleted version.
-    """
-    try:
-        server.mark_version_deleted(org_id, project_id, version)
-    except Exception as e:
-        error(f'[DEPLOY] {project_id} v{version}: refusing requests on its runs failed: {e}')
-    await _publish_release(
-        server,
-        TOPIC_VERSION_DELETED,
-        {'org_id': org_id, 'project_id': project_id, 'version': str(version)},
-        f'{project_id} v{version} (deleted)',
-        left='each goes on taking requests on its runs of it by run id until the run ends or a call moves it',
     )
 
 
@@ -382,6 +317,32 @@ async def release_org_holds(server: Any, org_id: str) -> None:
         except Exception as e:
             error(f'[DEPLOY] org {org_id}: releasing the holds of the deleted org failed: {e}')
     await _publish_release(server, TOPIC_HOLDS_RELEASE_ORG, {'org_id': org_id}, f'org {org_id}')
+
+
+async def release_publisher_holds(server: Any, user_id: str) -> None:
+    """After a person left an organization or was disabled: end their personal publications' runs with no person.
+
+    The account calls it once the change has committed (``TaskServer.publisher_left``). This process ends its own
+    such runs first (``TaskServer.release_publisher_holds``: each run with no person of a personal publication of
+    the person, in an organization the account no longer counts them a member of; a run in one they are still in is
+    kept, so a message heard late, or twice, ends nothing it should not); then the release is published on the
+    server bus (``TOPIC_HOLDS_RELEASE_PUBLISHER``) for every other process. Best-effort like every deploy event: a
+    failure is logged and never raised into the change that triggered it. A run the release misses is refused at
+    its next start or restart all the same (``task_credentials.require_publisher``).
+
+    Args:
+        server: The task server, or None in a process with none (nothing is held here; the other processes are
+            still told).
+        user_id: The person.
+    """
+    if not user_id:
+        return
+    if server is not None:
+        try:
+            await server.release_publisher_holds(user_id)
+        except Exception as e:
+            error(f'[DEPLOY] publisher {user_id}: ending the runs of the person who left failed: {e}')
+    await _publish_release(server, TOPIC_HOLDS_RELEASE_PUBLISHER, {'user_id': user_id}, f'publisher {user_id}')
 
 
 def _door_target_key(target: Any) -> Optional[str]:

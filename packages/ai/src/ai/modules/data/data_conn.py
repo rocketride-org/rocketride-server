@@ -38,8 +38,6 @@ from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
-    CONST_ENGINE_CUT_CODE,
-    CONST_ENGINE_ENDING_CODE,
     CONST_TASK_CANCELLED_CODE,
     CONST_WEB_WS_MAX_SIZE,
 )
@@ -75,8 +73,7 @@ STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
 from ai.web.metrics.cpu import _REQUEST_PIPES
-from rocketlib.filters import take_failed_start
-from rocketlib.process import _HELD
+from rocketlib.process import _HELD, _THREADS
 from .caller_context import set_pending_caller
 from rocketlib import (
     APERR,
@@ -383,24 +380,6 @@ class RequestCancelled(RuntimeError):
 STOPPED_TEXT = 'The run of this request was stopped'
 
 
-class RequestCut(RuntimeError):
-    """The engine is ending (a stop from outside) and the request it was running did not complete; it may have run in part."""
-
-    code = CONST_ENGINE_CUT_CODE
-
-
-class RequestNotTaken(RuntimeError):
-    """The engine is ending and took no pipe for this request: nothing of it ran, so the server may send it elsewhere."""
-
-    code = CONST_ENGINE_ENDING_CODE
-
-
-def _refuse_when_ending() -> None:
-    """Refuse a new request before its first pipe is taken, once the whole engine was told to stop."""
-    if isCancelled():
-        raise RequestNotTaken('The engine is ending and takes no new request')
-
-
 def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
     """
     Turn the engine's ``Ec.Cancelled`` into ``RequestCancelled``; any other error passes.
@@ -411,9 +390,9 @@ def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
         pipe_id: The slot, for the message.
 
     Raises:
-        RequestCancelled: ``exc`` is the binder refusing a cancelled request, not a request the engine's own end cut.
+        RequestCancelled: ``exc`` is the binder refusing a cancelled request.
     """
-    if getattr(exc, 'code', None) == int(Ec.Cancelled) and not isCancelled():
+    if getattr(exc, 'code', None) == int(Ec.Cancelled):
         raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
 
 
@@ -1535,12 +1514,18 @@ class DataConn(DAPConn):
         Everything the step books into ``metrics`` (hold time, model
         timings, counters) lands in that tree's bucket as well as the
         engine's totals. The step's own CPU, read from this thread's CPU
-        clock, is booked as ``cpu_thread``; the clock stands still while the
-        thread waits (on a provider, a lock, a child process), so waiting
-        books nothing. Pool threads are reused, so the binding is always
-        restored. The step also marks its thread (``_metrics._begin_step``):
-        work it runs in a context of its own on this thread is still the
-        request's (R389).
+        clock, is booked as ``cpu_thread`` as it is used: the step is a frame
+        of its request on this thread (``rocketlib.process._THREADS``), so
+        every snapshot carries what it used so far, and a step that runs for
+        minutes weighs in each window's split, not only in the one after it
+        ends. The clock stands still while the thread waits (on a provider, a
+        lock, a child process), so waiting books nothing. A node global built
+        or ended inside the step (``beginGlobal``, ``endGlobal``) runs as
+        engine work, a frame of no request (``rocketlib.process._engine_work``):
+        it serves every control that shares it, so its CPU is not the step's.
+        Pool threads are reused, so the binding is always restored. The step
+        also marks its thread (``_metrics._begin_step``): work it runs in a
+        context of its own on this thread is still the request's (R389).
 
         Args:
             trace_id: The engine's bare traceId of the binding's tree.
@@ -1550,15 +1535,13 @@ class DataConn(DAPConn):
             Whatever ``work`` returns.
         """
         step = _metrics._begin_step(trace_id)
-        # Engine work an earlier step left on this pool thread is not this step's
-        _metrics._take_excluded_thread_cpu()
-        started = time.thread_time()
+        frame = _THREADS.begin(trace_id)
         try:
             # The engine work the step triggers names the step's binding (R396)
             with _step_binding(_TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''):
                 return work()
         finally:
-            DataConn._book_step_cpu(started)
+            _THREADS.end(frame)
             _metrics._end_step(step)
 
     @staticmethod
@@ -1580,21 +1563,6 @@ class DataConn(DAPConn):
         """
         with _step_binding(binding):
             return fn(*args)
-
-    @staticmethod
-    def _book_step_cpu(started: float) -> None:
-        """
-        Book a request step's thread CPU since ``started`` as ``cpu_thread``, less the engine work it ran.
-
-        A node global built or ended inside the step (``beginGlobal``,
-        ``endGlobal``) runs as engine work (``rocketlib.process._engine_work``):
-        it serves every control that shares it, so its CPU is not the step's.
-
-        Args:
-            started: ``time.thread_time()`` when the step began.
-        """
-        used = (time.thread_time() - started) * 1000 - _metrics._take_excluded_thread_cpu()
-        _metrics._add_engine_time({'cpu_thread': max(0.0, used)})
 
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
         """
@@ -1795,7 +1763,7 @@ class DataConn(DAPConn):
         before its hand-off, an idle reap, a disconnect), so the nodes' close
         hooks run there, and it ends the binding on every node
         (``endInstance``). That is the request's own work, so it runs bound
-        to the request's tree on the step stopwatch (``_exec_request``). The
+        to the request's tree as one of its steps (``_exec_request``). The
         caller books the hold after this returns, and the hold closes the
         tree, so the CPU lands before it does. A pipe whose tree is not known
         goes back unbound: there is no request to book it to.
@@ -1842,7 +1810,7 @@ class DataConn(DAPConn):
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out
-            # outside the request's stopwatch. A put-back that fails (a
+            # outside the request's step. A put-back that fails (a
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
@@ -1974,32 +1942,7 @@ class DataConn(DAPConn):
         Raises:
             ValueError: When required parameters are missing or invalid
             Exception: When pipe operations fail or system errors occur
-            RequestCut: The engine was told to stop while the request ran, and it did not complete
         """
-        # What a request says while its engine ends is about the engine, never about the request
-        caller = (request.get('arguments') or {}).get('_caller') or {}
-        try:
-            response = await self._run_subcommand(request)
-        except (RequestCancelled, RequestNotTaken):
-            raise
-        except Exception as exc:
-            if isCancelled():
-                raise RequestCut('The engine stopped') from exc
-            failed_start = take_failed_start(caller.get('correlationId'), str(exc))
-            if failed_start is None:
-                raise
-            return {**self.build_exception(request, exc), 'failedStart': failed_start}
-        body = response.get('body')
-        if isinstance(body, dict) and 'error' in body:
-            if isCancelled():
-                raise RequestCut('The engine stopped')
-            failed_start = take_failed_start(caller.get('correlationId'), body['error'])
-            if failed_start is not None:
-                return {**response, 'failedStart': failed_start}
-        return response
-
-    async def _run_subcommand(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """Run the data operation the request names; see :meth:`on_rrext_process`."""
         # Extract arguments from the request for processing
         # All subcommands use the arguments structure for parameters
         args = request.get('arguments', {})
@@ -2054,9 +1997,8 @@ class DataConn(DAPConn):
         """
         pipe_instance = None
         hold_started = None
-        stopwatch = None  # set once the thread works for the binding's request tree
+        frame = None  # the thread's frame of the binding's request tree, once it works for it (_THREADS)
         step = None  # the step's mark on this thread (_metrics._begin_step)
-        _refuse_when_ending()
 
         try:
             # Create an entry object from the provided object metadata
@@ -2099,8 +2041,7 @@ class DataConn(DAPConn):
             if unlisted is not None:
                 unlisted.takes(pipe_instance)
             step = _metrics._begin_step(trace_id)
-            _metrics._take_excluded_thread_cpu()
-            stopwatch = time.thread_time()
+            frame = _THREADS.begin(trace_id)
             lane = self._determine_lane(mime_type, pipe_instance)
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
@@ -2165,14 +2106,14 @@ class DataConn(DAPConn):
                 except Exception as cleanup_error:
                     self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                 # The step's CPU goes to the tree before the hold closes it
-                if stopwatch is not None:
-                    self._book_step_cpu(stopwatch)
-                    stopwatch = None
+                if frame is not None:
+                    _THREADS.end(frame)
+                    frame = None
                 self._record_hold(hold_started, 0, failed_trace_id)
             raise
         finally:
-            if stopwatch is not None:
-                self._book_step_cpu(stopwatch)
+            if frame is not None:
+                _THREADS.end(frame)
             if step is not None:
                 _metrics._end_step(step)
             _metrics._set_current_trace(None)
@@ -2354,9 +2295,6 @@ class DataConn(DAPConn):
         # Surface pipeline error to the client if the object failed
         if conn_pipe.entry.objectFailed:
             results['error'] = conn_pipe.entry.completionError
-        elif conn_pipe.has_failed and isCancelled():
-            # Cut by the engine's end before its close marked the object: never answered as a success
-            results['error'] = 'The engine stopped'
 
         # Mark pipe as closed
         conn_pipe.is_open = False
@@ -3405,7 +3343,6 @@ class DataConn(DAPConn):
         # Step 2: a borrowed pipe is a binding like any other: the caller is
         # stamped on it, its gate asks about this caller's paying unit and its
         # hold is billed (plan 5.3, 8.1, 8.3)
-        _refuse_when_ending()
         hold_started = time.perf_counter()
         set_pending_caller(caller)
         # Held for a request from before getPipe until the hold is booked (R106)

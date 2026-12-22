@@ -56,6 +56,8 @@ here, in the public types module, so callers can annotate a
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
+from .client import ConnectionUse, UnavailableUse
+
 
 class DeployActor(TypedDict, total=False):
     """Denormalized audit identity — survives account deletion."""
@@ -83,6 +85,8 @@ class DeployArtifact(TypedDict, total=False):
     # by the server on every read; the version card shows its delete mark
     # only when this is true.
     deletable: bool
+    # What the version uses; absent for a version that records nothing.
+    uses: list[ConnectionUse]
 
 
 class DeployDeleteResult(TypedDict, total=False):
@@ -155,6 +159,15 @@ class Deployment(TypedDict, total=False):
     sha256: str
     publishedAt: float
     publishedBy: DeployActor
+    # What the pointed-at version uses; absent for a version that records nothing.
+    uses: list[ConnectionUse]
+    # On the reply to ``deploy.deploy()`` only: the entries of ``uses`` whose
+    # connection no level of the audience provides (a team: the team and the
+    # workspace; the workspace or the store: the workspace; a personal space:
+    # the publisher's own levels), each with its reason. A warning; the publish
+    # went ahead. Absent when the version records nothing or the server could
+    # not check.
+    unavailable: list[UnavailableUse]
 
 
 class DeployHistoryEntry(TypedDict, total=False):
@@ -208,27 +221,25 @@ class DeployHistoryEntry(TypedDict, total=False):
 
 
 class DeployFailureData(TypedDict, total=False):
-    """The record of one failure row: why a deployment failed."""
+    """The record of one failure row: why a deployment's shared engine ended, or its schedule was refused."""
 
     # What happened.
     kind: Literal['failed_to_start', 'stopped_unexpectedly', 'exited_with_error', 'schedule_refused']
-    # A fixed sentence: the kind's own, or for ``failed_to_start`` of one node,
-    # while the engine ran on, the node's.
+    # The fixed sentence for the kind.
     sentence: str
-    # At most 2,048 characters: the engine's own text or the node's error,
-    # when the publishing side started the engine or the run, or the server's
-    # own refusal of a scheduled run. Absent on a crash, an error exit, and a node that failed
-    # on a connection that is, or may be, a colleague's own.
+    # At most 2,048 characters: the engine's own text of a failed start
+    # the publishing side started, or the server's own refusal of a
+    # scheduled run. Absent on a crash and an error exit.
     text: str
     # On a failed start, in place of ``text``, when a caller outside the
-    # publishing side started the engine or the run. Absent on every other kind.
+    # publishing team started the engine. Absent on every other kind.
     startedBy: str
     # The audience the run resolved through.
     audience: str
     # The schedule's source, on a schedule refusal.
     source: str
-    # How many more failures like it were held back since the last row (a crash
-    # loop writes one row, not one per end).
+    # How many more failures of the same version and kind were held back
+    # since the last row (a crash loop writes one row, not one per end).
     repeated: int
 
 
@@ -255,6 +266,8 @@ class PublishResult(TypedDict, total=False):
     artifact: DeployArtifact
     # Present only when deploy_to was given (one-step add+deploy).
     deployment: Deployment
+    # With deploy_to: the entries of the new version's ``uses`` the target's levels provide no connection for.
+    unavailable: list[UnavailableUse]
 
 
 class DeployListResult(TypedDict, total=False):

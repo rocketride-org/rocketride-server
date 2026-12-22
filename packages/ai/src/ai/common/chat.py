@@ -37,6 +37,7 @@ from rocketlib import debug, warning
 from ai.common.schema import Answer, Question
 from ai.common.stopped_requests import refuse_stopped
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.scopes import setting_words
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
 from ai.common.utils import no_cookies
 from ai.common.validation import (
@@ -73,6 +74,22 @@ _EXPECT_JSON_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar('rocketr
 # ==== The call ===================================================================
 
 
+class SettingMissing(ValueError):
+    """
+    A call refused before anything is sent: the node holds no value for a setting it cannot answer without.
+
+    Its text is the log's. A person reads the node's own sentence (``LLMBase``), which names the node and the
+    setting.
+
+    Args:
+        setting: The setting's short name (``model``).
+    """
+
+    def __init__(self, setting: str) -> None:
+        super().__init__(f"No {setting_words(setting)}: set it in the node's settings, or name it with the call")
+        self.setting = setting
+
+
 @dataclass(frozen=True)
 class ChatCall:
     """
@@ -91,6 +108,9 @@ class ChatCall:
         total_tokens: The model's context window.
         output_tokens: The most tokens one reply may hold.
         reasoning: The model branch's ``reasoning`` constant.
+        fixed_temperature: The model branch's ``fixedTemperature`` constant:
+            the provider fixes the model's sampling temperature, so a request
+            sends none (``ChatBase.temperature_kwargs``).
     """
 
     settings: Mapping[str, Any]
@@ -98,6 +118,7 @@ class ChatCall:
     total_tokens: int
     output_tokens: int
     reasoning: bool
+    fixed_temperature: bool = False
 
 
 #: The call a chat is serving on this thread, with the chat it belongs to. A
@@ -229,6 +250,12 @@ class ChatBase:
     # model's package names the call instead
     usage_provider: str = ''
 
+    # The node's connection (the Credential its IGlobal fetched), which every
+    # call's model is checked against (``calling``). The IGlobal hands it over
+    # once the chat is built; None for a chat whose node takes no connection
+    # (a local server such as Ollama)
+    connection: Any = None
+
     def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
         """
         Initialize the ChatBase instance with provider configuration.
@@ -305,13 +332,15 @@ class ChatBase:
         if output < 1024:
             raise ValueError(f'Model output tokens ({output}) must be at least 1024')
 
-        # Step 3: reasoning is the model branch's constant (stamped by the model sync)
+        # Step 3: reasoning is the model branch's constant (stamped by the model sync), and so is
+        # a temperature the provider fixes (pinned by hand; the sync keeps it)
         return ChatCall(
             settings=settings,
             model=model,
             total_tokens=total,
             output_tokens=output,
             reasoning=bool(settings.get('reasoning')),
+            fixed_temperature=bool(settings.get('fixedTemperature')),
         )
 
     @contextlib.contextmanager
@@ -321,13 +350,22 @@ class ChatBase:
 
         Every request the chat sends inside the block reads the call's values;
         the previous call (an outer one on this thread) is restored on exit.
+        The call's model is one the node's connection allows, or the call is
+        refused here, before anything is sent: the model the request uses,
+        whether the node's own, a parameter of the call, or the id typed for
+        the Custom choice.
 
         Args:
             call: The call's generation values (``resolve_call``).
 
         Yields:
             ChatCall: The same call.
+
+        Raises:
+            CredentialRefused: The node's connection does not allow the call's model (code ``not_allowed``).
         """
+        if self.connection is not None:
+            self.connection.require('model', call.model)
         token = CHAT_CALL_VAR.set((self, call))
         try:
             yield call
@@ -365,6 +403,22 @@ class ChatBase:
         """
         call = self.call
         return {'model': call.model, 'max_tokens': call.output_tokens}
+
+    def temperature_kwargs(self, temperature: Any) -> Dict[str, Any]:
+        """
+        Return the temperature this call's request carries.
+
+        A model whose provider fixes its sampling temperature (its branch pins
+        ``fixedTemperature``) takes none: such a provider refuses any other
+        value, and its documentation asks for the field to be left out.
+
+        Args:
+            temperature: The temperature the driver sends to any other model.
+
+        Returns:
+            dict: ``{'temperature': temperature}``, or ``{}`` for a model with a fixed temperature.
+        """
+        return {} if self.call.fixed_temperature else {'temperature': temperature}
 
     def _llm_for(self) -> Any:
         """

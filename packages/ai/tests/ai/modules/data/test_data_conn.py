@@ -18,7 +18,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
-import inspect
 import json
 import threading
 
@@ -26,7 +25,8 @@ import pytest
 from rocketlib import APERR, Ec
 
 from ai.modules.data import data_conn
-from ai.modules.data.data_conn import DataConn, DataConnPipe, RequestCancelled, RequestCut, RequestNotTaken
+from ai.modules.data.data_conn import DataConn, DataConnPipe
+from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
 
 
 # ---------------------------------------------------------------------------
@@ -1015,102 +1015,6 @@ def test_a_streamed_value_the_server_refuses_fails_the_object():
 
 
 # ---------------------------------------------------------------------------
-# The engine is told to stop while requests run (a stop from the operating system)
-# ---------------------------------------------------------------------------
-
-
-def _ending(monkeypatch, *, ending=True):
-    """The whole engine was told to stop, as ``isCancelled`` says, or only one request was cancelled."""
-    monkeypatch.setattr('ai.modules.data.data_conn.isCancelled', lambda: ending)
-
-
-def _refusal_of_a_cancel():
-    """What the binder raises for a step of a request that is cancelled, or whose engine is."""
-    error = RuntimeError('this instance belongs to a call that has finished')
-    error.code = int(Ec.Cancelled)
-    return error
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
-@pytest.mark.parametrize(
-    'failure', [RuntimeError('the endpoint is ending'), _refusal_of_a_cancel(), ValueError('Pipe 1 is not open')]
-)
-async def test_what_fails_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch, subcommand, failure):
-    """E1, E2. Before: the engine's inner words, or TASK_CANCELLED for a request nobody cancelled."""
-    conn = _make_conn()
-    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(side_effect=failure), raising=False)
-    _ending(monkeypatch)
-    with pytest.raises(RequestCut, match='^The engine stopped$') as told:
-        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
-    assert told.value.code == 'ENGINE_CUT'
-
-    # The same failure of an engine that lives on is the request's own, as before
-    _ending(monkeypatch, ending=False)
-    with pytest.raises(type(failure), match=str(failure)):
-        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
-
-
-def test_a_binder_that_refuses_a_step_says_cancelled_only_for_the_callers_own_cancel(monkeypatch):
-    """E2. The binder refuses with the same code when the whole engine ends, which nobody cancelled."""
-    _ending(monkeypatch)
-    data_conn._raise_if_cancelled(_refusal_of_a_cancel(), 1)
-    _ending(monkeypatch, ending=False)
-    with pytest.raises(RequestCancelled):
-        data_conn._raise_if_cancelled(_refusal_of_a_cancel(), 1)
-
-
-@pytest.mark.asyncio
-async def test_a_request_its_caller_cancelled_is_told_so_also_while_the_engine_ends(monkeypatch):
-    """E2. TASK_CANCELLED is for the caller who cancelled, and they still get it."""
-    conn = _make_conn()
-    monkeypatch.setattr(conn, '_close', AsyncMock(side_effect=RequestCancelled('Pipe 1: the request was cancelled')))
-    _ending(monkeypatch)
-    with pytest.raises(RequestCancelled):
-        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
-
-
-@pytest.mark.asyncio
-async def test_a_close_the_engines_end_cut_is_never_a_success(monkeypatch):
-    """E2. The close raised before the engine marked the object: before, the caller got a clean, empty answer."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn.build_response = MagicMock(side_effect=lambda request, body=None: {'body': body})
-    conn_pipe.pipe.close.side_effect = _refusal_of_a_cancel()
-    _ending(monkeypatch)
-    answered = conn._close_sync(conn_pipe)
-    assert answered['error'] == 'The engine stopped'
-
-    monkeypatch.setattr(conn, '_close', AsyncMock(return_value={'body': answered}))
-    with pytest.raises(RequestCut):
-        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
-
-
-@pytest.mark.asyncio
-async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(monkeypatch):
-    """E6. The work was done: its result goes to the caller."""
-    conn = _make_conn()
-    monkeypatch.setattr(conn, '_process', AsyncMock(return_value={'body': {'answers': ['done']}}))
-    _ending(monkeypatch)
-    answer = await conn.on_rrext_process({'arguments': {'subcommand': 'process'}})
-    assert answer == {'body': {'answers': ['done']}}
-
-
-@pytest.mark.parametrize('taking', ['_open_sync', '_tool_call'])
-def test_an_ending_engine_refuses_a_new_request_before_it_takes_a_pipe(monkeypatch, taking):
-    """E3. Nothing of it ran, and the refusal says so in its code: the server may give it to another engine."""
-    conn = _make_conn()
-    _ending(monkeypatch)
-    sync = getattr(conn, taking)
-    given = {name: MagicMock() for name, at in inspect.signature(sync).parameters.items() if at.default is at.empty}
-    if 'conn_pipe' in given:
-        given['conn_pipe'] = None
-    with pytest.raises(RequestNotTaken) as told:
-        sync(**given)
-    assert told.value.code == 'ENGINE_ENDING'
-    conn._server._target.getPipe.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------
 
@@ -1363,7 +1267,9 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
     from ai.web.metrics import metrics
 
     # the step books no CPU here: no tree's bucket is left behind in the process's metrics
-    monkeypatch.setattr(data_conn_mod.DataConn, '_book_step_cpu', staticmethod(lambda started: None))
+    from rocketlib import process
+
+    monkeypatch.setattr(process, '_meter', process._NoMeter())
     binding = 'e' * 32
     data_conn_mod._TRACE_BINDINGS[9101] = binding
     try:
@@ -2180,8 +2086,11 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
     # A request step binds its tree and marks its thread (R389), then restores both
     fake_metrics._begin_step = begin_step
     fake_metrics._end_step = end_step
-    fake_metrics._take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
     monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    # The step's CPU is booked through rocketlib's meter: none here, so no tree is left in the process's metrics
+    from rocketlib import process
+
+    monkeypatch.setattr(process, '_meter', process._NoMeter())
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
 
@@ -2316,11 +2225,16 @@ def _busy(seconds):
 
 @pytest.fixture
 def fresh_metrics(monkeypatch):
-    """A fresh MetricsManager in place of data_conn's singleton."""
+    """A fresh MetricsManager in place of data_conn's singleton, and of the one rocketlib's meter books a step's CPU to."""
+    from rocketlib import process
+
+    import ai.web.metrics as web_metrics
     from ai.web.metrics.metrics import MetricsManager
 
     manager = MetricsManager()
     monkeypatch.setattr(data_conn, '_metrics', manager)
+    monkeypatch.setattr(web_metrics, '_metrics', manager)
+    monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
     return manager
 
 
@@ -2336,7 +2250,8 @@ def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
     assert fresh_metrics.current_trace() == 3, 'the thread is bound to its previous tree again'
     fresh_metrics._set_current_trace(None)
     traces = fresh_metrics._take_snapshot()['traces']
-    assert traces['5']['timers']['cpu_thread'] < 50.0
+    # A step whose thread used no CPU tick (Windows counts in 15.6 ms ticks) books nothing at all
+    assert traces.get('5', {}).get('timers', {}).get('cpu_thread', 0.0) < 50.0
     assert traces['6']['timers']['cpu_thread'] >= 250.0
 
 
@@ -2353,14 +2268,12 @@ def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
 
 
 @pytest.mark.full
-def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
-    """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
+def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics):
+    """A node global built inside the step (engine work) is not the step's CPU; engine work before it neither."""
     from rocketlib import process
-    from ai.web.metrics import _MetricsProcessMeter
 
-    monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
-    monkeypatch.setattr('ai.web.metrics._metrics', fresh_metrics)
-    fresh_metrics._exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+    with process._engine_work():  # run on this pool thread before the step, outside any
+        _busy(0.2)
 
     def step():
         _busy(0.1)
@@ -2372,6 +2285,40 @@ def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypat
 
     cpu = fresh_metrics._take_snapshot()['traces']['9']['timers']['cpu_thread']
     assert 50.0 <= cpu < 250.0
+
+
+@pytest.mark.parametrize('reader', ['another thread', 'frame edges only'])
+def test_a_long_step_weighs_in_each_snapshot_not_only_after_it_ends(fresh_metrics, monkeypatch, reader):
+    """Shared-engine split: a step still running carries the CPU it used so far in every snapshot.
+
+    Before, the step booked its CPU once, at its end: every snapshot while it
+    ran showed it at 0, and a report split the window as if it had done no
+    work (its CPU went to the callers whose short steps had ended). A thread
+    whose CPU no other thread can read still books all of it, at its end.
+    """
+    from ai.web.metrics.cpu import EngineCpuReader
+
+    if reader == 'frame edges only':
+        monkeypatch.setattr(data_conn._THREADS, '_clock', lambda: None)  # the worker below gets no reader
+    elif not another_thread_reads_cpu():
+        pytest.skip('no reader of another thread here')
+    fresh_metrics._set_engine_reader(EngineCpuReader())
+
+    def start(work):
+        worker = threading.Thread(target=DataConn._exec_request, args=(12, work))
+        worker.start()
+        return worker.join
+
+    def read():
+        trace = fresh_metrics._take_snapshot()['traces'].get('12', {})
+        return trace.get('timers', {}).get('cpu_thread', 0.0)
+
+    running, final, own = run_long_step(start, read)
+    if reader == 'another thread':
+        assert running >= 250.0, 'the snapshot taken while the step ran carried what it used so far'
+    else:
+        assert running == 0.0, 'no snapshot reads a thread whose CPU only that thread can read'
+    assert_booked_once(final, own)
 
 
 def _tool_conn(events, invoke):
@@ -2458,7 +2405,7 @@ async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_m
 
 
 def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics, monkeypatch):
-    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs on the request's stopwatch, then the hold."""
+    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs as the request's step, then the hold."""
     monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
     monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
     events = []
@@ -2485,7 +2432,7 @@ def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics,
 
 @pytest.mark.asyncio
 async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
-    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
+    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object as the request's step."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
     conn_pipe.trace_id = 7
     conn_pipe.hold_started = 1.0
@@ -2688,10 +2635,6 @@ class _OneRequestMeter:
 
     def release(self, request):
         pass
-
-    def take_excluded(self):
-        # The pool's maker runs metered (rocketlib.process._metered), which takes this first
-        return 0.0
 
 
 @pytest.mark.asyncio
@@ -3287,39 +3230,3 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
-
-
-# ---------------------------------------------------------------------------
-# A node that could not start failed the request
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
-@pytest.mark.parametrize('answered', [False, True], ids=['raised', 'in the body'])
-async def test_a_request_a_failed_node_start_failed_says_so_to_the_server(monkeypatch, subcommand, answered):
-    """F3. The caller's error is the same one; the mark beside it is the server's to take."""
-    from rocketlib import filters
-
-    conn = _make_conn()
-    conn.build_exception = lambda request, exc: {'success': False, 'message': str(exc)}
-    result = (
-        {'return_value': {'body': {'error': {'message': 'no such host\n\t"db"', 'code': 19}}}}
-        if answered
-        else {'side_effect': RuntimeError('no such host\n\t"db"')}
-    )
-    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(**result), raising=False)
-    request = {'arguments': {'subcommand': subcommand, 'pipeId': 1, '_caller': {'correlationId': 'cid-1'}}}
-    mark = {'node': 'db_1', 'text': 'no such host\n\t"db"'}
-    monkeypatch.setitem(filters._FAILED_STARTS, 'cid-1', [dict(mark)])
-
-    answer = await conn.on_rrext_process(request)
-    same = result['return_value'] if answered else {'success': False, 'message': mark['text']}
-    assert answer == {**same, 'failedStart': mark}
-
-    # The next failure of the same request is not that one's
-    if answered:
-        assert await conn.on_rrext_process(request) == same
-    else:
-        with pytest.raises(RuntimeError, match='no such host'):
-            await conn.on_rrext_process(request)

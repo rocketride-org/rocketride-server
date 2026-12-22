@@ -37,7 +37,7 @@ class IGlobal(GoogleToolGlobalBase):
     account_domain = None
 
     def _after_begin(self, cfg) -> None:
-        self.account_domain = resolve_account_domain(cfg['authType'], cfg)
+        self.account_domain = resolve_account_domain(self.credential)
 
     def endGlobal(self) -> None:
         super().endGlobal()

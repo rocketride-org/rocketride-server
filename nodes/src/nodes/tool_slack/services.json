@@ -10,47 +10,42 @@
 	"prefix": "slack",
 	"icon": "slack.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_slack",
-	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Works as a bot through the node's Slack connection", "(Agent Connections), or with an incoming-webhook URL for zero-scope post-only setups."],
-	"tile": ["Slack${parameters.slack.webhookUrl ? ' (webhook)' : ''}"],
+	"description": ["Exposes Slack workspace operations as agent tools.", "Post messages to channels or threads, list public channels, read channel history,", "and verify the connection. Works through the node's Slack connection: as a bot with", "its bot token, or post-only with its incoming-webhook URL for zero-scope setups."],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The webhook URL is a secret the account
-	//		variable supplies; with none set, the node runs as a bot on its
-	//		connection (see "credentials").
+	//		Local property definitions: the two fields of the node's Slack
+	//		connection (see "credentials"). The node has no setting of its own.
 	//
 	"propertyDefinitions": {
 		"slack.token": {
 			"type": "string",
 			"title": "Bot token",
-			"description": "The token the provider issued for this bot.",
+			"description": "The bot token (xoxb-...) from the Slack app's OAuth & Permissions page. With it the node runs as a bot: it posts, lists channels and reads history. Leave it empty when the connection holds an incoming-webhook URL instead.",
 			"secret": true,
-			"required": true
+			"optional": true
 		},
 		"slack.webhookUrl": {
 			"type": "string",
 			"title": "Incoming Webhook URL",
-			"description": "Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Leave empty to run as a bot on the node's Slack connection (Settings > Agent Connections).",
+			"description": "A Slack incoming-webhook URL, for zero-scope post-only setups. With it the node only posts (message_post), always to the channel the webhook was created for. Leave it empty when the connection holds a bot token instead.",
 			"secret": true,
 			"optional": true
 		}
 	},
-	"properties": ["type", "slack.webhookUrl"],
+	"properties": ["type"],
 	//
 	// Optional:
-	//		The fields of this node's Slack connection: its bot token. They
-	//		are this node's own fields, defined above; beginGlobal reads them
-	//		with self.server.credentials('slack'). "when": only bot mode asks
-	//		for a connection, when no webhook URL is set (null: absent, or
-	//		empty once resolved; a ${...} reference is text nothing fills, so
-	//		it counts as set); webhook mode needs none.
+	//		The node's Slack connection, which it always takes: a bot token or
+	//		an incoming-webhook URL, one of the two. beginGlobal reads them with
+	//		self.server.credentials('slack'), runs as a bot on a token and
+	//		post-only on a URL, and refuses a connection holding both or neither.
 	//
 	"credentials": {
 		"type": "slack",
 		"label": "Slack bot",
-		"description": "The Slack Web API (slack.com/api), as a bot: a bot token (xoxb-...) from the Slack app's OAuth & Permissions page. tool_slack needs chat:write to post, channels:read to list channels and channels:history to read history.",
-		"properties": ["slack.token"],
-		"when": { "webhookUrl": [null] }
+		"description": "Slack, either as a bot through the Slack Web API (slack.com/api) with a bot token (xoxb-...) from the Slack app's OAuth & Permissions page, or post-only through an incoming-webhook URL. Fill in one of the two. As a bot, tool_slack needs chat:write to post, channels:read to list channels and channels:history to read history.",
+		"properties": ["slack.token", "slack.webhookUrl"]
 	},
 	//
 	// Optional:

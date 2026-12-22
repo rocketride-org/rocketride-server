@@ -118,18 +118,7 @@ The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 to close, so its FLOW events follow it even on an engine shared by every caller
 of a published pipe. Without it the control's own level applies (`none` on a
 published pipe); any other value is refused with `TASK_INVALID_ARGUMENT`. A later
-frame cannot change it.
-
-An open on a control id (or a `process` or a standalone `tool` request on one) may
-carry `version`, a registry version: the only version of the pipe it is for. The
-SDKs send it when `submit` by a name that gives one (`acme.docBrain:1`) streams
-its data, because the control can move to another version between the two
-requests. A control on another version refuses the open
-with `TASK_ENGINE_UNAVAILABLE`, to be sent again from the `submit`. Without
-`version` the control answers on whatever version it is. An address gives its
-version itself, so `version` beside one is refused with `TASK_INVALID_ARGUMENT`.
-
-For example, a write on the open pipe:
+frame cannot change it. For example:
 
 ```json
 {
@@ -190,30 +179,39 @@ own beside `message`, so a client never reads them out of the prose:
 	"request_seq": 3,
 	"command": "execute",
 	"success": false,
-	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)",
+	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: no OpenAI connection called \"OpenAI\" is available to you)",
 	"code": "TASK_AUTH_REQUIRED",
 	"missing": [
 		{
 			"node": "llm_openai_1",
 			"type": "openai",
-			"reason": "none_chosen",
-			"scopes": [],
-			"text": "\"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)"
+			"label": "OpenAI",
+			"name": "OpenAI",
+			"reason": "name_not_found",
+			"text": "no OpenAI connection called \"OpenAI\" is available to you"
 		}
 	],
-	"trace": { "file": "task_credentials.py", "lineno": 2609 }
+	"authUrl": "https://<your RocketRide web address>/..."
 }
 ```
 
+A `TASK_AUTH_REQUIRED` reply lists every node that cannot run on the connection
+it names (`"connection": "<name>"` in the node's config, in the pipeline file),
+one `missing` entry each: `{ node, type, label, name?, reason, level?, credentialId?, scopes?, text }`.
+`authUrl` opens the Agent Connections page (absent on a server with no public web
+address). `reason` at the top level is set only when no node is to blame:
+`publisher_left`, with an empty `missing`. The reason codes and their fixes are
+in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
+
 | `code` | Meaning |
 | --- | --- |
-| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. A new request on a run whose version was deleted gets this code too, by control id or by a name that gives that version: call the pipe by name, without a version, and stop the old run first if the answer says so. A control id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), gets `TASK_PERMISSION_DENIED` either way, so the registry is no existence oracle. |
+| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), is `TASK_PERMISSION_DENIED` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
 | `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
-| `TASK_STOPPED` | The task was stopped or cancelled before the request; or its engine ended by itself (a crash, a kill), or the run was stopped on an engine that goes on for other runs, while it may have had the request. The last two carry `mayHaveRun: true`: the request may have run in part, the server does not send it again, and whether to repeat it is yours to decide. The connection stays up; a new request (one that names no open pipe) runs on a new engine under the same control id, unless the run completed, was stopped, or was unpublished, disabled or deleted. |
-| `TASK_ENGINE_UNAVAILABLE` | The run has no engine for the request now, and the message says why. With `mayHaveRun: true` the run was unpublished or disabled, or its team or organization deleted, while it had the request or the request's pipe was open. A new request (one that names no open pipe) that gets this code without the field ran nowhere, unless a node of the pipeline passed the code on from another pipeline it called. |
+| `TASK_STOPPED` | The task was stopped or cancelled before the request; or the run was stopped, on an engine that goes on for other runs, while it may have had the request. The second kind carries `mayHaveRun: true`: the request may have run in part, the server does not send it again, and whether to repeat it is yours to decide. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
+| `TASK_AUTH_REQUIRED` | One or more nodes cannot run on the connection they name; `missing` lists each, with its reason and sentence. |
 
 These codes ride command replies. A task key rejected while the connection is
 still being established — on the HTTP request or the WebSocket upgrade — is
@@ -321,9 +319,18 @@ returns the config as submitted, not normalized; a full pipeline gets only its
 
 A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
 nothing fills it, and its setting takes it as it takes any other text (a setting
-that must be a number refuses it). Choose a
-connection for the node for a secret, and write any other value in the node's
-setting.
+that must be a number refuses it). A secret is a field of the connection the
+node names (`"connection": "<name>"`), and any other value is written in the
+node's setting.
+
+The reply carries `credentials`: one entry per node that takes a connection with
+its config as it is, `{ node, type, label, name, status, reason?, message?, level?, connection?, missing? }`,
+with `status` `bound` (the name finds an active connection that allows what the
+node asks for), `insufficient` (`not_allowed` or `connection_mismatch`),
+`unchecked` (`no_keyring`) or `unbound` (any other reason). Validation writes
+nothing, needs no project id, and checks a `{version, component}` payload the
+same way as a full pipeline. A deprecated setting or choice is reported under
+`warnings`.
 
 ### Events
 
@@ -371,9 +378,8 @@ no caller: each holder still receives the status, projected to its own
 counts, and the task lifecycle, but counts, errors, warnings, downloads, exit
 codes and plain output leave the server as **`apaevt_ops`**, body
 `{ engineKey, kind, ... }` (`kind` is the original event name), on the `OPS`
-event type (`1 << 10`). Only `sys.admin` may subscribe `OPS`, or the signed-in
-user of a self-hosted open-source server, on the `*` wildcard only, and `ALL`
-does not include it.
+event type (`1 << 10`). Only `sys.admin` may subscribe `OPS`, on the `*`
+wildcard only, and `ALL` does not include it.
 
 A request tree is released when its pipe closes. For
 `CONST_BINDING_GRACE_SECONDS` (5 seconds) after that, an event of the tree

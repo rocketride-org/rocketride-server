@@ -49,7 +49,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
 from typing import Any, Dict, Iterator, List, Optional, Tuple
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
 
@@ -61,13 +61,15 @@ CONNECTIONS_APP_ID = 'rocketride.pipeBuilder'
 #: names (``packages/shell/src/util/settingsLink.ts``).
 SETTINGS_LINK_PARAM = 'settings'
 
-#: The Agent Connections group's Agents page, the link's section without an agent.
+#: The Agent Connections group's page, the section the link opens.
 CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
 
-#: An agent's section id is this prefix and its key, as ``encodeURIComponent``
-#: writes it (the client SDKs' ``agentConnectionsSection`` /
-#: ``agent_connections_section``, which the shell's Settings names it by).
-CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
+#: The reason of a ``TASK_AUTH_REQUIRED`` ``missing`` entry for a use the person starting the run may allow and has
+#: not: the connection is theirs, or one of a level they administer (``task_consent``).
+CONSENT_NEEDED = 'consent_needed'
+
+#: The reason of a ``missing`` entry for a use only an admin of the connection's level may allow (``task_consent``).
+ADMIN_CONSENT_NEEDED = 'admin_consent_needed'
 
 
 class EngineState(Enum):
@@ -149,13 +151,12 @@ class TaskError(RuntimeError):
     Codes:
     - TASK_NOT_REGISTERED: the address or project/source names no live task
       on any rung the caller may reach — never started, terminated,
-      replaced, or the engine restarted and rebuilt its in-memory registry;
-      or the version it names, or the run it names is on, was deleted
+      replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
     - TASK_STOPPED: the task was stopped or cancelled before the request, or
-      its engine ended, or its run was stopped, while it ran: then
-      ``mayHaveRun`` is true, the request may have run in part, and the server
-      never sends it again by itself
+      its run was stopped while it ran on an engine that goes on for other
+      runs: then ``mayHaveRun`` is true, the request may have run in part,
+      and the server never sends it again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access
@@ -182,7 +183,9 @@ class TaskError(RuntimeError):
       too, and no control is dropped, so the same call works later:
       ``reason='superseded'`` while another version of the address still runs
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
-      still runs a self-driven source after a stop its runtime did not take
+      still runs a self-driven source after a stop its runtime did not take,
+      ``reason='concurrency_limit'`` (with ``limit``) while the paying org
+      already has as many controls as its limit on active controls allows
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``
@@ -193,12 +196,19 @@ class TaskError(RuntimeError):
       not speak (plan 3.8, 11.2), or named none while protocol 1 is no
       longer accepted; ``serverProtocol`` and ``clientProtocol``
     - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
-      no keyring row the caller picked, and none could be picked for them
-      (credentials add-on spec §6); ``missing`` rides
-      the error packet, one ``{node, type, reason}`` per node, so a client
-      asks for those nodes alone, all at once. ``pipelineKey`` names the
-      agent whose choices the run read, and ``authUrl`` the page where they
-      are made, on a host with a public origin only (:func:`connections_url`)
+      no connection they can run on: the name a node gives finds none on the
+      run's levels, or one that is disabled, needs signing in again or does
+      not allow what the node needs; ``missing`` rides the error packet, one
+      ``{node, title, type, label, name?, reason, level?, credentialId?,
+      scopes?, text}`` per node (``task_credentials.CredentialMissing``), so a client
+      asks for those nodes alone, all at once. A personal publication's run
+      with no person whose publisher has left the organization carries
+      ``reason`` ``publisher_left`` and no ``missing`` entry. A run whose
+      connections their owners have not allowed for it carries ``consent``
+      (``{subject, uses}``, ``task_consent``) and a ``missing`` entry per use
+      not allowed, by :data:`CONSENT_NEEDED` or :data:`ADMIN_CONSENT_NEEDED`.
+      ``authUrl`` names the Agent Connections page, on a host with a public
+      origin only (:func:`connections_url`)
     - STORE_VERSION_MISMATCH: a conditional store write or delete
       (``rrext_store`` ``fs_put_json`` / ``fs_delete`` with ``ifVersion``)
       found the file at another version than the one the caller read, absent
@@ -234,7 +244,7 @@ class TaskError(RuntimeError):
     #: ``code`` and ``message``, as structured values a client reads instead of
     #: the prose. A field not named here stays on the exception only.
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
-        AUTH_REQUIRED: ('missing', 'pipelineKey', 'authUrl'),
+        AUTH_REQUIRED: ('missing', 'reason', 'authUrl', 'consent'),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
         # never its value: a form shows the refusal at that field (R307). And,
         # where a refusal is met by sending another argument or by something
@@ -245,9 +255,8 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
-        # True when an engine may have had the request: it may have run in part, and cost money
+        # True when the engine may have had the request: it may have run in part, and cost money
         STOPPED: ('mayHaveRun',),
-        ENGINE_UNAVAILABLE: ('mayHaveRun',),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):
@@ -260,11 +269,11 @@ class TaskError(RuntimeError):
         for name, value in fields.items():
             setattr(self, name, value)
 
-        # Step 3: a refusal for credentials points at the page where they are
-        # chosen, derived here so every raise carries it; a host with no
-        # public origin has no such page, and the field stays off
+        # Step 3: a refusal for credentials points at the page where
+        # connections are made, derived here so every raise carries it; a host
+        # with no public origin has no such page, and the field stays off
         if code == self.AUTH_REQUIRED and 'authUrl' not in fields:
-            url = connections_url(fields.get('pipelineKey'))
+            url = connections_url()
             if url:
                 self.authUrl = url
 
@@ -287,21 +296,6 @@ class TaskError(RuntimeError):
             value = getattr(self, name)
             fields[name] = list(value) if isinstance(value, (list, tuple)) else value
         return fields
-
-
-class EngineEnding(TaskError):
-    """
-    The engine ended, unasked, before it took the request: the command looks once more and everything is checked again.
-
-    Never raised for a request an engine may have: "not taken" means it was not passed to the engine's connection, or the
-    engine refused its first pipe and said so in a field. A caller reads it only when the second look met the same.
-    """
-
-    def __init__(self, engine_key: str, control: Any = None):
-        """Keep the engine's key and the control the request came through; the request can be sent again as it is."""
-        message = 'The engine stopped before it took this request; send it again'
-        super().__init__(TaskError.ENGINE_UNAVAILABLE, message, engineKey=engine_key)
-        self.control = control
 
 
 class TaskPermissionDenied(TaskError, PermissionError):
@@ -515,19 +509,15 @@ def note_refusal(message: str) -> None:
         refusals.append(message)
 
 
-def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
+def connections_url() -> Optional[str]:
     """
-    Where a person chooses the connections an agent's nodes use: the cloud's Settings, at Agent Connections.
+    Where a person sees and makes their connections: the cloud's Settings, at Agent Connections.
 
     Only a host with a public origin has that page to point at: ``RR_APP_URL``
     pins it, on SaaS only. OSS and desktop engines get none; their clients
     open their own Settings. The link opens the Rocket Builder app with
-    Settings at the agent's page (the shell's ``settings`` deep link; the
-    group is built into the shell's Settings).
-
-    Args:
-        pipeline_key: The agent's key (``task_credentials.pipeline_key``);
-            None or '' opens the group's Agents page instead.
+    Settings at the Agent Connections page (the shell's ``settings`` deep
+    link; the group is built into the shell's Settings).
 
     Returns:
         ``<RR_APP_URL>/?appid=rocketride.pipeBuilder&settings=<section>``, or
@@ -538,11 +528,6 @@ def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
     if not origin:
         return None
 
-    # Step 2: the agent's section, its key escaped as encodeURIComponent
-    # escapes it (the section id the UI builds), or the Agents page
-    if pipeline_key:
-        section = CONNECTIONS_AGENT_SECTION + quote(pipeline_key, safe="!~*'()")
-    else:
-        section = CONNECTIONS_LANDING_SECTION
-    query = urlencode({'appid': CONNECTIONS_APP_ID, SETTINGS_LINK_PARAM: section})
+    # Step 2: the Agent Connections page
+    query = urlencode({'appid': CONNECTIONS_APP_ID, SETTINGS_LINK_PARAM: CONNECTIONS_LANDING_SECTION})
     return f'{origin}/?{query}'

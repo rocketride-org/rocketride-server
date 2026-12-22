@@ -67,8 +67,7 @@ from ai.constants import (
     CONST_LOG_SEGMENTS,
     CONST_LOG_CHAPTERS,
     CONST_LOG_EVENT_PAYLOAD_BYTES,
-    CONST_LOG_HISTORY_SECONDS_DEV,
-    CONST_LOG_HISTORY_SECONDS_DEPLOY,
+    CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
     CONST_LOG_READ_MAX_EVENTS,
@@ -85,12 +84,9 @@ from ai.account.roots import format_root
 from ai.account.store import StorageNotFoundError
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
-from rocketlib import warning
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
-
-    from .task_control import TaskControl
 
 # =============================================================================
 # CONSTANTS
@@ -234,13 +230,14 @@ def scope_paths(owner: str) -> 'tuple[str, str]':
     """The continuum's scope: (store path prefix, scope id) — ONE helper, from the run's OWNER (plan 7.5).
 
     A run's log lives in its OWNER's tree: ``=user/<uid>/`` for a user-owned
-    run (a dev run, a personal @me deploy, a caller's own @public run),
+    run (a pipeline the caller sent, a personal @me deploy, a caller's own @public run),
     ``=team/<tid>/`` for a team-owned one (teammates with monitor rights
     watch and replay it), ``=org/<oid>/`` for an org-owned one (@org, an
     unattended @public run; the org's admins watch it). The prefix is the
     owner's id root (plan 2.5), which the internal identity the writer and
-    the reader act through resolves by id. The dev and deploy continua of
-    one owner are told apart by the run kind already in every stream name.
+    the reader act through resolves by id. A sent pipeline's continuum and a
+    publication's of one owner are told apart by the run kind (``dev`` or
+    ``deploy``) already in every stream name.
 
     The scope id (``<kind>-<id>``) qualifies SPOOL filenames and the writer
     registry so the same stream name in two scopes (Staging vs Production
@@ -261,11 +258,6 @@ def scope_paths(owner: str) -> 'tuple[str, str]':
     """
     decoded = parse_owner(owner)
     return (format_root(decoded.kind, decoded.id, by_id=True) + '/', f'{decoded.kind}-{decoded.id}')
-
-
-def history_seconds(run_kind: str) -> int:
-    """Retention age for a stream by run kind (dev shorter than deploy)."""
-    return CONST_LOG_HISTORY_SECONDS_DEPLOY if run_kind == 'deploy' else CONST_LOG_HISTORY_SECONDS_DEV
 
 
 # =============================================================================
@@ -425,36 +417,6 @@ def live_writer(
     """
     writer = WRITERS.get(continuum_key(owner, project_id, source, run_kind, version))
     return writer if writer is not None and (writer.is_live or writer.is_opening) else None
-
-
-def record_moves(control: 'TaskControl', writer: 'Optional[RunLogWriter]') -> None:
-    """
-    Write the version moves ``control`` still owes its run log, when the log is open to take them.
-
-    A move is recorded at once when a writer of the continuum is open, and
-    otherwise when one next opens. It never fails or delays the call that made
-    the move: a record that cannot be written is said in the server log.
-
-    Args:
-        control: The run that moved (``unlogged_moves``).
-        writer: The writer of its continuum, or None.
-    """
-    if not control.unlogged_moves or writer is None or not writer.is_live:
-        return
-    moves, control.unlogged_moves = control.unlogged_moves, []
-    for move in moves:
-        try:
-            writer.append_restart(**move)
-        except Exception as e:
-            unrecorded_move(move, e)
-
-
-def unrecorded_move(move: Dict[str, Any], why: Any) -> None:
-    """The server log's line for a version move its run's log does not have."""
-    warning(
-        f'The run log of {move["controlId"]} has no record of its move from version {move["fromVersion"]} '
-        f'to version {move["toVersion"]} by {move["user"] or "?"}: {why}'
-    )
 
 
 # =============================================================================
@@ -1542,17 +1504,6 @@ class RunLogWriter:
         """
         return self._org_id, writer_key(self._scope_id, self._stream)
 
-    def append_restart(self, **fields: Any) -> None:
-        """
-        Append a ``restart`` marker: the run was put on another version and its chapter goes on.
-
-        Args:
-            **fields: Who, which run, from and to which version (never tokens or credentials).
-        """
-        # Another engine may number events of this continuum too: the marker's seq comes after all it was offered
-        self._raise_seq_floor(self.last_offered_seq + 1)
-        self._append_event(self._stamp(_lifecycle_event('restart', **fields)))
-
     def _append_event(self, message: Dict[str, Any]) -> None:
         """
         Encode + write + state-track one full event (the v2 codec pipeline).
@@ -1912,7 +1863,8 @@ class RunLogWriter:
         stream of many small runs keeps them all; a run larger than the
         budget keeps its newest segments, and the newest sealed segment is
         never evicted for its size. A segment whose ``endTime`` is older
-        than the stream's history age goes whatever the stream holds, and
+        than the history age (``CONST_LOG_HISTORY_SECONDS``, 30 days for
+        every run) goes whatever the stream holds, and
         the oldest goes while the catalog lists more than
         ``CONST_LOG_SEGMENTS``.
 
@@ -1927,7 +1879,7 @@ class RunLogWriter:
         ``truncatedAtSeq``.
         """
         segments: List[Dict[str, Any]] = self._control.get('segments', [])
-        cutoff = time.time() - history_seconds(self._run_kind)
+        cutoff = time.time() - CONST_LOG_HISTORY_SECONDS
         retained = sum(int(seg.get('bytes') or 0) for seg in segments)
         evicted_any = False
 

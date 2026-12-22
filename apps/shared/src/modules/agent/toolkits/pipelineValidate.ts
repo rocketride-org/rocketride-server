@@ -26,14 +26,14 @@
 
 /**
  * Saving a `.pipe` file returns what validate says, so the model fixes its own edit at once. A validate that
- * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node with
- * no usable connection fails the check like an error, since the pipeline cannot run until the user chooses
- * one; the engine's warnings ride along without failing it.
+ * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node whose
+ * connection cannot serve it fails the check like an error, since the pipeline cannot run until the
+ * connection its config names is there and allows what it asks; the engine's warnings ride along without
+ * failing it.
  */
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
-import { PER_CALL_SCOPE } from '../../../tools/pipelines/authRequired';
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { ERRORS_MAX_CHARS, SAVE_CLIP_HINT } from './appCheck';
@@ -62,21 +62,16 @@ function entryText(entry: { message: string; id?: string }): string {
 }
 
 /**
- * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
- * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
- * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
+ * A node whose connection validate found cannot serve it, as an error line: unbound (no name, a name nothing
+ * finds, or one that finds a disabled or signed-out connection) or insufficient (the connection does not allow
+ * what the node asks). The line names the node, the type's label, the name its config gives and the reason
+ * code, then the server's sentence. Null for a node that is bound, or unchecked (the server keeps no
+ * connections), which never fails the save.
  */
 function credentialText(binding: CredentialBinding): string | null {
-	const node = `${binding.id} (${binding.provider})`;
-	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
-	if (binding.status === 'insufficient') {
-		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
-		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');
-		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
-		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
-	}
-	return null;
+	if (binding.status !== 'unbound' && binding.status !== 'insufficient') return null;
+	const named = binding.name ? ` "${binding.name}"` : ', none named';
+	return `${binding.node} (${binding.label} connection${named}, ${binding.reason ?? binding.status}): ${binding.message ?? 'its connection cannot serve it'}`;
 }
 
 /**
@@ -88,7 +83,7 @@ function repeatedErrors(errors: ValidationResult['errors'], credentials: Credent
 	const repeated = new Set<number>();
 	for (const binding of credentials) {
 		if (credentialText(binding) === null) continue;
-		const named = errors.flatMap((e, index) => (e.id === binding.id && !repeated.has(index) ? [index] : []));
+		const named = errors.flatMap((e, index) => (e.id === binding.node && !repeated.has(index) ? [index] : []));
 		const said = named.find((index) => binding.message !== undefined && errors[index].message === binding.message);
 		const index = said ?? named[named.length - 1];
 		if (index !== undefined) repeated.add(index);

@@ -50,31 +50,18 @@ JSON, sha256-verified server-side.
 ## Failures
 
 `deploy.failures(projectId, { version? })` says why a deployment failed: its
-shared engine failed to start, stopped unexpectedly or exited with an error, one
-of its nodes could not start for a request, or its schedule was refused. It returns the same envelope as `deploy.history`,
+shared engine failed to start, stopped unexpectedly or exited with an error, or
+its schedule was refused. It returns the same envelope as `deploy.history`,
 newest first, and takes the same paging and filter params. Each row is a
 `DeployFailure`: a history row with the action `engine_failed` and its record in
 `data`: `kind`, `sentence`, and when known `text`, `startedBy`, `audience`,
-`source` and `repeated` (how many more like it were held back since the last
-row).
+`source` and `repeated` (how many more of the same kind were held back since the
+last row).
 
-A `failed_to_start` row is for the whole engine, or for one node whose failed
-start failed a request while the engine ran on ("A node failed to start for a
-request"): the caller got the error, and the row tells the side that publishes
-the pipe. A node that the server gave no connection, or that failed on one in a
-run that a caller outside the publishing side started, leaves no row: the
-caller's error says which to fix. An engine that ended because the server
-stopped is no failure and leaves no row.
-
-`text` is the engine's own text, or the node's error, when the publishing side
-started the engine or the run, or the server's own refusal of a scheduled run.
-`startedBy` stands in place of `text` when a caller outside the publishing side
-started it. A crash or an error exit carries neither, and nor does a node that
-failed on a connection that is, or may be, a colleague's own: its error could
-name their host or user.
-
-One server process writes at most one row in ten minutes for the same version,
-kind and sentence, with text and without it counted apart.
+`text` is the engine's own text of a failed start the publishing side
+started, or the server's own refusal of a scheduled run. `startedBy` stands in
+place of `text` on a failed start that a caller outside the publishing team
+started. A crash or an error exit carries neither.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published
@@ -104,7 +91,8 @@ dropper, tools) takes no schedule and no run-now: its callers start it, so
 a stored schedule is always allowed). A **listener** (Telegram, Discord) never
 ends by itself, so its schedule needs a run window (`options.ttl`); its run-now
 runs until stopped. A **scan** source (file system, object store, …) takes both,
-and so does a provider that declares no kind. A scan that finishes cleanly
+and so does a source that declares no kind. A component that is not a source (a
+parser, a response node) takes neither. A scan that finishes cleanly
 before it is seen running (a small folder) counts as a run that started,
 scheduled or run-now, not as a failure; a run that fails is reported as one.
 
@@ -117,12 +105,6 @@ the scheduler uses) returning `{ token, version }`, and
 (`traceLevel`, `debugOut`). A manual run has no run window (the schedule's
 `ttl` applies to scheduled fires only): it runs until the pipeline finishes or
 its token is terminated.
-
-A run started by `deploy.run` or by a schedule keeps the version it started on.
-While it runs in your personal space and another version is published there, a
-call to that version of the same source is refused with `TASK_ENGINE_UNAVAILABLE`
-until the run ends; on a server with one user, the same holds for `@public`.
-Anywhere else it is in nobody's way: each caller has a run of their own there.
 
 ## States
 
@@ -145,19 +127,6 @@ keeps the deploy line and gains a `delete` line (who, when), and the version
 number is never reused, so a later deploy can never be mistaken for the deleted
 one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
 a terminal and `--yes` in scripts.
-
-A run still on the version takes no new request once the delete returns, by a
-name that gives the version (`:1`) or by run id: it is refused with
-`TASK_NOT_REGISTERED`. Another process of the same server refuses it once the
-delete has reached it, normally a moment later. Requests already open finish. A
-run of an app's own pipe is not covered: it goes on until it ends.
-
-To use the version published in one place now, call the pipe by that place and its
-name, without a version (`@me/acme.docBrain`), and go on with the run id the call
-returns. That can be the id you had: a run such a call started earlier on the
-same source is moved to the published version. A run is never moved when its
-source, or the one that replaces it, drives itself (a listener, a scan): a call
-by name that finds such a run on the old version is refused until that run ends.
 
 ## Permissions
 

@@ -24,14 +24,14 @@
 // WORKSPACE CONTEXT — state management + event bus
 // =============================================================================
 
-import React, { createContext, useContext, useCallback, useMemo, useRef, useState, useEffect } from 'react';
+import React, { createContext, useContext, useCallback, useMemo, useRef, useState, useEffect, useSyncExternalStore } from 'react';
 import { useShellConnection } from '../../connection/ConnectionContext';
 import { useWorkspaceState } from '../../hooks/useWorkspaceState';
 import { buildSettingsRegistry, effectiveSettings, settingStoreOf, SHELL_SECTION_ID } from './settingsRegistry';
 import type { RegistryEntry, SettingsRegistry } from './settingsRegistry';
 import { getSettingsContributions, onSettingsContributionsChanged } from './settingsContributions';
 import { appPartition, SHELL_PARTITION } from '../../workspace/workspaceStore';
-import type { WorkspacePrefs, AppDescriptor, AppManifestEntry, SettingValue } from './types';
+import type { WorkspacePrefs, AppDescriptor, AppManifestEntry, SettingValue, ShellLook } from './types';
 import type { ShellConnectionEventMap } from '../../types/shell';
 import { GRID_CONFIG_GET, GRID_CONFIG_SET, GRID_CONFIG_CLEAR } from '../data-grid/gridConfigChannel';
 import type { IGridConfigGetDetail, IGridConfigSetDetail, IGridConfigClearDetail } from '../data-grid/gridConfigChannel';
@@ -795,6 +795,10 @@ export const WorkspaceProvider: React.FC<IWorkspaceProviderProps> = ({ apps, wor
 		try { localStorage.setItem('rr:theme', themeId); } catch {}
 	}, [updatePrefs, onThemeChange]);
 
+	// The look, for the shell's windows drawn outside this tree (the checkout)
+	const look = loadedApps[activeAppId]?.look || 'vscode';
+	useEffect(() => { setLastLook(look); }, [look]);
+
 	return (
 		<WorkspaceContext.Provider value={{
 			loaded, seeded, appLoading,
@@ -848,4 +852,39 @@ export function useWorkspace(): IWorkspaceContext {
  */
 export function useOptionalWorkspace(): IWorkspaceContext | null {
 	return useContext(WorkspaceContext);
+}
+
+// The last look a workspace showed. The checkout overlay sits outside the
+// workspace's tree (it outlives a rescope), so it reads the look from here.
+let lastLook: ShellLook = 'vscode';
+const lookListeners = new Set<() => void>();
+
+/** Records the active app's look and tells the readers outside the tree. */
+function setLastLook(look: ShellLook): void {
+	if (look === lastLook) return;
+	lastLook = look;
+	lookListeners.forEach((fn) => fn());
+}
+
+/** Subscribes to look changes (useSyncExternalStore). */
+function onLastLook(fn: () => void): () => void {
+	lookListeners.add(fn);
+	return () => { lookListeners.delete(fn); };
+}
+
+/** The last look a workspace showed. */
+const getLastLook = (): ShellLook => lastLook;
+
+/**
+ * How the shell draws its own windows right now: the active app's `look`,
+ * 'vscode' when it asks for none. Outside a workspace's tree (the checkout
+ * overlay) it is the look the workspace last showed, 'vscode' where there
+ * never was one.
+ *
+ * @returns The look of Settings, the checkout and buying tokens.
+ */
+export function useShellLook(): ShellLook {
+	const ws = useContext(WorkspaceContext);
+	const outside = useSyncExternalStore(onLastLook, getLastLook, getLastLook);
+	return ws ? ws.loadedApps[ws.activeAppId]?.look || 'vscode' : outside;
 }

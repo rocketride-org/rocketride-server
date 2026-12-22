@@ -97,6 +97,7 @@
 			"minimum": 0
 		},
 		"embedding.start_time": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Start time (in seconds) for frame extraction (0=beginning)",
@@ -104,6 +105,7 @@
 			"minimum": 0
 		},
 		"embedding.duration": {
+			"advanced": true,
 			"param": true,
 			"type": "number",
 			"title": "Duration (in seconds) for frame extraction (0=end of video)",
@@ -111,6 +113,7 @@
 			"minimum": 0
 		},
 		"embedding.maxVideoSizeMB": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "number",

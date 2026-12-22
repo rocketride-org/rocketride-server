@@ -7,7 +7,7 @@
 // DESKTOP TYPES — the shared desktop page's public type surface
 // =============================================================================
 //
-// The desktop (greeting + subtitle + rotating quote + app-card grid) is ONE
+// The desktop (greeting + app-card grid) is ONE
 // shared component consumed by every host that shows a launcher: the OSS
 // hello app, the SaaS home app, and rocket-ui's Desktop document page. The
 // component is self-contained for server interactions — version rails,
@@ -62,7 +62,7 @@ export interface DesktopApp {
 // QUOTES
 // =============================================================================
 
-/** One rotating header quote with its attribution. */
+/** A header quote with its attribution. No longer drawn; the type stays for older hosts. */
 export interface DesktopQuote {
 	/** The quote text (rendered inside typographic quotes). */
 	quote: string;
@@ -154,13 +154,50 @@ export interface DesktopAdapter {
  */
 export interface DesktopFirstUse {
 	/**
-	 * Ask "How will you use RocketRide?" before the tour and start the
-	 * desktop from the answer (firstUseApps.ts). A host whose server already
-	 * fills a new desktop with everything it has leaves this off.
+	 * Ask "Where do you want to start?" before the tour and start the
+	 * desktop from the answer (firstUseApps.ts). Off (the default), a person
+	 * in their own workspace on a host with `welcome` starts with
+	 * START_APPS.builder (RocketRide and Playground) right after the name
+	 * step, as if they had answered "Build your own".
 	 */
 	askMode?: boolean;
-	/** Tour stops for the HOST's own chrome (its nav, its account menu), shown after the desktop's own. */
+	/**
+	 * Open the first visit with "What should we call you?", prefilled with
+	 * the name the sign-in has; Continue saves it to the person's profile.
+	 * Then a person in their own workspace gets the question (with
+	 * `askMode`) or starts with the builder's apps (without it), and a person
+	 * invited into someone else's workspace hears what was set up for them,
+	 * with a choice of the tour or the Desktop.
+	 */
+	welcome?: boolean;
+	/**
+	 * Told true when the name step opens, and false (with the name) once the
+	 * person confirms one or the step goes. A host draws its avatar without
+	 * initials while it is true.
+	 */
+	onNameWaiting?: (waiting: boolean, name?: string) => void;
+	/**
+	 * Tour stops for the HOST's own chrome (its nav, its account menu). A
+	 * stop with the id 'account', and any after it, come last; the others
+	 * come before the Desktop's "Make it yours" stop.
+	 */
 	tourStops?: readonly IGuidedTourStop[];
+	/** The same stops, worded for who the tour is for; when given, used in place of `tourStops`. */
+	tourStopsFor?: (who: DesktopTourWho) => readonly IGuidedTourStop[];
+}
+
+/** Who a first-visit tour is for (the host's tour stops can fit their words to it). */
+export interface DesktopTourWho {
+	/** 'invite' for a person invited into someone else's workspace, else their first-use answer. */
+	kind: 'invite' | 'builder' | 'user' | undefined;
+	/** True for an admin of the workspace. */
+	admin: boolean;
+	/** True on a phone-sized window. */
+	phone: boolean;
+	/** True on the first tour, false when it is shown again from the account menu. */
+	first: boolean;
+	/** The workspace's name. */
+	workspace: string;
 }
 
 // =============================================================================
@@ -179,34 +216,37 @@ export interface DesktopViewProps {
 	 * carry the binding.
 	 */
 	onLaunch?: (appId: string) => void;
-	/** First name for the greeting; omitted → the nameless greeting pools. */
+	/** First name for the greeting ("Good morning, Ada"); omitted, the greeting alone ("Good morning"). */
 	greetingName?: string;
 	/** Fixed header text replacing the greeting (e.g. a logged-out welcome). */
 	greetingOverride?: string;
-	/** Show the rotating quote column (default true). */
+	/**
+	 * The host is still asking the person what to call them: the greeting
+	 * leaves the name out and the edit pencil is hidden. When it turns false
+	 * the name and the pencil fade in. Default false.
+	 */
+	nameWaiting?: boolean;
+	/** No longer drawn; accepted so older hosts still compile. */
 	showQuote?: boolean;
 	/**
-	 * Show the header row entirely (greeting + subtitle + quote; default
-	 * true). False renders just the card grid — picker/compact surfaces.
+	 * Show the header row entirely (greeting and pencil; default true).
+	 * False renders just the card grid — picker/compact surfaces.
 	 */
 	showHeader?: boolean;
 	/**
-	 * Allow the hover X + remove/unsubscribe popover (default true; the
-	 * popover also needs the adapter's removeApp/unsubscribeApp members).
+	 * Allow Remove in the tile menu (default true; it also needs the
+	 * adapter's removeApp or unsubscribeApp member).
 	 */
 	allowRemove?: boolean;
 	/** Theme-adaptive icon override; default is each app's manifest icon. */
 	resolveIcon?: (app: DesktopApp) => string | undefined;
 	/** Server adapter override; omit to use the built-in shell-runtime one. */
 	adapter?: DesktopAdapter;
-	/**
-	 * CSS selector of the host's sticky header, used as the top boundary when
-	 * placing the version drop list (absent → the viewport top).
-	 */
+	/** CSS selector of the host's top bar: the upper edge for popups the Desktop places (absent: the viewport top). */
 	popoverBoundarySelector?: string;
-	/** The line under the greeting while the desktop has tiles (default: "What do you want to do today?"). */
+	/** No longer drawn; accepted so older hosts still compile. */
 	subtitle?: string;
-	/** Message for the zero-apps state. */
+	/** Message for a Desktop with no apps and no way to add one. */
 	emptyMessage?: string;
 	/**
 	 * Opens the host's Catalog. Given, the grid ends with an "Add apps and
@@ -228,4 +268,16 @@ export interface DesktopViewProps {
 	style?: CSSProperties;
 	/** Content the host shows above the app cards, at the page's width: for example the org's plan and token balance. Nothing is rendered when it is absent. */
 	aboveApps?: ReactNode;
+	/** Where the host's account button is, for the plan box: given, the box hangs under it at the window's right edge (from 760px wide). Absent: the box sits in the desktop's own column, as before. */
+	planRail?: { right: number; top: number };
+	/** Opt in to the Day 1 look (one group of up to six apps, centred, the greeting sized to the window). Off by default. */
+	composed?: boolean;
+	/** Show Find in the header row: filters tiles by name and lists team and workspace apps not on the Desktop. Default false. */
+	find?: boolean;
+	/** Find's "Search the Catalog": open the Catalog with this text in its search field. Absent: the button falls back to onAddApps. */
+	onSearchCatalog?: (text: string) => void;
+	/** Where the host wants the Find field drawn (for example its own top bar). Absent: the field stays in the header row. */
+	findTarget?: HTMLElement | null;
+	/** Told when the Desktop goes into edit mode and when it leaves it (also when it unmounts mid-edit). */
+	onEditingChange?: (editing: boolean) => void;
 }

@@ -642,12 +642,11 @@ standalone catalog nodes.
    node's output takes one of two paths, and they reach different people:
 
    - *Engine output*: bare `print`, and `rocketlib.debug` / `warning` /
-     `error`, are events of the engine, which name no request. On a private
+     `error`, go to the engine log, which names no request. On a private
      engine (your own run) the engine's own controls receive it. On an
      engine shared across users it is platform signal: it reaches only the
-     operators' `OPS` stream (`apaevt_ops`: `sys.admin`, or the user of a
-     self-hosted open-source server), never a caller and never the pipe's
-     publisher. Bare print is ops.
+     operators' `OPS` stream (`apaevt_ops`, `sys.admin`), never a caller and
+     never the pipe's publisher. Bare print is ops.
    - *Per-request output*: `self.instance.sendSSE(type, **data)` emits an
      `apaevt_sse` event tagged with this binding's `pipeId` and `traceId`, so
      the server delivers it to the control that made the request (its
@@ -672,7 +671,7 @@ standalone catalog nodes.
      has no owner and the event goes the way of engine output: to the
      engine's own controls on a private engine, and to the operators' `OPS`
      stream, never the caller, on an engine shared across users. Its
-     `debug` / `warning` / `error` are engine output, exactly like the
+     `debug` / `warning` / `error` are the engine log, exactly like the
      module-level functions.
    - *The engine stamps every event.* The node names an event's type (1 to
      64 letters, digits, `_`, `.`, `:` or `-`) and its fields; the slot and

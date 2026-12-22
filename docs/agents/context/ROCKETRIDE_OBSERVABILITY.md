@@ -181,7 +181,7 @@ Valid values:
 | `BILLING`   | 256 | Billing ledger events (credits/debits), org-scoped                                |
 | `DEPLOY`    | 512 | Deployment-change invalidations (pointer, state, schedule, run mutations), org-scoped |
 | `ALL`       | 1023 | Everything above (`OPS` excluded)                                                |
-| `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin`, or the user of an open-source server; wildcard only |
+| `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin` only, wildcard only |
 
 You may also send the bitmask as an integer (`"types": 36` = SUMMARY|TASK).
 
@@ -190,8 +190,6 @@ wildcard requires `sys.admin` (or the server's internal identity) and is
 otherwise refused with a `PermissionError`, and `OPS` on anything but `*` is
 refused for everyone. Because `ALL` includes `DASHBOARD`, a non-admin
 subscribing `*` with `ALL` is refused too: name the types you want (§4.3).
-On a self-hosted open-source server the signed-in user may subscribe `OPS` on
-`*` without `sys.admin`; `DASHBOARD` keeps its rule.
 
 ### 4.2 Subscription scopes
 
@@ -279,8 +277,8 @@ Authoritative type definitions ship inside the installed SDK packages:
 Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
 the server sends one copy per receiving control, stamped with that control.
 One `projectId` + `source` can have several live controls at once (each
-person's development run, a team's deployed run, a control per
-configuration), so `projectId` + `source` names a pipeline, not a run: key a
+person's own run, a team's deployed run), so `projectId` + `source` names a
+pipeline, not a run: key a
 list of running controls by `controlId`. A restart keeps the control, so
 `controlId` does not name one run either: identify a run by the `beginSeq`
 its `begin` carries (the key of its chapter in the control's run log), when
@@ -295,12 +293,6 @@ control's address) with `projectId`, `source` and `controlId`, so a list
 seeded from it keeps up with later events. A server that predates the row's
 `controlId` sends none; to bring a list seeded from it up to date, remove the
 `TASK` subscription and add it again, which sends a new snapshot.
-
-On a published pipe's run the three also carry `version`. A run that a call
-moves to another version keeps its `controlId`. If it stays on its engine, a
-`restart` names the new version; if not, an `end` names the version that ended
-and its next `begin` the new one. Below, such a move counts as a restart: that
-`end` has `reason: "restart"`.
 
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
@@ -470,7 +462,7 @@ slot serves many requests in turn. The engine emits the underlying `>DBG`
 line only for a binding whose own trace level asked for it, so on an engine
 several controls hold, each one's flow follows its own `pipelineTraceLevel`.
 
-### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, operators only)
+### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, `sys.admin` only)
 
 On a shared engine (the one engine of a published pipe's shape, held by every
 caller's control on `@me`, `@team` and `@public`), counts, errors, warnings,
@@ -479,8 +471,7 @@ no single caller.
 They leave the server as `apaevt_ops` with body `{ engineKey, kind, ... }`
 (`kind` = the original event name), on the `*` wildcard subscription, bit
 `OPS` (`1 << 10`). `ALL` does NOT include `OPS`: an operator opts in, and the
-subscription is refused without `sys.admin`, except to the signed-in user of an
-open-source server. On a private engine the same
+subscription is refused without `sys.admin`. On a private engine the same
 output reaches the owner's own controls as before.
 
 What decides the path is the event's `traceId`. A pipe-tagged event (flow,
@@ -585,19 +576,9 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
   reason?: "user" | "ttl"      // why a requested stop happened
 }
 
-// A call put the run on the version its rung publishes now (the chapter
-// continues; a move to another engine ends it as any end does)
-{
-  action: "restart",
-  user: string,                // user id of the caller whose call moved it
-  controlId: string,           // the run, which keeps its id
-  fromVersion: number,
-  toVersion: number
-}
+// Engine restarted mid-run (the run/chapter continues)
+{ action: "restart" }
 ```
-
-A `restart` marker is written when the move is made, or, when the log is
-closed then (the run's engine had stopped), when it next opens.
 
 Like every recorded event, the body also carries `eventTime` (epoch seconds,
 float) and `logSeq` (the per-stream, strictly monotonic continuum sequence,
@@ -613,7 +594,7 @@ Sent the same way as `rrext_monitor`:
 | ----------------------- | -------------------------------------------------------------------------------- | ---------------- | ---------------------------------- |
 | `auth`                  | `{ auth, clientName?, clientVersion? }`                                          | `{ success }`    | Required first message             |
 | `rrext_get_task_status` | - (uses `token`, the control id)                                                 | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
-| `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's control id (finds a control another session started; a restart keeps the id) |
+| `rrext_get_token`       | `{ projectId, source, teamId? }`                                                          | `{ token }`      | Resolve a running task's control id; `teamId` (a deployment row's, unchanged) finds the run on that row's place and no other (on the store's, `@public`, only your own run; one a schedule or a run-now started there is found only on a local install, where you and the organization have one id), omitted = the first run that answers: your own run of a pipeline you sent, your own deployment's, your teams' in team order, your organization's, then yours on the store, so the id may be a deployment's; `projectId` is the pipeline's own id or its full name `developerId.pipelineId`, as the row has it (needed for your run of another publisher's store pipeline) (finds a control another session started; a restart keeps the id) |
 | `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel?, appId? }` | `{ token, address, appId?, ... }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). `appId` names the app the spec is run for (attribution only; `invalid_argument` unless it is `developerId.slug`): the spec runs in the app's namespace and the result carries it |
 | `terminate`             | - (uses `token`, the control id)                                                 | -                | Stop a running pipeline; the control is removed at once |
 | `restart`               | `{ token, pipeline, projectId, source, teamId?, env? }`                          | `{ token, address, ... }` | Put the pipeline on the control `token` names in place: the SAME control id comes back in `token` and monitors keyed on it stay; nothing is started (the next request starts the engine the new pipeline needs, or joins it when it already runs; until then the control's status carries `awaitingRequestAfterRestart: true` and `TASK` listeners get an `end` with `reason: "restart"`); `token` is required (a request without one is `permission_denied`; resolve it with `rrext_get_token` first) |
@@ -697,10 +678,11 @@ if (org) {
 ```
 
 - **`streams`** takes only `projectId` + `source` and lists the published-version
-  continuum of that source in each scope you may read (own dev, own `@me` deploy,
-  each team deploy you can monitor, the org's for an org admin), tagged with
-  `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the `chapters` body. A
-  scheduled team run and your dev run log into different places; `chapters` reads
+  continuum of that source in each scope you may read (own `dev` for pipelines you
+  sent, own `@me` deploy, each team deploy you can monitor, the org's for an org
+  admin), tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the
+  `chapters` body. A scheduled team run and your run of a pipeline you sent log
+  into different places; `chapters` reads
   one, this lists them all. A pinned version's run (`:<version>`) logs into a
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
@@ -762,7 +744,7 @@ await client.deleteLog({ projectId, name });
 Use these to persist a digest your service produced; reading the server's own
 recording is §8.1.
 
-**Retention caveat:** the run log is a window (size + age retention), not an
+**Retention caveat:** the run log is a window (size + age retention: 30 days for every run), not an
 archive: the chapters response carries the horizon, `read` flags
 `truncatedAtSeq` when a range falls below it, and `delete` can advance it.
 For long-term history, copy what you need into your own store — the DVR is

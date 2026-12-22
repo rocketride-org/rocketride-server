@@ -45,13 +45,37 @@ pytestmark = pytest.mark.asyncio
 STOPPED, OTHER = 'control-stopped', 'control-other'
 
 
-async def _until(condition, what, seconds=5.0):
-    """Wait for ``condition``, never for ever."""
-    for _ in range(int(seconds / 0.005)):
+async def _until(condition, what, turns=200):
+    """Let the event loop run until ``condition`` holds: a count of its turns, never a time."""
+    for _ in range(turns):
         if condition():
             return
-        await asyncio.sleep(0.005)
+        await asyncio.sleep(0)
     raise AssertionError(f'never happened: {what}')
+
+
+async def _settle():
+    """Let the event loop run everything it can run now: what a stop set off on it has happened after this."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+#: Every event a thread of a test waits on; each is set when its test ends, whatever happened
+_HELD = []
+
+
+def _held_event():
+    held = threading.Event()
+    _HELD.append(held)
+    return held
+
+
+@pytest.fixture(autouse=True)
+async def _let_go():
+    """Let every held thread go before the event loop closes, which waits for its worker threads."""
+    yield
+    while _HELD:
+        _HELD.pop().set()
 
 
 @pytest.fixture
@@ -94,7 +118,8 @@ async def test_an_open_pipe_of_the_stopped_run_is_cancelled_and_put_back(monkeyp
     await conn._write({}, {'pipeId': 1, 'data': b'half of the '})
 
     assert await _stop(conn) == {'controlId': STOPPED, 'released': True}
-    await _until(lambda: not conn._pipe_sem.locked(), 'the slot is free')
+    await conn_pipe.released_after_work
+    assert not conn._pipe_sem.locked()
 
     conn_pipe.pipe.cancel.assert_called()
     conn_pipe.pipe.writeText.assert_not_called()
@@ -117,7 +142,7 @@ async def test_a_release_that_is_no_stop_of_its_run_leaves_a_pipe_open(monkeypat
     """A run that only moved, changed or went idle finishes its requests, and so does every other run."""
     conn, conn_pipe, _ = _open_pipe(monkeypatch)
     await _stop(conn, control_id, **how)
-    await asyncio.sleep(0.02)
+    await _settle()
     conn_pipe.pipe.cancel.assert_not_called()
     assert conn._pipe_map == {1: conn_pipe} and not STOPPED_TRACES and released == [control_id]
     body = await conn._close({}, {'pipeId': 1})
@@ -127,31 +152,32 @@ async def test_a_release_that_is_no_stop_of_its_run_leaves_a_pipe_open(monkeypat
 async def test_a_pipe_at_work_is_cancelled_at_once_and_put_back_when_the_work_returns(monkeypatch, released):
     """A node waits on a provider: nothing can end that wait, and nothing may run beside it."""
     conn, conn_pipe, _ = _open_pipe(monkeypatch)
-    started, answers = threading.Event(), threading.Event()
-    conn._write_sync = lambda *_: started.set() or answers.wait(5)
+    started, answers = _held_event(), _held_event()
+    conn._write_sync = lambda *_: started.set() or answers.wait()
     writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'x'}))
-    await asyncio.to_thread(started.wait, 5)
+    await asyncio.to_thread(started.wait)
 
     await _stop(conn)
     conn_pipe.pipe.cancel.assert_called_once_with()
-    await asyncio.sleep(0.02)
+    await _settle()
     conn._target.putPipe.assert_not_called()
     assert conn._pipe_sem.locked() and STOPPED_TRACES == {31}, 'no model is called for it meanwhile'
 
     answers.set()
-    await asyncio.wait({writing}, timeout=1)
-    await _until(lambda: not conn._pipe_sem.locked(), 'the slot is free')
+    await asyncio.wait({writing})
+    await conn_pipe.released_after_work
+    assert not conn._pipe_sem.locked()
     conn._target.putPipe.assert_called_once_with(conn_pipe.pipe)
     assert not STOPPED_TRACES and conn._closing == {}
 
 
 async def test_a_pipe_that_is_closing_is_cancelled_and_puts_itself_back_once(monkeypatch, released):
     conn, conn_pipe, _ = _open_pipe(monkeypatch)
-    started, answers = threading.Event(), threading.Event()
-    conn_pipe.pipe.writeText.side_effect = lambda text: started.set() or answers.wait(5)
+    started, answers = _held_event(), _held_event()
+    conn_pipe.pipe.writeText.side_effect = lambda text: started.set() or answers.wait()
     await conn._write({}, {'pipeId': 1, 'data': b'text'})
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
-    await asyncio.to_thread(started.wait, 5)
+    await asyncio.to_thread(started.wait)
 
     await _stop(conn)
     conn_pipe.pipe.cancel.assert_called_once_with()
@@ -167,12 +193,14 @@ async def test_a_streamed_write_that_waits_for_an_earlier_frame_is_answered(monk
     """It waits for a frame that will not come."""
     conn, conn_pipe, _ = _open_pipe(monkeypatch)
     writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'streamSeq': 1, 'data': b'second'}))
-    await asyncio.sleep(0.02)
+    await _settle()
     assert not writing.done()
     await _stop(conn)
+    await _until(writing.done, 'the write is answered')
     with pytest.raises(RequestCancelled):
-        await asyncio.wait_for(writing, 1)
-    await _until(lambda: not conn._pipe_sem.locked(), 'the slot is free')
+        await writing
+    await conn_pipe.released_after_work
+    assert not conn._pipe_sem.locked()
 
 
 # ---------------------------------------------------------------------------
@@ -184,14 +212,14 @@ class _Gate:
     """A place in a worker thread a test holds a request at."""
 
     def __init__(self):
-        self.reached, self.go = threading.Event(), threading.Event()
+        self.reached, self.go = _held_event(), _held_event()
 
     def __call__(self, *_, **__):
         self.reached.set()
-        self.go.wait(5)
+        self.go.wait()
 
     async def wait(self):
-        assert await asyncio.to_thread(self.reached.wait, 5)
+        await asyncio.to_thread(self.reached.wait)
 
 
 def _conn(monkeypatch):
@@ -226,15 +254,15 @@ async def test_a_request_waiting_for_its_slot_gives_it_back_unused(monkeypatch, 
     for _ in range(2):
         await conn._pipe_sem.acquire()
     stopped, other = _begin(conn, kind), _begin(conn, 'process', OTHER)
-    await asyncio.sleep(0.02)
+    await _until(lambda: len(conn._pipe_sem._waiters or ()) == 2, 'both wait for a slot')
     await _stop(conn)
     assert not stopped.done() and not target.getPipe.called
 
     conn._pipe_sem.release()
     with pytest.raises(RequestCancelled):
-        await asyncio.wait_for(stopped, 1)
+        await stopped
     # The slot went on to the next request, which ran; only the other one held back here is still out
-    assert (await asyncio.wait_for(other, 1))['objectId'] == 'obj-1'
+    assert (await other)['objectId'] == 'obj-1'
     assert target.getPipe.call_count == 1 and conn._pipe_sem._value == 1 and not conn._unlisted
 
 
@@ -251,7 +279,7 @@ async def test_a_request_taking_its_pipe_is_cancelled_before_any_node_code(monke
     await _stop(conn)
     pipe.cancel.assert_not_called()
     gate.go.set()
-    await asyncio.wait({request}, timeout=2)
+    await asyncio.wait({request})
     pipe.cancel.assert_called()
     if kind == 'tool':
         assert request.exception() is not None and seen == [] and target.putPipe.call_count == 1
@@ -272,7 +300,7 @@ async def test_a_request_whose_open_runs_is_cancelled_at_once_and_its_pipe_goes_
     await _stop(conn)
     pipe.cancel.assert_called_once_with()
     gate.go.set()
-    await asyncio.wait({request}, timeout=2)
+    await asyncio.wait({request})
     if kind == 'open':
         # The node code ended well, none the wiser: nobody would close the pipe, so the open does
         assert isinstance(request.exception(), RequestCancelled)
@@ -297,7 +325,7 @@ async def test_an_open_that_is_listed_but_not_answered_yet_is_put_back_once(monk
     await _stop(conn)
     gate.go.set()
     with pytest.raises(RequestCancelled):
-        await asyncio.wait_for(request, 2)
+        await request
     assert (
         conn.steps == [('fail', data_conn.STOPPED_TEXT), ('cleanup', True)]
         and conn._pipe_map == conn._closing == {}
@@ -315,7 +343,7 @@ async def test_a_one_frame_request_at_work_is_cancelled(monkeypatch, released):
     pipe.cancel.assert_called_once_with()
     assert STOPPED_TRACES == {31}
     gate.go.set()
-    await asyncio.wait({request}, timeout=2)
+    await asyncio.wait({request})
     assert conn._pipe_sem._value == 2 and not conn._unlisted
 
 
@@ -334,7 +362,7 @@ async def test_a_borrowed_tool_call_tries_no_further_node(monkeypatch, released)
     await gate.wait()
     await _stop(conn)
     gate.go.set()
-    await asyncio.wait({request}, timeout=2)
+    await asyncio.wait({request})
     assert request.exception() is not None and ran == []
     target.putPipe.assert_called_once_with(pipe)
     assert conn._pipe_sem._value == 2 and not STOPPED_TRACES
@@ -357,7 +385,7 @@ async def test_a_pipe_that_went_back_is_not_cancelled(monkeypatch, released, kin
     await _stop(conn)
     pipe.cancel.assert_not_called()
     gate.go.set()
-    await asyncio.wait({request}, timeout=2)
+    await asyncio.wait({request})
     assert not STOPPED_TRACES and not conn._unlisted
 
 
@@ -369,7 +397,7 @@ async def test_another_runs_requests_are_left_alone(monkeypatch, released):
     await gate.wait()
     await _stop(conn)
     gate.go.set()
-    assert (await asyncio.wait_for(request, 2))['objectId'] == 'obj-1'
+    assert (await request)['objectId'] == 'obj-1'
     pipe.cancel.assert_not_called()
 
 

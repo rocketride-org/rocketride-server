@@ -81,10 +81,10 @@
 	"documentation": "https://docs.rocketride.ai/nodes/discord",
 	//
 	// Optional:
-	//		The tile text shown on the node in the canvas; it reports whether a
-	//		bot token is configured, not whether the bot is connected
+	//		The tile text shown on the node in the canvas: the reply mode, not
+	//		whether the bot is connected
 	//
-	"tile": ["Token: ${parameters.botToken ? 'configured' : 'missing'}"],
+	"tile": ["Reply mode: ${parameters.discord.replyMode}"],
 	//
 	//	Optional:
 	//		Invoke channels this component consumes - the database node that
@@ -108,28 +108,11 @@
 	//
 	// Optional:
 	//		Local property definitions. Every bot setting is stored under the
-	//		"parameters" group, flat under its short name; the bot token is a
-	//		secret, or a Discord connection's (authMode). authMode is a root
-	//		setting, as a credentials block's "when" names root settings only.
+	//		"parameters" group, flat under its short name; the bot token is the
+	//		Discord connection's (the discord_connection.botToken field, which
+	//		only the credentials block below uses).
 	//
 	"propertyDefinitions": {
-		"discord.authMode": {
-			"type": "string",
-			"title": "Sign in with",
-			"description": "Where the bot token comes from: the Bot Token below, or a Discord connection (Settings > Agent Connections). On a connection the Bot Token must be left empty.",
-			"default": "settings",
-			"enum": [
-				["settings", "The bot token in these settings"],
-				["connection", "A Discord connection (Settings > Agent Connections)"]
-			]
-		},
-		"discord.botToken": {
-			"type": "string",
-			"title": "Bot Token",
-			"description": "Discord bot token from the Developer Portal (keep this secret - do not share). Leave it empty when signing in with a Discord connection.",
-			"secret": true,
-			"optional": true
-		},
 		"discord_connection.botToken": {
 			"type": "string",
 			"title": "Bot Token",
@@ -196,6 +179,7 @@
 			"default": true
 		},
 		"discord.maxAttachmentBytes": {
+			"advanced": true,
 			"type": "number",
 			"title": "Max Attachment Size (bytes)",
 			"description": "Maximum size of attachments to download. Larger files are skipped. Default 25 MB, at most 100 MB.",
@@ -209,6 +193,7 @@
 		// the pipeline answers. Further messages wait their turn.
 		//
 		"discord.maxConcurrentMessages": {
+			"advanced": true,
 			"type": "number",
 			"title": "Max Concurrent Messages",
 			"description": "How many messages are processed at once. Further messages wait their turn; none are dropped.",
@@ -223,6 +208,7 @@
 			"default": true
 		},
 		"discord.requireMentionChannelIds": {
+			"advanced": true,
 			"type": "array",
 			"title": "Require Mention Channel IDs",
 			"description": "Channels (or thread parent channels) where a direct bot mention is always required.",
@@ -233,6 +219,7 @@
 			}
 		},
 		"discord.allowedBotIds": {
+			"advanced": true,
 			"type": "array",
 			"title": "Allowed Bot IDs",
 			"description": "Bot user IDs allowed through when Ignore Bot Messages is enabled.",
@@ -243,6 +230,7 @@
 			}
 		},
 		"discord.allowedMentionRoleIds": {
+			"advanced": true,
 			"type": "array",
 			"title": "Allowed Mention Role IDs",
 			"description": "Role IDs that outbound pipeline responses may mention. With Team Mention Alias set, a role is pinged only when its mention is in the answer itself (not in leaked agent reasoning or code), and each user gets at most one role ping per hour (reset on restart); within that hour no allowed role can be pinged in answers to that user. Without it, every listed role may be pinged in any answer.",
@@ -253,6 +241,7 @@
 			}
 		},
 		"discord.allowedMentionUserIds": {
+			"advanced": true,
 			"type": "array",
 			"title": "Allowed Mention User IDs",
 			"description": "User IDs that outbound pipeline responses may mention.",
@@ -263,12 +252,14 @@
 			}
 		},
 		"discord.threadName": {
+			"advanced": true,
 			"type": "string",
 			"title": "Thread Name",
 			"description": "Name template for response threads. {content} is replaced with the triggering message text.",
 			"default": "Pipeline Response"
 		},
 		"discord.threadNameMaxLength": {
+			"advanced": true,
 			"type": "number",
 			"title": "Thread Name Max Length",
 			"description": "Maximum number of characters in a resolved response thread name. Discord accepts 1 to 100.",
@@ -277,6 +268,7 @@
 			"maximum": 100
 		},
 		"discord.threadAutoArchiveMinutes": {
+			"advanced": true,
 			"type": "number",
 			"title": "Thread Auto Archive Minutes",
 			"description": "Discord auto-archive duration, in minutes, for response threads the node creates. Discord accepts only 60, 1440, 4320 or 10080; 0 (the default) uses the channel's own default.",
@@ -305,12 +297,14 @@
 			]
 		},
 		"discord.numberChunks": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Number Reply Chunks",
 			"description": "When an answer is too long for one Discord message, end each message with its position, for example (2/3). A reply that fits in one message is never labelled.",
 			"default": false
 		},
 		"discord.textAttachmentExtensions": {
+			"advanced": true,
 			"type": "array",
 			"title": "Text Attachment Extensions",
 			"description": "Filename extensions decoded as text (UTF-8, or UTF-16 when the file starts with a UTF-16 byte order mark) and routed through the text lane, for example .pipe, .json, .log, .md, .txt, .csv, .yaml, .yml. Once any extension is listed, text/* files are decoded too. Empty (the default): every attachment is routed as a binary object.",
@@ -321,6 +315,7 @@
 			}
 		},
 		"discord.textAttachmentMaxChars": {
+			"advanced": true,
 			"type": "number",
 			"title": "Text Attachment Max Characters",
 			"description": "Maximum decoded characters folded into the text lane per attachment. 0 means no limit.",
@@ -328,60 +323,70 @@
 			"minimum": 0
 		},
 		"discord.mergeAttachments": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Merge attachments into the question",
 			"description": "When enabled, text-like files are folded into the message text and the answers the pipeline gives for image, audio, and video attachments are folded in as context before the text pass, so one reply covers everything. When disabled (the default), text and every attachment are asked separately and the first non-empty answer wins.",
 			"default": false
 		},
 		"discord.emitReactions": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Emit Reactions",
 			"description": "Emit raw reaction add and remove events into the pipeline.",
 			"default": false
 		},
 		"discord.emitNoReply": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Emit No Reply Events",
 			"description": "Emit an event when processing produces no answer or raises an error. The reason is no_answer, send_failed, shutdown, paused, aimed_elsewhere, non_answer, model_error or timeout; any other value is an error message clipped to 200 characters.",
 			"default": false
 		},
 		"discord.emitOutbound": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Emit Outbound Events",
 			"description": "Emit an event after posting a pipeline response to Discord.",
 			"default": false
 		},
 		"discord.captureEvents": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Capture Events To Database",
 			"description": "Write every event this node handles — question, reply, no-reply, reaction — into a database node connected to this source with a tool control edge. PostgreSQL only: on any other database capture turns itself off with a warning. Needs Allow direct query execution on the database node, which opens raw SQL to every caller of that node: use a separate database node connected only to this source, never one an agent can reach. The database user needs only INSERT on the capture table (no SELECT, and no grant on a sequence: its seq column is an identity column), and CREATE on its schema only if the table does not exist yet and must be created. Question rows are always written; outbound, no_reply and reaction rows exist only when the matching Emit Outbound Events (emitOutbound), Emit No Reply Events (emitNoReply) or Emit Reactions (emitReactions) option is also on, because those events are not produced at all when it is off. Writes happen off the answering path; if the database is unreachable the bot keeps answering. A failure that cannot fix itself (permission denied, a table of the wrong shape, Allow direct query execution off) turns capture off for the run with one warning; after any other failed write, rows are dropped for 60 seconds before the next try, with at most one warning every 30 seconds. The database node logs each failed write with the row's values.",
 			"default": false
 		},
 		"discord.captureNodeId": {
+			"advanced": true,
 			"type": "string",
 			"title": "Capture Database Node",
 			"description": "Component id of the database node to write to. Empty: the only database tool node connected to this source. That node needs Allow direct query execution, which opens raw SQL to every caller of that node: use a separate database node connected only to this source, never one an agent can reach.",
 			"default": ""
 		},
 		"discord.captureTable": {
+			"advanced": true,
 			"type": "string",
 			"title": "Capture Table",
 			"description": "Table the captured events are written to. Checked for once before the first insert of a run, and created if it does not exist. Letters, digits and underscore only, not starting with a digit, at most 54 characters (Postgres truncates identifiers at 63 bytes, and this table's index and constraint names are derived from its name). Used lower-case: Discord_Events means discord_events.",
 			"default": "discord_events"
 		},
 		"discord.captureSource": {
+			"advanced": true,
 			"type": "string",
 			"title": "Capture Source Label",
 			"description": "Text written to each captured row's source column, e.g. to tell which pipeline wrote it, and the only way to tell two Discord sources sharing one capture table apart. Letters, digits and _ . : + @ - only, up to 128 characters. Empty: discord:<node type>, which is discord:discord for every Discord source.",
 			"default": ""
 		},
 		"discord.includeMemberMetadata": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Include Member Metadata",
 			"description": "Include display names and role IDs; requires the Discord members intent.",
 			"default": false
 		},
 		"discord.backfillLimit": {
+			"advanced": true,
 			"type": "number",
 			"title": "Backfill Limit",
 			"description": "Most-recent messages to process per readable channel at startup, at most 100; messages the bot already replied to, made a thread for, or reacted to are skipped. Zero disables backfill, and it never runs while Send Responses is off.",
@@ -390,6 +395,7 @@
 			"maximum": 100
 		},
 		"discord.threadHistoryLimit": {
+			"advanced": true,
 			"type": "number",
 			"title": "Thread History Limit",
 			"description": "Prior thread messages fetched as conversation context for a message in a thread, at most 100. Zero disables it.",
@@ -398,6 +404,7 @@
 			"maximum": 100
 		},
 		"discord.threadHistoryMaxChars": {
+			"advanced": true,
 			"type": "number",
 			"title": "Thread History Max Characters",
 			"description": "Maximum characters of thread transcript passed as context, at most 20000; the oldest lines are dropped first. Zero disables the context, like Thread History Limit.",
@@ -406,12 +413,14 @@
 			"maximum": 20000
 		},
 		"discord.escalationPause": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Pause After Escalation",
 			"description": "After an answer containing an escalation marker is posted into a thread, stay quiet in that thread until the bot is mentioned again.",
 			"default": false
 		},
 		"discord.escalationMarkers": {
+			"advanced": true,
 			"type": "array",
 			"title": "Escalation Markers",
 			"description": "Text markers that mark an answer as escalated (for example a team role mention). Allowed Mention Role IDs are added automatically.",
@@ -422,30 +431,35 @@
 			}
 		},
 		"discord.teamMentionAlias": {
+			"advanced": true,
 			"type": "string",
 			"title": "Team Mention Alias",
 			"description": "Literal team name the pipeline writes when it hands a question over, for example \"@RocketRide team\". Every occurrence is replaced with a real mention of the first role in Allowed Mention Role IDs, so the team is actually pinged. Any user who gets the model to write it triggers that ping, so each user gets at most one ping per hour (reset on restart); later answers to that user keep the alias as plain text and cannot ping any allowed role. While it is set, every allowed role pings only from the answer itself and shares that hourly limit. Empty leaves answers and role pings as they are.",
 			"default": ""
 		},
 		"discord.ignoreAimedAtOthers": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Ignore Messages Aimed At Others",
 			"description": "Skip messages that mention another user or role, or reply to a message the bot did not write, unless the bot is mentioned.",
 			"default": false
 		},
 		"discord.ackEmoji": {
+			"advanced": true,
 			"type": "string",
 			"title": "Acknowledgement Emoji",
 			"description": "Emoji added to a message that is skipped as aimed at somebody else. Empty adds no reaction.",
 			"default": ""
 		},
 		"discord.feedbackReactions": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Feedback Reactions",
 			"description": "Add feedback emojis to the last posted answer chunk so readers can grade it in one click.",
 			"default": false
 		},
 		"discord.feedbackEmojis": {
+			"advanced": true,
 			"type": "array",
 			"title": "Feedback Emojis",
 			"description": "Emojis added, in order, to the last posted answer chunk when Feedback Reactions is enabled.",
@@ -459,12 +473,14 @@
 			}
 		},
 		"discord.sanitizeReplies": {
+			"advanced": true,
 			"type": "boolean",
 			"title": "Sanitize Replies",
 			"description": "Strip leaked agent reasoning (Thought / Action / Observation / Final Answer) from an answer before posting it, and retry an answer that was only reasoning or empty: the text pass then runs up to 1 + Retries on a non-answer times per message, even for a pipeline that is silent on purpose. It also suppresses answers that open like an error (Error:, ValueError:, a bare Error code: 404); engine and provider errors (an LLM error, a traceback, Error code: 429 - {...}) are never posted, whether or not this is on.",
 			"default": false
 		},
 		"discord.nonAnswerRetries": {
+			"advanced": true,
 			"type": "number",
 			"title": "Retries on a non-answer",
 			"description": "While Sanitize Replies is on, re-run the text pass up to this many times when the reply was only agent scratchpad (such as Thought: lines) or empty, so one message runs the pipeline at most 1 + this many times. An error answer is never retried. Zero never retries.",
@@ -473,6 +489,7 @@
 			"maximum": 3
 		},
 		"discord.pipelineTimeoutSeconds": {
+			"advanced": true,
 			"type": "number",
 			"title": "Pipeline Timeout (seconds)",
 			"description": "Give up on a message whose pipeline has not answered after this many seconds and report a no_reply with reason timeout instead of posting. Each pipeline run (the question, each attachment, each retry) gets this long. The limit includes waiting for a free pipeline worker. The run itself is not stopped: it keeps its worker until it finishes in the background, and its late answer is dropped. Zero (default) waits as long as it takes.",
@@ -486,12 +503,10 @@
 	//
 	"properties": [
 		"type",
-		"discord.authMode",
 		{
 			"name": "parameters",
 			"title": "Discord Bot Configuration",
 			"properties": [
-				"discord.botToken",
 				"discord.guildIds",
 				"discord.channelIds",
 				"discord.ignoreBots",
@@ -538,19 +553,16 @@
 	],
 	//
 	// Optional:
-	//		The connection mode (authMode "connection"): a Discord connection the
-	//		server holds, its bot token. The endpoint fetches it in beginEndpoint,
-	//		with self.server.credentials('discord'), the control's own work for a
+	//		The bot's Discord connection, which the node always takes: its bot
+	//		token. The endpoint fetches it in beginEndpoint, with
+	//		self.server.credentials('discord'), the control's own work for a
 	//		self-driven source, and sends the token only to Discord's API and
-	//		Gateway (discord.com, fixed https and wss addresses). Every other
-	//		mode, and a stored pipeline with no authMode, asks for no connection
-	//		and runs as before.
+	//		Gateway (discord.com, fixed https and wss addresses).
 	//
 	"credentials": {
 		"type": "discord",
 		"label": "Discord",
 		"description": "The Discord API and Gateway (discord.com), as one bot: the bot token from the Discord Developer Portal. The node sends the token only to Discord's API and Gateway.",
-		"properties": ["discord_connection.botToken"],
-		"when": { "authMode": ["connection"] }
+		"properties": ["discord_connection.botToken"]
 	}
 }

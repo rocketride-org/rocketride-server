@@ -57,6 +57,7 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
+CONST_ENGINE_SNAPSHOT_INTERVAL = 5.0  # seconds between a node engine's snapshots while a request is open (split lag)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
 # Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
@@ -95,6 +96,9 @@ CONST_COUNTER_MAX = 2**53
 # Task Engine Configuration
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
+# The engine argument that asks for an isolated run: an engine of the caller's own, on the caller's threads and
+# args. Passed on to the engine with the rest of the call's args
+CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
@@ -113,13 +117,6 @@ CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity befor
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
-CONST_ENGINE_ENDING_CODE = (
-    'ENGINE_ENDING'  # a task's refusal to take a request's first pipe while it ends: nothing of it ran
-)
-CONST_ENGINE_CUT_CODE = 'ENGINE_CUT'  # a task's word for a request its own end cut: it may have run in part
-CONST_CUT_PIPES_KEPT = 1000  # open pipes an unpublish cut whose openers are still told why, the oldest going first
-CONST_CUT_PIPE_SECONDS = 600.0  # how long each is kept
-CONST_ENGINE_END_WAIT = 20.0  # seconds one call waits in all for engines that are ending by themselves
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
@@ -161,17 +158,16 @@ CONST_LOG_RETAINED_BYTES = 1024 * 1024 * 1024  # 1 GB retained per stream
 CONST_LOG_SEGMENTS = 4096
 
 # Chapters cap: newest-N run chapters kept in the control file (in addition
-# to horizon trimming) so the control file stays small under rapid dev runs.
+# to horizon trimming) so the control file stays small under rapid short runs.
 CONST_LOG_CHAPTERS = 512
 
 # Per-event payload cap: larger event payload fields are truncated with a
 # marker before logging (metadata + timestamps always survive).
 CONST_LOG_EVENT_PAYLOAD_BYTES = 64 * 1024  # 64 KB
 
-# Stream history age per run kind (seconds): segments wholly older than this
-# are evicted even when the stream is under its byte budget.
-CONST_LOG_HISTORY_SECONDS_DEV = 7 * 24 * 60 * 60  # 7 days
-CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
+# Stream history age (seconds), the same for every run: segments wholly older
+# than this are evicted even when the stream is under its byte budget.
+CONST_LOG_HISTORY_SECONDS = 30 * 24 * 60 * 60  # 30 days
 
 # Status-event sampling: at most one apaevt_status_update is logged per this
 # many seconds (coarse post-hoc metrics without bloating the log).
@@ -205,7 +201,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # Task Server Configuration
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
-CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a @spec run's teardown; then cleanup has it
+CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a user stop's teardown; then cleanup has it
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================

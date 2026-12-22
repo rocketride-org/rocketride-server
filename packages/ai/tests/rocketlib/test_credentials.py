@@ -81,14 +81,13 @@ def _server(owner=None):
 
 
 def test_the_node_asks_with_a_type_and_the_engine_fills_in_the_rest(channel):
-    """The node passes a type and scopes; the node id and the binding are the ENGINE's."""
-    served = _server(_Built(node='db_7', binding='cid-9')).credentials('postgres', ['read'])
+    """The node passes a type; the node id and the binding are the ENGINE's."""
+    served = _server(_Built(node='db_7', binding='cid-9')).credentials('postgres')
 
     command, arguments = channel[0]
     assert command == CREDENTIAL_GET
     assert arguments == {
         'type': 'postgres',
-        'scopes': ['read'],
         'node': 'db_7',
         'correlationId': 'cid-9',
     }
@@ -105,10 +104,94 @@ def test_engine_level_work_sends_no_binding(channel):
 
 
 def test_the_node_cannot_name_another_node_or_another_request():
-    """The surface takes a type and scopes and nothing else."""
+    """The surface takes a type and nothing else."""
     import inspect
 
-    assert list(inspect.signature(BindingServer.credentials).parameters) == ['self', 'type', 'scopes']
+    assert list(inspect.signature(BindingServer.credentials).parameters) == ['self', 'type']
+
+
+# ---------------------------------------------------------------------------
+# What the connection allows, and the one check a node makes with it
+# ---------------------------------------------------------------------------
+
+
+def _allowing(scopes, name='Sales DB', level='team'):
+    """What the server serves for a connection that allows ``scopes``."""
+    return Credential({'type': 'postgres', 'fields': FIELDS, 'scopes': scopes, 'name': name, 'level': level})
+
+
+def test_the_credential_carries_what_its_connection_allows_its_name_and_whose_it_is():
+    served = _allowing({'database': ['sales']})
+
+    assert dict(served.scopes) == {'database': ('sales',)}
+    assert (served.name, served.level) == ('Sales DB', 'team')
+    with pytest.raises(TypeError):
+        served['scopes']['database'] = '*'
+
+
+@pytest.mark.parametrize(
+    ('scopes', 'setting', 'value', 'allowed'),
+    [
+        ({'model': '*'}, 'model', 'claude-opus-4-6', True),
+        ({'model': ['claude-haiku-4-5']}, 'model', 'claude-haiku-4-5', True),
+        ({'model': ['claude-haiku-4-5']}, 'model', 'claude-opus-4-6', False),
+        ({'model': ['models/gemini-2.5-pro']}, 'model', 'models/gemini-2.5-pro', True),
+        ({'collection': ['logs-*']}, 'collection', 'logs-2026', True),
+        ({'size': {'min': 1, 'max': 4}}, 'size', 5, False),
+        ({'model': '*'}, 'database', 'sales', False),
+        ({}, 'model', 'anything', False),
+    ],
+    ids=['all', 'listed', 'not-listed', 'a-choice-with-a-slash', 'pattern', 'beyond-range', 'other-setting', 'none'],
+)
+def test_allows_is_the_one_comparison_on_the_setting_the_node_names(scopes, setting, value, allowed):
+    assert _allowing(scopes).allows(setting, value) is allowed
+
+
+def test_a_setting_the_server_names_a_path_segment_admits_no_slash_and_any_other_may():
+    served = Credential(
+        {
+            'type': 'openai_api',
+            'fields': {},
+            'scopes': {'model': ['meta-llama/*'], 'bucket': ['*']},
+            'segments': ['bucket'],
+        }
+    )
+
+    assert served.allows('model', 'meta-llama/llama-3-70b') is True
+    assert served.allows('bucket', 'logs') is True
+    assert served.allows('bucket', 'logs/../payroll') is False
+
+
+def test_require_refuses_in_the_servers_words_naming_the_connection_and_whose_it_is():
+    served = _allowing({'database': ['sales']}, name='Sales DB', level='team')
+    assert served.require('database', 'sales') is None
+    with pytest.raises(CredentialRefused) as raised:
+        served.require('database', 'hr')
+    assert raised.value.code == 'not_allowed'
+    assert str(raised.value) == "Sales DB (your team's) does not allow hr"
+
+
+@pytest.mark.parametrize(
+    ('level', 'whose'), [('user', 'yours'), ('team', "your team's"), ('org', "the organization's")]
+)
+def test_require_says_whose_the_connection_is(level, whose):
+    with pytest.raises(CredentialRefused) as raised:
+        _allowing({}, name='Prod', level=level).require('model', 'm1')
+    assert str(raised.value) == f'Prod ({whose}) does not allow m1'
+
+
+@pytest.mark.parametrize(
+    ('scopes', 'one'),
+    [
+        ({'database': ['sales']}, 'sales'),
+        ({'database': ['sales', 'hr']}, None),
+        ({'database': ['s*']}, None),
+        ({}, None),
+    ],
+    ids=['one-value', 'two-values', 'a-pattern', 'none'],
+)
+def test_only_is_the_one_value_the_connection_allows_for_a_setting(scopes, one):
+    assert _allowing(scopes).only('database') == one
 
 
 def test_a_refusal_carries_the_servers_own_sentence(channel, monkeypatch):
@@ -127,6 +210,29 @@ def test_a_refusal_carries_the_servers_own_sentence(channel, monkeypatch):
     # should not read the wire format back
     assert raised.value.code == 'not_declared'
     assert str(raised.value) == 'this node declares no postgres credential'
+    assert not isinstance(raised.value, CredentialUnavailable), 'the server refused; it was asked'
+
+
+def test_a_refusal_through_the_data_channel_is_read_with_its_code_and_its_sentence_alone(monkeypatch):
+    """The data channel puts its command before the server's text, which starts with the command too.
+
+    Read as it came, the refusal's code was taken for the command and its code read into the sentence: a person
+    was shown "unavailable: the connection is gone ...", and a node branching on ``code`` never saw ``unavailable``.
+    """
+    from ai.modules.data.channel import ChannelError
+
+    server_text = 'credential.get: unavailable: the connection is gone, inactive or of another type now'
+
+    def refuse(command, arguments, data=None):
+        raise ChannelError(command, server_text)
+
+    monkeypatch.setattr(doors_module, '_channel', refuse)
+
+    with pytest.raises(CredentialRefused) as raised:
+        _server().credentials('postgres')
+
+    assert raised.value.code == 'unavailable'
+    assert str(raised.value) == 'the connection is gone, inactive or of another type now'
     assert not isinstance(raised.value, CredentialUnavailable), 'the server refused; it was asked'
 
 
@@ -309,7 +415,9 @@ def test_the_answer_is_a_read_only_mapping():
     served = Credential({'type': 'postgres', 'fields': dict(FIELDS)})
 
     assert served['fields']['url'] == FIELDS['url']
-    assert set(served) == {'type', 'fields'}
+    # What the connection allows is always there, read-only too: an answer that names none allows nothing
+    assert set(served) == {'type', 'fields', 'scopes'}
+    assert dict(served.scopes) == {}
     with pytest.raises(TypeError):
         served['fields'] = {}
     with pytest.raises(TypeError):
@@ -349,6 +457,20 @@ def test_a_field_holding_a_container_is_read_only_too():
     assert served.fields['port'] == 5432
 
 
+def test_the_segment_settings_cannot_be_edited_to_widen_what_is_allowed():
+    served = Credential(
+        {'type': 'fxdb', 'fields': {}, 'scopes': {'collection': ['logs-*']}, 'segments': ['collection']}
+    )
+
+    try:
+        served['segments'].clear()
+    except AttributeError:
+        pass
+
+    assert served['segments'] == ('collection',)
+    assert not served.allows('collection', 'logs-2026/private')
+
+
 def test_editing_the_answered_body_afterwards_does_not_reach_the_credential():
     """The caller keeps no handle on what it passed in."""
     body = {'type': 'fxdb', 'fields': {'login': {'password': 'not-real'}}}
@@ -386,11 +508,27 @@ def test_the_stand_in_serves_what_the_test_named():
     """A node test runs beginGlobal with no engine and no server."""
     server = StandInServer({'postgres': FIELDS})
 
-    served = server.credentials('postgres', ['read'])
+    served = server.credentials('postgres')
 
     assert isinstance(served, Credential), 'the real type, so a node cannot be written to a fake one'
     assert served['fields']['url'] == FIELDS['url']
-    assert server.fetches == [('postgres', ('read',))]
+    assert server.fetches == ['postgres']
+
+
+def test_the_stand_in_serves_what_a_connection_allows_under_the_name_the_test_gives():
+    server = StandInServer(
+        {'anthropic': {'apikey': 'k'}},
+        scopes={'anthropic': {'model': ['claude-haiku-4-5']}},
+        names={'anthropic': 'Prod'},
+    )
+
+    served = server.credentials('anthropic')
+
+    assert served.allows('model', 'claude-haiku-4-5') and not served.allows('model', 'claude-opus-4-6')
+    assert (served.name, served.level) == ('Prod', 'user')
+    # A type the test gave no scopes for allows nothing, under the type's own name
+    plain = StandInServer({'openai': {'apikey': 'k'}}).credentials('openai')
+    assert not plain.allows('model', 'gpt-4o') and plain.name == 'openai'
 
 
 def test_the_stand_in_refuses_a_type_the_test_did_not_name():

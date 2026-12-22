@@ -108,7 +108,7 @@ export function useWindowFileDrag(): boolean {
 
 /** Props for {@link BottomBar}. */
 export interface IBottomBarProps {
-	/** The connection's source. */
+	/** The agent's source. */
 	source: AgentSource;
 	/** The agent's name, for the placeholder and the drop title. */
 	agentName: string;

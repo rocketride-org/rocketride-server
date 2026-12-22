@@ -33,138 +33,14 @@ is asked.
 """
 
 import asyncio
-import time
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
-from ai.account.roots import KIND_CONTROL, KIND_NONE
-
-from ..address import Target, parse_target
-from ..types import EngineEnding, EngineState, SessionChanged, TaskError, require_session
+from ..types import EngineState, TaskError, require_session
 
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_engine import TaskEngine
-    from ..task_server import Resolution
-
-T = TypeVar('T')
-
-#: How many times one call by name looks for a copy that can answer it. A look is lost only to a copy withdrawn
-#: or moved under the call, so a second one is rare; the limit ends a call whose publisher keeps publishing and unpublishing
-CALL_LOOKS = 5
-
-
-def takes_any_rung(target: Union[str, Target]) -> bool:
-    """
-    Whether a target is a bare name, which the first rung that serves it answers: no rung, version or run id.
-
-    Read from what the caller sent: a resolution's own target has lost its version (``_resolve_version``).
-    """
-    if not target:
-        return False
-    parsed = target if isinstance(target, Target) else parse_target(target)
-    return parsed.root == KIND_NONE and parsed.version is None
-
-
-def _names_a_run(target: Union[str, Target]) -> bool:
-    """Whether a target is a run id, which only that run answers."""
-    return bool(target) and (target if isinstance(target, Target) else parse_target(target)).root == KIND_CONTROL
-
-
-def named_version(target: Union[str, Target]) -> Optional[int]:
-    """The version a target names, or None: a request that names one is never run on another."""
-    if not target:
-        return None
-    return (target if isinstance(target, Target) else parse_target(target)).version
-
-
-async def call_by_name(
-    conn,
-    info: Any,
-    target: Union[str, Target],
-    begin: Callable[['Resolution'], Awaitable[T]],
-    *,
-    epoch: int,
-    refusal: str,
-) -> T:
-    """
-    Resolve a target for a data request and begin the request on the copy that answers it.
-
-    A bare name means the first rung that serves the pipe. The copy a look
-    chose can be unpublished or disabled before the request reaches an engine,
-    its run moved to another version or engine, or its rung rolled back while
-    the call moves the run; the call then looks again, from the first rung, with the publications read
-    anew. ``begin`` does everything up to the request's admission on the engine
-    and nothing after it, so a request an engine has is never sent twice, and
-    what it checks (payment, permission, parameters, credit) is checked on the
-    copy that answers.
-
-    A target that names its rung or its version looks again only when the copy
-    was lost while the call moved its run to a newer version (the rung was
-    rolled back or unpublished, or the run ended), on the same rung and for the
-    same version; a version deleted meanwhile is the answer. One that names a
-    control id is looked up once.
-
-    Args:
-        conn: The command connection.
-        info: The account the request is made for.
-        target: The target, as text or parsed.
-        begin: Prepares the request on the resolved control, up to its admission.
-            It leaves nothing behind when it raises.
-        epoch: The handler's ``_session_epoch`` snapshot.
-        refusal: The ``SessionChanged`` message when the session was replaced.
-
-    Returns:
-        What ``begin`` returned for the copy that answered.
-
-    Raises:
-        Exception: The last look's refusal, as ``resolve_target`` or ``begin`` raised it.
-    """
-    server = conn._server
-    version = named_version(target)
-    left = None
-    look = 0
-    while True:
-        look += 1
-        since = time.monotonic()
-        control = chosen = None
-        try:
-            resolution = await server.resolve_target(info, target, 'task.data')
-            control = resolution.control
-            chosen = server.copy_as_it_is(control)
-            if left is not None:
-                server.log_call_moved(target, left, chosen.label)
-                left = None
-            return await begin(resolution)
-        except SessionChanged:
-            # The whole request is refused, whatever became of the run it had found
-            raise
-        except Exception as error:
-            # A run that went on to another version refuses by that one's rules (its parameters, its payment, its
-            # engine): not an answer to a name that gives a version
-            if version is not None and control is not None and control.version != version:
-                server.refuse_lost(control, version)
-            if not isinstance(error, RuntimeError):
-                raise
-            # Step 1: only a copy a name lost is looked past, and only so often
-            lost = None
-            if look < CALL_LOOKS:
-                lost = server.copy_withdrawn(error, control, since) or server.copy_moved(error, control, chosen)
-            if lost is None or not (takes_any_rung(target) or (lost.rung and not _names_a_run(target))):
-                raise
-            # A deleted version never comes back, so a name that gives it has its answer: what to call instead
-            if version is not None and getattr(error, 'code', None) == TaskError.NOT_REGISTERED:
-                raise
-            if left is not None:
-                server.log_call_moved(target, left, lost.copy)
-            left = lost
-            # A version named without a rung stays on the rung this look chose
-            named = target if isinstance(target, Target) else parse_target(target)
-            if named.version is not None and named.root == KIND_NONE:
-                target = named._replace(root=lost.rung, ref=lost.team, by_id=bool(lost.team))
-
-        # Step 2: the next look is for the same session
-        require_session(conn, epoch, refusal)
 
 
 async def engine_for(
@@ -175,7 +51,6 @@ async def engine_for(
     epoch: Optional[int] = None,
     refusal: str = '',
     data: bool = False,
-    recheck: Optional[Callable[[], None]] = None,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -196,8 +71,6 @@ async def engine_for(
         refusal: The ``SessionChanged`` message when the epoch moved.
         data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
             that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
-        recheck: Raises when the request is no longer for this control (its run went on to another version, or
-            ended). Asked after the waits, so no engine is started for a request its admission would refuse.
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -221,8 +94,6 @@ async def engine_for(
         # The session the frame was resolved for, still (the waits before this may have let another in)
         if epoch is not None:
             require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
-        if recheck is not None:
-            recheck()
         # The permission first: a caller who may not control the team's task learns nothing else about it
         if _team_self_driven(control, shape):
             conn.verify_team_permission(control.teamId, 'task.control')
@@ -238,11 +109,7 @@ async def engine_for(
     # request asks for. Judged on the engine that will actually start, after
     # the waits a restart can move the control in (``authorize``); refused,
     # the run stays dormant
-    try:
-        engine = await conn._server.ensure_engine(control, authorize=authorize)
-    except RuntimeError as error:
-        _refuse_withdrawn(conn, control, error)
-        raise
+    engine = await conn._server.ensure_engine(control, authorize=authorize)
     # ``authorize`` is asked only when this call starts the engine. When another caller started it during the
     # waits (a restart moved the control to a listener or a scan, and its own request woke it), the engine is
     # returned without that question: a caller's data is refused for it here, as it would have been there
@@ -296,7 +163,7 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     """
     Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.
 
-    Only a control on the team rung: a person's own run (``@me``, a dev run)
+    Only a control on the team rung: a person's own run (``@me``, a sent pipeline included)
     keeps its billing team in ``teamId``, and its owner wakes it on the
     request's own permission, as before.
 
@@ -310,58 +177,26 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     return getattr(control, 'rung', '') == 'team' and bool(getattr(shape, 'self_driven', False))
 
 
-async def look_again(conn, ended: EngineEnding, target: Any, epoch: int, refusal: str) -> None:
+async def send_data(control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
     """
-    Let a call whose engine ended before it had the request begin again, once, for the same session.
-
-    An end still under way is waited for first, so the second look does not meet the same one. Every check is made again
-    on that look. A run id whose run was taken away during the wait is not looked for: the call is told why here
-    (``TaskServer.refuse_ended``).
+    ``TaskEngine._send_data`` for a request through ``control``, until the run is stopped there (``TaskControl.cut_on``).
 
     Args:
-        conn: The command connection.
-        ended: The error of the first look.
-        target: What the call named, if anything.
-        epoch: The session the call began in.
-        refusal: What a call whose session changed is told.
+        control: The control the request came through.
+        engine: The engine the frame goes to.
+        frame: The DAP request.
+        **kwargs: Passed on to ``_send_data`` (``stream``).
+
+    Returns:
+        The engine's response.
 
     Raises:
-        SessionChanged: Another principal holds the connection.
-        TaskError: The run was withdrawn, or stopped, while the call waited; or its engine did not finish ending in time.
+        TaskError: TASK_STOPPED: the run was stopped before the send, or while the engine had the request, on an engine
+            that goes on for others.
     """
-    control = ended.control
-    engine = control.task if control is not None and control.ending else None
-    ended_in_time = engine is None or await engine.settled()
-    require_session(conn, epoch, refusal)
-    # A stop ends the wait early, and is the reason then: of the run, or of its engine, which the second look tells
-    if control is not None:
-        conn._server.refuse_ended(control, conn._account_info, by_id=_names_a_run(target))
-    if not ended_in_time and engine.ends_unasked:
-        raise engine.still_ending()
-
-
-def _refuse_withdrawn(of: Any, control: Optional['TaskControl'], error: Exception, ran: bool = False) -> None:
-    """Give an unpublish or a deletion as the reason of ``error``, when it ended the engine a request waited for.
-
-    ``of`` is the connection or the engine of the request, which knows the server; ``ran``: its pipe was open already.
-    """
-    if getattr(control, 'cut_by', '') and not isinstance(error, EngineEnding):
-        raise of._server.withdrawn(control, control.cut_by, ran=ran) from error
-
-
-async def send_data(conn, control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
-    """``TaskEngine._send_data`` for a request through ``control``: one its run's withdrawal or stop cut is told so."""
     opened = (frame.get('arguments') or {}).get('pipeId') is not None
-    try:
-        async with _until_stopped(control, engine, refused_ran=opened, cut_ran=True):
-            return await engine._send_data(frame, **kwargs)
-    except Exception as error:
-        if isinstance(error, EngineEnding):
-            error.control = control
-        told = conn._server.told_cut(control, error)
-        if told is error:
-            raise
-        raise told from error
+    async with _until_stopped(control, engine, refused_ran=opened, cut_ran=True):
+        return await engine._send_data(frame, **kwargs)
 
 
 @asynccontextmanager
@@ -427,23 +262,20 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
     already completed, even the clean end of a scan, cannot take the request
     and answers ``TASK_COMPLETED``.
 
+    A run stopped during the wait, on an engine that goes on for others, ends it (``TaskControl.cut_on``).
+
     Args:
         engine: The engine a request is about to run on.
-        control: The control it came through.
-        opened: It is a frame of a pipe that was open already.
+        control: The control the request came through; None for a wait no run's stop ends.
+        opened: The request's pipe is open already: it may have run in part when the stop ends the wait.
 
     Raises:
         TaskError: TASK_ENGINE_START_FAILED with ``engineKey``.
-        TaskError: TASK_ENGINE_UNAVAILABLE with the reason: the run was withdrawn during the wait.
         TaskError: TASK_STOPPED: the run was stopped during the wait, and the engine goes on for others.
-        EngineEnding: The engine ran and is ending, or ended, by itself.
     """
     try:
         async with _until_stopped(control, engine, refused_ran=opened, cut_ran=opened):
             await engine.wait_for_running()
-    except EngineEnding as ended:
-        ended.control = control
-        raise
     except TimeoutError as exc:
         raise TaskError(
             TaskError.ENGINE_START_FAILED,
@@ -451,7 +283,6 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
             engineKey=engine.engine_key,
         ) from exc
     except TaskError as exc:
-        _refuse_withdrawn(engine, control, exc, ran=opened)
         # A subprocess that completed or was stopped BEFORE it ever confirmed
         # running never started: that is the start failure too. An engine that
         # ran and then ended keeps its terminal code
@@ -461,7 +292,4 @@ async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = 
                 f'The engine {engine.engine_key!r} ended before it confirmed running: {exc}',
                 engineKey=engine.engine_key,
             ) from exc
-        # One that ran and stopped by itself has not had the request, which looks for the run's engine again
-        if exc.code == TaskError.STOPPED and getattr(engine, 'dormant_reason', None) in ('ttl', 'crash'):
-            raise EngineEnding(engine.engine_key, control) from exc
         raise
