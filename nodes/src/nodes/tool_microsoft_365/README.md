@@ -8,7 +8,7 @@ Microsoft 365 is Microsoft's cloud productivity suite, bundling Word, Excel, Out
 
 ## What it does
 
-This parent groups five no-lane tool services: Excel, OneDrive, Outlook Calendar, Outlook Mail, and Word. Each service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py`, builds only its own Graph client, and registers `<service>_*` functions as agent tools. Operational targets (file path/id, message id, event id) are always tool-call parameters, never node config, and outputs are cleaned shapes rather than raw Graph JSON. Select a service according to the Microsoft 365 resource the agent needs.
+This parent groups five no-lane tool services: Excel, OneDrive, Outlook Calendar, Outlook Mail, and Word. OneDrive, Outlook Calendar, Outlook Mail, and Word each have an "(app)" twin (OneDrive (app), and so on) that offers the same tools and acts as an Entra app; Excel has none, since Graph's workbook API does not support app-only tokens. Each service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py`, builds only its own Graph client, and registers `<service>_*` functions as agent tools. Operational targets (file path/id, message id, event id) are always tool-call parameters, never node config, and outputs are cleaned shapes rather than raw Graph JSON. Select a service according to the Microsoft 365 resource the agent needs.
 
 ## As a tool
 
@@ -47,7 +47,7 @@ Each service registers exactly the functions below, every name prefixed with the
 | `onedrive_move` | Move an item to another folder. |
 | `onedrive_rename` | Rename an item in place. |
 | `onedrive_trash` | Move an item to the recycle bin. |
-| `onedrive_restore` | Restore a trashed item. OneDrive Personal only (Graph limitation): refused under `service` auth; work/school accounts get Graph's error. |
+| `onedrive_restore` | Restore a trashed item. OneDrive Personal only (Graph limitation): refused by OneDrive (app); work/school accounts get Graph's error. |
 | `onedrive_permanently_delete` | Permanently delete an item (gated). |
 | `onedrive_create_sharing_link` | Create a view/edit sharing link (anonymous scope gated). |
 | `onedrive_list_permissions` | List sharing permissions on an item. |
@@ -110,21 +110,34 @@ Write, delete, and sharing calls can be refused by the configured access tier or
 
 ## Configuration
 
-Choose the authentication mode and the narrowest access tier for each service. The five services are independently configured, so setting a high tier for one does not broaden another service.
+Name the node's connection and choose the narrowest access level for each service. Each service has its own access setting, so a high level for one does not broaden another service.
 
-The access tier and the safety flags (`allowHardDelete`, `allowPublicSharing`) are the node's configuration, read once when the pipeline starts, not per-call parameters: a call cannot raise the tier or turn a flag on, and a call that passes one is refused. Only a flag that is explicitly on enables its operation. A tier that was never set takes the service's default below; an empty one is `readonly`, and a tier the service does not offer fails the node's start.
+| Service | Access setting | Levels (default in bold) | Gate flags |
+|---|---|---|---|
+| Excel | `excelAccess` | `readonly`, **`write`** | none |
+| OneDrive, OneDrive (app) | `onedriveAccess` | `readonly`, **`write`** | `allowPublicSharing`, `allowHardDelete` |
+| Outlook Calendar, Outlook Calendar (app) | `outlookCalendarAccess` | `readonly`, **`write`** | none |
+| Outlook Mail, Outlook Mail (app) | `outlookMailAccess` | `readonly`, `send`, **`modify`** | `allowHardDelete` |
+| Word, Word (app) | `wordAccess` | `readonly`, **`write`** | none |
 
-### Microsoft authentication
+The access level and the safety flags (`allowHardDelete`, `allowPublicSharing`) are the node's configuration, read once when the pipeline starts, not per-call parameters: a call cannot raise the level or turn a flag on, and a call that passes one is refused. Only a flag that is explicitly on enables its operation. A level that is never set takes the service's default above; an empty one is `readonly`, and a level the service does not offer fails the node's start.
 
-Every service exposes `microsoft.authType`, defaulting to `service`: an Entra app using the client-credentials flow, held by a **Microsoft 365 users connection** (see [Connection](#connection-app-mode) below), acting as `microsoft.userPrincipalName` (app-only calls target `/users/{upn}`). The node itself holds no tenant, client ID or secret. The `user` mode is OAuth via the RocketRide broker: the `microsoft.oAuthButton` sign-in populates `microsoft.userToken`, which the broker refreshes automatically, and needs no connection. Application (`service`) permissions always require admin consent.
+```jsonc
+{
+  "id": "tool_outlook_mail_1",
+  "provider": "rocketride.tool_outlook_mail",
+  "config": { "connection": "Microsoft 365", "outlookMailAccess": "send" },
+  "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
+}
+```
 
 ### Excel
 
-Excel defaults to the `write` access tier; `readonly` refuses the mutating tools node-side. Both tiers request the same delegated `Files.ReadWrite` scope — Graph's workbook API accepts no narrower scope and documents application-only tokens as not supported, so user OAuth is the documented auth path even though `service` auth is configurable. There are no destructive gate flags.
+Excel defaults to the `write` access level; `readonly` refuses the mutating tools node-side. Both levels ask for the same delegated `Files.ReadWrite` scope: Graph's workbook API accepts no narrower scope and documents application-only tokens as not supported, so Excel is a sign-in service only. There are no destructive gate flags.
 
 ### OneDrive
 
-OneDrive defaults to `write`; `readonly` supports listing, search, metadata, and download without modification. Public or non-individual-recipient sharing is refused until `onedrive.allowPublicSharing` is on — with it off, `onedrive_invite` resolves every recipient against the directory and fails closed on any recipient (or lookup error) that isn't an individual user. Permanent delete bypasses the recycle bin and stays refused until `onedrive.allowHardDelete` is on; prefer `onedrive_trash` for recoverable removal.
+OneDrive defaults to `write`; `readonly` supports listing, search, metadata, and download without modification. Public or non-individual-recipient sharing is refused until `allowPublicSharing` is on: with it off, `onedrive_invite` resolves every recipient against the directory and fails closed on any recipient (or lookup error) that isn't an individual user. Permanent delete bypasses the recycle bin and stays refused until `allowHardDelete` is on; prefer `onedrive_trash` for recoverable removal.
 
 ### Outlook Calendar
 
@@ -132,7 +145,7 @@ Outlook Calendar defaults to `write`; `readonly` allows only event/calendar read
 
 ### Outlook Mail
 
-Outlook Mail defaults to `modify`, the tier needed for drafts, moves, organizing, and attachments; `send` adds only sending and replying (`Mail.Send`) without `Mail.ReadWrite`, and `readonly` allows reads only. Permanent deletion stays refused until `outlook_mail.allowHardDelete` is on; with it off, `outlook_mail_delete_message` still moves messages to Deleted Items.
+Outlook Mail defaults to `modify`, the level needed for drafts, moves, organizing, and attachments; `send` adds only sending and replying (`Mail.Send`) without `Mail.ReadWrite`, and `readonly` allows reads only. Permanent deletion stays refused until `allowHardDelete` is on; with it off, `outlook_mail_delete_message` still moves messages to Deleted Items.
 
 ### Word
 
@@ -140,16 +153,35 @@ Word defaults to `write`; `readonly` allows only `word_read_text`. There are no 
 
 ## Authentication
 
-Every service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py` — the one copy every service's `client.py` binds via `functools.partial`. In the `user` mode, credential construction validates its token endpoint against Microsoft's own Entra ID (Azure AD) host (`login.microsoftonline.com`) only, and validates the broker refresh URL against `https` plus a trusted broker host (`oauth2.rocketride.ai` / `oauth.rocketride.ai`, or, for a self-hosted broker, the host the operator sets as `RR_OAUTH_BROKER_URL` on the RocketRide server, which hands it to the task; the node never reads it from the environment) — so a tampered stored token can never redirect credentials elsewhere. The broker-backed refresh fails loud on HTTP rejection, connection errors, malformed bodies, and 200 responses without an access token, and clears a stale expiry so a fresh token is never re-refreshed per call. Scope diagnostics (`token_scope_report`) back each service's `validateConfig`, its `check_connection` tool, and `build_auth`, so the three checks cannot drift. Requests retry `429`/`5xx` with exponential backoff; permission `401`/`403` and other errors fail fast with an agent-readable message.
+Every service authenticates through the shared Microsoft Graph credential and request machinery in `graph_client.py`: the one copy every service's `client.py` binds via `functools.partial`. Scope diagnostics (`scope_report`) back each service's `check_connection` tool and the check a call makes before its first Graph request (`require_granted`), so the two cannot drift. Requests retry `429`/`5xx` with exponential backoff; permission `401`/`403` and other errors fail fast with an agent-readable message. The node holds no credential of its own: each service takes a connection, named in its config.
 
-Register the app in the Entra admin center (`entra.microsoft.com` → App registrations) and grant the Graph permission each service's Configuration section names, with admin consent required for application (`service`) permissions.
+### Sign-in services (Excel, OneDrive, Outlook Calendar, Outlook Mail, Word)
 
-### Connection (app mode)
+These take a **Microsoft 365** connection (`"connection": "Microsoft 365"`) and act as the person who signed in (Graph's `/me`).
 
-In the `service` (app) mode the node takes its credential from a **Microsoft 365 users connection** (Settings > Agent Connections), kept encrypted in the server's keyring: the app registration's tenant (its Directory ID or a domain such as `contoso.onmicrosoft.com`), its client ID and a client secret, and the **users** (user principal names) it may act as. A connection's list may hold a pattern (`*@contoso.com`): it admits every acting user it matches. Choose the connection for the node (for yourself, your team or the workspace). The `user` mode asks for none.
+- A person creates the connection on the connection screen (Settings > Agent Connections) by signing in with Microsoft. The connection says which levels of which service it allows, for example `{ "onedriveAccess": ["readonly"], "outlookMailAccess": ["send"] }`. Signing in asks Microsoft for exactly those delegated scopes, and signing in again replaces the grant. OneDrive's `write` level also asks for `User.ReadBasic.All`, for the invite gate's directory lookup; a personal account cannot grant it, and the invite gate then fails closed.
+- The connection holds the grant. The server keeps it fresh and hands the node a short-lived access token only; the refresh token never reaches the node. The node asks the server for a new token before the one it holds expires.
+- When the pipeline starts, a node whose access level the connection does not allow is refused (reason `not_allowed`, naming the setting and the level). A connection whose sign-in Microsoft does not accept is refused with `sign_in_needed`: sign in again on the connection screen.
+- A call checks once that the sign-in's granted scopes cover the node's level, and refuses with the missing scopes when they do not.
 
-- The node fetches the tenant, client ID and secret when the pipeline starts, and signs in with them itself, as an app (client credentials), on its first Graph request: a secret that Microsoft no longer accepts passes the start and fails that request. A connection changed later is used when the node next starts.
-- `microsoft.userPrincipalName` must be a user the connection lists, written as the connection lists it and with no spaces around it; the node refuses to start otherwise. A name holding `/`, `?`, a backslash, whitespace or a control character is refused at start: no directory writes a name that way, and the name is written into the Graph path (`/users/<name>`). A name with other characters a URL reserves is sent encoded, so a guest's user principal name (which holds `#EXT#`) works as it is written.
+### (app) services (OneDrive (app), Outlook Calendar (app), Outlook Mail (app), Word (app))
+
+These take a **Microsoft 365 users (app)** connection and act as an Entra app (client credentials) on behalf of the user the node's Acting User names (`userPrincipalName`; Graph's `/users/{upn}`).
+
+```jsonc
+{
+  "id": "tool_outlook_mail_1",
+  "provider": "rocketride.tool_outlook_mail_app",
+  "config": { "connection": "Microsoft 365 users app", "userPrincipalName": "alex@contoso.com", "outlookMailAccess": "send" },
+  "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
+}
+```
+
+Register the app in the Entra admin center (`entra.microsoft.com` > App registrations) and grant it the Graph application permission each service needs, with admin consent. The connection (Settings > Agent Connections), kept encrypted in the server's keyring, holds the app registration's tenant (its Directory ID or a domain such as `contoso.onmicrosoft.com`), its client ID and a client secret, and the **users** (user principal names) it allows. A connection's list may hold a pattern (`*@contoso.com`): it allows every acting user it matches.
+
+- The node fetches the tenant, client ID and secret when the pipeline starts, and signs in with them itself, as an app, at `login.microsoftonline.com`, on its first Graph request: a secret that Microsoft does not accept passes the start and fails that request. A connection changed later is used when the node next starts.
+- `userPrincipalName` must be a user the connection allows, written as the connection lists it and with no spaces around it; the node refuses to start otherwise (`not_allowed`). A name holding `/`, `?`, a backslash, whitespace or a control character is refused at start: no directory writes a name that way, and the name is written into the Graph path (`/users/<name>`). A name with other characters a URL reserves is sent encoded, so a guest's user principal name (which holds `#EXT#`) works as it is written.
+- The app's permissions are its application roles, not a scope list: `check_connection` finds a missing one through its live Graph probe.
 
 ## Notes
 
@@ -158,35 +190,35 @@ In the `service` (app) mode the node takes its credential from a **Microsoft 365
 - Every call is sessionless — no persisted workbook session (`workbook-session-id`) is opened or closed. Graph fully supports this; the tradeoff is one extra recalculation round trip per call versus a session, deferred until usage shows the need for sessions.
 - `excel_create_workbook` writes a minimal blank workbook (one empty "Sheet1"); it does not clone an existing file or template.
 - Range/table operations use A1 notation and Graph's workbook function addressing; very large reads should be paged by range.
-- Troubleshooting: scope/403 errors — call `excel_check_connection`; if scopes are missing, reconnect the Microsoft account (user auth) or grant/consent the Entra app permission (service auth). `access` is read-only — write tools raise `MicrosoftAccessError`; raise `excel.access` to `write`. Empty `values` — the range may be outside the used range, or the file path/sheet name may not match exactly; call `excel_list_worksheets` to confirm names.
+- Troubleshooting: scope/403 errors — call `excel_check_connection`; if scopes are missing, allow the level on the Microsoft 365 connection and sign in again there. `excelAccess` is read-only — write tools raise `MicrosoftAccessError`; raise `excelAccess` to `write`. Empty `values` — the range may be outside the used range, or the file path/sheet name may not match exactly; call `excel_list_worksheets` to confirm names.
 
 ### OneDrive
 
 - `onedrive_copy` runs asynchronously on Graph's side; the tool returns once the copy is accepted, not once it completes.
 - `onedrive_upload` chunks large files at 5 MiB per PUT to the resumable upload session, per Graph's recommended chunk size.
-- `onedrive_restore` is OneDrive Personal only — Microsoft Graph does not support restore for work or school accounts. The tool refuses up front under Entra app (service) auth; a work/school user OAuth account surfaces Graph's own error. Use the OneDrive web recycle bin instead.
-- Troubleshooting: scope/403 errors — call `onedrive_check_connection`. Sharing/invite refused — anonymous links, and invites to any recipient that doesn't resolve to an individual directory user (including a lookup permission error), need `onedrive.allowPublicSharing` enabled; permanent delete needs `onedrive.allowHardDelete` enabled. Item not found — confirm whether the caller meant a path or an item id; a value without `/` is always treated as an item id, never a bare root-level filename.
+- `onedrive_restore` is OneDrive Personal only — Microsoft Graph does not support restore for work or school accounts. OneDrive (app) refuses it up front; a work/school account signed in to OneDrive surfaces Graph's own error. Use the OneDrive web recycle bin instead.
+- Troubleshooting: scope/403 errors — call `onedrive_check_connection`. Sharing/invite refused — anonymous links, and invites to any recipient that doesn't resolve to an individual directory user (including a lookup permission error), need `allowPublicSharing` enabled; permanent delete needs `allowHardDelete` enabled. Item not found — confirm whether the caller meant a path or an item id; a value without `/` is always treated as an item id, never a bare root-level filename.
 
 ### Outlook Calendar
 
 - `outlook_calendar_create_event` / `outlook_calendar_update_event` accept `start`/`end` as either a plain `'YYYY-MM-DDTHH:MM:SS'` string (wrapped as UTC) or an already-shaped `{dateTime, timeZone}` object.
 - `attendees` invites are sent by Graph itself as part of creating/updating the event — the `write` tier gates the Graph call, not a separate "send" step.
-- `outlook_calendar_find_meeting_times` needs a delegated (signed-in user) context on Microsoft's side and may not be supported under app-only (client-credentials) authentication.
-- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed. Only a link of the shape the first call returns is sent: https on `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user the Microsoft 365 users connection lists. Any other link is refused. One call follows Graph's pages up to 50; past that it returns `next_link` with `delta_link` null, and passing `next_link` back as `delta_link` fetches the rest.
-- Troubleshooting: scope/403 errors — call `outlook_calendar_check_connection`. `access` is `readonly` — every write tool raises `MicrosoftAccessError`; raise `outlook_calendar.access` to `write`. `outlook_calendar_find_meeting_times` fails under app-only auth — this endpoint needs a delegated (signed-in user) context; switch to user OAuth or use `outlook_calendar_get_schedule` instead.
+- `outlook_calendar_find_meeting_times` needs a delegated (signed-in user) context on Microsoft's side and may not be supported by Outlook Calendar (app).
+- `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass the returned `delta_link` back in on subsequent calls to fetch only what changed. Only a link of the shape the first call returns is sent: https on `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` for Outlook Calendar, or `/v1.0/users/<user>/calendarView/delta` for Outlook Calendar (app), for a user the Microsoft 365 users (app) connection allows. Any other link is refused. One call follows Graph's pages up to 50; past that it returns `next_link` with `delta_link` null, and passing `next_link` back as `delta_link` fetches the rest.
+- Troubleshooting: scope/403 errors — call `outlook_calendar_check_connection`. `outlookCalendarAccess` is `readonly` — every write tool raises `MicrosoftAccessError`; raise `outlookCalendarAccess` to `write`. `outlook_calendar_find_meeting_times` fails in Outlook Calendar (app) — this endpoint needs a delegated (signed-in user) context; use Outlook Calendar, or `outlook_calendar_get_schedule` instead.
 
 ### Outlook Mail
 
 - `outlook_mail_list_messages`'s `query` is treated as a full-text `$search` term unless it looks like an OData filter expression (contains `eq`, `ne`, `gt`, `lt`, `ge`, `le`, `startswith(`, or `contains(`), in which case it is passed through as `$filter`.
 - `outlook_mail_add_attachment` only works against a draft message — create one with `outlook_mail_create_draft` first.
-- Troubleshooting: scope/403 errors — call `outlook_mail_check_connection`. `access` is `readonly` — every write/send tool raises `MicrosoftAccessError`; raise `outlook_mail.access` to `send` or `modify`. `access` is `send` but drafts/moves/attachments are refused — the `send` tier lacks `Mail.ReadWrite`; raise `outlook_mail.access` to `modify`. Permanent delete refused — needs `outlook_mail.allowHardDelete` enabled; `outlook_mail_delete_message` (soft delete to Deleted Items) is always available at the `modify` tier.
+- Troubleshooting: scope/403 errors — call `outlook_mail_check_connection`. `outlookMailAccess` is `readonly` — every write/send tool raises `MicrosoftAccessError`; raise `outlookMailAccess` to `send` or `modify`. `outlookMailAccess` is `send` but drafts/moves/attachments are refused — the `send` level lacks `Mail.ReadWrite`; raise `outlookMailAccess` to `modify`. Permanent delete refused — needs `allowHardDelete` enabled; `outlook_mail_delete_message` (soft delete to Deleted Items) is always available at the `modify` tier.
 
 ### Word
 
 - Concurrency: round-trip edits (`word_append_text`, `word_replace_text`) use `If-Match`; a stale eTag (someone else edited the file since it was downloaded) surfaces as a `GraphError` naming the conflict. The tool does not retry automatically — re-read with `word_read_text` and retry the edit. `word_create_document` sends no `If-Match` — nothing to conflict with yet.
 - `word_replace_text` scans each paragraph's original, never-mutated text exactly once, so a `replace` value containing `find` cannot double-count. Paragraphs with zero matches are left completely untouched; paragraphs with at least one match get their new text written into the first run with every other run blanked, so the first run's formatting wins for the whole merged text.
 - `word_export_pdf` relies on Graph's server-side format conversion (`?format=pdf`); very large or exotic documents may take longer to convert or fail conversion upstream.
-- Troubleshooting: scope/403 errors — call `word_check_connection`. `access` is read-only — raise `word.access` to `write`. Conflict / 409 / 412 errors — the file changed since it was downloaded; call `word_read_text` to get the current content and retry the edit. `word_replace_text` returns 0 — confirm the exact text; `find` is a literal (case-sensitive) substring match, not a regex.
+- Troubleshooting: scope/403 errors — call `word_check_connection`. `wordAccess` is read-only — raise `wordAccess` to `write`. Conflict / 409 / 412 errors — the file changed since it was downloaded; call `word_read_text` to get the current content and retry the edit. `word_replace_text` returns 0 — confirm the exact text; `find` is a literal (case-sensitive) substring match, not a regex.
 
 ### Rate limits
 
@@ -223,34 +255,65 @@ All five services are subject to per Entra app / tenant rate limits; the node re
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `excel.access` | `string` | **Access level**<br/>Graph scopes to request. readonly: read worksheets, ranges, and tables only. write: full read/write (update ranges, add worksheets/tables/charts, create workbooks). | `"write"` |
+| `excelAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: read worksheets, ranges, and tables only. write: full read/write (update ranges, add worksheets/tables/charts, create workbooks). | `"write"` |
 
 ### OneDrive (`services.onedrive.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `onedrive.access` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing). | `"write"` |
-| `onedrive.allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, only trash/restore are available; permanent delete is refused. | `false` |
-| `onedrive.allowPublicSharing` | `boolean` | **Allow public / org-wide sharing**<br/>Off by default. When off, create_sharing_link refuses 'anonymous' links and invite only accepts recipients that resolve to individual directory users (distribution lists and unresolvable addresses are refused). Turn on to allow public links and unrestricted invites. | `false` |
+| `onedriveAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing). | `"write"` |
+| `allowPublicSharing` | `boolean` | **Allow public / org-wide sharing**<br/>Off by default. When off, create_sharing_link refuses 'anonymous' links and invite only accepts recipients that resolve to individual directory users (distribution lists and unresolvable addresses are refused). Turn on to allow public links and unrestricted invites. | `false` |
+| `allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, only trash/restore are available; permanent delete is refused. | `false` |
+
+### OneDrive (app) (`services.onedrive_app.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it. |  |
+| `onedriveAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing). | `"write"` |
+| `allowPublicSharing` | `boolean` | **Allow public / org-wide sharing**<br/>Off by default. When off, create_sharing_link refuses 'anonymous' links and invite only accepts recipients that resolve to individual directory users (distribution lists and unresolvable addresses are refused). Turn on to allow public links and unrestricted invites. | `false` |
+| `allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, only trash/restore are available; permanent delete is refused. | `false` |
 
 ### Outlook Calendar (`services.outlook_calendar.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `outlook_calendar.access` | `string` | **Access level**<br/>Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default) — create/update/delete events, respond to invitations, and create calendars. | `"write"` |
+| `outlookCalendarAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default): create/update/delete events, respond to invitations, and create calendars. | `"write"` |
+
+### Outlook Calendar (app) (`services.outlook_calendar_app.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it. |  |
+| `outlookCalendarAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default): create/update/delete events, respond to invitations, and create calendars. | `"write"` |
 
 ### Outlook Mail (`services.outlook_mail.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `outlook_mail.access` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default) — drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send. | `"modify"` |
-| `outlook_mail.allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Turn on to allow permanent delete. | `false` |
+| `outlookMailAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default): drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send. | `"modify"` |
+| `allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Turn on to allow permanent delete. | `false` |
+
+### Outlook Mail (app) (`services.outlook_mail_app.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it. |  |
+| `outlookMailAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: list, search, and read messages/folders/attachments only. send: readonly plus sending mail, replies, and forwards. modify: full read/write (default): drafts, moves, organizing, attachments, and permanent delete (when allowHardDelete is on), plus send. | `"modify"` |
+| `allowHardDelete` | `boolean` | **Allow permanent delete**<br/>Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Turn on to allow permanent delete. | `false` |
 
 ### Word (`services.word.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `word.access` | `string` | **Access level**<br/>Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF). | `"write"` |
+| `wordAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF). | `"write"` |
+
+### Word (app) (`services.word_app.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it. |  |
+| `wordAccess` | `string` | **Access level**<br/>Graph scopes to request. readonly: read document text only. write: full read/write (create, append, replace text, export PDF). | `"write"` |
 
 ## Dependencies
 

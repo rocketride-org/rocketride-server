@@ -15,8 +15,9 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Authentication comes from the shared GCP
-	//		definitions (gcp.authType selects ADC or a service account key).
+	//		Local property definitions. gcp.authType (the shared GCP
+	//		definitions) selects ADC or a Google Cloud connection, whose key
+	//		is gcp.serviceAccountKey.
 	//
 	"propertyDefinitions": {
 		"vertex.location": {
@@ -39,5 +40,22 @@
 			"required": true
 		}
 	},
-	"properties": ["type", "gcp.authType", "gcp.projectId", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"]
+	"properties": ["type", "gcp.authType", "gcp.projectId", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"],
+	//
+	// Optional:
+	//		The node's Google Cloud connection: a service account's key, asked
+	//		for only with the Google Cloud connection choice (Application
+	//		Default Credentials hold no secret and ask for no connection).
+	//		Every node of the type declares this same form
+	//		(core/services.common.gcp.json); this node does not use Cloud
+	//		Storage's endpoint. beginGlobal reads the key with
+	//		self.server.credentials('google_cloud')
+	//
+	"credentials": {
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"],
+		"when": { "authType": ["service_account"] }
+	}
 }

@@ -26,7 +26,7 @@ Google Cloud Storage save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``). The node holds no key in its config: its service
-account key is its Google Cloud Storage connection's, which the node fetches
+account key is its Google Cloud connection's, which the node fetches
 when the pipeline starts.
 """
 

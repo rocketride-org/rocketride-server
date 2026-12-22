@@ -75,6 +75,7 @@
 			]
 		},
 		"ocr.det_arch": {
+			"advanced": true,
 			"type": "string",
 			"title": "Detection Architecture (DocTR)",
 			"description": "Choose the architecture used for table text detection. Documentation: https://mindee.github.io/doctr/latest/using_doctr/using_models.html",
@@ -91,6 +92,7 @@
 			]
 		},
 		"ocr.reco_arch": {
+			"advanced": true,
 			"type": "string",
 			"title": "Recognition Architecture (DocTR)",
 			"description": "Choose the architecture used for table text recognition. Documentation: https://mindee.github.io/doctr/latest/using_doctr/using_models.html",

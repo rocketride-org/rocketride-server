@@ -66,26 +66,26 @@ spec.loader.exec_module(module)
 fixture = json.loads(sys.argv[2])
 wiring = {c['id']: module.connections_of(c) for c in fixture['components']}
 args = (fixture['types'], wiring, fixture['source'])
-digest = module.properties_digest(4, ['--x'])
-print(json.dumps([module.engine_key(*args, rung='spec', owner_id=''),
-                  module.engine_key(*args, rung='spec', owner_id='user-a'),
-                  module.engine_key(*args, rung='public', owner_id='user-a'),
-                  module.engine_key(*args, rung='me', owner_id='user-a', private=True),
-                  module.engine_key(*args, rung='spec', owner_id='user-a', properties=digest)]))
+digest = module.properties_digest(4, ['--x'], 'org-1')
+print(json.dumps([module.engine_key(*args, owner_id=''),
+                  module.engine_key(*args, owner_id='user-a'),
+                  module.engine_key(*args, owner_id='user-a', properties=digest),
+                  module.engine_key(*args, owner_id='user-a', private=True),
+                  module.engine_key(*args, owner_id='user-a', private=True, properties=digest)]))
 """
 
 
 def _server_keys():
-    """Every key kind (bare, owner-qualified, published, private, off-policy) computed in this process."""
+    """Every key kind (bare, shared with an owner given, shared with properties, private, isolated) in this process."""
     wiring = {c['id']: connections_of(c) for c in FIXTURE['components']}
     args = (FIXTURE['types'], wiring, FIXTURE['source'])
-    digest = properties_digest(4, ['--x'])
+    digest = properties_digest(4, ['--x'], 'org-1')
     return [
-        engine_key(*args, rung='spec', owner_id=''),
-        engine_key(*args, rung='spec', owner_id='user-a'),
-        engine_key(*args, rung='public', owner_id='user-a'),
-        engine_key(*args, rung='me', owner_id='user-a', private=True),
-        engine_key(*args, rung='spec', owner_id='user-a', properties=digest),
+        engine_key(*args, owner_id=''),
+        engine_key(*args, owner_id='user-a'),
+        engine_key(*args, owner_id='user-a', properties=digest),
+        engine_key(*args, owner_id='user-a', private=True),
+        engine_key(*args, owner_id='user-a', private=True, properties=digest),
     ]
 
 
@@ -103,9 +103,10 @@ def test_engine_key_parity_between_the_server_and_a_bare_interpreter():
 
     server = _server_keys()
     assert bare == server
-    assert server[1] == f'{server[0]}:user-a'
-    assert server[2] == server[0] and server[3] == server[1]
-    assert server[4] == f'{server[0]}+{properties_digest(4, ["--x"])}:user-a'
+    # A key that is not private names no owner and carries no properties, whatever it is given
+    assert server[1] == server[2] == server[0]
+    assert server[3] == f'{server[0]}:user-a'
+    assert server[4] == f'{server[0]}+{properties_digest(4, ["--x"], "org-1")}:user-a'
 
 
 def test_engine_key_imports_the_standard_library_only():

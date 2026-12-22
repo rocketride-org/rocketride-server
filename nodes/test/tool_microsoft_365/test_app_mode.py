@@ -22,11 +22,11 @@
 # =============================================================================
 
 """
-The Microsoft 365 tools' app mode: its tenant, client and secret come from the node's Microsoft 365 users connection.
+The Microsoft 365 (app) services: their tenant, client and secret come from the node's Microsoft 365 users connection.
 
-beginGlobal fetches the connection once, on the test stand-in for the credential call, and signs in as the app
-itself, as before the egress proxy. The last section reads this tree's services.*.json: the declaration and the
-saved-pipe conversion.
+beginGlobal fetches the connection once, on the test stand-in for the credential call, checks the acting user against
+the users the connection allows, and signs in as the app itself. The last section reads this tree's
+services.*_app.json: the declaration.
 """
 
 from __future__ import annotations
@@ -52,19 +52,31 @@ APP = {
     'tenantId': 'contoso.onmicrosoft.com',
     'clientId': '11111111-2222-3333-4444-555555555555',
     'clientSecret': 'placeholder-client-secret',
-    'scopes': [UPN],
 }
 
 
-def _excel_global(server: Any, cfg: Dict[str, Any]):
-    """Excel's real IGlobal on ``cfg``, with ``server`` as its credential call."""
-    from nodes.tool_microsoft_365.excel.IGlobal import IGlobal
+class _Config(dict):
+    """An (app) control's resolved config: its settings, and the node's provider (``config.node``)."""
+
+    def __init__(self, settings: Dict[str, Any]) -> None:
+        super().__init__(settings)
+        self.node = types.SimpleNamespace(provider='rocketride.tool_word_app')
+
+
+def _serving(users) -> StandInServer:
+    """A server whose Microsoft 365 users connection holds the app and allows ``users``."""
+    return StandInServer({'microsoft_users': APP}, scopes={'microsoft_users': {'userPrincipalName': users}})
+
+
+def _word_global(server: Any, acting: str):
+    """Word (app)'s real IGlobal acting as ``acting``, with ``server`` as its credential call."""
+    from nodes.tool_microsoft_365.word.IGlobal import IGlobal
 
     class _Global(IGlobal):
         config = None
 
     glb = _Global()
-    glb.config = cfg
+    glb.config = _Config({'userPrincipalName': acting})
     return glb, mock.patch.object(_Global, 'server', server, create=True)
 
 
@@ -74,72 +86,49 @@ def _no_depends(monkeypatch):
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *args, **kwargs: None))
 
 
-def test_the_app_mode_fetches_its_connection_once_and_signs_in_as_the_app():
+def test_the_app_service_fetches_its_connection_once_and_signs_in_as_the_app():
     from nodes.tool_microsoft_365 import graph_client as gc
 
-    server = StandInServer({'microsoft_users': APP})
-    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
+    server = _serving([UPN])
+    glb, serving = _word_global(server, UPN)
     with serving:
         glb.beginGlobal()
 
-    assert server.fetches == [('microsoft_users', ())]
+    assert server.fetches == ['microsoft_users']
     assert isinstance(glb.auth, gc.AppOnlyAuth)
     assert (glb.auth._tenant, glb.auth._id, glb.auth._secret) == (APP['tenantId'], APP['clientId'], APP['clientSecret'])
+    assert glb.signed_in is False
     glb.endGlobal()
     assert glb.auth is None
 
 
-def test_an_acting_user_the_connection_does_not_list_fails_the_start():
-    server = StandInServer({'microsoft_users': {**APP, 'scopes': ['bob@contoso.com']}})
-    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
-    with serving, pytest.raises(ValueError, match='does not list'):
+def test_an_acting_user_the_connection_does_not_allow_fails_the_start():
+    glb, serving = _word_global(_serving(['bob@contoso.com']), UPN)
+    with serving, pytest.raises(CredentialRefused, match='does not allow'):
         glb.beginGlobal()
 
 
-def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by():
-    """A list of "*", or of a pattern, admits as the server admits: a plain membership test admitted neither."""
-    for listed in (['*'], [f'*@{UPN.split("@")[1]}']):
-        server = StandInServer({'microsoft_users': {**APP, 'scopes': listed}})
-        glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
+def test_the_allowed_users_are_read_by_the_one_rule_every_connection_is_read_by():
+    """All users, or a pattern, admit as the server admits."""
+    for allowed in ('*', [f'*@{UPN.split("@")[1]}']):
+        glb, serving = _word_global(_serving(allowed), UPN)
         with serving:
             glb.beginGlobal()
-        assert glb.auth is not None, listed
+        assert glb.auth is not None, allowed
         glb.endGlobal()
 
 
-def test_a_node_that_names_no_acting_user_is_refused_whatever_the_list_says():
-    """An empty name is no user, so even "*" does not admit it: the node must name whom it acts as."""
-    server = StandInServer({'microsoft_users': {**APP, 'scopes': ['*']}})
-    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': ''})
-    with serving, pytest.raises(ValueError, match='does not list'):
-        glb.beginGlobal()
-
-
-@pytest.mark.parametrize('acting', ['*@contoso.com', '*', '[a]lice@contoso.com', 'alice]@contoso.com'])
-def test_an_acting_user_holding_a_pattern_character_is_refused_whatever_the_list_says(acting):
-    """
-    No user's name the list is read for holds "*", "[" or "]" ("?" ends the path and is refused before the list).
-
-    Those characters write a pattern, so a list holding the same text admits it no more than "*" does.
-    """
-    server = StandInServer({'microsoft_users': {**APP, 'scopes': [acting, '*']}})
-    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': acting})
-    with serving, pytest.raises(ValueError, match='does not list'):
+def test_a_node_that_names_no_acting_user_is_refused_whatever_the_connection_allows():
+    """An empty name is no user, so even all users does not admit it: the node must name whom it acts as."""
+    glb, serving = _word_global(_serving('*'), '')
+    with serving, pytest.raises(ValueError, match='Acting User'):
         glb.beginGlobal()
 
 
 def test_a_refused_fetch_fails_the_start():
-    glb, serving = _excel_global(StandInServer({}), {'authType': 'service', 'userPrincipalName': UPN})
+    glb, serving = _word_global(StandInServer({}), UPN)
     with serving, pytest.raises(CredentialRefused):
         glb.beginGlobal()
-
-
-def test_the_user_mode_asks_for_no_connection():
-    server = StandInServer({})
-    glb, serving = _excel_global(server, {'authType': 'user', 'userAuth': ''})
-    with serving, pytest.raises(ValueError):
-        glb.beginGlobal()
-    assert server.fetches == []
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
@@ -148,54 +137,41 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
         assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
-# ==== The declaration and the saved pipes (this tree's services.*.json) ==============
+# ==== The declaration (this tree's services.*_app.json) ==============
 
 
-SERVICES = ('excel', 'onedrive', 'outlook_calendar', 'outlook_mail', 'word')
+SERVICES = ('onedrive', 'outlook_calendar', 'outlook_mail', 'word')
 
 
 def _definition(service: str) -> Dict[str, Any]:
-    """This tree's services.<service>.json, as the engine reads it (the node lint's JSONC reader)."""
+    """This tree's services.<service>_app.json, as the engine reads it (the node lint's JSONC reader)."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_m365', REPO / 'scripts' / 'lint-node-code.py')
     lint = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lint)
-    path = REPO / 'nodes' / 'src' / 'nodes' / 'tool_microsoft_365' / f'services.{service}.json'
+    path = REPO / 'nodes' / 'src' / 'nodes' / 'tool_microsoft_365' / f'services.{service}_app.json'
     return json.loads(lint.strip_jsonc(path.read_text(encoding='utf-8')))
 
 
 @pytest.mark.parametrize('service', SERVICES)
-def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting_user(service):
+def test_the_app_service_declares_a_microsoft_users_connection_scoped_to_its_acting_user(service):
     raw = _definition(service)
+    assert raw['protocol'] == f'rocketride.tool_{service}_app://'
     assert {k: v for k, v in raw['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'microsoft_users',
-        'properties': [f'{service}.{field}' for field in ('tenantId', 'clientId', 'clientSecret', 'scopes')],
-        'when': {'authType': ['service']},
-        'scopes': [{'field': 'userPrincipalName'}],
+        'properties': [f'{service}.{field}' for field in ('tenantId', 'clientId', 'clientSecret')],
+        # The node writes the acting user into the Graph path (/users/<name>): one segment
+        'scopes': [{'field': 'userPrincipalName', 'segment': True}],
     }
-    # The old-format section is gone: no pipeline is converted any more
+    assert 'microsoft.userPrincipalName' in raw['properties']
     assert 'legacy' not in raw
 
 
-def test_the_app_branch_keeps_only_the_acting_user():
-    spec = importlib.util.spec_from_file_location('_lint_node_code_for_m365', REPO / 'scripts' / 'lint-node-code.py')
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    path = REPO / 'nodes' / 'src' / 'nodes' / 'core' / 'services.common.microsoft.json'
-    common = json.loads(lint.strip_jsonc(path.read_text(encoding='utf-8')))['propertyDefinitions']
-    assert common['microsoft.authType']['enum']['service']['properties'] == ['microsoft.userPrincipalName']
-    assert common['microsoft.authType']['enum']['user']['properties'] == ['microsoft.userAuth']
-    assert not {'microsoft.tenantId', 'microsoft.clientId', 'microsoft.clientSecret'} & set(common)
-
-
-# -- Through the engine's catalog (needs credentials.when and the microsoft_users type) --
-
-
 def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """``(resolved schema, definition)`` of this tree's service, resolved by the engine under a test protocol."""
+    """``(resolved schema, definition)`` of this tree's (app) service, resolved by the engine under a test protocol."""
     from rocketlib import IJson, getServiceDefinitions
 
     raw = _definition(service)
-    test_type = f'tool_{service}_m365_decl_test'
+    test_type = f'tool_{service}_app_m365_decl_test'
     custom = {**raw, 'protocol': f'{test_type}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
     # The node's form is already registered: a custom service may only reference its type
@@ -214,12 +190,11 @@ def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     return {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}, raw
 
 
-def test_the_declaration_applies_to_the_app_mode_only():
+def test_the_declaration_applies_to_every_app_node():
     from ai.modules.task.task_credentials import applies, credential_decl
 
     schema, raw = _resolved('outlook_mail')
     decl = credential_decl(raw, schema)
     assert decl.type == 'microsoft_users' and [scope.field for scope in decl.scopes] == ['userPrincipalName']
-    assert decl.when == (('authType', ('service',)),)
-    assert applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'service', 'service': {'userPrincipalName': UPN}})
-    assert not applies(decl, 'rocketride.tool_outlook_mail', {'authType': 'user'})
+    assert decl.when == ()
+    assert applies(decl, 'rocketride.tool_outlook_mail_app', {'userPrincipalName': UPN})

@@ -63,9 +63,10 @@ RocketRide Cloud refuses to start a pipeline that contains:
    variable. A client given an `env` map reads only that map, not the process
    environment, so set `ROCKETRIDE_URI` in the map or pass the new `uri`.
 4. Add your model, store and database keys as connections in Settings > Agent
-   Connections on the new engine and choose them for the nodes that use them.
-   Nothing fills a `${ROCKETRIDE_*}` placeholder: write any other value in
-   the node's setting.
+   Connections on the new engine, under the names your pipelines' nodes give
+   (`"connection": "<name>"` in each node's config). The pipelines need no
+   change. Nothing fills a `${ROCKETRIDE_*}` placeholder: write any other value
+   in the node's setting.
 5. Copy out any data you kept in Cloud databases. The export pipeline runs on
    Cloud, so connect a client to Cloud for this step (or do it before step 3).
    [Export](/operate/cloud-databases#export) has the steps and limits (vector

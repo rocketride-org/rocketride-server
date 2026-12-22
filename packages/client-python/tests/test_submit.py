@@ -324,3 +324,41 @@ def test_use_sends_the_app_as_appid_and_answers_with_the_stamp():
     assert command == 'execute' and arguments['appId'] == APP and 'app_id' not in arguments
     assert started['appId'] == APP
     assert 'appId' not in client.calls[1][1] and 'appId' not in plain
+
+
+# =============================================================================
+# THE APP A RUN WAS SENT FROM (sent_from, sent as sentFrom)
+# =============================================================================
+
+
+def test_use_submit_and_restart_send_the_app_a_run_was_sent_from_as_sentfrom():
+    """snake_case in Python, ``sentFrom`` on the wire, apart from ``appId``; absent when none is passed."""
+    spec = {'schema': 2, 'project_id': 'docBrain', 'components': []}
+    used, submitted = _UseClient(), _Client()
+    _run(used.use(pipeline=spec, sent_from=APP))
+    _run(used.use(pipeline=spec))
+    _run(submitted.submit(pipeline=spec, data=b'x', app_id='store.other', sent_from=APP))
+    _run(submitted.submit(app={'appId': APP, 'pipe': 'p.pipe', 'version': 3}, data=b'x', sent_from=APP))
+    _run(submitted.submit(pipeline=spec, data=b'x'))
+    _run(
+        submitted.restart(
+            project_id='docBrain', source='webhook_1', pipeline=spec, token=STAMPS['token'], sent_from=APP
+        )
+    )
+    _run(submitted.restart(project_id='docBrain', source='webhook_1', pipeline=spec, token=STAMPS['token']))
+
+    assert [(command, arguments.get('sentFrom')) for command, arguments in used.calls] == [
+        ('execute', APP),
+        ('execute', None),
+    ]
+    assert [(command, arguments.get('sentFrom')) for command, arguments in submitted.calls] == [
+        ('rrext_submit', APP),
+        ('rrext_submit', APP),
+        ('rrext_submit', None),
+        ('restart', APP),
+        ('restart', None),
+    ]
+    assert submitted.calls[0][1]['appId'] == 'store.other'
+    for _command, arguments in used.calls + submitted.calls:
+        assert 'sent_from' not in arguments
+        assert arguments.get('sentFrom', APP) == APP
