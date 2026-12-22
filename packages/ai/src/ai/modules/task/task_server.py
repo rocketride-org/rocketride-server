@@ -349,10 +349,23 @@ class _StartGate:
     (``try_reserve_run``/``release_run``) generalized from one deployment
     source to every engine key; the scheduler keeps its own per-source guard,
     which protects a team storage anchor rather than an engine start.
+
+    ``failed`` is what the starts under a control's gate came to, for the
+    callers waiting meanwhile: per version, how many of its starts failed and
+    the last failure. It goes with the gate, so a later call starts afresh.
     """
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     users: int = 0
+    failed: Dict[Optional[int], Tuple[int, Exception]] = field(default_factory=dict)
+
+    def note_failure(self, version: Optional[int], error: Exception) -> None:
+        """Remember that the engine of ``version`` failed to start, for the callers waiting now."""
+        self.failed[version] = (self.failures(version) + 1, error)
+
+    def failures(self, version: Optional[int]) -> int:
+        """How many starts of ``version`` failed under this gate."""
+        return self.failed[version][0] if version in self.failed else 0
 
 
 class EngineRegistry(Mapping):
@@ -451,22 +464,31 @@ class EngineRegistry(Mapping):
             table.pop(key, None)
 
     @asynccontextmanager
-    async def control_start_lock(self, key: str) -> AsyncIterator[None]:
+    async def control_start_lock(
+        self, key: str, version: Optional[int] = None
+    ) -> AsyncIterator[Tuple[_StartGate, Optional[Exception]]]:
         """
         Hold the start lock of CONTROL ``key`` for the ``async with`` body.
 
         One start per control key from a published artifact: the first
         request starts, the ones behind it find the control registered and
-        attach (plan 3.2). The gate goes when its last user leaves.
+        attach (plan 3.2). A start whose engine failed is noted on the gate
+        (``_StartGate.note_failure``): the ones that waited behind it get that
+        failure. The gate goes when its last user leaves.
 
         Args:
             key: The control key about to be started.
+            version: The version about to be started.
+
+        Yields:
+            The gate, and the failure a start of ``version`` ended in while this call waited (None when none did).
         """
         gate = self._control_starts.setdefault(key, _StartGate())
         gate.users += 1
+        before = gate.failures(version)
         try:
             async with gate.lock:
-                yield
+                yield gate, gate.failed[version][1] if gate.failures(version) > before else None
         finally:
             self._leave(key, gate, self._control_starts)
 
@@ -961,6 +983,31 @@ def _rungs_after(plan: RungPlan, rung: str, team_id: str) -> RungPlan:
 #: How many times a start by bare name walks the ladder (``TaskServer.resolve_target``): a publication it chose that is
 #: disabled or removed before it answers makes it walk the ladder again, from ``@me``
 CONST_NAME_LOOKS = 3
+
+
+def _engine_failure(error: BaseException, engine: Optional[TaskEngine]) -> bool:
+    """
+    Whether a start's error is its engine failing to start, so every call waiting on that start gets it.
+
+    Not a start that was cancelled, stopped or lost to an unpublish, and not a refusal of the one caller.
+    """
+    if not isinstance(error, Exception) or isinstance(error, TaskPermissionDenied):
+        return False
+    if isinstance(error, TaskError) and error.code in (TaskError.ENGINE_START_FAILED, TaskError.COMPLETED):
+        # It never confirmed running, or it ended cleanly before it could serve a request
+        return True
+    return engine is not None and engine.state is EngineState.FAILED
+
+
+def _own_copy(error: Exception) -> Exception:
+    """The same failure as an exception of its own: each waiting call raises, and may add to, a separate one."""
+    if type(error) is TaskError:
+        return TaskError(error.code, str(error), **{k: v for k, v in vars(error).items() if k != 'code'})
+    try:
+        return copy.copy(error)
+    except Exception:
+        # An exception that cannot be built from its arguments again
+        return TaskError(TaskError.ENGINE_START_FAILED, str(error))
 
 
 def _unpublished_under(error: TaskError) -> bool:
@@ -3572,7 +3619,7 @@ class TaskServer(DAPBase):
         # _repoint_superseded), and its requests still open finish on what they
         # opened on. A source that drives itself (a listener, a poller, a scan)
         # is not repointed: a call to it is refused until it is stopped
-        async with self._engines.control_start_lock(key):
+        async with self._engines.control_start_lock(key, pin.version) as (gate, failed_meanwhile):
             # A control a stop is ending is passed over: it answers nothing more
             running = [c for c in self._task_control.lookup(key) if c.live and not c.stopping]
             # The caller's sent pipeline under this key serves no publication: it answers a call that named no
@@ -3583,6 +3630,10 @@ class TaskServer(DAPBase):
             existing = next((c for c in running if c.version == pin.version), None)
             if existing is not None:
                 return self._check_engine_available(self._verify_control(existing, account_info, require)), False
+            # The start this call waited behind was of this version, and its engine failed: that is this call's
+            # answer too. Starting it again would fail the same way, one waiting call after another
+            if failed_meanwhile is not None:
+                raise _own_copy(failed_meanwhile)
             if running:
                 superseded = running[0]
                 # The run as it is and the version it would move to: either driving itself keeps it on its version
@@ -3623,21 +3674,27 @@ class TaskServer(DAPBase):
                 if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
                     raise TaskPermissionDenied("Permission 'task.control' denied for this task")
             pipeline['source'] = source
-            started = await start_server_task_as_team(
-                self,
-                pipeline,
-                attribution=attribution,
-                deployment=deployment,
-                deployment_epoch=state_epoch,
-                trigger='submit',
-                ttl=CONST_DEFAULT_TTL,
-                developer_id=parsed.developer_id,
-                version=pin.version,
-                pinned=pinned,
-                caller_account=account_info,
-                listing=listing,
-                launch=launch,
-            )
+            try:
+                started = await start_server_task_as_team(
+                    self,
+                    pipeline,
+                    attribution=attribution,
+                    deployment=deployment,
+                    deployment_epoch=state_epoch,
+                    trigger='submit',
+                    ttl=CONST_DEFAULT_TTL,
+                    developer_id=parsed.developer_id,
+                    version=pin.version,
+                    pinned=pinned,
+                    caller_account=account_info,
+                    listing=listing,
+                    launch=launch,
+                )
+            except Exception as error:
+                # An engine that failed to start (start_task says so) answers the calls waiting here as well
+                if getattr(error, 'engine_failed', False):
+                    gate.note_failure(pin.version, error)
+                raise
 
         # Step 5: the started control, checked like any other hit; the
         # subscription just confirmed stands for its allow window
@@ -7382,7 +7439,10 @@ class TaskServer(DAPBase):
                 # Return formatted results: this call created the control
                 return await _return_results(control)
 
-            except (Exception, asyncio.CancelledError):
+            except (Exception, asyncio.CancelledError) as error:
+                # Read before the release below can stop the engine: whether it failed to start by itself
+                if _engine_failure(error, control.task):
+                    error.engine_failed = True
                 # A barrier this call set goes with it: nothing waits on a control that is not kept
                 joining.set()
                 if control.restarting is joining:

@@ -33,6 +33,7 @@ is served by a control of its own beside the published one (C.36).
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -46,7 +47,7 @@ from ai.modules.task.address import (
     refuse_team_option,
 )
 from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
-from ai.modules.task.types import TaskError
+from ai.modules.task.types import TaskError, TaskPermissionDenied
 
 from . import test_task_engine_sharing as sharing
 from .test_security_matrix_identity import _account, _control, _server
@@ -2093,3 +2094,202 @@ async def test_the_end_after_a_move_on_the_same_engine_names_the_new_version(run
     await _call(rungs)
     await _engine_says(mine.task, 'end', reason='ttl')
     assert _versions_told(listener) == [('restart', 2), ('end', 2)]
+
+
+# =============================================================================
+# AN ENGINE THAT FAILS TO START ANSWERS EVERY CALL WAITING ON THAT START
+# =============================================================================
+
+
+#: How an engine that was launched and never served a request ends, and what its start raises
+ENDINGS = {
+    'fails': (TaskError.STOPPED, 'The shared engine failed to start'),
+    'exits': (TaskError.COMPLETED, 'Task has already completed'),
+    'hangs': (TaskError.ENGINE_START_FAILED, 'did not confirm running'),
+}
+
+
+def _queued(monkeypatch):
+    """
+    Count the calls that come to a control's start lock. Returns ``until(n)``: it waits until ``n`` have come.
+
+    A call counted is waiting on the lock (or holds it) when ``until`` returns: nothing awaits between the count and
+    the lock's own wait.
+    """
+    from contextlib import asynccontextmanager
+
+    from ai.modules.task.task_server import EngineRegistry
+
+    real, came, changed = EngineRegistry.control_start_lock, [], asyncio.Event()
+
+    @asynccontextmanager
+    async def counted(self, key, *args, **kwargs):
+        came.append(key)
+        changed.set()
+        async with real(self, key, *args, **kwargs) as held:
+            yield held
+
+    async def until(n):
+        while len(came) < n:
+            changed.clear()
+            await changed.wait()
+
+    monkeypatch.setattr(EngineRegistry, 'control_start_lock', counted)
+    return until
+
+
+def _starts(rungs, monkeypatch, *outcomes, hold=None):
+    """
+    What the next engine starts come to, in turn; a start after the last one succeeds. Returns the starts made.
+
+    ``'fails'``: the engine ends before it runs. ``'exits'``: so, with exit code 0. ``'hangs'``: it never confirms
+    running. ``'raises'``: it cannot be launched. ``'refused'``: the one caller is. ``'cancelled'``: the start is.
+    Each start first awaits ``hold()`` (the test's own event: every call it waits for is queued), when given.
+    """
+    from ai.modules.task.task_engine import TaskEngine
+    from ai.modules.task.types import EngineState
+
+    real_start, real_wait, made, ends = TaskEngine.start_task, TaskEngine.wait_for_running, [], {}
+
+    async def start(self):
+        outcome = outcomes[len(made)] if len(made) < len(outcomes) else 'runs'
+        made.append(self)
+        if hold is not None:
+            await hold()
+        if outcome == 'refused':
+            # Whatever its start raises, an engine whose start did not finish reads FAILED
+            self.state = EngineState.FAILED
+            raise TaskPermissionDenied('no credit')
+        if outcome == 'cancelled':
+            raise asyncio.CancelledError
+        if outcome == 'raises':
+            self.state = EngineState.FAILED
+            raise OSError(2, 'no launcher')
+        if outcome in ENDINGS:
+            ends[self] = outcome
+            self.state = EngineState.STARTING
+            return
+        await real_start(self)
+
+    async def wait(self, **kwargs):
+        if self in ends:
+            if ends[self] == 'hangs':
+                raise TimeoutError('No subprocess events received')
+            self.state = EngineState.FAILED if ends[self] == 'fails' else EngineState.STOPPED
+            # Its process ended: the engine's own teardown takes it out of the pool
+            rungs.ts._drop_engine(self)
+            raise TaskError(*ENDINGS[ends[self]])
+        await real_wait(self, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', wait)
+    return made
+
+
+async def _ask(rungs, times, name=ADDRESS):
+    """``times`` calls at once: what each got, its version or its error."""
+    answers = await asyncio.gather(*[_call(rungs, name=name) for _ in range(times)], return_exceptions=True)
+    return [a['version'] if isinstance(a, dict) else a for a in answers]
+
+
+@pytest.mark.parametrize('outcome', ['fails', 'exits', 'hangs', 'raises'])
+async def test_every_call_waiting_on_a_start_that_fails_gets_that_failure(rungs, monkeypatch, outcome):
+    """R03-C04-03-b1. Before: each call in turn started the engine again and waited for it to fail again."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, outcome, hold=lambda: until(5))
+    errors = await _ask(rungs, 5)
+    assert len(made) == 1 and len({id(e) for e in errors}) == 5
+    assert len({(type(e), str(e), getattr(e, 'code', None)) for e in errors}) == 1
+    code, said = ENDINGS.get(outcome, (None, '[Errno 2] no launcher'))
+    assert said in str(errors[0]) and getattr(errors[0], 'code', None) == code
+    # What the error names beside its sentence is on every copy of it
+    assert len({getattr(e, 'engineKey', None) for e in errors}) == 1
+    assert (getattr(errors[0], 'engineKey', None) is not None) is (outcome == 'hangs')
+
+    # Nothing is kept: the next call starts afresh
+    _nothing_left(rungs)
+    assert await _ask(rungs, 1) == [1] and len(made) == 2
+
+
+async def test_calls_waiting_on_a_start_that_succeeds_share_one_engine(rungs, monkeypatch):
+    """R03-C04-03-b1. The healthy start is as before."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, hold=lambda: until(5))
+    assert await _ask(rungs, 5) == [1] * 5 and len(made) == 1
+
+
+@pytest.mark.parametrize('outcome', ['refused', 'cancelled'])
+async def test_a_start_that_ends_for_its_own_caller_alone_is_not_passed_on(rungs, monkeypatch, outcome):
+    """R03-C04-03-b1. The first call is refused or cancelled; the second starts the engine, and the others attach."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, outcome, hold=lambda: until(4))
+    answers = await _ask(rungs, 4)
+    assert answers[1:] == [1] * 3 and isinstance(answers[0], (TaskPermissionDenied, asyncio.CancelledError))
+    assert len(made) == 2
+
+
+async def test_a_start_lost_to_an_unpublish_is_not_passed_on(rungs, monkeypatch):
+    """R03-C04-03-b1. The copy was withdrawn while the calls waited: each walks the rungs again and the team answers."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+
+    async def removed(_pins):
+        await rungs.unpublish(ME)
+
+    _after_each_read(monkeypatch, removed)
+    assert await _ask(rungs, 3) == [7] * 3
+    _nothing_left(rungs)
+
+
+async def test_a_waiting_call_starts_the_newer_version_it_read(rungs, monkeypatch):
+    """R03-C04-03-b1. Versions 1 and 2 both fail: each is started once, whatever the order of the calls waiting."""
+    rungs.publish(ME)
+    until, second = _queued(monkeypatch), []
+
+    async def hold():
+        if second:
+            return
+        # Version 1's start: both its calls wait on it, then version 2 is published and two calls read it
+        await until(2)
+        rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+        second.extend(asyncio.ensure_future(_call(rungs)) for _ in range(2))
+        await until(4)
+
+    made = _starts(rungs, monkeypatch, 'fails', 'fails', hold=hold)
+    first = [asyncio.ensure_future(_call(rungs)) for _ in range(2)]
+    errors = await asyncio.gather(*first, return_exceptions=True)
+    errors += await asyncio.gather(*second, return_exceptions=True)
+    assert all(isinstance(e, TaskError) and 'failed to start' in str(e) for e in errors), errors
+    assert len(made) == 2 and made[0].engine_key != made[1].engine_key
+
+
+async def test_a_waiting_call_hears_of_the_failures_it_waited_through_and_no_other():
+    """R03-C04-03-b1. A call hears of the failure of its own version only, and only of one it waited through."""
+    from ai.modules.task.task_server import EngineRegistry
+
+    starts, heard = EngineRegistry(), {}
+
+    async def call(name, version, queued):
+        queued.set()
+        # No await between the event and the lock's own wait: the call is queued when its event is seen
+        async with starts.control_start_lock('run', version) as (_gate, failed):
+            heard[name] = str(failed) if failed else None
+
+    async with starts.control_start_lock('run', 1) as (gate, failed):
+        assert failed is None
+        events = {name: asyncio.Event() for name in ('same', 'other')}
+        waiting = [
+            asyncio.ensure_future(call('same', 1, events['same'])),
+            asyncio.ensure_future(call('other', 2, events['other'])),
+        ]
+        for event in events.values():
+            await event.wait()
+        gate.note_failure(1, TaskError(TaskError.STOPPED, 'v1 failed'))
+    await asyncio.gather(*waiting)
+    after = asyncio.Event()
+    await call('after', 1, after)
+    assert heard == {'same': 'v1 failed', 'other': None, 'after': None}
+    assert not starts._control_starts
