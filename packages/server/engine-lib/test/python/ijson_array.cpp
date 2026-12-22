@@ -180,3 +180,39 @@ assert nested.toDict() == {'k': []}, nested.toDict()
         return {};
     }));
 }
+
+//-----------------------------------------------------------------------------
+// A DICT A BINDING CONVERTS TO AN IJSON RAISES THE CONVERSION'S OWN ERROR.
+//
+// writeJson takes an IJson, and a dict given to it converts on the fly. One
+// nested past the depth limit raises RecursionError, as IJson(d) does: not
+// pybind's "incompatible function arguments", whose text holds the whole value
+//-----------------------------------------------------------------------------
+TEST_CASE("python::IJson converted for a binding raises its own error") {
+    engine::python::LockPython lock;
+    py::module_::import("engLib");
+    py::object takes = py::cpp_function([](engine::python::IJson) {});
+
+    py::dict deep;
+    deep["customer_ssn"] = "123-45-6789";
+    py::dict level = deep;
+    for (int i = 0; i < 300; ++i) {
+        py::dict next;
+        level["n"] = next;
+        level = next;
+    }
+
+    bool raised = false;
+    try {
+        takes(deep);
+    } catch (py::error_already_set &e) {
+        raised = true;
+        REQUIRE(e.matches(PyExc_RecursionError));
+        REQUIRE(std::string(e.what()).find("123-45-6789") == std::string::npos);
+    }
+    REQUIRE(raised);
+
+    // A dict and a list it can hold still convert
+    REQUIRE_NOTHROW(takes(py::dict()));
+    REQUIRE_NOTHROW(takes(py::list()));
+}

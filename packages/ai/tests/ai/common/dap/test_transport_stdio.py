@@ -469,6 +469,18 @@ async def test_exit_message_crash_marks_a_crash_only_when_the_process_failed():
 
 
 @pytest.mark.asyncio
+async def test_exit_message_keeps_a_star_in_its_text():
+    """A refusal quoting a glob keeps it whole: only the location is split off the end (R07-C02-11-b1)."""
+    for line in (
+        ">EXIT*InvalidParam*The include path '*/folder/*' is refused*base.hpp:131",
+        ">EXIT*InvalidParam*The include path '*/folder/*' is refused*base.hpp:131*frame a*frame b",
+        ">EXIT*InvalidParam*The include path '*/folder/*' is refused*jsonCpp.cpp:1,234*frame a*frame b",
+    ):
+        events, _ = await _drive(line, process=_Process(1))
+        assert events[0]['body']['message'] == "The include path '*/folder/*' is refused"
+
+
+@pytest.mark.asyncio
 async def test_exit_message_too_short_dispatches_incomplete_event_and_disconnect():
     """'>EXIT*' (matches the prefix but lacks fields) hits the incomplete-exit branch."""
     events, disconnects = await _drive('>EXIT*', process=_Process(1))

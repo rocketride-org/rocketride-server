@@ -326,6 +326,17 @@ TEST_CASE("json::parse") {
         REQUIRE(errors.back().message == noNullError);
     }
 
+    SECTION("a subnormal is a number; an overflow is not") {
+        // json::parse reads a task file: a subnormal in a pipeline must load
+        auto tiny = json::parse(R"({"a": 5e-324, "b": -1e-310})");
+        REQUIRE_NO_ERROR(tiny);
+        REQUIRE((*tiny)["a"].asDouble() == 5e-324);
+        REQUIRE((*tiny)["b"].asDouble() == -1e-310);
+
+        REQUIRE(json::parse(R"({"a": 1e400})").hasCcode());
+        REQUIRE(json::parse(R"({"a": 1e-400})").hasCcode());
+    }
+
     SECTION("json::CharReaderBuilder") {
         // Test validate works for both default and strict modes
         json::CharReaderBuilder builder;

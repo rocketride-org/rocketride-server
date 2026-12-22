@@ -164,6 +164,7 @@ from .interfaces import source_kind
 from .pipeline import (
     _holds_engine_env_macro,
     engine_env_macro_errors,
+    non_finite_number_errors,
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_control import DEPLOY_RAIL_TRIGGERS
@@ -1071,6 +1072,23 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
     return macros[0]['message'] if macros else None
 
 
+def _non_finite_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    The first NaN or infinity ``pipeline`` holds, as validate words it, or None.
+
+    The task file is written with Python's JSON writer, which writes them, and the engine's reader refuses them:
+    without this the start fails on the task file, not on the value.
+
+    Args:
+        pipeline: The spec as it will run.
+
+    Returns:
+        The refusal (``pipeline.non_finite_number_errors``), or None.
+    """
+    numbers = non_finite_number_errors(pipeline)
+    return numbers[0]['message'] if numbers else None
+
+
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
 # so the engine enforces the same rule itself. Any service built on the MCP
@@ -1807,12 +1825,13 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
 
-    Four checks. On EVERY engine, hosted or not: a node whose engine
+    Five checks. On EVERY engine, hosted or not: a node whose engine
     environment still sets a variable it once read (``engine_env_violation``),
-    a test node outside a development layout (``refused_test_node``), and a
+    a test node outside a development layout (``refused_test_node``), a
     string that holds the engine's ``$ENV[...]`` macro
     (``pipeline.engine_env_macro_errors``): a pipeline reads no environment, a
-    self-hosted engine's included. On a hosted engine only: the
+    self-hosted engine's included; and a NaN or an infinity
+    (``pipeline.non_finite_number_errors``), as validate refuses them. On a hosted engine only: the
     hosted policy (nosaas nodes, the stdio MCP transport;
     ``saas_pipeline_violation``). The name is the hosted policy's, which came
     first; the server calls it on every control either way.
@@ -1840,8 +1859,8 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     refusal = refusal or refused_test_node(pipeline, get_service)
 
     # Step 2: on every engine, no string may hold the engine's $ENV[...] macro, which the engine would expand
-    # from the task's own environment
-    refusal = refusal or _env_macro_refusal(pipeline)
+    # from the task's own environment, and no number may be one the engine's JSON reader refuses
+    refusal = refusal or _env_macro_refusal(pipeline) or _non_finite_refusal(pipeline)
     if refusal or not _is_saas_engine():
         return refusal
 

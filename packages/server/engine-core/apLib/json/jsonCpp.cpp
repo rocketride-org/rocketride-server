@@ -218,7 +218,9 @@ static inline void fixNumericLocaleInput(char *begin, char *end) {
 #include "json_tool.h"
 #endif  // if !defined(JSON_IS_AMALGAMATION)
 #include <utility>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cassert>
 #include <cstring>
 #include <istream>
@@ -825,10 +827,20 @@ bool Reader::decodeDouble(Token &token, Value &decoded) {
     double value = 0;
     JSONCPP_STRING buffer(token.start_, token.end_);
     JSONCPP_ISTRINGSTREAM is(buffer);
-    if (!(is >> value))
-        return addError("'" + JSONCPP_STRING(token.start_, token.end_) +
-                            "' is not a number.",
-                        token);
+    if (!(is >> value)) {
+        // A subnormal (5e-324, 1e-310) is a number: libc++'s stream fails it
+        // on strtod's ERANGE, so it is read again with strtod and kept when
+        // it is one. A literal that overflows, or that underflows to zero,
+        // is still refused
+        fixNumericLocaleInput(&buffer[0], &buffer[0] + buffer.size());
+        char *end = nullptr;
+        value = std::strtod(buffer.c_str(), &end);
+        if (end != buffer.c_str() + buffer.size() || !std::isfinite(value) ||
+            value == 0)
+            return addError("'" + JSONCPP_STRING(token.start_, token.end_) +
+                                "' is not a number.",
+                            token);
+    }
     decoded = value;
     return true;
 }

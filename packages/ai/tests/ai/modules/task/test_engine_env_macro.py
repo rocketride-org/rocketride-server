@@ -162,6 +162,22 @@ def test_every_engine_refuses_the_macro_at_start(monkeypatch, saas):
     assert 'no engine takes one' in refusal and 'hosted' not in refusal
 
 
+def test_every_engine_refuses_a_number_json_cannot_hold_at_start(monkeypatch):
+    """A NaN or an infinity is refused with validate's sentence, not by the engine's task-file reader (R07-C03-01-b1)."""
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: {'path': f'nodes.{provider}'})
+
+    refusal = engine.hosted_refusal(_pipeline({'ui': {'x': float('inf')}}), environ={})
+
+    assert refusal is not None and refusal.startswith('llm_1: config.ui.x holds NaN or an infinity'), refusal
+    # A subnormal is a number: the engine's reader takes it
+    assert engine.hosted_refusal(_pipeline({'ui': {'x': 5e-324}}), environ={}) is None
+
+
 @pytest.mark.parametrize('saas', [True, False])
 def test_a_pipeline_without_the_macro_passes_on_every_engine(monkeypatch, saas):
     import rocketlib
