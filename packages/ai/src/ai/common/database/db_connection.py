@@ -929,6 +929,22 @@ class GeneratedQueryInTransactionError(ValueError):
     """A generated query, or the plan of one, was asked for while a transaction is open on the pipe."""
 
 
+class ReadOnlyUnavailableError(PermissionError):
+    """A statement that must run read only was sent in a transaction the database cannot make read only."""
+
+
+#: The statement that makes a transaction READ ONLY, so the database itself refuses a write in it, by dialect. It
+#: opens a unit of work, and a transaction ``begin`` opens on MySQL and MariaDB, which fix a transaction's access
+#: mode when it starts and refuse to change it once it has. PostgreSQL takes it at any point of a transaction
+#: (:data:`_READ_ONLY_AT_ANY_POINT`), so it is sent before each statement inside one. Every other dialect has none.
+_READ_ONLY_OPENING = {
+    'postgresql': 'SET TRANSACTION READ ONLY',
+    'mysql': 'START TRANSACTION READ ONLY',
+    'mariadb': 'START TRANSACTION READ ONLY',
+}
+_READ_ONLY_AT_ANY_POINT = frozenset({'postgresql'})
+
+
 # What every generated-query path answers while the pipe's transaction is open: the tools, the questions lane, the
 # plan and the query itself, on every database
 GENERATED_QUERY_IN_TRANSACTION = (
@@ -1214,6 +1230,8 @@ class PipeConnection:
         # (a statement sent through execute, an insert lane's batch) and when its COMMIT is sent. Only begin clears
         # it, so no refusal after the transaction's loss or end says nothing of it was committed
         self._may_be_durable = False
+        # Whether begin opened the pipe's transaction READ ONLY (``_READ_ONLY_OPENING``)
+        self._read_only = False
         # Whether the pipe's last transaction ended in a failure the caller has not acknowledged: set where the
         # transaction is let go without the caller's commit or rollback, cleared by finish, begin and close
         self._ended = False
@@ -1462,7 +1480,7 @@ class PipeConnection:
             with self.connection() as conn:
                 yield conn
 
-    def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
+    def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int, *, read_only: bool = False) -> dict:
         """Run one raw statement: in the open transaction, or as a unit of its own when none is open.
 
         Args:
@@ -1470,25 +1488,42 @@ class PipeConnection:
             params: Its positional values for ``$1..$n``.
             row_mode: ``'object'`` or ``'array'``.
             max_rows: The most rows the result may carry.
+            read_only: Run it where the database refuses a write: a unit of its own opens READ ONLY, and so must
+                the open transaction (``_READ_ONLY_OPENING``).
 
         Returns:
             ``{'rows': [...], 'affected_rows': N}``.
+
+        Raises:
+            ReadOnlyUnavailableError: ``read_only``, and the open transaction is one the database cannot make read
+                only; nothing is sent.
         """
         with self._lock:
             # Step 1: no transaction: the statement commits when it succeeds, and rolls back when it fails or its
-            # result overflows
+            # result overflows; read only, the unit opens READ ONLY where the dialect has it
             if self._trans is None:
                 with self.unit() as conn:
+                    opening = _READ_ONLY_OPENING.get(conn.dialect.name) if read_only else None
+                    if opening is not None:
+                        exec_as_written(conn, opening)
                     return _run_statement(conn, sql, params, row_mode, max_rows)
             with self.connection() as conn:
-                # Step 2: inside the transaction, a savepoint statement in a form the pipe recognises maps onto its
+                # Step 2: read only, the open transaction must be one the database keeps read only: PostgreSQL's is
+                # made so before the statement, a MySQL or MariaDB one only when begin opened it so
+                dialect = conn.dialect.name if read_only else ''
+                if read_only and dialect not in _READ_ONLY_AT_ANY_POINT and not self._read_only:
+                    raise ReadOnlyUnavailableError(f'A transaction on {dialect} cannot be made read only')
+
+                # Step 3: inside the transaction, a savepoint statement in a form the pipe recognises maps onto its
                 # managed savepoints; anything else is sent as written below
                 match = _SAVEPOINT_STMT.match(sql)
                 if match:
                     self._savepoint(conn, match)
                     return {'rows': [], 'affected_rows': 0}
+                if read_only and dialect in _READ_ONLY_AT_ANY_POINT:
+                    exec_as_written(conn, _READ_ONLY_OPENING[dialect])
 
-                # Step 3: any other statement marks the transaction right before it is sent: what SQL the caller
+                # Step 4: any other statement marks the transaction right before it is sent: what SQL the caller
                 # wrote commits by itself is not read from its text (a COMMIT sent as SQL, DDL on MySQL, which commits
                 # even when the DDL then fails, a write to a table that does not roll back), so from then on no
                 # refusal of the transaction says nothing of it was committed. Its binding comes first and marks
@@ -1497,14 +1532,19 @@ class PipeConnection:
                 def mark() -> None:
                     self._may_be_durable = True
 
-                # Step 4: the statement runs in the transaction; a failure leaves it open for the caller
+                # Step 5: the statement runs in the transaction; a failure leaves it open for the caller
                 return _run_statement(conn, sql, params, row_mode, max_rows, before_send=mark)
 
-    def begin(self) -> None:
+    def begin(self, *, read_only: bool = False) -> None:
         """Open a transaction on this pipe's connection; it lasts until ``finish`` or ``close``.
 
         A begin on a pipe whose last transaction ended in a failure acknowledges that and opens a new one; a begin
         that fails leaves the pipe as it was, still refusing statements.
+
+        Args:
+            read_only: Open it READ ONLY where the database fixes that when a transaction starts (MySQL, MariaDB:
+                ``_READ_ONLY_OPENING``). PostgreSQL's is made read only before each statement instead
+                (``execute``).
 
         Raises:
             ValueError: A transaction is already open on this pipe.
@@ -1522,6 +1562,19 @@ class PipeConnection:
                     # transaction's; nothing of a new transaction can be committed yet
                     self._trans = conn.begin()
                     self._may_be_durable = False
+                    # Step 4: read only, a transaction whose access mode is fixed at its start opens READ ONLY; an
+                    # opening the database refuses leaves no transaction open
+                    dialect = conn.dialect.name if read_only else ''
+                    opening = _READ_ONLY_OPENING.get(dialect)
+                    self._read_only = False
+                    if opening is not None and dialect not in _READ_ONLY_AT_ANY_POINT:
+                        try:
+                            exec_as_written(conn, opening)
+                        except BaseException:
+                            self._trans = None
+                            self._rollback_quietly(conn)
+                            raise
+                        self._read_only = True
             except BaseException:
                 self._ended = self._ended or ended
                 raise

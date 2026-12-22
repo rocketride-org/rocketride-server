@@ -756,6 +756,12 @@ class TestLooksLikeError:
         # answer text, and it was posted to Discord with sanitizeReplies on.
         assert looks_like_error('**LLM error** — ValueError: An error occurred with the API.') is True
         assert looks_like_error('  **LLM error**: Rate limit exceeded. Please try again later.') is True
+        # A refusal is a plain sentence with no exception name
+        assert (
+            looks_like_error("**LLM error** — OpenAI-Compatible API has no model. Set it in the node's settings.")
+            is True
+        )
+        assert looks_like_error('**LLM error** — Local LLM (yours) allows more than one model: choose one') is True
 
     def test_the_agent_llm_error_without_bold_is_an_error(self):
         # Review of #2547: the RocketRide agent reports ``LLM error: {exc}``.
@@ -1145,7 +1151,6 @@ class TestServicesJsonSchema:
 
     def test_all_config_fields_present(self, schema):
         required = [
-            'discord.botToken',
             'discord.guildIds',
             'discord.channelIds',
             'discord.ignoreBots',
@@ -1242,13 +1247,6 @@ class TestServicesJsonSchema:
     def test_text_attachment_max_chars_cannot_be_negative(self, schema):
         """0 means no limit; a negative cap has no meaning."""
         assert schema['propertyDefinitions']['discord.textAttachmentMaxChars']['minimum'] == 0
-
-    def test_bot_token_is_an_optional_secret_a_connection_can_stand_in_for(self, schema):
-        # Optional: with Sign in with set to a Discord connection the node's own token stays empty
-        token = schema['propertyDefinitions']['discord.botToken']
-        assert token['secret'] is True
-        assert token.get('optional') is True and 'required' not in token
-        assert 'env' not in token
 
     def test_source_lanes(self, schema):
         lanes = schema['lanes']['_source']

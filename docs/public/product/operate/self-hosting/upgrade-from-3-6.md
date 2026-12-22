@@ -140,8 +140,12 @@ place of the profile:
 "parameters": {}
 
 // 4.0
-"config": { "model": "gpt-4o" }
+"config": { "connection": "OpenAI", "model": "gpt-4o" }
 ```
+
+The key leaves the pipeline: the node names its connection (`"connection"`,
+the first key of its config), and the key is a field of that connection (see
+[Where secrets and settings went](#where-secrets-and-settings-went)).
 
 A key the node does not declare is refused at validate, start and publish,
 naming it (`unknown config key "<key>"`). The editor's node panel points at
@@ -158,13 +162,17 @@ it now names.
 
 ## Where secrets and settings went
 
-**A provider key is the node's connection.** A node whose service declares a
-connection (the LLM and embedding nodes, the vector stores, the databases and
-the other connected providers) holds no key in its configuration. Choose its
-connection in Settings > Agent Connections; a run whose node has no connection
-chosen is refused at start, naming the node. The key the 3.6 pipeline stored is
-no setting of the node, so it is refused by name: remove it, and make a
-connection with that key. A self-hosted server keeps its connections in the
+**A provider key is a field of the node's connection.** A node whose service
+declares a connection (the LLM and embedding nodes, the vector stores, the
+databases and the other connected providers) holds no key in its configuration.
+It names its connection instead, as the first key of its config:
+`"connection": "OpenAI"`. A run looks the name up as the runner's own connection
+of the node's type, else their home team's, else the workspace's; a node that
+names none, or whose name finds none, is refused at start, naming the node. The
+key the 3.6 pipeline stored is no setting of the node, so it is refused by name:
+remove it, add `"connection": "<name>"`, and make a connection by that name with
+that key in Settings > Agent Connections (the screen offers the type's standard
+name, such as `OpenAI`). A self-hosted server keeps its connections in the
 home folder of the user it runs as (`~/.rocketlib/credentials.json` and
 `credentials.key`), not in the engine's folder, so a later engine upgrade keeps
 them: see
@@ -175,9 +183,8 @@ an environment any more, on any engine: validate, publish and start accept it,
 and it reaches the node exactly as written: a setting written as
 `${MY_SETTING}` holds those 13 characters, not the variable's value. Put each
 secret in the node's connection, and write any other value in the node's
-setting itself. The
-organization's, team's and user's stored variables are kept, but no pipeline
-reads them.
+setting itself. No pipeline reads the organization's, team's or user's stored
+variables.
 
 **An `$ENV[...]` macro is refused.** A pipeline value that the engine would
 expand from its own environment is refused at validate, publish and start,
@@ -189,20 +196,22 @@ naming the component and the field.
   into an encrypted `secureParameters` block in the pipeline. Nothing opens that
   block now. One at a component's configuration root is passed over unread, and
   one anywhere else is refused as an unknown key. A value held only there is
-  gone: enter it again in the node, or choose a connection that holds it. A
-  required setting that is missing refuses the start with the node's own
-  "is required".
+  gone: a secret goes in a connection the node names, and any other value is
+  entered again in the node. A required setting that is missing refuses the
+  start with the node's own "is required".
 - **The Microsoft 365 app's credentials.** The Excel, OneDrive, Outlook
   Calendar, Outlook Mail and Word nodes in app mode keep only the Acting User
   (`userPrincipalName`). The tenant ID, client ID and client secret are no
   settings of the node, so a pipeline that still stores them is refused at
   validate: remove them, make a **Microsoft 365 users (app)** connection from
   their values, list the Acting User in it spelled exactly as in the node, and
-  choose it. The user (OAuth) mode needs no connection.
-- **The GitHub token stored in the node.** A GitHub node on a personal access
-  token with no credential map no longer reads the `token` it stores: it reaches
-  GitHub on its **GitHub** connection. Make one with that token and choose it.
-  A node with a credential map still reads its rows and its own token.
+  name it in the node (its standard name is `Microsoft 365 users app`). The user
+  mode runs on a **Microsoft 365** connection you sign in to on the connection
+  screen.
+- **The GitHub token stored in the node.** A GitHub node reaches GitHub on its
+  **GitHub** connection, which holds the personal access token or the GitHub App's
+  fields; the node holds no token. Make a GitHub connection with that token and
+  name it in the node (`"connection": "GitHub"`).
 
 ## Related
 

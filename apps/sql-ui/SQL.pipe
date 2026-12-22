@@ -29,6 +29,7 @@
       "provider": "rocketride.db_mysql",
       "name": "MySQL",
       "config": {
+        "connection": "MySQL",
         "allow_execute": true,
         "database": "rocketride",
         "db_description": "RocketRide DB",
