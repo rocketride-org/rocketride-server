@@ -333,6 +333,8 @@ export interface PipeInterfaces {
 	teamId?: string;
 	/** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
 	app?: AppPipeRef;
+	/** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+	runKind?: 'dev' | 'deploy';
 	/** The map. */
 	interfaces: PipeInterfaceMap;
 	/** What each source is, by its address; absent on a server that predates it. */

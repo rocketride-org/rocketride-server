@@ -409,7 +409,7 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?, 'app'?,
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?, 'app'?, 'runKind'?,
             'interfaces', 'sources', 'permission', 'parameters'}`` (``name`` is the
             pipeline's display name, its own ``name``, absent when it has
             none; ``teamId`` and ``handle`` are there when a team's rung
@@ -417,7 +417,10 @@ class RocketRideClient(
             ``=team/<id>``, passed back unchanged, and the name to show,
             ``@Development``; ``app`` is ``{'appId', 'pipe', 'version'}`` when
             your live run of an app's own pipe answers, the app version it was
-            loaded from) where ``interfaces`` is
+            loaded from; ``runKind`` is there when a live run answers:
+            ``deploy`` for a publication's run, a run-now included, whose
+            ``version`` may be None, and ``dev`` for a pipeline you sent)
+            where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``

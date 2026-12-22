@@ -54,13 +54,14 @@ class _Control:
 
     address = 'acme.docBrain.chat_1'
 
-    def __init__(self, rung: str = 'spec', version=None, by_reference=None) -> None:
+    def __init__(self, rung: str = 'spec', version=None, by_reference=None, run_kind='dev') -> None:
         self.pipeline = OLD
         self.rung = rung
         self.owner_id = 'team-1'
         # The publication version it serves (None for a pipeline its caller sent)
         self.version = version
         self.by_reference = by_reference
+        self.run_kind = run_kind
         # The nodes its spec resolved at its start: none from the rail
         self.nodes = {}
         self.platform_nodes = {}
@@ -147,6 +148,18 @@ async def test_a_live_publication_runs_answer_names_the_version_it_serves(monkey
     body = await conn._interfaces_of_control(control)
 
     assert (body['rung'], body['version'], body['teamId']) == ('team', 3, '=team/team-1')
+
+
+@pytest.mark.asyncio
+async def test_a_run_now_of_a_personal_publication_is_told_from_a_sent_pipeline(monkeypatch):
+    """Both are on @me with no version; ``runKind`` tells them apart (the MCP server feeds only the sent one)."""
+    _catalog_reads(monkeypatch, _Control())
+
+    sent = await DeployPipeCommands._interfaces_of_control(MagicMock(), _Control(rung='me'))
+    fired = await DeployPipeCommands._interfaces_of_control(MagicMock(), _Control(rung='me', run_kind='deploy'))
+
+    assert (sent['version'], sent['runKind']) == (None, 'dev')
+    assert (fired['version'], fired['runKind']) == (None, 'deploy')
 
 
 @pytest.mark.asyncio

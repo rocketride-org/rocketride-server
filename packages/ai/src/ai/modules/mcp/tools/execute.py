@@ -217,6 +217,8 @@ def _executor(tool: str, table: Dict[str, Function]):
             kwargs = fn.check(args.args)
         except ValidationError as exc:
             raise invalid_arguments(exc, fn.schema, 'args') from None
+        if inline:
+            kwargs['pipeline'] = _unwrapped(kwargs['pipeline'])
         owner = None
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
@@ -276,8 +278,9 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
 
     The engine says whose run a token is: ``interfaces()`` of a token answers, under the same check
     a send to it passes, with the rung and the registry version serving it, and with ``app`` on a run
-    of an app's own pipe. A pipeline the caller sent runs on their own rung, ``me``, with no version;
-    a published pipe's run there has one. Only the first, without ``app``, takes input here.
+    of an app's own pipe. ``runKind`` is ``dev`` for a pipeline the caller sent and ``deploy`` for a
+    publication's run; the version can't tell them apart, since a run-now has none. Only a ``dev``
+    run without ``app`` takes input here.
     """
     from ai.modules.task.task_control import is_control_id
 
@@ -291,7 +294,7 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
         app = run.get('app')
         if app:
             raise _no_app_pipes(name, f"{value}, a run of the app {app.get('appId')}'s own pipe")
-        if run.get('rung') != 'me' or run.get('version', 0) is not None:
+        if run.get('runKind') != 'dev':
             address = _pinned(run.get('address', ''), run)
             raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
 
@@ -543,6 +546,21 @@ async def _spec_permission(engine: Any, pipeline: Dict[str, Any]) -> str:
         return services[provider]
 
     return await pipe_permission(pipeline, lookup)
+
+
+def _unwrapped(pipeline: Any) -> Dict[str, Any]:
+    """The spec itself, out of any ``{"pipeline": {...}}`` a ``.pipe`` file or a caller wraps it in.
+
+    The SDK takes one wrapper off before it sends the pipeline, so the check must read what is inside:
+    components beside a ``pipeline`` key never run.
+    """
+    while isinstance(pipeline, dict) and 'pipeline' in pipeline:
+        pipeline = pipeline['pipeline']
+    if not isinstance(pipeline, dict):
+        raise ToolError(
+            'InvalidArguments', 'args.pipeline holds no pipeline object.', 'Pass the pipeline JSON itself as pipeline.'
+        )
+    return pipeline
 
 
 async def _inline_pipe(fn: Function, tool: str, kwargs: Dict[str, Any], engine: Any) -> str:

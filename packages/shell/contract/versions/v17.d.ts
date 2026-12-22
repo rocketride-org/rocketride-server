@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV17 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T17:30:03.706Z
-// Source commit: 37c3e9965890d814c2abea8938754c9ee88ad8b3
+// Generated:     2026-12-22T18:19:05.237Z
+// Source commit: 9172c608de8429f24cd54328e3fa55a61ca31d3a
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -3106,6 +3106,8 @@ export interface PipeInterfaces {
     teamId?: string;
     /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
     app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */

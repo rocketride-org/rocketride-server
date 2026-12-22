@@ -1002,7 +1002,9 @@ class DeployPipeCommands(_DeployBase):
             ``handle`` name the answering team as a deployment row does
             (``_team_fields``), on the team rung only. ``app`` is ``{appId, pipe,
             version}`` on a run of an app's own pipe (R252), the app version it
-            was loaded from.
+            was loaded from. ``runKind`` is ``deploy`` for a publication's run,
+            a run-now or a schedule included (whose ``version`` may be None),
+            and ``dev`` for a pipeline its caller sent.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
@@ -1019,6 +1021,7 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         version = control.version
+        run_kind = control.run_kind
         ref = control.by_reference
         team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
@@ -1033,6 +1036,7 @@ class DeployPipeCommands(_DeployBase):
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
             'version': version,
+            'runKind': run_kind,
             'interfaces': interfaces,
             'sources': sources,
             'permission': permission,

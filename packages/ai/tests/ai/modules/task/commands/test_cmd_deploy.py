@@ -2559,6 +2559,7 @@ def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', versio
         nodes={},
         platform_nodes={},
         by_reference=None,
+        run_kind='dev',
         version=version,
     )
 

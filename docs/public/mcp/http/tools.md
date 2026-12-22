@@ -404,7 +404,6 @@ can publish or change something there:
 | `fs_write`, `fs_write_json_versioned`, `fs_mkdir` | `path` | A path under `@org/` or `@public/`. |
 | `fs_rename` | `old_path`, `new_path` | The same. |
 | `terminate` | `token` | A run served at `@org` or `@public`. |
-| `credentials.choose` | `changes` | A connection chosen at org level. |
 
 Each asks first when its argument reaches `@org` or `@public`. Your account still decides whether
 you may, and a user without the rights is refused.

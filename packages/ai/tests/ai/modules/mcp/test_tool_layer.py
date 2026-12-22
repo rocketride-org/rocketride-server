@@ -26,6 +26,7 @@ from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
 from ai.modules.mcp.handlers import RESULT_CHARS, UNTRUSTED_NOTICE, _result, build_mcp_server
 from ai.modules.mcp.tooling import Outcome
+from ai.modules.task.task_control import is_control_id
 
 from .conftest import EXPECTED_TOOL_NAMES
 
@@ -316,6 +317,7 @@ async def test_an_answer_counts_only_for_the_call_it_was_asked_about():
 RUN = '=control/' + '0' * 32
 INLINE = '=control/' + '1' * 32
 APP_RUN = '=control/' + '2' * 32
+RUN_NOW = '=control/' + '3' * 32
 APP = {'appId': 'dev.viewer', 'pipe': 'pipelines/echo.pipe', 'version': 2}
 
 
@@ -348,7 +350,7 @@ class FakePipe:
 class PipeSDK(FakeSDK):
     """A caller who can see one published pipe at ``dev.echo``, served from their ``@me`` at version 3.
 
-    ``RUN`` is a run of it, ``INLINE`` a run of an inline pipeline they started with ``use``, and
+    ``RUN`` is a run of it, ``RUN_NOW`` one ``deploy.run`` started, ``INLINE`` a run of an inline pipeline they started with ``use``, and
     ``APP_RUN`` a run of the app ``dev.viewer``'s own pipe.
     """
 
@@ -369,9 +371,10 @@ class PipeSDK(FakeSDK):
         parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
         return {
             'address': 'dev.echo',
-            # A pipeline the caller sent runs on @me too: only a publication's run has a version
+            # A pipeline the caller sent runs on @me too, with no version, and so does a run-now of a publication
             'rung': 'me',
-            'version': None if address in (INLINE, APP_RUN) else 3,
+            'version': None if address in (INLINE, APP_RUN, RUN_NOW) else 3,
+            **({'runKind': 'dev' if address in (INLINE, APP_RUN) else 'deploy'} if is_control_id(address) else {}),
             'permission': self.permission,
             'parameters': parameters,
             **({'app': APP} if address == APP_RUN else {}),
@@ -545,6 +548,22 @@ async def test_an_inline_pipeline_runs_only_through_the_tool_for_its_nodes(name,
             assert not result.is_error, payload
         else:
             assert payload['error_type'] == 'WrongTool' and payload['tool'] == right, (tool, payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['submit', 'use', 'restart'])
+async def test_a_wrapped_inline_pipeline_is_judged_by_the_one_that_runs(name):
+    """The SDK unwraps ``{"pipeline": {...}}``: components beside the wrapper's key never run, so they judge nothing."""
+    sdk = InlineSDK()
+    wrapped = {**_inline('rocketride.reader'), 'pipeline': {'pipeline': _inline('rocketride.tool_python')}}
+    args = {'pipeline': wrapped, **({'token': INLINE, 'project_id': 'p', 'source': 's'} if name == 'restart' else {})}
+    async with Client(_server(sdk), mode='legacy') as client:
+        refused = _payload(await client.call_tool('execute_write', _function(name, args)))
+        args['pipeline'] = {**wrapped, 'pipeline': 'nothing'}
+        empty = _payload(await client.call_tool('execute_write', _function(name, args)))
+
+    assert refused['error_type'] == 'WrongTool' and refused['tool'] == 'execute_destructive'
+    assert empty['error_type'] == 'InvalidArguments' and sdk.ran == []
 
 
 @pytest.mark.asyncio
@@ -736,6 +755,10 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
             name: _payload(await client.call_tool(tool, _function(name, args)))
             for name, (tool, args) in _reaching(RUN).items()
         }
+        run_now = [
+            _payload(await client.call_tool(tool, _function(name, args)))
+            for name, (tool, args) in _reaching(RUN_NOW).items()
+        ]
         tool_address = {
             given: _payload(
                 await client.call_tool('execute_destructive', _function('tool', {'address': given, 'tool': 'x'}))
@@ -745,6 +768,7 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
         inline = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'mine'}))
         inline_tool = await client.call_tool('execute_destructive', _function('tool', {'address': INLINE, 'tool': 'x'}))
 
+    assert {payload['error_type'] for payload in run_now} == {'UsePipe'}
     for name, payload in [*refused.items(), ('tool address', tool_address[RUN])]:
         assert payload['error_type'] == 'UsePipe' and 'dev.echo' in payload['message'], name
         assert '{kind: "pipe", name: "@me/dev.echo:3"' in payload['hint'] and 'joins the run' in payload['hint'], name
