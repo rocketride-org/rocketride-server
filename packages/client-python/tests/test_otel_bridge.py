@@ -552,6 +552,23 @@ class TestValidateTransportSecurity:
             assert decoded_name in str(excinfo.value)
             assert 'secret' not in str(excinfo.value)
 
+    def test_liberal_only_env_header_keeps_its_name_literal(self):
+        # The SDK decodes a name only when the whole pair matches its strict
+        # format; a value with a space matches only the liberal one, so the
+        # header goes on the wire named '%41uthorization', not 'Authorization'.
+        raw_header = '%41uthorization=Bearer tok'
+        config = self._config(endpoint='http://remote.example:4318')
+        for var in (
+            'OTEL_EXPORTER_OTLP_HEADERS',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+        ):
+            assert credential_header_names(config, {var: raw_header}) == []
+            validate_transport_security(config, env={var: raw_header})
+
+        sdk_re = pytest.importorskip('opentelemetry.util.re')
+        assert list(sdk_re.parse_env_headers(raw_header, liberal=True)) == ['%41uthorization']
+
     def test_signal_specific_env_endpoint_is_checked(self):
         config = self._config(headers={'x-api-key': 'k'})
         with pytest.raises(InsecureTransportError) as excinfo:
