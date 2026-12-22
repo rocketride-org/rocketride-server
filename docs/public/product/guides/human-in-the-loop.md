@@ -230,7 +230,9 @@ import uuid
 
 from rocketride import Question, RocketRideClient
 
-BRIEF = 'Write a 40-word product blurb for a reusable water bottle. It must mention that it keeps drinks cold for 24 hours.'
+BRIEF = (
+    'Write a 40-word product blurb for a reusable water bottle. It must mention that it keeps drinks cold for 24 hours.'
+)
 
 
 async def run_loop(client, text):
