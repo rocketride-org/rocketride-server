@@ -174,7 +174,8 @@ class IInstance(IInstanceBase):
         description=(
             'Fetch a single WorkOS AuthKit user by ID. Returns id, email, first_name, '
             'last_name, email_verified, created_at, and updated_at. When an organization '
-            'allowlist is configured, the user must belong to an allowed organization.'
+            'allowlist is configured, performs a point-in-time membership check against '
+            'allowed organizations before fetching the user.'
         ),
     )
     def workos_user_get(self, args):
@@ -338,8 +339,11 @@ class IInstance(IInstanceBase):
         },
         description=(
             'List users provisioned in a WorkOS Directory Sync directory. Returns minimal '
-            'fields (id, email, state, groups[]). When an organization allowlist is set, '
-            'directories belonging to other organizations return an empty list.'
+            'fields (id, email, state, groups). When an organization allowlist is set, '
+            'directories belonging to other organizations return an empty list. Note: WorkOS '
+            'marks GET /directory_users deprecated and returns groups empty by default for '
+            'teams created on or after 2026-05-01; groups is null when omitted and an empty '
+            'list does not prove the user has no group memberships.'
         ),
     )
     def workos_directory_users(self, args):

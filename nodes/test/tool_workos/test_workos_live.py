@@ -39,13 +39,19 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def live_client():
     wc = importlib.import_module('nodes.tool_workos.workos_client')
+    env = wc.detect_environment(_API_KEY)
+    if env != 'staging':
+        pytest.fail(
+            f'Refusing to run staging suite with non-staging API key (detected environment: {env!r}). '
+            'Use a WorkOS staging key prefixed with sk_test_.'
+        )
     http_client = httpx.Client(
         base_url=wc.WORKOS_API_BASE,
         headers={'Authorization': f'Bearer {_API_KEY}'},
     )
     client = wc.WorkOSClient(
         client=http_client,
-        environment=wc.detect_environment(_API_KEY),
+        environment=env,
         client_id=_CLIENT_ID,
     )
     try:
@@ -57,7 +63,7 @@ def live_client():
 def test_live_check_connection(live_client):
     res = live_client.check_connection()
     assert res['ok'] is True
-    assert res['environment'] in ('staging', 'production', 'unknown')
+    assert res['environment'] == 'staging'
 
 
 def test_live_organizations_list(live_client):

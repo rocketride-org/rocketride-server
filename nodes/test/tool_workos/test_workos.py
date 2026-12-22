@@ -219,6 +219,11 @@ class TestHelpers:
         with pytest.raises(ValueError, match='comma-separated string'):
             wc.parse_organizations(['org_1'])
 
+    @pytest.mark.parametrize('bad', [',', ', ,', ' , , '])
+    def test_parse_organizations_rejects_separator_only_value(self, bad):
+        with pytest.raises(ValueError, match='no valid organization IDs'):
+            wc.parse_organizations(bad)
+
     @pytest.mark.parametrize(
         'raw,expected',
         [
@@ -575,12 +580,14 @@ class TestTools:
         }
 
     def test_user_get_with_allowlist_checks_membership(self):
+        seen: List[httpx.Request] = []
+
         def handler(req: httpx.Request) -> httpx.Response:
+            seen.append(req)
             if req.url.path == '/user_management/organization_memberships':
-                return httpx.Response(
-                    200,
-                    json={'data': [{'organization_id': 'org_other', 'status': 'active'}], 'list_metadata': {}},
-                )
+                assert req.url.params['organization_id'] == 'org_allowed'
+                assert req.url.params['statuses'] == 'active,inactive,pending'
+                return httpx.Response(200, json={'data': [], 'list_metadata': {}})
             raise AssertionError(f'unexpected call to {req.url.path}')
 
         client, http_client = _make_client(handler, allowed_orgs=['org_allowed'])
@@ -592,10 +599,42 @@ class TestTools:
 
         assert res['success'] is False
         assert '404' in res['error']
+        assert len(seen) == 1
+
+    def test_user_get_with_large_allowlist_reports_incomplete_when_truncated(self):
+        calls = 0
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            assert req.url.path == '/user_management/organization_memberships'
+            assert req.url.params['statuses'] == 'active,inactive,pending'
+            return httpx.Response(
+                200,
+                json={
+                    'data': [{'organization_id': f'org_unrelated_{calls}', 'status': 'active'}],
+                    'list_metadata': {'after': f'cursor_{calls}'},
+                },
+            )
+
+        large_allowlist = [f'org_allowed_{i}' for i in range(6)]
+        client, http_client = _make_client(handler, allowed_orgs=large_allowlist)
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_user_get({'user_id': 'user_many_orgs'})
+        finally:
+            http_client.close()
+
+        assert res['success'] is False
+        assert 'incomplete_membership_check' in res['error']
+        assert '404' not in res['error']
+        assert calls == 10
 
     def test_user_get_with_allowlist_succeeds_for_member_of_allowed_org(self):
         def handler(req: httpx.Request) -> httpx.Response:
             if req.url.path == '/user_management/organization_memberships':
+                assert req.url.params['organization_id'] == 'org_allowed'
+                assert req.url.params['statuses'] == 'active,inactive,pending'
                 return httpx.Response(
                     200,
                     json={'data': [{'organization_id': 'org_allowed', 'status': 'active'}], 'list_metadata': {}},
@@ -653,7 +692,7 @@ class TestTools:
         assert 'verification_token' not in json.dumps(res)
         assert 'stripe_customer_id' not in json.dumps(res)
         assert seen[0].url.params['search'] == 'Ac'
-        assert seen[0].url.params.get_list('domains[]') == ['acme.test']
+        assert seen[0].url.params['domains'] == 'acme.test'
         assert seen[0].url.params['limit'] == '10'
 
     def test_user_memberships_filters_allowlist_and_trims(self):
@@ -747,7 +786,7 @@ class TestTools:
             'members': [{'user_id': 'user_1', 'email': 'alice@acme.test', 'role': 'owner', 'status': 'pending'}],
             'after': 'cursor_m2',
         }
-        assert seen[0].url.params.get_list('statuses[]') == ['pending']
+        assert seen[0].url.params['statuses'] == 'pending'
         assert seen[0].url.params['limit'] == '5'
 
     def test_organization_members_rejects_invalid_status(self):
@@ -924,6 +963,24 @@ class TestTools:
             http_client.close()
 
         assert res['users'] == [{'id': 'du_2', 'email': 'main@acme.test', 'state': 'inactive', 'groups': ['Admins']}]
+
+    def test_directory_users_returns_none_when_groups_omitted(self):
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    'data': [{'id': 'du_3', 'email': 'nogrp@acme.test', 'state': 'active'}],
+                    'list_metadata': {},
+                },
+            )
+
+        client, http_client = _make_client(handler)
+        try:
+            res = client.directory_users('dir_1')
+        finally:
+            http_client.close()
+
+        assert res['users'] == [{'id': 'du_3', 'email': 'nogrp@acme.test', 'state': 'active', 'groups': None}]
 
     def test_uninitialized_client_returns_error_envelope(self):
         inst = _make_instance(None)

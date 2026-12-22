@@ -38,12 +38,12 @@ domain verification tokens). When the ``workos.organizations`` allowlist is
 configured, every read query is scoped to those organizations.
 
 Verified REST surface (https://workos.com/docs/reference):
-  - ``GET /organizations`` (``search``, ``domains[]``, ``limit``, ``after``)
+  - ``GET /organizations`` (``search``, ``domains``, ``limit``, ``after``)
   - ``GET /user_management/users`` (``email``, ``organization_id``, ``limit``, ``after``)
   - ``GET /user_management/users/{id}``
-  - ``GET /user_management/organization_memberships`` (``user_id``, ``organization_id``, ``statuses[]``, ``limit``, ``after``)
+  - ``GET /user_management/organization_memberships`` (``user_id``, ``organization_id``, ``statuses``, ``limit``, ``after``)
   - ``GET /directories/{id}``
-  - ``GET /directory_users`` (``directory``, ``email``, ``limit``, ``after``)
+  - ``GET /directory_users`` (``directory``, ``email``, ``limit``, ``after``; deprecated in favor of ``GET /directories/{id}/users``)
   - ``GET /connections`` (``organization_id``, ``domain``, ``limit``, ``after``)
 """
 
@@ -100,13 +100,26 @@ def detect_environment(api_key: str) -> str:
 
 
 def parse_organizations(raw: Any) -> FrozenSet[str]:
-    """Parse the comma-separated ``workos.organizations`` setting into a frozenset."""
+    """Parse the comma-separated ``workos.organizations`` setting into a frozenset.
+
+    An empty or whitespace-only string means unrestricted access (all
+    organizations reachable by the API key). A non-empty value containing only
+    separators (for example ``', ,'``) is rejected so a malformed allowlist
+    cannot silently widen access.
+    """
     if raw is None:
         return frozenset()
     if not isinstance(raw, str):
         raise ValueError('tool_workos: workos.organizations must be a comma-separated string of organization IDs')
-    items = (part.strip() for part in raw.split(','))
-    return frozenset(part for part in items if part)
+    if not raw.strip():
+        return frozenset()
+    items = frozenset(part.strip() for part in raw.split(',') if part.strip())
+    if not items:
+        raise ValueError(
+            'tool_workos: workos.organizations contains no valid organization IDs; '
+            'leave it empty to allow all organizations or provide comma-separated org_... IDs'
+        )
+    return items
 
 
 def clamp_max_results(value: Any) -> int:
@@ -408,14 +421,19 @@ def _trim_directory_user(raw: Mapping[str, Any]) -> Dict[str, Any]:
                     email = entry['value']
                     break
 
-    groups: List[str] = []
-    for grp in raw.get('groups') or []:
-        if isinstance(grp, Mapping):
-            label = grp.get('name') or grp.get('id')
-            if isinstance(label, str) and label:
-                groups.append(label)
-        elif isinstance(grp, str) and grp:
-            groups.append(grp)
+    raw_groups = raw.get('groups')
+    groups: Optional[List[str]]
+    if raw_groups is None:
+        groups = None
+    else:
+        groups = []
+        for grp in raw_groups:
+            if isinstance(grp, Mapping):
+                label = grp.get('name') or grp.get('id')
+                if isinstance(label, str) and label:
+                    groups.append(label)
+            elif isinstance(grp, str) and grp:
+                groups.append(grp)
 
     return {
         'id': raw.get('id'),
@@ -534,7 +552,12 @@ class WorkOSClient:
         return {'users': users, 'after': _extract_after(body)}
 
     def user_get(self, user_id: str) -> Dict[str, Any]:
-        """Fetch a single AuthKit user by ID, enforcing the organization allowlist when set."""
+        """Fetch a single AuthKit user by ID, enforcing a point-in-time allowlist check when set.
+
+        WorkOS exposes no atomic org-scoped user-get endpoint, so when
+        ``workos.organizations`` is configured this method checks membership
+        before calling ``GET /user_management/users/{id}``.
+        """
         encoded_id = _encode_path_segment(user_id, 'user_id')
         cleaned_id = user_id.strip()
 
@@ -551,26 +574,53 @@ class WorkOSClient:
         return _trim_user(body, include_updated_at=True)
 
     def _user_in_allowed_orgs(self, user_id: str) -> bool:
-        """Check whether ``user_id`` holds a membership in any allowed organization."""
+        """Check whether ``user_id`` holds a membership in any allowed organization.
+
+        For small allowlists (<= 5 orgs), queries each allowed organization
+        directly so unrelated memberships never cause pagination truncation.
+        For larger allowlists, performs a bounded scan and raises
+        ``incomplete_membership_check`` instead of falsely reporting absence if
+        a cursor remains at the page limit.
+        """
+        all_statuses = 'active,inactive,pending'
+        if len(self.allowed_orgs) <= 5:
+            for org_id in sorted(self.allowed_orgs):
+                body = self._get(
+                    '/user_management/organization_memberships',
+                    params={
+                        'user_id': user_id,
+                        'organization_id': org_id,
+                        'statuses': all_statuses,
+                        'limit': 1,
+                    },
+                )
+                if body.get('data'):
+                    return True
+            return False
+
         after: Optional[str] = None
         for _ in range(10):
-            params: List[Tuple[str, Any]] = [
-                ('user_id', user_id),
-                ('limit', MAX_LIMIT),
-                ('statuses[]', 'active'),
-                ('statuses[]', 'inactive'),
-                ('statuses[]', 'pending'),
-            ]
+            params: Dict[str, Any] = {
+                'user_id': user_id,
+                'limit': MAX_LIMIT,
+                'statuses': all_statuses,
+            }
             if after:
-                params.append(('after', after))
+                params['after'] = after
             body = self._get('/user_management/organization_memberships', params=params)
             for item in body.get('data') or []:
                 if isinstance(item, Mapping) and item.get('organization_id') in self.allowed_orgs:
                     return True
             after = _extract_after(body)
             if not after:
-                break
-        return False
+                return False
+
+        raise WorkOSAPIError(
+            503,
+            'incomplete_membership_check',
+            'could not complete organization allowlist check within the page limit; '
+            'narrow workos.organizations or retry with a scoped search',
+        )
 
     def organizations_list(
         self,
@@ -581,13 +631,13 @@ class WorkOSClient:
         after: Optional[str] = None,
     ) -> Dict[str, Any]:
         """List organizations filtered by optional search term, domain, and allowlist."""
-        params: List[Tuple[str, Any]] = [('limit', self._limit(limit))]
+        params: Dict[str, Any] = {'limit': self._limit(limit)}
         if search and search.strip():
-            params.append(('search', search.strip()))
+            params['search'] = search.strip()
         if domain and domain.strip():
-            params.append(('domains[]', domain.strip()))
+            params['domains'] = domain.strip()
         if after and after.strip():
-            params.append(('after', after.strip()))
+            params['after'] = after.strip()
 
         body = self._get('/organizations', params=params)
         orgs: List[Dict[str, Any]] = []
@@ -651,14 +701,14 @@ class WorkOSClient:
         if not self._is_org_allowed(cleaned_org):
             return {'members': [], 'after': None}
 
-        params: List[Tuple[str, Any]] = [
-            ('organization_id', cleaned_org),
-            ('limit', resolved_limit),
-        ]
+        params: Dict[str, Any] = {
+            'organization_id': cleaned_org,
+            'limit': resolved_limit,
+        }
         if cleaned_status is not None:
-            params.append(('statuses[]', cleaned_status))
+            params['statuses'] = cleaned_status
         if after and after.strip():
-            params.append(('after', after.strip()))
+            params['after'] = after.strip()
 
         body = self._get('/user_management/organization_memberships', params=params)
         members = [_trim_member(item) for item in body.get('data') or [] if isinstance(item, Mapping)]

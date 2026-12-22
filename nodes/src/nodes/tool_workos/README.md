@@ -25,20 +25,18 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 | `workos_directory_users` | List Directory Sync users for required `directory_id` (optional `email`). Returns `users[{id, email, state, groups[]}]` and `after`. |
 | `workos_sso_connections` | List SSO connections filtered by `organization_id` and/or `domain`. Returns `connections[{id, name, type, state}]` and `after`. |
 
-Every function returns `success: true` merged with its payload fields on success, or `{success: false, error}` on failure (never raising raw HTTP exceptions to the agent). List calls accept `limit` (clamped to `1..100` and capped by `workos.maxResults`) and `after` for cursor pagination.
+Every function returns `success: true` merged with its payload fields on success, or `{success: false, error}` on failure (never raising raw HTTP exceptions to the agent). List calls accept `after` for cursor pagination; all list calls except `workos_user_memberships` also accept `limit` (clamped to `1..100` and capped by `workos.maxResults`). `workos_user_memberships` always uses `workos.maxResults` as its page size.
 
 ## Configuration
 
-| Field | Default | Description |
-|---|---|---|
-| `readOnly` | `true` | Keeps write operations refused (v1 ships only the eight read-only tools). |
-| `organizations` | `""` | Comma-separated organization IDs (`org_...`) the node may access. Empty means all organizations reachable by the API key. |
-| `maxResults` | `25` | Default and upper bound for `limit` on list calls (clamped to `1–100`). |
+The node exposes three guardrail settings alongside its WorkOS Agent Connection: keep **Read-only mode** enabled to block future write operations (version 1 ships only the eight read-only tools), optionally restrict **Allowed organizations**, and tune **Max results** (`1–100`, default `25`) to bound list-tool page sizes.
 
-When `organizations` is set:
+### Allowed organizations
+
+Leave `organizations` empty to allow every organization reachable by the API key, or pass a comma-separated list of organization IDs such as `org_example_a,org_example_b`. A non-empty value containing only whitespace or commas (such as `, ,`) is rejected at startup instead of falling back to unrestricted access. When set:
 
 - `workos_users_search` without an `organization_id` (or with one outside the allowlist) is refused with an error naming `workos.organizations`.
-- `workos_user_get` verifies the user belongs to at least one allowed organization.
+- `workos_user_get` performs a point-in-time membership check against allowed organizations before calling `GET /user_management/users/{id}`. For small allowlists (five or fewer organizations) it queries each allowed organization directly; for larger allowlists it runs a bounded scan and returns an `incomplete_membership_check` error rather than falsely reporting `404` if a cursor remains at the page limit.
 - `workos_organization_members` and `workos_sso_connections` for a disallowed `organization_id` return empty lists without calling the list endpoint.
 - `workos_directory_users` resolves `GET /directories/{id}` first and returns an empty list if its organization is outside the allowlist.
 - `workos_organizations_list`, `workos_user_memberships`, and `workos_sso_connections` filter returned entries to the allowlist.
@@ -60,13 +58,13 @@ The node is marked `experimental` until verified end to end against a live WorkO
 
 ### Endpoints
 
-- `GET /organizations`
-- `GET /user_management/users`
+- `GET /organizations` (query params: `search`, comma-separated `domains`, `limit`, `after`)
+- `GET /user_management/users` (query params: `email`, `organization_id`, `limit`, `after`)
 - `GET /user_management/users/{id}`
-- `GET /user_management/organization_memberships`
-- `GET /directories/{id}`
-- `GET /directory_users`
-- `GET /connections`
+- `GET /user_management/organization_memberships` (query params: `user_id`, `organization_id`, comma-separated `statuses`, `limit`, `after`)
+- `GET /directories/{id}` (used to enforce `organizations` allowlist on directory lookups)
+- `GET /directory_users` (query params: `directory`, `email`, `limit`, `after` — marked deprecated by WorkOS in favor of `GET /directories/{id}/users`; for teams created on or after 2026-05-01 WorkOS returns `groups: []` by default, and when `groups` is omitted from the payload this node returns `groups: null`)
+- `GET /connections` (query params: `organization_id`, `domain`, `limit`, `after`)
 
 ## Upstream docs
 
@@ -78,9 +76,11 @@ The node is marked `experimental` until verified end to end against a live WorkO
 
 ## Schema
 
-- `readOnly` — boolean, default `true`. When enabled (the default), any write operation is refused. Version 1 ships only the eight read-only lookup tools.
-- `organizations` — string, default `""`. Comma-separated WorkOS organization IDs (org_...) this node may access. Empty means all organizations reachable by the API key.
-- `maxResults` — integer, default `25` (1–100). Default and maximum number of items returned by list tools (clamped to 1-100; default 25).
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `readOnly` | `boolean` | When enabled (the default), any write operation is refused. Version 1 ships only the eight read-only lookup tools. Options: `Yes: read only` (`true`), `No: allow writes` (`false`). | `true` |
+| `organizations` | `string` | Comma-separated WorkOS organization IDs (org_...) this node may access. Empty means all organizations reachable by the API key. When set, unscoped user searches are refused and out-of-scope membership, directory, and SSO lookups return empty lists. | `""` |
+| `maxResults` | `integer` | Default and maximum number of items returned by list tools (clamped to 1-100; default 25). | `25` |
 
 ## Dependencies
 
