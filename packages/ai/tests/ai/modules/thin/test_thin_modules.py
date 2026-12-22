@@ -450,7 +450,9 @@ async def test_client_typescript_init_serves_stable_named_shim(monkeypatch, tmp_
 @pytest.mark.asyncio
 async def test_client_python_file_refuses_traversal(monkeypatch, tmp_path):
     """Separators and parent segments in the filename 404 before the join —
-    a backslash in a URL path segment traverses on Windows.
+    a backslash in a URL path segment traverses on Windows. '.' (the folder
+    itself) and a name too long for the filesystem 404 too, never an error
+    naming the install path.
     """
     staged = tmp_path / 'python'
     staged.mkdir(parents=True)
@@ -459,7 +461,7 @@ async def test_client_python_file_refuses_traversal(monkeypatch, tmp_path):
 
     # 'C:secret.whl' carries no separator at all: joining a drive-qualified
     # name onto clients_root DISCARDS the root on Windows.
-    for name in ('..\\secret.whl', '../secret.whl', 'a/../secret.whl', 'C:secret.whl'):
+    for name in ('..\\secret.whl', '../secret.whl', 'a/../secret.whl', 'C:secret.whl', '.', 'a' * 300):
         result = await clients_mod.client_python_file(MagicMock(), name)
         assert result.status_code == 404
 

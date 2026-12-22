@@ -48,8 +48,9 @@ from ai.common.server_env import (
 # ==== The startup check ==========================================================
 
 
-def test_an_environment_with_only_current_names_starts():
+def test_an_environment_with_only_current_names_starts(tmp_path):
     environ = {new: 'value' for new in RENAMED_SETTINGS.values()}
+    environ['RR_MOCK'] = str(tmp_path)
     environ.update({'ROCKETRIDE_OPENAI_KEY': 'sk-pipeline', 'ROCKETRIDE_URI': 'ws://localhost:5565'})
     check_server_environment(environ)
 
@@ -103,10 +104,18 @@ def test_the_server_turns_the_refusal_into_its_exit():
 # ==== RR_MOCK =================================================================
 
 
-def test_mocks_are_read_from_rr_mock_only():
-    assert mocks_path({'RR_MOCK': 'nodes/test/mocks'}) == 'nodes/test/mocks'
+def test_mocks_are_read_from_rr_mock_only(tmp_path):
+    assert mocks_path({'RR_MOCK': str(tmp_path)}) == str(tmp_path)
     assert mocks_path({'ROCKETRIDE_MOCK': 'nodes/test/mocks'}) == ''
     assert mocks_path({}) == ''
+
+
+def test_an_rr_mock_that_is_not_a_folder_is_refused():
+    # RR_MOCK=1 read as a switch would load the real SDKs and call the real providers
+    with pytest.raises(ValueError, match="RR_MOCK must be the folder.*'1' is not one"):
+        mocks_path({'RR_MOCK': '1'})
+    with pytest.raises(EnvironmentError, match='RR_MOCK must be the folder'):
+        check_server_environment({'RR_MOCK': '1'})
 
 
 # ==== The server's own key and its .env ==========================================

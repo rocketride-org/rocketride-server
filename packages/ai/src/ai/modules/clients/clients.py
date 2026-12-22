@@ -209,20 +209,18 @@ async def client_python_file(request: Request, filename: str):
             )
     else:
         # The filename rides in straight off the URL — refuse separators,
-        # parent segments and drive qualifiers before joining (a backslash
+        # parent segments and drive qualifiers before touching the disk (a backslash
         # traverses on Windows, and joining a drive-qualified name such as
-        # 'C:secret.whl' discards clients_root entirely).
-        if '/' in filename or '\\' in filename or '..' in filename or ':' in filename:
-            return JSONResponse(
-                status_code=404,
-                content={
-                    'error': 'Python client package not found',
-                    'message': f'The file {filename} could not be found.',
-                },
-            )
-        # Serve specific version
-        wheel_file = clients_root / filename
-        if not wheel_file.exists():
+        # 'C:secret.whl' discards clients_root entirely). '.' alone is the
+        # folder itself, and a name the filesystem refuses (too long, say)
+        # raises: both are a miss, never an error naming the install path.
+        try:
+            refused = '/' in filename or '\\' in filename or '..' in filename or ':' in filename
+            wheel_file = clients_root / filename
+            found = not refused and wheel_file.is_file()
+        except OSError:
+            found = False
+        if not found:
             return JSONResponse(
                 status_code=404,
                 content={

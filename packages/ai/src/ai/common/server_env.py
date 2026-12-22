@@ -159,7 +159,8 @@ def server_api_key(environ: Optional[Mapping[str, str]] = None) -> str:
 
 def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hosted: bool = False) -> None:
     """
-    Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), or a bad OAuth broker URL.
+    Refuse to start with a retired spelling of a server setting (``RENAMED_SETTINGS``), a bad OAuth broker URL, or
+    an ``RR_MOCK`` that is not a folder.
 
     Called once the server has loaded its ``.env``, before anything reads a
     setting. Engine processes never call it: they read the values the server
@@ -182,7 +183,8 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hos
 
     Raises:
         EnvironmentError: Naming every retired variable that is set and what
-            replaced it, a bad ``RR_OAUTH_BROKER_URL`` (never its value), and on
+            replaced it, a bad ``RR_OAUTH_BROKER_URL`` (never its value), an
+            ``RR_MOCK`` that is not a folder, and on
             a hosted engine every refusal its tasks' environment would meet.
     """
     environ = os.environ if environ is None else environ
@@ -193,6 +195,12 @@ def check_server_environment(environ: Optional[Mapping[str, str]] = None, *, hos
     # Step 2: the OAuth broker every task is handed, when one is set
     try:
         oauth_broker_url(environ)
+    except ValueError as e:
+        problems.append(str(e))
+
+    # The test-mock folder every task is handed, when one is set
+    try:
+        mocks_path(environ)
     except ValueError as e:
         problems.append(str(e))
 
@@ -212,14 +220,23 @@ def mocks_path(environ: Optional[Mapping[str, str]] = None) -> str:
     """
     The test-mock module directory a server or engine runs with (``RR_MOCK``), or ''.
 
+    ``RR_MOCK`` names a folder, not a switch: a value that is not one (``1``, a typo, a path missing on this
+    host) is refused, since the nodes would silently load the real libraries and call the real providers.
+
     Args:
         environ: The environment to read (default: this process's).
 
     Returns:
         The directory, or '' when mocks are off.
+
+    Raises:
+        ValueError: ``RR_MOCK`` is set but is not a folder.
     """
     environ = os.environ if environ is None else environ
-    return str(environ.get('RR_MOCK') or '')
+    path = str(environ.get('RR_MOCK') or '')
+    if path and not os.path.isdir(path):
+        raise ValueError(f'RR_MOCK must be the folder of mock modules (nodes/test/mocks), and {path!r} is not one')
+    return path
 
 
 # ==== Settings handed to tasks ===================================================

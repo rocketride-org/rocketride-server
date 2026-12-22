@@ -715,7 +715,7 @@ selected, the run stops before any test starts.
 
 ### Mock support
 
-Integration tests set the `RR_MOCK` environment variable, which enables mock implementations for external services (LLM providers, vector stores, etc.). This allows tests to run in CI without real API keys. Mock modules are located in `nodes/test/mocks/`.
+Integration tests set the `RR_MOCK` environment variable to the absolute path of `nodes/test/mocks/`, which enables mock implementations for external services (LLM providers, vector stores, etc.). This allows tests to run in CI without real API keys. `RR_MOCK` is a folder, not an on/off flag: a value that is not a folder (such as `1`) stops the server at start and each task as it starts.
 
 ---
 
