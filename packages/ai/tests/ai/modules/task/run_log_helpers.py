@@ -147,10 +147,14 @@ async def run(catalog, engines, monkeypatch, tmp_path):
     """Start a run at a level; its engine emits one flow row for each request whose level asks for one."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
 
-    async def started(level=None):
+    async def started(level=None, *, private=False):
         server, disk = _server(), Disk(fold=False)
         server.broadcast_task_event = AsyncMock()
         control = await _start(server, _pipeline(), **({} if level is None else {'pipelineTraceLevel': level}))
+        if private:
+            # A source that runs by itself has an engine of its own (keyed by its control), started at the run's
+            # level; an engine callers share starts at 'none' (task_server ``_new_engine``)
+            control.task.shared, control.task._pipelineTraceLevel = False, control.trace_level
         writer = await start(disk, tmp_path, 'docBrain', 'webhook_1', level=control.trace_level or 'none')
         this = Run(control, _data_conn(server, control), writer, server.broadcast_task_event)
         this.disk, this.spool, this.server = disk, tmp_path, server

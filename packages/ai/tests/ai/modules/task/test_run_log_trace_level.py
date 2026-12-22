@@ -172,9 +172,17 @@ async def test_a_late_row_says_its_level_while_its_request_is_known_and_none_aft
 
 @pytest.mark.parametrize('started, says', [('summary', 'summary'), (None, 'none')])
 async def test_a_row_of_a_source_that_runs_by_itself_says_the_engines_level(run, started, says):
-    this = await run(started)
+    this = await run(started, private=True)
     await this.emit(CONST_ENGINE_TRACE_BASE + 1)
     assert [level for _id, level in await this.rows()] == [says]
+
+
+async def test_a_tree_a_shared_engine_started_itself_goes_to_ops_not_to_a_run_log(run):
+    """On an engine callers share, a tree nobody's request started is nobody's run: the ops stream takes it."""
+    this = await run('summary')
+    assert this.engine.shared
+    await this.emit(CONST_ENGINE_TRACE_BASE + 1)
+    assert await this.rows() == [] and this.live() == []
 
 
 async def test_a_run_that_keeps_no_log_still_says_the_level_live(run, monkeypatch):
@@ -192,7 +200,8 @@ async def test_a_row_cut_for_size_keeps_its_level(run):
 
 
 async def test_an_event_of_no_request_names_none_and_raises_nothing(run):
-    this = await run('none')
+    # Bare output reaches the run only on an engine of its own; a shared engine's goes to ops
+    this = await run('none', private=True)
     await this.engine._forward_task_event(EVENT_TYPE.OUTPUT, {'event': 'output', 'body': {'output': 'x'}})
     this.writer.append(
         {'event': 'output', 'body': {'output': 'x', 'traceLevel': 'full', 'logSeq': 900, 'eventTime': 1}}
