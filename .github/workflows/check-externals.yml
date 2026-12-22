@@ -28,8 +28,10 @@ run-name: check-externals ${{ github.event_name == 'schedule' && '(nightly)' || 
 # build target.
 
 on:
+  # Not on pull requests into develop: those merge through the merge queue,
+  # and the `merge_group` run below checks each one before it merges.
   pull_request:
-    branches: [develop, stage, main, 'release/**']
+    branches: [stage, main, 'release/**']
     paths:
       - 'packages/**'
       - 'nodes/**'
