@@ -18,12 +18,11 @@ ranges), not raw API JSON.
 
 | Field | Notes |
 |-------|-------|
-| `google.authType` | `service` (service account) or `user` (OAuth). |
-| `google.serviceKey` / `google.adminEmail` | Service account JSON key; `adminEmail` enables domain-wide delegation (impersonate that user). |
-| `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
-| `calendar.access` | `readonly` or `write` (default). Resolved by the shared `CALENDAR` spec in `core/google_access.py`; scopes are never hand-entered. |
-| `calendar.allowDelete` | Boolean, default **false**. When off, `event_delete` and `calendar_delete` are refused even at the write tier. Enable only to permit permanent, irreversible deletion. |
-| `calendar.allowPublicSharing` | Boolean, default **false**. When off, `acl_insert` refuses rules that expose the calendar beyond individual grantees (scopeType `default` = anyone on the internet, `domain` = everyone in a domain). Grants to individual users/groups are not gated. |
+| `connection` | The node's connection, by name: a Google connection, or a Google Cloud connection for Google Calendar (app) (see Setup). The node holds no credential of its own. |
+| `actAsUser` | Google Calendar (app) only: the Google Workspace user the node acts for, through the service account's domain-wide delegation. Empty, it acts as the service account itself and reaches only the calendars shared with the account's email. |
+| `calendarAccess` | `readonly` or `write` (default). Resolved by the shared `CALENDAR` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level. |
+| `allowDelete` | Boolean, default **false**. When off, `event_delete` and `calendar_delete` are refused even at the write tier. Enable only to permit permanent, irreversible deletion. A pipeline parameter a caller may set and an agent may not. |
+| `allowPublicSharing` | Boolean, default **false**. When off, `acl_insert` refuses rules that expose the calendar beyond individual grantees (scopeType `default` = anyone on the internet, `domain` = everyone in a domain). Grants to individual users/groups are not gated. A pipeline parameter a caller may set and an agent may not. |
 
 ### Access tiers → scopes
 
@@ -33,7 +32,7 @@ ranges), not raw API JSON.
 | `write` | `calendar` | full read/write (default) |
 
 Deletion (`event_delete`, `calendar_delete`) requires the `write` tier **and**
-`calendar.allowDelete` = true. The flag is off by default and, like gmail's
+`allowDelete` = true. The flag is off by default and, like gmail's
 `allowHardDelete`, is absent from the default profile (absent means false).
 Removing a sharing rule (`acl_delete`) is a write-tier operation and is **not**
 gated by `allowDelete`.
@@ -49,9 +48,9 @@ gated by `allowDelete`.
   `acl_insert` (share; scopeType `default`/`domain` additionally requires
   `allowPublicSharing`), `acl_delete` (unshare).
 - **Delete (write + `allowDelete`):** `event_delete`, `calendar_delete`.
-- **Diagnostics:** `check_connection` probes the Calendar API with a live call;
-  for user OAuth it also verifies that granted scopes cover the configured
-  access tier (service-account auth has no per-user scope grant to check).
+- **Diagnostics:** `check_connection` probes the Calendar API with a live call
+  and checks that the scopes the Google sign-in granted cover the configured
+  access level.
 
 ### Incremental sync (`syncToken`)
 
@@ -72,15 +71,37 @@ normal write-tier behavior and is **not** gated separately — an agent with wri
 access can invite attendees, so scope the node accordingly.
 
 `event_update` accepts an empty `description` or `location` to clear that field.
-For `acl_insert`, `scopeType` must be `user`, `group`, `domain`, or `default`; `default` and `domain` rules require `calendar.allowPublicSharing` = true;
+For `acl_insert`, `scopeType` must be `user`, `group`, `domain`, or `default`; `default` and `domain` rules require `allowPublicSharing` = true;
 the first three require `scopeValue`.
 
 ## Setup
 
-Authenticate with either a Google **service account** (`google.serviceKey` JSON,
-optionally `google.adminEmail` for domain-wide delegation) or **user OAuth**
-(click sign-in to populate `google.userToken`). The Google Calendar API must be
-enabled on the Google Cloud project backing the credential.
+The node takes a **Google** connection, named in its config:
+
+```jsonc
+"config": { "connection": "Google", "calendarAccess": "write" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Google. The connection says which levels of
+`calendarAccess` it allows, and signing in asks Google for exactly those. The
+server keeps the sign-in fresh and hands the node a short-lived access token
+only. When the pipeline starts, a node whose `calendarAccess` the connection
+does not allow is refused (reason `not_allowed`). The node acts as the Google
+account that signed in.
+
+**Google Calendar (app)** (`tool_calendar_app`) is for runs with no one signing
+in (a schedule, a webhook). It takes a **Google Cloud** connection instead: a
+Google Cloud service account's JSON key, which also serves the Firestore, Cloud
+Storage and Vertex AI Vector Search nodes. It acts for the Google Workspace user
+`actAsUser` names, through the account's domain-wide delegation, authorized for
+this node's scopes in the Google Workspace Admin console. Empty, it acts as the
+service account itself and reaches only the calendars shared with the account's
+email.
+
+```jsonc
+"config": { "connection": "Google Cloud", "actAsUser": "ana@example.com", "calendarAccess": "write" }
+```
 
 ## Limits
 
@@ -113,11 +134,16 @@ event_create    { "summary": "Design sync", "start": {"dateTime": "2026-07-11T14
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `check_connection`; if scopes are missing,
-  disconnect and reconnect the Google account at the required access tier.
-- **`access` is read-only:** write operations raise `GoogleAccessError`; raise
-  `calendar.access` to `write`.
+  allow the level on the Google connection and sign in again there.
+- **Start refused `not_allowed`:** the Google connection does not allow the
+  node's `calendarAccess`; allow it on the connection and sign in again, or
+  lower the node's level.
+- **Start refused `sign_in_needed`:** Google does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`calendarAccess` is read-only:** write operations raise `GoogleAccessError`;
+  raise `calendarAccess` to `write`.
 - **Delete refused at write tier:** `event_delete` / `calendar_delete` also need
-  `calendar.allowDelete` = true; it is off by default.
+  `allowDelete` = true; it is off by default.
 - **Attendees not notified:** pass `sendUpdates: "all"` (the node's default) —
   `none` suppresses invitations.
 

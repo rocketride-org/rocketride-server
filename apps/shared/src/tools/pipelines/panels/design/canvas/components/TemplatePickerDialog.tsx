@@ -25,17 +25,30 @@
  * TemplatePickerDialog — Modal dialog for filling a template's `requires` slots.
  *
  * For each required slot, displays the matching services (filtered by classType
- * from the inventory) and lets the user pick one. Once all slots are filled,
- * the "Create" button instantiates the template onto the canvas.
+ * from the inventory, and by the lanes the template wires to the slot, so
+ * every choice joins) and lets the user pick one. The providers the person
+ * already holds a connection for come first, marked; when exactly one is
+ * held, it is chosen already, so Create is the only press. A chosen service
+ * that cannot answer without a setting the template leaves empty (a local
+ * model server's model) has that setting asked under its tiles, one field
+ * titled as the setting, with the placeholder the service declares. Once all
+ * slots and their asked settings are filled, the "Create" button instantiates
+ * the template onto the canvas.
  */
 
-import { ReactElement, useMemo, useState } from 'react';
+import { ReactElement, useEffect, useMemo, useState } from 'react';
 
 import { useFlowProject } from '../context/FlowProjectContext';
-import type { ITemplate } from '../templates/types';
+import { useFlowConnections } from '../context/FlowConnectionsContext';
+import { templateNodeConfig } from '../hooks/useTemplateInstantiator';
+import { allowedFor, credentialsOf } from '../../../../connectionCheck';
+import { HELD_MARK, heldConnectionTypes, heldFirst, onlyHeld } from '../../../../heldConnections';
+import { type IUnsetSetting, unsetSettings } from '../../../../unsetSettings';
+import { fitsSlot } from '../templates/slotFit';
+import type { ITemplate, ITemplateSettings } from '../templates/types';
 import { IService, IServiceCapabilities } from '../types';
 import { Icon } from '../util/Icon';
-import { commonStyles } from 'shell';
+import { Button, InputField, commonStyles } from 'shell';
 
 // =============================================================================
 // Styles
@@ -121,39 +134,48 @@ const styles = {
 		height: '18px',
 		flexShrink: 0,
 	},
+	itemText: {
+		display: 'flex',
+		flexDirection: 'column' as const,
+		minWidth: 0,
+	},
 	itemTitle: commonStyles.textEllipsis,
+	// The mark on a provider the person holds a connection for
+	itemMark: {
+		...commonStyles.textEllipsis,
+		fontSize: '11px',
+		color: 'var(--rr-color-success)',
+	},
+	// A setting the chosen service cannot answer without, asked under its tiles
+	setting: {
+		display: 'flex',
+		flexDirection: 'column' as const,
+		gap: '4px',
+		marginTop: '12px',
+		fontSize: '12px',
+	},
 	footer: {
 		display: 'flex',
 		justifyContent: 'flex-end',
 		gap: '8px',
 		marginTop: '20px',
 	},
-	button: {
-		padding: '6px 16px',
-		borderRadius: '4px',
-		border: '1px solid var(--rr-border)',
-		cursor: 'pointer',
-		fontFamily: 'inherit',
-		fontSize: '12px',
-		backgroundColor: 'transparent',
-		color: 'inherit',
-	},
-	buttonPrimary: {
-		padding: '6px 16px',
-		borderRadius: '4px',
-		border: '1px solid var(--rr-accent)',
-		cursor: 'pointer',
-		fontFamily: 'inherit',
-		fontSize: '12px',
-		backgroundColor: 'var(--rr-accent)',
-		color: 'var(--rr-bg-widget)',
-		fontWeight: 600,
-	},
-	buttonDisabled: {
-		opacity: 0.4,
-		cursor: 'default',
-	},
 };
+
+/**
+ * The value a person typed for a setting, as the node stores it.
+ *
+ * @param setting - The setting.
+ * @param text - What the person typed.
+ * @returns The value; undefined while it is none (empty, or not a number for a number setting).
+ */
+function typedValue(setting: IUnsetSetting, text: string | undefined): string | number | undefined {
+	const trimmed = (text ?? '').trim();
+	if (!trimmed) return undefined;
+	if (setting.kind === 'text') return trimmed;
+	const number = Number(trimmed);
+	return Number.isFinite(number) ? number : undefined;
+}
 
 // =============================================================================
 // Props
@@ -162,7 +184,7 @@ const styles = {
 interface ITemplatePickerDialogProps {
 	template: ITemplate;
 	onClose: () => void;
-	instantiateTemplate: (template: ITemplate, resolvedProviders: Record<string, string>) => void;
+	instantiateTemplate: (template: ITemplate, resolvedProviders: Record<string, string>, settings: ITemplateSettings) => void;
 }
 
 // =============================================================================
@@ -170,15 +192,20 @@ interface ITemplatePickerDialogProps {
 // =============================================================================
 
 export default function TemplatePickerDialog({ template, onClose, instantiateTemplate }: ITemplatePickerDialogProps): ReactElement {
-	const { servicesJson } = useFlowProject();
+	const { servicesJson, requestNodeSchema } = useFlowProject();
+	const { connections, types: connectionTypes } = useFlowConnections();
 
-	// Track user selections: slot key → chosen provider key
+	// Track user selections: slot key → chosen provider key ('' = cleared by the person)
 	const [selections, setSelections] = useState<Record<string, string>>({});
 
-	// Build the options for each requires slot
+	// What the person typed for each slot's asked settings: slot key → setting path → text
+	const [typed, setTyped] = useState<Record<string, Record<string, string>>>({});
+
+	// Build the options for each requires slot: the held providers first, marked
 	const slotOptions = useMemo(() => {
 		const catalog = (servicesJson ?? {}) as Record<string, IService>;
-		const result: Record<string, { key: string; service: IService }[]> = {};
+		const held = heldConnectionTypes(connections);
+		const result: Record<string, Array<{ key: string; service: IService; held: boolean }>> = {};
 
 		for (const [slotKey, requirement] of Object.entries(template.requires)) {
 			const items: { key: string; service: IService }[] = [];
@@ -188,6 +215,8 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 
 				const isDeprecated = service.capabilities && (IServiceCapabilities.Deprecated & service.capabilities) === IServiceCapabilities.Deprecated;
 				if (isDeprecated) continue;
+				// A service whose lanes do not join the template's wiring is no choice
+				if (!fitsSlot(template, slotKey, service)) continue;
 				items.push({ key: providerKey, service });
 			}
 
@@ -197,24 +226,72 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 				return titleA.localeCompare(titleB);
 			});
 
-			result[slotKey] = items;
+			result[slotKey] = heldFirst(items, held);
 		}
 
 		return result;
-	}, [servicesJson, template.requires]);
+	}, [servicesJson, template, connections]);
 
-	const allSlotsFilled = Object.keys(template.requires).every((key) => selections[key]);
+	// Each slot's choice: the person's, else the only held provider, chosen by itself
+	const chosen = useMemo(() => {
+		const result: Record<string, string> = {};
+		for (const slotKey of Object.keys(template.requires)) result[slotKey] = selections[slotKey] ?? onlyHeld(slotOptions[slotKey] ?? []) ?? '';
+		return result;
+	}, [template.requires, selections, slotOptions]);
+
+	// Each slot's asked settings: the ones the chosen service cannot answer without, as the template would make it.
+	// Undefined while the service is still the catalogue's summary: its full definition is fetched below.
+	const asked = useMemo(() => {
+		const result: Record<string, IUnsetSetting[] | undefined> = {};
+		for (const [slotKey, providerKey] of Object.entries(chosen)) {
+			const service = providerKey ? servicesJson?.[providerKey] : undefined;
+			if (!service) continue;
+			const config = templateNodeConfig(service, connectionTypes, connections);
+			result[slotKey] = unsetSettings(service, config, allowedFor(credentialsOf(service), config, connections));
+		}
+		return result;
+	}, [chosen, servicesJson, connectionTypes, connections]);
+
+	// A chosen service still at its summary: fetch its full definition, which lands in servicesJson
+	useEffect(() => {
+		for (const [slotKey, providerKey] of Object.entries(chosen)) {
+			if (providerKey && slotKey in asked && asked[slotKey] === undefined) requestNodeSchema(providerKey);
+		}
+	}, [chosen, asked, requestNodeSchema]);
+
+	// The values given for the asked settings, by slot; a setting still without one is left out
+	const given = useMemo(() => {
+		const result: ITemplateSettings = {};
+		for (const [slotKey, settings] of Object.entries(asked)) {
+			result[slotKey] = {};
+			for (const setting of settings ?? []) {
+				const value = typedValue(setting, typed[slotKey]?.[setting.path]);
+				if (value !== undefined) result[slotKey][setting.path] = value;
+			}
+		}
+		return result;
+	}, [asked, typed]);
+
+	// Create waits for each chosen service's full definition, then for a value in each asked setting
+	const allSlotsFilled = Object.keys(template.requires).every((key) => {
+		const settings = asked[key];
+		return Boolean(chosen[key]) && settings !== undefined && settings.every((setting) => given[key]?.[setting.path] !== undefined);
+	});
 
 	const onSelect = (slotKey: string, providerKey: string) => {
 		setSelections((prev) => ({
 			...prev,
-			[slotKey]: prev[slotKey] === providerKey ? '' : providerKey,
+			[slotKey]: chosen[slotKey] === providerKey ? '' : providerKey,
 		}));
+	};
+
+	const onType = (slotKey: string, path: string, text: string) => {
+		setTyped((prev) => ({ ...prev, [slotKey]: { ...prev[slotKey], [path]: text } }));
 	};
 
 	const onCreate = () => {
 		if (!allSlotsFilled) return;
-		instantiateTemplate(template, selections);
+		instantiateTemplate(template, chosen, given);
 		onClose();
 	};
 
@@ -234,42 +311,50 @@ export default function TemplatePickerDialog({ template, onClose, instantiateTem
 					<div key={slotKey} style={styles.section}>
 						<p style={styles.sectionLabel}>{requirement.label}</p>
 						<div style={styles.grid}>
-							{(slotOptions[slotKey] ?? []).map(({ key, service }) => {
-								const isSelected = selections[slotKey] === key;
+							{(slotOptions[slotKey] ?? []).map(({ key, service, held }) => {
+								const isSelected = chosen[slotKey] === key;
 								return (
+									// A provider tile with its icon: the shell has no tile control
 									<button
 										key={key}
 										style={{
 											...styles.item,
 											...(isSelected ? styles.itemSelected : {}),
 										}}
+										aria-pressed={isSelected}
 										onClick={() => onSelect(slotKey, key)}
 									>
 										<Icon name={service.icon} width="18px" height="18px" style={styles.itemIcon} />
 
-										<span style={styles.itemTitle}>{service.title ?? key}</span>
+										<span style={styles.itemText}>
+											<span style={styles.itemTitle}>{service.title ?? key}</span>
+											{held && <span style={styles.itemMark}>{HELD_MARK}</span>}
+										</span>
 									</button>
 								);
 							})}
 							{(slotOptions[slotKey] ?? []).length === 0 && <span style={{ fontSize: '12px', color: 'var(--rr-text-disabled)' }}>No {requirement.label.toLowerCase()} services available</span>}
 						</div>
+						{chosen[slotKey] && slotKey in asked && asked[slotKey] === undefined && <div style={styles.setting}>Loading the settings it needs…</div>}
+						{(asked[slotKey] ?? []).map((setting) => {
+							const fieldId = `template-${slotKey}-${setting.path}`;
+							return (
+								<div key={`${chosen[slotKey]}:${setting.path}`} style={styles.setting}>
+									<label htmlFor={fieldId}>{setting.title}</label>
+									<InputField id={fieldId} type={setting.kind === 'number' ? 'number' : 'text'} placeholder={setting.placeholder} value={typed[slotKey]?.[setting.path] ?? ''} onChange={(event) => onType(slotKey, setting.path, event.target.value)} required />
+								</div>
+							);
+						})}
 					</div>
 				))}
 
 				<div style={styles.footer}>
-					<button style={styles.button} onClick={onClose}>
+					<Button variant="secondary" onClick={onClose}>
 						Cancel
-					</button>
-					<button
-						style={{
-							...styles.buttonPrimary,
-							...(!allSlotsFilled ? styles.buttonDisabled : {}),
-						}}
-						onClick={onCreate}
-						disabled={!allSlotsFilled}
-					>
+					</Button>
+					<Button variant="primary" onClick={onCreate} disabled={!allSlotsFilled}>
 						Create
-					</button>
+					</Button>
 				</div>
 			</div>
 		</div>

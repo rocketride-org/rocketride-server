@@ -24,7 +24,7 @@
 // CONNECT — PUBLIC SURFACE
 // =============================================================================
 //
-// The rest of the app imports the connection layer ONLY through this barrel.
+// The rest of the app imports the database layer ONLY through this barrel.
 // See types.ts for the isolation rationale.
 // =============================================================================
 
@@ -43,15 +43,17 @@ export { DATABASE_CLASS_TYPE, endpointFromChoice } from './discovery';
 export type { SqlNodeChoice } from './discovery';
 export { createSqlSession, probeSqlEndpoint } from './session';
 export {
-	loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus,
-	upsertSavedConnection, newConnectionId, deleteSavedConnection, getSavedConnection,
-	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus, replaceSavedConnectionIfUnchanged,
-} from './savedConnections';
-export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
+	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useOutdatedDatabases,
+	upsertSavedDatabase, newDatabaseId, deleteSavedDatabase, getSavedDatabase, getOutdatedDatabases,
+	applySavedDatabases, subscribeSavedDatabases, getSavedDatabasesSnapshot, getSavedDatabasesStatus,
+} from './savedDatabases';
+export type {
+	SavedDatabase, PipelineDatabase, DirectDatabase, NamedConnection, ConnectionLevel, OutdatedDatabase, SavedDatabasesSnapshot, SavedDatabasesStatus,
+} from './savedDatabases';
+export { commitThenFinish, credentialTypeOfService, runOneSave, sessionRecordId } from './editor';
 export {
-	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, commitThenFinish, claimMoves, runOneSave, sessionRecordId, connectionForSave, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams, createRecordConnection,
-	credentialTypeOfService, discardedMoveMessage, keyringFromClient, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, readConfigField,
-	recordLoginOf, refreshListedConnections, useListedConnectionIds, withoutLogin,
-} from './keyring';
-export type { ConnectionNeed, CreatedForRetry, LoginDraft, MoveCommit, MoveFailure, RecordLogin, SqlKeyring } from './keyring';
-export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
+	LEVEL_CHANGED, levelChangeText, openRefusalOf, whoseWords,
+	resolveEndpoint, endpointForDatabase, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForDatabase, isDirectEndpointKey, watchLevelChange,
+} from './resolver';
+export type { LevelChange, MissingConnection, OpenRefusal, RunConnection } from './resolver';
+export { databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';

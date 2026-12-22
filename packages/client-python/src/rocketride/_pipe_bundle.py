@@ -410,7 +410,8 @@ def scan_readme_references(markdown: str) -> List[str]:
     appearance, de-duplicated, percent-decoded, with any query string or
     fragment stripped. URLs (``http(s)://``, ``data:``, ``mailto:`` and
     every other scheme), protocol-relative refs and ``#anchors`` are
-    skipped, as is anything inside code.
+    skipped, as is anything inside code. One leading byte-order mark is no
+    part of the text: a ``[label]: path`` on the first line still counts.
 
     Args:
         markdown: The README text.
@@ -418,7 +419,7 @@ def scan_readme_references(markdown: str) -> List[str]:
     Returns:
         The references, relative to the README.
     """
-    text = _CODE_RE.sub('', markdown)
+    text = _CODE_RE.sub('', markdown.removeprefix('\ufeff'))
     found = [(match.start(), match.group(1) or match.group(2) or '') for match in _MARKDOWN_REF_RE.finditer(text)]
     found += [(match.start(), match.group(1) or match.group(2) or '') for match in _MARKDOWN_DEF_RE.finditer(text)]
     found += [(match.start(), _img_src_of(match.group(1))) for match in _HTML_IMG_RE.finditer(text)]
@@ -527,6 +528,33 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
         return handle.read()
 
 
+def _readme_text(rel: str, data: bytes) -> str:
+    """The README as text, refused by name when it is not UTF-8.
+
+    Read with the wrong letters, a reference names a file that is not there,
+    or none at all, and the listing page shows the wrong letters. The three
+    packers (this one, TypeScript's and the web editor's) refuse the same
+    bytes with the same sentence. A NUL is valid UTF-8 and never text: it is
+    what UTF-16 looks like when read as UTF-8.
+
+    Args:
+        rel: The path relative to the pipe file's directory, for the error.
+        data: The file's bytes.
+
+    Returns:
+        The text.
+
+    Raises:
+        ValueError: The bytes are not UTF-8 text.
+    """
+    if b'\0' not in data:
+        try:
+            return data.decode('utf-8')
+        except UnicodeDecodeError:
+            pass
+    raise ValueError(f'{rel} is not UTF-8 text: save it as UTF-8 and deploy again')
+
+
 # ==== Pack ====================================================================
 
 
@@ -574,7 +602,8 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     Raises:
         ValueError: The path is not a ``.pipe``, the JSON is invalid, the
             store block is invalid, a declared or referenced file is missing
-            or resolves outside the pipe's directory, or a cap is breached.
+            or resolves outside the pipe's directory, the README is not UTF-8
+            text, or a cap is breached.
     """
     # Step 1: the pipe, parsed (the artifact the server snapshots)
     base = os.path.basename(pipe_path)
@@ -622,7 +651,7 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     if readme_rel:
         readme = _read_contained(pipe_dir, readme_rel, MAX_PIPE_README_BYTES)
         entries[readme_rel] = readme
-        readme_text = readme.decode('utf-8', errors='replace')
+        readme_text = _readme_text(readme_rel, readme)
     if store.get('icon'):
         icon_rel = normalize_posix_path(store['icon'])
         entries[icon_rel] = _read_contained(pipe_dir, icon_rel, MAX_ICON_BYTES)

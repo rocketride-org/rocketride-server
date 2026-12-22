@@ -129,18 +129,52 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Zhipu AI GLM LLM model",
-			"default": "glm-5.2",
+			"default": "glm-5.4",
 			"enum": {
-				"glm-5.2": {
-					"title": "GLM-5.2",
+				"glm-5.4": {
+					"title": "GLM-5.4",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-flash": {
+					"title": "GLM-5.3-Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-flashx": {
+					"title": "GLM-5.3-FlashX",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3": {
+					"title": "GLM-5.3",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.2": {
+					"title": "GLM-5.2",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"glm-5.1": {
 					"title": "GLM-5.1",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -149,6 +183,7 @@
 				},
 				"glm-5": {
 					"title": "GLM-5",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -157,6 +192,7 @@
 				},
 				"glm-5-turbo": {
 					"title": "GLM-5 Turbo",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -165,6 +201,7 @@
 				},
 				"glm-4.7": {
 					"title": "GLM-4.7",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -173,6 +210,7 @@
 				},
 				"glm-4.6": {
 					"title": "GLM-4.6",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -181,6 +219,7 @@
 				},
 				"glm-4.5": {
 					"title": "GLM-4.5",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -188,7 +227,8 @@
 					]
 				},
 				"glm-4.5-air": {
-					"title": "GLM-4.5 Air",
+					"title": "GLM-4.5-Air",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
@@ -216,7 +256,8 @@
 		"type": "zai",
 		"label": "Z.ai",
 		"description": "The Z.ai (GLM) API, with an API key.",
-		"properties": ["llm_glm.apikey", "llm_glm.region"]
+		"properties": ["llm_glm.apikey", "llm_glm.region"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -228,9 +269,9 @@
 	//		International).
 	//
 	"test": {
-		"profiles": ["glm-5.2"],
+		"profiles": ["glm-5.3-flash"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "secretFields": { "apikey": "mock-glm-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "secretFields": { "apikey": "mock-glm-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

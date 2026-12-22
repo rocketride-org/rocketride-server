@@ -45,6 +45,7 @@ import pytest
 import ai.modules.task.run_log as run_log
 import ai.modules.task.run_log_view as view_mod
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory import MemoryStore
 from ai.modules.task.run_log_view import (
     SHARED_COUNT_FIELDS,
     VIEW_FULL,
@@ -82,9 +83,9 @@ READERS = (*USERS, '')
 
 @pytest.fixture
 def istore():
-    temp_path = tempfile.mkdtemp()
-    yield FilesystemStore(f'filesystem://{temp_path}')
-    shutil.rmtree(temp_path, ignore_errors=True)
+    # In memory: on disk the store took most of the generated cases' time, and what is tested is the view of a
+    # segment's bytes, not where they are stored (TestSegmentAsStored keeps the store on disk)
+    return MemoryStore()
 
 
 @pytest.fixture
@@ -380,6 +381,11 @@ class TestSegmentDifferential:
 
 
 class TestSegmentAsStored:
+    @pytest.fixture
+    def istore(self, tmp_path):
+        """The store on disk, for this class only."""
+        return FilesystemStore(f'filesystem://{tmp_path}')
+
     async def _stream(self, istore, spool_root, monkeypatch, user_id):
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 700)
         monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)

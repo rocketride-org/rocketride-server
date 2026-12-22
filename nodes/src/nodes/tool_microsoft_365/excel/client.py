@@ -31,20 +31,15 @@ from __future__ import annotations
 import functools
 import re
 import io
-import urllib.parse
 import zipfile
+
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 
 SERVICE = graph_client.GraphService(product='Excel', superset_scopes=frozenset({'Files.ReadWrite.All'}))
 
-token_scope_report = functools.partial(graph_client.token_scope_report, SERVICE)
 request = functools.partial(graph_client.request, SERVICE)
-
-
-def _seg(value: str) -> str:
-    """URL-encode a single path segment (item/permission ids may contain '!' etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 _ITEM_ID_RE = re.compile(r'[A-Za-z0-9!]{15,}$')
@@ -58,15 +53,18 @@ def looks_like_item_id(value: str) -> bool:
 def wb(base: str, file: str) -> str:
     """Workbook URL prefix for a drive path ('Reports/q3.xlsx') or item id.
 
-    A path may have multiple already-valid segments, so each segment is
-    percent-encoded (``safe='/'`` preserves the separators) before being
-    interpolated into the ``root:/{path}:`` addressing form — an unencoded
-    space raises ``http.client.InvalidURL`` and an unencoded ``#`` truncates
-    the path, silently addressing the wrong item.
+    A path's segments are each percent-encoded (``path_of``) before being
+    interpolated into the ``root:/{path}:`` addressing form, so a space or a
+    ``#`` stays inside its segment; a ``.`` or ``..`` segment, an empty one, a
+    backslash, a %-escape or a control character is refused, so no path
+    leaves the acting user's drive.
+
+    Raises:
+        ValueError: A path or an id that could reach another path.
     """
     if looks_like_item_id(file):
-        return f'{base}/drive/items/{_seg(file)}/workbook'
-    return f'{base}/drive/root:/{urllib.parse.quote(file, safe="/")}:/workbook'
+        return f'{base}/drive/items/{path_segment(file, "file")}/workbook'
+    return f'{base}/drive/root:/{path_of(file, "file")}:/workbook'
 
 
 # ---------------------------------------------------------------------------
