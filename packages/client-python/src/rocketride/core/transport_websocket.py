@@ -193,16 +193,14 @@ def _without_userinfo(uri: str, text: Optional[str] = None) -> str:
         text: The text to clean, such as the library's error; the address itself when None.
 
     Returns:
-        The text without the URI's user name and password, nor any other ``user:password@`` in an address.
+        The text without the URI's user name and password.
     """
     # Only a scheme that opens the address counts, as in TypeScript: a '://' later on, as in a query, is not one
     scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri)
     start = scheme.end() if scheme else 0
     userinfo = uri[start : uri.rfind('@') + 1]
     text = uri if text is None else text
-    if userinfo:
-        text = text.replace(userinfo, '')
-    return re.sub(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@', r'\1', text)
+    return text.replace(userinfo, '') if userinfo else text
 
 
 def _discard_opening(opening: 'asyncio.Future') -> None:

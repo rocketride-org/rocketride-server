@@ -1071,7 +1071,12 @@ export class RocketRideClient extends DAPClient {
 
 		// Store connection details and environment
 		this._wsPath = config.wsPath;
-		this._setUri(uri);
+		// An unreadable ROCKETRIDE_URI is refused when it is dialled, not here: the caller may pass its own uri
+		try {
+			this._setUri(uri);
+		} catch (e) {
+			if (config.uri) throw e;
+		}
 		this._setAuth(auth ?? '');
 		this._env = clientEnv;
 
@@ -1593,7 +1598,7 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private _startForegroundLogin(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
-		const endpoint = options?.uri ? this._getWebsocketUri(options.uri) : this._uri;
+		const endpoint = options?.uri ? this._getWebsocketUri(options.uri) : (this._uri ?? this._getWebsocketUri(this._env.ROCKETRIDE_URI));
 		let pkce: PkceCredential | undefined;
 		if (credential && typeof credential === 'object') {
 			pkce = {
@@ -1711,7 +1716,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional timeout for the WebSocket handshake.
 	 */
 	async attach(uri?: string, options?: { timeout?: number }): Promise<void> {
-		const endpoint = uri ? this._getWebsocketUri(uri) : this._uri;
+		const endpoint = uri ? this._getWebsocketUri(uri) : (this._uri ?? this._getWebsocketUri(this._env.ROCKETRIDE_URI));
 		this._clearReconnectTimer();
 		const current = this._lifecycleOperation;
 		if ((!current || current.settled) && this._desiredState !== 'detached' && this._transport?.getConnectionInfo() === endpoint && this._transport.isConnected()) {
