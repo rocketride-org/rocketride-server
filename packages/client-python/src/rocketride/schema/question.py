@@ -166,6 +166,9 @@ class AnswerError(BaseModel):
 # The codes an AnswerError can have.
 _ANSWER_ERROR_CODES = ('tools_unsupported', 'invalid_request', 'provider_error')
 
+# The keys of a turn or failure entry, as the response node writes them.
+_ENTRY_KEYS = {'message', 'stopReason', 'error', 'tokens'}
+
 
 class Answer(BaseModel):
     """
@@ -258,17 +261,19 @@ class Answer(BaseModel):
         if not entries:
             raise ValueError(f"no '{key}' entry in the result")
         entry = entries[-1]
-        fields = entry if isinstance(entry, dict) else {}
-        # A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer.
+        # A turn or failure is exactly what the response node writes; anything else is a JSON answer.
         # The TypeScript Answer.fromResult decides the same way.
+        fields = entry if isinstance(entry, dict) and set(entry) <= _ENTRY_KEYS else {}
         message, error = fields.get('message'), fields.get('error')
         is_turn = (
             isinstance(message, dict)
+            and set(message) <= {'role', 'content'}
             and message.get('role') == 'assistant'
             and isinstance(message.get('content'), (str, list))
         )
         is_failure = (
             isinstance(error, dict)
+            and set(error) <= {'code', 'message', 'reason'}
             and error.get('code') in _ANSWER_ERROR_CODES
             and isinstance(error.get('message'), str)
         )

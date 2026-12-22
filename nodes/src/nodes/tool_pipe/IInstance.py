@@ -43,9 +43,7 @@ import json
 from rocketlib import IInstanceBase, getObject, tool_function, debug
 from rocketlib import IJson
 
-from pydantic import ValidationError
-
-from ai.common.schema import AnswerError
+from ai.common.schema import Answer
 from ai.common.utils import normalize_tool_input
 
 
@@ -180,12 +178,11 @@ def _extract_return_value(result: dict, return_type: str) -> str:
     # answers is a list — return the first item; a failed model call or agent run fails the tool call
     if return_type == 'answers' and isinstance(value, list):
         first = value[0] if value else ''
-        failure = None
-        if isinstance(first, dict) and isinstance(first.get('error'), dict):
-            try:
-                failure = AnswerError.model_validate(first['error'])
-            except ValidationError:
-                pass
+        try:
+            failure = Answer.fromResult({'answers': [first]}).error
+        except ValueError:
+            # Not a failure: a turn-shaped entry that does not validate, or a value that is neither text nor JSON
+            failure = None
         if failure is not None:
             raise RuntimeError(
                 f'tool_pipe: the sub-pipeline answer is a failed model call or agent run: {failure.message}'

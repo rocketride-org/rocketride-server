@@ -39,9 +39,7 @@ depends(requirements)
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
-from pydantic import ValidationError
-
-from ai.common.schema import AnswerError
+from ai.common.schema import Answer
 from ai.common.utils.outbound import aiohttp_kwargs
 
 from rocketlib import (
@@ -83,10 +81,11 @@ def _failure(e: BaseException) -> str:
 def _reply(answers: list) -> str:
     """The first answer, as the reply to post, or '' when there is none.
 
-    A failed model call or agent run is an error entry (``{'error': {'code': ...,
-    'message': ...}}``, as ``AnswerError`` reads it), not an answer: nothing is
-    posted for it, and the failure is in the task's log. A JSON answer that only
-    has an ``error`` field is posted.
+    A failed model call or agent run is an error entry, as ``Answer.fromResult``
+    reads it (exactly ``{'error': {'code': <known>, 'message': ...}}``, with
+    nothing beside it but ``tokens``): nothing is posted for it, and the failure
+    is in the task's log. Any other JSON answer, even one with its own ``error``
+    field, is posted.
 
     Args:
         answers (list): The result's ``answers`` entries.
@@ -95,12 +94,12 @@ def _reply(answers: list) -> str:
         str: The first answer, or '' when there is none or it is an error.
     """
     first = answers[0] if answers else ''
-    failure = first.get('error') if isinstance(first, dict) else None
-    if isinstance(failure, dict):
-        try:
-            AnswerError.model_validate(failure)
-        except ValidationError:
-            return first
+    try:
+        failure = Answer.fromResult({'answers': [first]}).error
+    except ValueError:
+        # Not a failure: a turn-shaped entry that does not validate, or a value that is neither text nor JSON
+        failure = None
+    if failure is not None:
         debug('Telegram: the pipeline answered with an error; nothing is posted')
         return ''
     return first

@@ -4,16 +4,13 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Question, QuestionType, type PIPELINE_RESULT } from 'rocketride';
+import { Answer, Question, QuestionType, type PIPELINE_RESULT } from 'rocketride';
 import type { ChatMessage, ChatTurnView, TextResult, UseChatMessagesOptions } from '../types';
 import { TurnController, type ChatRequest } from '../turns/turnController';
 
 // =============================================================================
 // extractTextFromResult
 // =============================================================================
-
-/** The codes a failed call's entry can have (AnswerError in the client). */
-const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set(['tools_unsupported', 'invalid_request', 'provider_error']);
 
 /**
  * Extracts displayable text responses from a RocketRide pipeline result.
@@ -27,7 +24,7 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		return out;
 	}
 
-	// A failed model call or agent run is an entry `{ error: { code, message } }` with a known code, not text
+	// A failed model call or agent run is an error entry, as Answer.fromResult reads it, not text
 	const failures: string[] = [];
 	for (const [field, type] of Object.entries(result.result_types)) {
 		if (type !== 'text' && type !== 'answers') continue;
@@ -36,8 +33,9 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		if (Array.isArray(data)) {
 			data.filter((v) => typeof v === 'string' && v.trim()).forEach((v) => out.push({ text: v, key: field }));
 			for (const v of data) {
-				const failure = (v as { error?: { code?: unknown; message?: unknown } } | null)?.error;
-				if (typeof failure?.message === 'string' && failure.message && ANSWER_ERROR_CODES.has(failure.code as string)) failures.push(failure.message);
+				if (v === null || typeof v !== 'object' || Array.isArray(v)) continue;
+				const failure = Answer.fromResult({ answers: [v] } as unknown as PIPELINE_RESULT).error;
+				if (failure?.message) failures.push(failure.message);
 			}
 		} else if (typeof data === 'string' && data.trim()) {
 			out.push({ text: data, key: field });

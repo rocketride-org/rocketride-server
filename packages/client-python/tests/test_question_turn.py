@@ -108,6 +108,13 @@ def test_answer_from_a_json_result_is_a_json_answer_not_an_error():
     assert answer.error is None
     assert answer.getJson() == entry
 
+    # A known code, but keys the response node never writes beside or inside `error`
+    rows = {'error': {'code': 'provider_error', 'message': 'upstream said no', 'details': [1]}, 'rows': [1, 2]}
+    answer = Answer.fromResult({'answers': [rows]})
+
+    assert answer.error is None
+    assert answer.getJson() == rows
+
 
 def test_answer_from_an_error_entry_the_response_node_writes_is_the_error():
     """The fixture's error entry is what the response node writes (a null `reason`); both SDKs read it as the failure."""

@@ -278,7 +278,8 @@ class IInstance(IInstanceBase):
         self._add_stop_reason(answer.agentStopReason)
 
         # A turn, and a failed model call or agent run, is written as one object under the same key,
-        # as a JSON answer already is; Answer.fromResult reads it back.
+        # as a JSON answer already is; Answer.fromResult reads it back. It reads only these keys (and
+        # `role`/`content` in a message, `code`/`message`/`reason` in an error) as a turn or failure.
         if answer.message is not None or answer.error is not None:
             turn = answer.model_dump(include={'message', 'stopReason', 'error', 'tokens'})
             self.instance.currentObject.response[key].append({k: v for k, v in turn.items() if v is not None})

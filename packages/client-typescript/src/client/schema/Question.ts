@@ -109,6 +109,14 @@ export interface AnswerError {
 /** The codes an `AnswerError` can have. */
 const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set<AnswerError['code']>(['tools_unsupported', 'invalid_request', 'provider_error']);
 
+/** The keys of a turn or failure entry, as the response node writes them. */
+const ENTRY_KEYS: ReadonlySet<string> = new Set(['message', 'stopReason', 'error', 'tokens']);
+const MESSAGE_KEYS: ReadonlySet<string> = new Set(['role', 'content']);
+const ERROR_KEYS: ReadonlySet<string> = new Set(['code', 'message', 'reason']);
+
+/** Whether `value` is a plain object whose keys are all in `keys`. */
+const onlyKeys = (value: unknown, keys: ReadonlySet<string>): boolean => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).every((k) => keys.has(k));
+
 /**
  * Defines different types of questions and queries you can ask.
  */
@@ -199,13 +207,13 @@ export class Answer {
 		if (entry === undefined) {
 			throw new Error(`no '${key}' entry in the result`);
 		}
-		// A turn has an assistant `message`, a failure an `error` with a known code; any other object is a JSON answer.
+		// A turn or failure is exactly what the response node writes; anything else is a JSON answer.
 		// The Python Answer.fromResult decides the same way.
-		const turn = (typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? entry : {}) as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
+		const turn = (onlyKeys(entry, ENTRY_KEYS) ? entry : {}) as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
 		const content = turn.message?.content;
-		const isTurn = turn.message?.role === 'assistant' && (typeof content === 'string' || Array.isArray(content));
+		const isTurn = onlyKeys(turn.message, MESSAGE_KEYS) && turn.message?.role === 'assistant' && (typeof content === 'string' || Array.isArray(content));
 		const failure = turn.error;
-		const isFailure = typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code);
+		const isFailure = onlyKeys(failure, ERROR_KEYS) && typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code);
 		const answer = new Answer(!isTurn && !isFailure && typeof entry === 'object' && entry !== null);
 		if (isTurn || isFailure) {
 			answer.message = isTurn ? turn.message : undefined;

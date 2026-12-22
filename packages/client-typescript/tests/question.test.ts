@@ -107,6 +107,13 @@ describe('Question turn mode', () => {
 
 		expect(answer.error).toBeUndefined();
 		expect(answer.getJson()).toEqual(entry);
+
+		// A known code, but keys the response node never writes beside or inside `error`
+		const rows = { error: { code: 'provider_error', message: 'upstream said no', details: [1] }, rows: [1, 2] };
+		const read = Answer.fromResult({ answers: [rows] } as never);
+
+		expect(read.error).toBeUndefined();
+		expect(read.getJson()).toEqual(rows);
 	});
 
 	it('reads the error entry the response node writes, with its null reason, as the failure', () => {

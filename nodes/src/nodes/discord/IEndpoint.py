@@ -54,9 +54,7 @@ depends(requirements)
 import discord
 from discord.ext import commands
 
-from pydantic import ValidationError
-
-from ai.common.schema import AnswerError
+from ai.common.schema import Answer
 from ai.common.utils import parse_bool
 
 from .capture import CaptureWriter, capture_row, is_valid_source_label
@@ -1249,8 +1247,9 @@ class IEndpoint(IEndpointBase):
         Answers are chosen by truthiness, so a blank one (``'\\n'``) would
         otherwise win over a real answer from a later lane.
 
-        A failed model call or agent run is an error entry (``{'error': {'code':
-        ..., 'message': ...}}``, as ``AnswerError`` reads it), not text: it
+        A failed model call or agent run is an error entry, as
+        ``Answer.fromResult`` reads it (exactly ``{'error': {'code': <known>,
+        'message': ...}}``, with nothing beside it but ``tokens``), not text: it
         becomes the error line ``looks_like_error`` knows, so it is suppressed
         and reported as ``model_error``, never posted.
 
@@ -1260,13 +1259,13 @@ class IEndpoint(IEndpointBase):
         Returns:
             str: The answer text, or '' when it is empty or only whitespace.
         """
-        failure = answer.get('error') if isinstance(answer, dict) else None
-        if isinstance(failure, dict):
-            try:
-                failure = AnswerError.model_validate(failure)
-                return f'LLM error: {failure.message or failure.code}'
-            except ValidationError:
-                pass
+        try:
+            failure = Answer.fromResult({'answers': [answer]}).error
+        except ValueError:
+            # Not a failure: a turn-shaped entry that does not validate, or a value that is neither text nor JSON
+            failure = None
+        if failure is not None:
+            return f'LLM error: {failure.message or failure.code}'
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
 

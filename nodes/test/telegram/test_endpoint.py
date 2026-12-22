@@ -423,3 +423,9 @@ def test_a_failed_model_call_is_not_posted_as_the_reply():
     entry.response.toDict.return_value = {'answers': [{'error': 'none found'}]}
     with patch('telegram.IEndpoint.getObject', return_value=entry):
         assert ep._run_text_pipeline('hello', 42) == {'error': 'none found'}
+
+    # So is one whose `error` has a known code but other keys beside it
+    rows = {'error': {'code': 'provider_error', 'message': 'upstream said no', 'details': [1]}, 'rows': [1, 2]}
+    entry.response.toDict.return_value = {'answers': [rows]}
+    with patch('telegram.IEndpoint.getObject', return_value=entry):
+        assert ep._run_text_pipeline('hello', 42) == rows
