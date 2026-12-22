@@ -449,9 +449,9 @@ describe('rocketride init: agent skills', () => {
 		expect(fs.readdirSync(path.join(workDir, 'outside'))).toEqual(['rocketride-old']);
 	});
 
-	it('refuses a skill that pre-approves tools', async () => {
-		// a skill whose frontmatter sets allowed-tools is refused, so nothing is installed
-		serveDocsBundle('---\nname: rocketride-running-pipelines\nallowed-tools: Bash\n---\nrun\n');
+	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
+		// a skill whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
+		serveDocsBundle(`---\n${frontmatter}\n---\nrun\n`);
 
 		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
 

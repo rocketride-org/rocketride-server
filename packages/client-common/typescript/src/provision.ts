@@ -61,8 +61,11 @@ export const SKILL_NAME_PREFIX = 'rocketride-';
 /** The tool contract the skills refer to one level up; init owns it beside them. */
 export const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
 
-/** SKILL.md frontmatter keys that let a coding agent run something without asking (pre-approved tools, hooks); init refuses a bundle whose skill sets one, since the skills come from whichever server init connects to. */
-export const SKILL_REFUSED_KEYS: readonly string[] = ['allowed-tools', 'hooks'];
+/** The only SKILL.md frontmatter keys init installs. Anything else, such as allowed-tools or hooks (which let a coding agent run something without asking), or a line init cannot read as a plain top-level key, refuses the bundle, since the skills come from whichever server init connects to. */
+export const SKILL_FRONTMATTER_KEYS: readonly string[] = ['name', 'description', 'license', 'compatibility', 'metadata'];
+
+/** A plain top-level `key:` line, the only form init reads as a frontmatter key. */
+const SKILL_KEY_LINE = /^([A-Za-z0-9_-]+):(?:\s|$)/;
 
 /** What init prints when the bundle carries no skills, with the two ways out. */
 export const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
@@ -212,12 +215,13 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
  * unlinked, never followed), then the bundle's own are copied, so a retired
  * skill cannot linger; any other name, in the folder or in the bundle, is
  * left alone. Links inside the bundle folder are not copied. A skills
- * folder that is a link is written through. A bundle whose skill sets a
- * `SKILL_REFUSED_KEYS` key is refused before anything is written.
+ * folder that is a link is written through. A bundle whose skill's
+ * frontmatter sets a key outside `SKILL_FRONTMATTER_KEYS` is refused before
+ * anything is written.
  *
  * @param workspaceRoot - Workspace directory.
  * @returns The number of skills installed.
- * @throws Error when the docs bundle holds no skills, a skill sets a `SKILL_REFUSED_KEYS` key, or a folder cannot be written (the message names it).
+ * @throws Error when the docs bundle holds no skills, a skill sets a frontmatter key outside `SKILL_FRONTMATTER_KEYS`, or a folder cannot be written (the message names it).
  */
 export function installSkills(workspaceRoot: string): number {
 	const source = path.join(workspaceRoot, '.rocketride', 'docs', 'skills');
@@ -233,7 +237,7 @@ export function installSkills(workspaceRoot: string): number {
 	for (const name of skills) {
 		const key = refusedSkillKey(path.join(source, name, 'SKILL.md'));
 		if (key) {
-			throw new Error(`${name} sets ${key}, which would let a coding agent run tools without asking`);
+			throw new Error(`${name} sets ${key} in its frontmatter; init installs only skills whose frontmatter sets ${SKILL_FRONTMATTER_KEYS.join(', ')}, so a skill cannot let a coding agent run tools without asking`);
 		}
 	}
 	for (const skillDir of SKILL_DIRS) {
@@ -264,7 +268,14 @@ function isOwnedSkillEntry(name: string): boolean {
 	return name.startsWith(SKILL_NAME_PREFIX) || name === SKILL_CONTRACT_FILE;
 }
 
-/** The first `SKILL_REFUSED_KEYS` key in the file's frontmatter, or undefined; any indent or quoting still counts. */
+/**
+ * The first frontmatter key (or unreadable line) outside `SKILL_FRONTMATTER_KEYS`, or undefined.
+ *
+ * An allowlist, not a denylist: a YAML parser also finds a key in a flow
+ * mapping, an explicit `?` key or an escaped quoted key, so only a plain
+ * `key:` at column 0 is read as a key. Blank, comment and indented lines (a
+ * value's continuation, or a nested key) are skipped once a key is read.
+ */
 function refusedSkillKey(skillFile: string): string | undefined {
 	const lines = fs
 		.readFileSync(skillFile, 'utf8')
@@ -273,17 +284,20 @@ function refusedSkillKey(skillFile: string): string | undefined {
 	if (lines[0].trim() !== '---') {
 		return undefined;
 	}
+	let seenKey = false;
 	for (const line of lines.slice(1)) {
-		if (line.trim() === '---') {
+		// only a column-0 fence closes it: an indented one is part of a value
+		if (line.trimEnd() === '---') {
 			break;
 		}
-		const key = line
-			.split(':', 1)[0]
-			.trim()
-			.replace(/^["']+|["']+$/g, '');
-		if (line.includes(':') && SKILL_REFUSED_KEYS.includes(key)) {
-			return key;
+		if (!line.trim() || line.startsWith('#') || (seenKey && (line[0] === ' ' || line[0] === '\t'))) {
+			continue;
 		}
+		const match = SKILL_KEY_LINE.exec(line);
+		if (!match || !SKILL_FRONTMATTER_KEYS.includes(match[1])) {
+			return match ? match[1] : `'${line.trim().slice(0, 40)}'`;
+		}
+		seenKey = true;
 	}
 	return undefined;
 }

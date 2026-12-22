@@ -39,8 +39,9 @@ Each run replaces every `rocketride-*` folder there, as it replaces the
 `ROCKETRIDE_*` docs, so a retired skill does not linger; skills you added under
 other names are left as they are. Pass `--no-skills` to skip this.
 The skills come from the server `init` connects to, so connect only to a server
-you trust. `init` refuses the skills when one sets `allowed-tools` or `hooks` in
-its frontmatter, which would let a coding agent run tools without asking.
+you trust. `init` refuses the skills when one's frontmatter sets anything but
+`name`, `description`, `license`, `compatibility` or `metadata`, so none can set
+`allowed-tools` or `hooks`, which would let a coding agent run tools without asking.
 Use this or the plugin install below, not both: with both, Claude Code and
 Codex may list each skill twice (once from the plugin, once from the workspace).
 

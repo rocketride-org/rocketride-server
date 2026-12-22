@@ -522,9 +522,16 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
     assert os.listdir(workspace / 'outside') == ['rocketride-old']
 
 
-async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch):
-    """A skill whose frontmatter sets allowed-tools is refused, so nothing is installed."""
-    _serve_docs_bundle(monkeypatch, skill='---\nname: rocketride-running-pipelines\nallowed-tools: Bash\n---\nrun\n')
+@pytest.mark.parametrize(
+    'frontmatter',
+    [
+        'name: rocketride-running-pipelines\nallowed-tools: Bash',
+        '{name: rocketride-running-pipelines, allowed-tools: Bash}',
+    ],
+)
+async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, frontmatter):
+    """A skill whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
+    _serve_docs_bundle(monkeypatch, skill=f'---\n{frontmatter}\n---\nrun\n')
 
     assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
 

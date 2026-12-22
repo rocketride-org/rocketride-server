@@ -70,10 +70,14 @@ SKILL_NAME_PREFIX = 'rocketride-'
 # The tool contract the skills refer to one level up; init owns it beside them
 SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md'
 
-# SKILL.md frontmatter keys that let a coding agent run something without
-# asking (pre-approved tools, hooks); init refuses a bundle whose skill sets one,
-# since the skills come from whichever server init connects to
-SKILL_REFUSED_KEYS = ('allowed-tools', 'hooks')
+# The only SKILL.md frontmatter keys init installs. Anything else, such as
+# allowed-tools or hooks (which let a coding agent run something without
+# asking), or a line init cannot read as a plain top-level key, refuses the
+# bundle, since the skills come from whichever server init connects to
+SKILL_FRONTMATTER_KEYS = ('name', 'description', 'license', 'compatibility', 'metadata')
+
+# A plain top-level ``key:`` line, the only form init reads as a frontmatter key
+_SKILL_KEY_LINE = re.compile(r'([A-Za-z0-9_-]+):(?:\s|$)')
 
 # What init prints when the bundle carries no skills, with the two ways out
 SKILLS_MISSING_MESSAGE = (
@@ -259,7 +263,8 @@ def install_skills(workspace_root: str) -> int:
     a retired skill cannot linger; any other name, in the folder or in the
     bundle, is left alone. Links inside the bundle folder are not copied.
     A skills folder that is a link is written through. A bundle whose skill
-    sets a ``SKILL_REFUSED_KEYS`` key is refused before anything is written.
+    frontmatter sets a key outside ``SKILL_FRONTMATTER_KEYS`` is refused
+    before anything is written.
 
     Args:
         workspace_root: Workspace directory.
@@ -269,7 +274,7 @@ def install_skills(workspace_root: str) -> int:
 
     Raises:
         RuntimeError: When the docs bundle holds no skills, a skill sets a
-            ``SKILL_REFUSED_KEYS`` key, or a folder
+            frontmatter key outside ``SKILL_FRONTMATTER_KEYS``, or a folder
             cannot be written (the message names it).
     """
     source = os.path.join(workspace_root, '.rocketride', 'docs', 'skills')
@@ -287,7 +292,10 @@ def install_skills(workspace_root: str) -> int:
     for name in skills:
         key = _refused_skill_key(os.path.join(source, name, 'SKILL.md'))
         if key:
-            raise RuntimeError(f'{name} sets {key}, which would let a coding agent run tools without asking')
+            raise RuntimeError(
+                f'{name} sets {key} in its frontmatter; init installs only skills whose frontmatter sets '
+                f'{", ".join(SKILL_FRONTMATTER_KEYS)}, so a skill cannot let a coding agent run tools without asking'
+            )
     for skill_dir in SKILL_DIRS:
         target = os.path.join(workspace_root, skill_dir)
         try:
@@ -317,17 +325,28 @@ def _is_owned_skill_entry(name: str) -> bool:
 
 
 def _refused_skill_key(skill_file: str) -> Optional[str]:
-    """The first ``SKILL_REFUSED_KEYS`` key in the file's frontmatter, or None; any indent or quoting still counts."""
+    """The first frontmatter key (or unreadable line) outside ``SKILL_FRONTMATTER_KEYS``, or None.
+
+    An allowlist, not a denylist: a YAML parser also finds a key in a flow
+    mapping, an explicit ``?`` key or an escaped quoted key, so only a plain
+    ``key:`` at column 0 is read as a key. Blank, comment and indented lines
+    (a value's continuation, or a nested key) are skipped once a key is read.
+    """
     with open(skill_file, encoding='utf-8', errors='replace', newline='') as f:
         lines = f.read().lstrip('\ufeff').split('\n')
     if not lines or lines[0].strip() != '---':
         return None
+    seen_key = False
     for line in lines[1:]:
-        if line.strip() == '---':
+        # only a column-0 fence closes it: an indented one is part of a value
+        if line.rstrip() == '---':
             break
-        key = line.split(':', 1)[0].strip().strip('"\'')
-        if ':' in line and key in SKILL_REFUSED_KEYS:
-            return key
+        if not line.strip() or line.startswith('#') or (seen_key and line[0] in ' \t'):
+            continue
+        match = _SKILL_KEY_LINE.match(line)
+        if not match or match.group(1) not in SKILL_FRONTMATTER_KEYS:
+            return match.group(1) if match else f"'{line.strip()[:40]}'"
+        seen_key = True
     return None
 
 
