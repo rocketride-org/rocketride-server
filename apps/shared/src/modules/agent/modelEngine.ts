@@ -317,10 +317,13 @@ const textOnly = new Set<string>();
 const LLM_ERROR_PREFIX = '**LLM error** — ';
 
 /**
- * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, and a malformed
- * key's wording). Only an answer's text means this: a thrown 401 may be the user's RocketRide session.
+ * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, a malformed
+ * key's wording, and the sentence a node gives a refused key, `<node>: <service> refused the key: …`,
+ * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only an answer's text means this: a
+ * thrown 401 may be the user's RocketRide session. Only the agent's own model pipelines are read here, so
+ * a tool node's refusal never reaches this.
  */
-const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|invalid[ _-]+(?:[\w-]+[ _-]+)?api[ _-]?key|api[ _-]?key not valid/i;
+const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|refused the key\b|invalid[ _-]+(?:[\w-]+[ _-]+)?api[ _-]?key|api[ _-]?key not valid/i;
 
 /** The provider is busy or down: asking again now would bill again and likely fail. */
 const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|timed out/i;
@@ -550,4 +553,38 @@ export async function readModelOffers(client: ClientGetter): Promise<ProviderOff
 	if (!c) return null;
 	const reach = await readReach(c);
 	return reach ? [...reach.offers] : null;
+}
+
+// =============================================================================
+// THE START SCREEN
+// =============================================================================
+
+/** What a start screen needs before a first turn: the providers a turn asks among, and which of them can answer now. */
+export interface ModelSetup {
+	/**
+	 * Every provider the model menu shows, by title, each with the connection its pipeline's name (the type's
+	 * standard name) finds for the person, its line and its type's label: the providers a turn asks among.
+	 */
+	readonly providers: readonly ProviderOffer[];
+	/** The providers whose connection can serve now. */
+	readonly ready: readonly ProviderOffer[];
+	/** The providers `providers` lacks because their node could not be read: a turn on one of them keeps it (turnModel). */
+	readonly unread: readonly ProviderId[];
+}
+
+/**
+ * Reads what the start screen shows about models, fresh, by the same read the model menu and a turn make. A
+ * read that cannot say is no setup: when the providers or the connections cannot be read, or a provider's node
+ * could not be read and no other provider can serve. A provider whose node could not be read is named in `unread`.
+ *
+ * @returns The setup; null when it cannot be told which providers can answer. Never rejects.
+ */
+export async function readModelSetup(client: ClientGetter): Promise<ModelSetup | null> {
+	const c = client();
+	if (!c) return null;
+	const reach = await readReach(c);
+	if (!reach) return null;
+	// step: a provider whose node could not be read may be the one that can serve: nothing can be told yet
+	if (reach.reachable.length === 0 && reach.unread.length > 0) return null;
+	return { providers: reach.offers, ready: reach.reachable, unread: reach.unread };
 }

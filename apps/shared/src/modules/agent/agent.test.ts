@@ -1050,6 +1050,17 @@ test("the model a turn asks keeps the selected provider when only its connection
 	assert.deepEqual(modelAmong([anthropic, openai], [undefined, undefined], [openai] as never), { provider: 'openai', model: 'gpt-5.2' });
 });
 
+test("the start screen's pick keeps the conversation's own model on a provider whose node could not be read, as the turn does", () => {
+	const [anthropic] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	let last: ModelChoice | undefined;
+	setAgentHost({ ...hostOver(workspace({}).vfs), lastModel: { read: () => last, write: (choice) => void (last = choice) } });
+	const session = AgentSession.newSession();
+	const own = { provider: 'openai', model: 'gpt-6-sol' };
+	session.setModel(own);
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic], ['openai']), own, "OpenAI's node could not be read: the conversation's model is kept");
+	assert.deepEqual(session.modelAmong([anthropic], [anthropic]), { provider: 'anthropic', model: 'claude-sonnet-5-5' }, 'OpenAI is gone: the start among those that can serve');
+});
+
 test("a new conversation with nothing picked starts on Anthropic's node default and keeps it; with no model to give it and none readable, its turn fails saying so and sends nothing", async () => {
 	const engine = connectedEngine({ now: 'good' }, [doneReply('Answered.')]);
 	const written = store(engine);
@@ -1119,4 +1130,71 @@ test('a turn reports its end, each model request and each tool call, with real t
 	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'models/gemini-3.1-pro-preview', modelListed: true })('agent_tool:call', call);
 	turnReport(report, { turnId: ended.turnId, conversationId: session.sessionId, model: 'acme-private-llama', modelListed: false })('agent_tool:call', call);
 	assert.deepEqual(named, ['models/gemini-3.1-pro-preview', 'other']);
+});
+
+// =============================================================================
+// THE FIRST RUN: THE MODEL'S OWN CONNECTION
+// =============================================================================
+
+test("a node's sentence for a key its provider refused is the provider refusing the key in the connection the pipeline names", async () => {
+	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
+	const said = '**LLM error** — llm_anthropic_1: Anthropic refused the key: fix the connection';
+	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, submit: async () => ({ token: 'tk', answers: [said] }) }) as never)
+		.send({ kind: 'text', spec: question })
+		.catch((error: unknown) => error);
+	assert.ok(failure instanceof ModelFailure);
+	assert.deepEqual({ state: failure.key?.state, name: failure.key?.name, billed: failure.billed }, { state: 'rejected', name: 'Anthropic', billed: false });
+});
+
+test("a first turn that ends on the model's own connection card keeps no model, so Continue asks the provider that can serve by then", async () => {
+	let rows = [connection('user', 'anthropic')];
+	const asked: string[] = [];
+	store({
+		submit: async (o: Submitted) => {
+			asked.push(o.name);
+			// step: the list said Anthropic's connection serves, but the start finds none by its name
+			if (o.name === addressOf('anthropic')) throw authRequired('anthropic');
+			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
+			return { token: `tk_${o.name}`, answers: [doneReply('Answered.')] };
+		},
+		credentials: connectionReads(() => rows),
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: refused } = await session.execute('Build it.', undefined, turn());
+	assert.deepEqual({ kind: refused.request?.kind, node: refused.request?.node, model: session.model, open: session.hasOpenRequest }, { kind: 'connection', node: undefined, model: undefined, open: true });
+	// step: Anthropic's connection is off now, and the person added their own OpenAI one
+	rows = [connection('user', 'anthropic', { status: 'disabled' }), connection('user', 'openai')];
+	const { turn: answered } = await session.execute(CONTINUE_TEXT, undefined, turn());
+	assert.deepEqual({ outcome: answered.outcome, asked: asked[asked.length - 1], model: session.model, open: session.hasOpenRequest }, { outcome: 'done', asked: addressOf('openai'), model: { provider: 'openai', model: 'gpt-5.2' }, open: false });
+});
+
+test('a first turn that ends on a connection ask_user asked for (a node of a pipeline) keeps the model it ran on for Continue', async () => {
+	const sent: Array<[string, string]> = [];
+	const replies = [planReply(['ask_user', { question: 'llm_openai_1 needs the OpenAI Prod connection.', kind: 'connection', node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod' }]), doneReply('Answered.')];
+	store({
+		submit: async (o: Submitted) => {
+			sent.push([o.name, o.params.model]);
+			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
+			return { token: `tk_${o.name}`, answers: [replies.shift()] };
+		},
+	});
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = AgentSession.newSession();
+	const { turn: asked } = await session.execute('Build the support bot.', undefined, turn());
+	assert.deepEqual({ kind: asked.request?.kind, node: asked.request?.node, model: session.model }, { kind: 'connection', node: 'llm_openai_1', model: { provider: 'anthropic', model: 'claude-sonnet-5-5' } });
+	await session.execute(CONTINUE_TEXT, undefined, turn());
+	assert.deepEqual(sent[sent.length - 1], [addressOf('anthropic'), 'claude-sonnet-5-5']);
+});
+
+test('a conversation remembers the error row it was loaded ending on, and only that one', async () => {
+	const failed = '44444444-4444-4444-8444-444444444441';
+	const answered = '44444444-4444-4444-8444-444444444442';
+	const row = (id: number, sender: 'user' | 'bot', isError?: true): ChatMessage => ({ id, text: `row ${id}`, sender, timestamp: '09:00', ...(isError ? { isError } : {}) });
+	store({}, [
+		{ version: 2, sessionId: failed, title: 'Failed', date: 1, contextRefs: [], messages: [row(1, 'user'), row(2, 'bot', true)] },
+		{ version: 2, sessionId: answered, title: 'Answered', date: 1, contextRefs: [], messages: [row(1, 'user'), row(2, 'bot', true), row(3, 'user'), row(4, 'bot')] },
+	]);
+	assert.equal((await AgentSession.getSession(failed)).restoredError, 2);
+	assert.equal((await AgentSession.getSession(answered)).restoredError, undefined, 'an error the thread went on from is not its last row');
 });
