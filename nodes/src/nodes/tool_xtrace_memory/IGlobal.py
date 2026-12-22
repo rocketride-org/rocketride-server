@@ -21,12 +21,7 @@ from typing import List, Optional
 
 import httpx
 
-from rocketlib import ConfigError, IGlobalBase
-
-#: The refusal of a pipeline that still sets the retired User id
-USER_ID_RETIRED = (
-    "xTrace Memory no longer takes a User id: each caller's memory is kept under their own user; remove the setting"
-)
+from rocketlib import IGlobalBase
 
 #: xTrace's regions; a connection's custom endpoint is used in their place
 XTRACE_REGIONS = {
@@ -71,14 +66,10 @@ class IGlobal(IGlobalBase):
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops the
-        # node at start, as it did before the connection
+        # node at start, as it did before the connection. The retired User id is one: the schema still declares it
+        # (hidden) so a pipeline saved with the old empty value starts, and its pattern refuses a set one here as
+        # validate and publish do, in the same words, quoting no id
         config = self.config
-
-        # The retired User id: the schema still declares it (hidden) so a pipeline saved with the old empty value
-        # starts; a value would mean the person expects one user's memory for every caller, which the node no longer
-        # keeps, so it is refused rather than ignored. The value is not quoted: it is that person's id
-        if str(config.get('user_id') or '').strip():
-            raise ConfigError(USER_ID_RETIRED)
 
         # The groups and the agent and app ids are the node's setting, not a param: a call does not set them.
         # The user is not among them: it is each call's caller. An absent or None value is no scope on that axis

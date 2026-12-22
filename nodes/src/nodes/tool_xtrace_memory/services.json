@@ -20,8 +20,9 @@
 	//		The user is never a setting: it is each call's caller. The old
 	//		user_id stays declared and hidden (listed, so the engine's schema
 	//		holds it, as only a listed name is resolved) only so a pipeline
-	//		saved with it empty still starts; beginGlobal refuses a non-empty
-	//		one. The key, the org id and the endpoint are the node's
+	//		saved with it empty still starts; its pattern refuses a non-empty
+	//		one wherever the config is resolved (validate, publish, start).
+	//		The key, the org id and the endpoint are the node's
 	//		connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
@@ -66,7 +67,9 @@
 			"type": "string",
 			"optional": true,
 			"title": "User id (no longer used)",
-			"description": "No longer used, and must be empty: each caller's memory is kept under their own user. Declared, hidden, so a pipeline saved with the old empty setting still starts; one that sets a user id is refused at start."
+			"description": "No longer used, and must be empty: each caller's memory is kept under their own user. Declared, hidden, so a pipeline saved with the old empty setting still starts; one that sets a user id is refused at validate, at publish and at start.",
+			"pattern": "^[ \\t\\r\\n]*$",
+			"patternDescription": "must be empty: xTrace Memory no longer takes a User id, since each caller's memory is kept under their own user; remove the setting"
 		},
 		"xtrace_memory.group_ids": {
 			"type": "string",
