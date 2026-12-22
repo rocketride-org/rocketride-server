@@ -21,19 +21,32 @@ import { DeveloperIdGateLoading, DeveloperIdGatePage } from './DeveloperIdGate';
 test('an org admin is offered the claim form: the id field and Register', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
 	assert.match(html, /Register your organization(&#x27;|')s developer id/);
+	assert.match(html, /set once for the whole organization/);
 	assert.match(html, /Acme Labs has no developer id yet/);
 	assert.match(html, /nothing runs, deploys or publishes until it is set/);
 	assert.match(html, /cannot be changed afterwards/);
 	assert.match(html, /placeholder="developer id \(e\.g\. acme_labs\)"/);
 	assert.match(html, />Register</);
+	// the public name, required, above the id
+	assert.equal((html.match(/<input/g) ?? []).length, 2);
+	assert.ok(html.indexOf('Public name') < html.indexOf('Developer id'));
 });
 
-test('a member is told the org admin must set it, and is offered no form', () => {
+test('a workspace with a default name and no signed-in account opens with an empty public name, and Register is off', () => {
+	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: true, organizationId: 'org-1', organizationName: "Jordan's Workspace" }} />);
+	assert.match(html, /<button[^>]*disabled=""[^>]*>Register<\/button>/);
+	// a personal workspace reads as one
+	assert.match(html, /Your workspace has no developer id yet\./);
+	assert.match(html, /set once for the whole workspace/);
+});
+
+test('a member is told only an admin can set it, names no one, and is offered no form', () => {
 	const html = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1' }} />);
-	assert.match(html, /admin must set it/);
-	assert.match(html, /Your organization has no developer id yet/);
+	assert.match(html, /Only an admin of your workspace can set it\./);
 	assert.doesNotMatch(html, /<input/);
 	assert.doesNotMatch(html, />Register</);
+	const named = renderToStaticMarkup(<DeveloperIdGatePage gate={{ state: 'blocked', canRegister: false, organizationId: 'org-1', organizationName: 'Acme Labs' }} />);
+	assert.match(named, /Only an admin of your workspace can set it\./);
 });
 
 test('the loading state draws a neutral message, and neither the form nor the product', () => {

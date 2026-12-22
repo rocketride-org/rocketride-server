@@ -121,6 +121,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    utils.refuse_login = _load_from_path('ai.common.address_login', _UTILS_DIR / 'address_login.py').refuse_login
 
     falkordb = types.ModuleType('falkordb')
     falkordb.FalkorDB = object
@@ -1092,7 +1093,7 @@ def test_execute_lane_announces_a_cut_result(count):
 
 
 # ---------------------------------------------------------------------------
-# Connection profiles: manual (host/port) and URL
+# Connecting: the connection's host and port, or its URL
 # ---------------------------------------------------------------------------
 
 
@@ -1156,11 +1157,8 @@ def graph_listing_client(monkeypatch):
     return _GraphListingFalkorDB
 
 
-def test_manual_profile_connects_with_host_and_port(recording_client):
-    """The pre-existing profile must keep building the client from host/port."""
-    _glb_mod.IGlobal._connect(
-        {'mode': 'manual', 'host': 'localhost', 'port': 6379, 'username': 'u', 'password': 'p', 'tls': True}
-    )
+def test_a_host_and_port_connection_builds_the_client_from_them(recording_client):
+    _glb_mod.IGlobal._connect({'host': 'localhost', 'port': 6379, 'username': 'u', 'password': 'p', 'tls': True})
 
     assert recording_client.last_url is None
     assert recording_client.last_kwargs == {
@@ -1194,16 +1192,16 @@ def test_a_url_the_parser_cannot_read_is_refused_in_fixed_words_never_its_own(mo
     url = 'falkor://falkordb:pw-start/rest-of-it@falkor.example.com:6379'
 
     with pytest.raises(ValueError) as refused:
-        _glb_mod.IGlobal._connect({'mode': 'url', 'url': url, 'password': password})
+        _glb_mod.IGlobal._connect({'url': url, 'password': password})
 
     message = str(refused.value)
     assert message.startswith('FalkorDB: ') and 'could not be read' in message
     assert 'pw-start' not in message and 'rest-of-it' not in message and 'falkor.example.com' not in message
 
 
-def test_url_profile_connects_from_url(recording_client):
+def test_a_url_connection_connects_from_its_url(recording_client):
     url = 'falkor://falkordb:s3cret@r-6jissuruar.instance-ytljliglb.us-east-1.aws.cloud:53939'
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': f'  {url}  '})
+    _glb_mod.IGlobal._connect({'url': f'  {url}  '})
 
     # No password field set -> the URL is passed through untouched.
     assert recording_client.last_url == url
@@ -1212,14 +1210,14 @@ def test_url_profile_connects_from_url(recording_client):
 
 def test_password_field_replaces_the_one_embedded_in_the_url(recording_client):
     """The field is the single source of truth: redis-py must not prefer the URL."""
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkor://falkordb:stale@host:53939', 'password': 'current'})
+    _glb_mod.IGlobal._connect({'url': 'falkor://falkordb:stale@host:53939', 'password': 'current'})
 
     assert recording_client.last_url == 'falkor://falkordb@host:53939'
     assert recording_client.last_kwargs == {'password': 'current'}
 
 
 def test_password_field_fills_in_a_url_without_credentials(recording_client):
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkor://falkordb@host:53939', 'password': 'secret'})
+    _glb_mod.IGlobal._connect({'url': 'falkor://falkordb@host:53939', 'password': 'secret'})
 
     assert recording_client.last_url == 'falkor://falkordb@host:53939'
     assert recording_client.last_kwargs == {'password': 'secret'}
@@ -1233,18 +1231,18 @@ def test_a_tls_connection_trusts_the_operator_ca(monkeypatch, recording_client):
     pem = private_ca('FalkorDB test operator CA')
     monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
 
-    kwargs = _glb_mod.IGlobal._client_kwargs({'mode': 'manual', 'host': 'db.internal', 'tls': True})
+    kwargs = _glb_mod.IGlobal._client_kwargs({'host': 'db.internal', 'tls': True})
     assert kwargs['ssl'] is True
     assert kwargs['ssl_ca_data'] == pem.strip()
 
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'rediss://falkordb@host:53939', 'password': 'secret'})
+    _glb_mod.IGlobal._connect({'url': 'rediss://falkordb@host:53939', 'password': 'secret'})
     assert recording_client.last_kwargs == {'password': 'secret', 'ssl_ca_data': pem.strip()}
     # falkors:// is falkordb's own spelling of TLS, as rediss:// is
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'falkors://falkordb@host:53939'})
+    _glb_mod.IGlobal._connect({'url': 'falkors://falkordb@host:53939'})
     assert recording_client.last_kwargs == {'ssl_ca_data': pem.strip()}
 
     # A plain redis:// URL is not TLS: nothing is added
-    _glb_mod.IGlobal._connect({'mode': 'url', 'url': 'redis://falkordb@host:53939'})
+    _glb_mod.IGlobal._connect({'url': 'redis://falkordb@host:53939'})
     assert recording_client.last_kwargs == {}
 
 
@@ -1265,75 +1263,36 @@ def test_url_without_password_strips_only_the_password(url, expected):
 
 
 @pytest.mark.parametrize('url', ['http://host:6379', 'host:6379', 'bolt://host:7687'])
-def test_url_profile_rejects_unsupported_schemes(url):
+def test_a_url_with_a_scheme_falkordb_does_not_take_is_refused(url):
     with pytest.raises(ValueError, match='Unsupported FalkorDB URL scheme'):
-        _glb_mod._connection_url({'mode': 'url', 'url': url})
+        _glb_mod._connection_url({'url': url})
 
 
-def test_url_profile_requires_a_url():
-    """An empty URL in the URL profile must fail, not silently hit localhost."""
-    with pytest.raises(ValueError, match='FalkorDB URL is required'):
-        _glb_mod._connection_url({'mode': 'url', 'url': ''})
+@pytest.mark.parametrize(
+    ('url', 'masked'),
+    [
+        ('http://falkordb:s3cret@host:53939', 'http://***@host:53939'),
+        ('http://host/f.sock?db=0&password=s3cret', 'http://host/f.sock?db=0&password=***'),
+    ],
+)
+def test_a_refused_url_is_quoted_with_its_login_masked(url, masked):
+    """A URL carries its password in the authority, or in the query string as unix:// does."""
+    with pytest.raises(ValueError) as refused:
+        _glb_mod._connection_url({'url': url})
+    assert 's3cret' not in str(refused.value) and masked in str(refused.value)
 
 
-def test_manual_profile_has_no_url():
-    assert _glb_mod._connection_url({'mode': 'manual', 'host': 'localhost'}) == ''
-
-
-def test_legacy_flat_config_still_uses_host_port(recording_client):
-    """Pipelines saved before profiles existed carry no 'mode' key at all."""
-    _glb_mod.IGlobal._connect({'host': 'db.internal', 'port': 6380})
-
-    assert recording_client.last_url is None
-    assert recording_client.last_kwargs == {'host': 'db.internal', 'port': 6380}
-
-
-def test_probe_does_not_leak_url_credentials(monkeypatch, recording_client):
-    """A failed probe is logged: the password in the URL must not reach the log."""
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-    monkeypatch.setattr(
-        recording_client, 'from_url', classmethod(lambda cls, url, **kw: (_ for _ in ()).throw(_StubRedisError('nope')))
-    )
-
-    glb = _FakeGlobal(_FakeGraph())
-    glb._probe_connection({'mode': 'url', 'url': 'falkor://falkordb:s3cret@host:53939'})
-
-    assert messages and 's3cret' not in messages[0]
-    assert 'falkor://***@host:53939' in messages[0]
-
-
-def test_probe_does_not_leak_unix_socket_password(monkeypatch, recording_client):
-    """A unix:// URL carries its password in the query string, not the authority."""
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-    monkeypatch.setattr(
-        recording_client, 'from_url', classmethod(lambda cls, url, **kw: (_ for _ in ()).throw(_StubRedisError('nope')))
-    )
-
-    glb = _FakeGlobal(_FakeGraph())
-    glb._probe_connection({'mode': 'url', 'url': 'unix:///tmp/f.sock?db=0&password=s3cret'})
-
-    assert messages and 's3cret' not in messages[0]
-    assert 'unix:///tmp/f.sock?db=0&password=***' in messages[0]
-
-
-def test_probe_reports_missing_host_on_manual_profile(monkeypatch):
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection({'mode': 'manual', 'host': ''})
-
-    assert messages == ['host is required']
+def test_a_host_and_port_connection_has_no_url():
+    assert _glb_mod._connection_url({'host': 'localhost'}) == ''
 
 
 # ---------------------------------------------------------------------------
 # #2155: a read-only node silently fell back to querying the unrelated
 # default graph "agent" instead of the one actually configured, surfacing a
 # cryptic "ERR Invalid graph operation on empty key" only on the first
-# query. _open_driver now fails fast, and _probe_connection warns at save
-# time, when the configured graph does not exist -- unless a write path is
-# enabled, since FalkorDB creates a graph lazily on its first write.
+# query. A read-only call now fails fast when the configured graph does not
+# exist -- unless a write path is enabled, since FalkorDB creates a graph
+# lazily on its first write.
 # ---------------------------------------------------------------------------
 
 
@@ -1344,10 +1303,17 @@ def test_resolve_graph_name_falls_back_on_absent_empty_or_blank():
     assert _glb_mod._resolve_graph_name({'graph': 'changeimpact'}) == 'changeimpact'
 
 
+def _opened(config):
+    """A global whose driver is opened on a host and port connection and the node's ``config``."""
+    glb = _FakeGlobal(_FakeGraph())
+    glb.connection = {'host': 'localhost'}
+    glb._open_driver(config)
+    return glb
+
+
 def test_a_read_only_call_raises_when_the_configured_graph_is_missing(graph_listing_client):
     graph_listing_client.graphs_to_list = ['other-graph']
-    glb = _FakeGlobal(_FakeGraph())
-    glb._open_driver({'mode': 'manual', 'host': 'localhost', 'graph': 'agent'})
+    glb = _opened({'graph': 'agent'})
 
     assert glb.graph_known is False
     with pytest.raises(Exception, match='FalkorDB graph "agent" does not exist.*other-graph'):
@@ -1356,8 +1322,7 @@ def test_a_read_only_call_raises_when_the_configured_graph_is_missing(graph_list
 
 def test_a_graph_created_after_start_is_found_by_the_next_read_only_call(graph_listing_client):
     graph_listing_client.graphs_to_list = []
-    glb = _FakeGlobal(_FakeGraph())
-    glb._open_driver({'mode': 'manual', 'host': 'localhost', 'graph': 'agent'})
+    glb = _opened({'graph': 'agent'})
 
     graph_listing_client.graphs_to_list = ['agent']
     glb.require_graph(_settings())
@@ -1367,9 +1332,7 @@ def test_a_graph_created_after_start_is_found_by_the_next_read_only_call(graph_l
 
 def test_open_driver_succeeds_when_the_configured_graph_exists(graph_listing_client):
     graph_listing_client.graphs_to_list = ['changeimpact', 'other']
-    glb = _FakeGlobal(_FakeGraph())
-
-    glb._open_driver({'mode': 'manual', 'host': 'localhost', 'graph': 'changeimpact'})
+    glb = _opened({'graph': 'changeimpact'})
 
     assert glb.graph_name == 'changeimpact'
     assert glb.graph_known is True
@@ -1382,65 +1345,13 @@ def test_a_write_capable_call_skips_the_graph_check(graph_listing_client, flag):
     call may legitimately target one that does not exist yet.
     """
     graph_listing_client.graphs_to_list = []  # nothing exists yet
-    glb = _FakeGlobal(_FakeGraph())
-
-    glb._open_driver({'mode': 'manual', 'host': 'localhost', 'graph': 'brand-new'})
+    glb = _opened({'graph': 'brand-new'})
     glb.require_graph(_settings(**{flag: True}))  # did not raise
 
     assert glb.graph_name == 'brand-new'
     # The gate is the call's: a read-only call on the same control is still refused
     with pytest.raises(Exception, match='FalkorDB graph "brand-new" does not exist'):
         glb.require_graph(_settings())
-
-
-def test_probe_warns_when_the_configured_graph_is_missing(monkeypatch, graph_listing_client):
-    graph_listing_client.graphs_to_list = ['changeimpact']
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection({'mode': 'manual', 'host': 'localhost', 'graph': 'agent'})
-
-    assert len(messages) == 1
-    assert 'FalkorDB graph "agent" was not found' in messages[0]
-    assert 'changeimpact' in messages[0]
-
-
-def test_probe_is_silent_about_the_graph_when_it_already_exists(monkeypatch, graph_listing_client):
-    graph_listing_client.graphs_to_list = ['agent']
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection({'mode': 'manual', 'host': 'localhost', 'graph': 'agent'})
-
-    assert messages == []
-
-
-@pytest.mark.parametrize('flag', ['allow_writes', 'allow_execute'])
-def test_probe_does_not_warn_about_a_missing_graph_when_a_write_path_is_enabled(
-    monkeypatch, graph_listing_client, flag
-):
-    graph_listing_client.graphs_to_list = []
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection(
-        {'mode': 'manual', 'host': 'localhost', 'graph': 'brand-new', flag: True}
-    )
-
-    assert messages == []
-
-
-def test_probe_still_reports_a_connection_failure_when_a_write_path_is_enabled(monkeypatch, graph_listing_client):
-    """The write-capable early-out skips only the graph-existence check --
-    a real connection failure must still be reported either way.
-    """
-    graph_listing_client.raise_on_list = _StubRedisError('connection refused')
-    messages = []
-    monkeypatch.setattr(_glb_mod, 'warning', messages.append)
-
-    _FakeGlobal(_FakeGraph())._probe_connection({'mode': 'manual', 'host': 'localhost', 'allow_writes': True})
-
-    assert any('Could not connect to FalkorDB' in m for m in messages)
 
 
 def test_reflect_schema_failure_does_not_break_begin(monkeypatch):

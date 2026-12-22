@@ -174,7 +174,9 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
         **_PROJECT_ID_PROP,
         'source_id': {
             'type': 'string',
-            'description': 'Id of the source component the schedule fires; must exist in the deployed version',
+            'description': 'Id of the source the schedule fires, in the deployed version: one that runs by itself, '
+            "never a request source (webhook, chat), a listener only with ttl. To clear ('manual'), any component "
+            'of that version',
         },
         'schedule': {
             'type': 'string',
@@ -184,7 +186,8 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
         'ttl': {
             'type': 'integer',
             'minimum': 1,
-            'description': 'Optional run window in seconds; omit to run each task until the pipeline finishes',
+            'description': 'Optional run window in seconds; omit to run each task until the pipeline finishes. '
+            "Required to set one on a listener source, which never finishes by itself; not needed to clear ('manual')",
         },
     },
     'required': ['project_id', 'source_id', 'schedule', 'team_id'],
@@ -193,7 +196,8 @@ _DEPLOY_SET_SCHEDULE_SCHEMA = {
 _MISSING_HINTS = {
     'project_id': "pass the pipeline's project_id (or projectId from a deploy_list row)",
     'team_id': "pass teamId from a deploy_list row, or '@me' for your personal space",
-    'source_id': 'pass the id of a source component in the deployed pipeline',
+    'source_id': 'pass the id of a source in the deployed pipeline that runs by itself '
+    "(to clear with 'manual', of the component whose schedule goes)",
     'schedule': "pass a 5-field cron expression, or 'manual' to clear the schedule",
 }
 
@@ -547,8 +551,10 @@ def register(registry: ToolRegistry) -> None:
     registry.register(
         'deploy_set_schedule',
         "Set or clear ('manual') the cron schedule of one source on a team's deployment (deploy_to_team "
-        'first). source_id must be a source component of the deployed version; schedules fire only '
-        'while the deployment is enabled.',
+        'first). To set one, source_id must be a source of the deployed version that runs by itself (a scan); '
+        'a request source (webhook, chat, dropper, tools) is started by its callers and takes no schedule, and '
+        "a listener (Telegram, Discord) takes one only with ttl. Clearing ('manual') works on any component of "
+        'the deployed version, without ttl. Schedules fire only while the deployment is enabled.',
         _DEPLOY_SET_SCHEDULE_SCHEMA,
         hints=ToolHints(
             read_only=False,

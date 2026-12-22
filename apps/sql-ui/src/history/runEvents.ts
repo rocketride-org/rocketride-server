@@ -38,12 +38,12 @@ type RunListener = (endpointKey: string, entry: HistoryEntry) => void;
 const listeners = new Set<RunListener>();
 
 /**
- * Announce that one statement finished on one connection.
+ * Announce that one statement finished on one database.
  *
  * Listener failures are swallowed: recording is a side channel and must never
  * surface as a query failure.
  *
- * @param endpointKey - The connection's stable endpoint key.
+ * @param endpointKey - The database's stable endpoint key.
  * @param entry - The finished statement's record.
  */
 export function emitRun(endpointKey: string, entry: HistoryEntry): void {

@@ -79,11 +79,11 @@ def _iglobal(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}})
+    server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
     glb = _iglobal(monkeypatch, server)
 
     glb.beginGlobal()
-    assert server.fetches == [('gemini', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['gemini'], 'one fetch, in beginGlobal'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
 
     glb.endGlobal()
@@ -96,7 +96,7 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     from rocketlib.process import ProcessApi
     from ai.common.schema import Question
 
-    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}}))
     monkeypatch.setattr(type(glb), 'process', ProcessApi(), raising=False)
     glb.beginGlobal()
     chat = glb._chat
@@ -116,7 +116,7 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'gemini': {'apikey': KEY}})
+    server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
     server.refuse('gemini', 'not_chosen', 'No connection is chosen for this node')
     glb = _iglobal(monkeypatch, server)
 

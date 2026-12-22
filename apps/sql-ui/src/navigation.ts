@@ -31,55 +31,55 @@
 import { useSyncExternalStore } from 'react';
 
 // =============================================================================
-// ACTIVE CONNECTION (which workbench document currently has focus)
+// ACTIVE DATABASE (which workbench document currently has focus)
 // =============================================================================
 
-let activeConnectionKey: string | null = null;
+let activeDatabaseKey: string | null = null;
 const activeListeners = new Set<() => void>();
 
 /**
- * Record which connection document is active (null = none). Called by SqlApp
+ * Record which database document is active (null = none). Called by SqlApp
  * whenever the active editor changes; read by the sidebar to decide whose
  * schema tree to show.
  *
- * @param key - The active connection's endpoint key, or null.
+ * @param key - The active database's endpoint key, or null.
  */
-export function setActiveConnection(key: string | null): void {
-	if (activeConnectionKey !== key) {
-		activeConnectionKey = key;
+export function setActiveDatabase(key: string | null): void {
+	if (activeDatabaseKey !== key) {
+		activeDatabaseKey = key;
 		activeListeners.forEach((fn) => fn());
 	}
 }
 
 /**
- * Plain subscription to the active connection key (for non-React consumers —
+ * Plain subscription to the active database key (for non-React consumers —
  * the peer host pushes it to the sidebar mount). Returns unsubscribe.
  *
  * @param cb - Called on every change (not with the current value).
  */
-export function subscribeActiveConnection(cb: () => void): () => void {
+export function subscribeActiveDatabase(cb: () => void): () => void {
 	activeListeners.add(cb);
 	return () => { activeListeners.delete(cb); };
 }
 
 /**
- * The current active connection key (pairs with subscribeActiveConnection).
+ * The current active database key (pairs with subscribeActiveDatabase).
  *
- * @returns The active connection's endpoint key, or null.
+ * @returns The active database's endpoint key, or null.
  */
-export function getActiveConnection(): string | null {
-	return activeConnectionKey;
+export function getActiveDatabase(): string | null {
+	return activeDatabaseKey;
 }
 
 /**
- * React hook that subscribes to the active connection key.
+ * React hook that subscribes to the active database key.
  *
- * @returns The active connection's endpoint key, or null.
+ * @returns The active database's endpoint key, or null.
  */
-export function useActiveConnection(): string | null {
+export function useActiveDatabase(): string | null {
 	return useSyncExternalStore(
 		(cb) => { activeListeners.add(cb); return () => activeListeners.delete(cb); },
-		() => activeConnectionKey,
+		() => activeDatabaseKey,
 	);
 }
 
@@ -87,9 +87,9 @@ export function useActiveConnection(): string | null {
 // TABLE RECORD REQUESTS (sidebar tree click -> overview record drawer)
 // =============================================================================
 
-/** A request to open one table's record drawer in a connection's overview. */
+/** A request to open one table's record drawer in a database's overview. */
 export interface TableRecordRequest {
-	/** The connection's endpoint key. */
+	/** The database's endpoint key. */
 	key: string;
 	/** The table to inspect. */
 	table: string;
@@ -105,7 +105,7 @@ const tableListeners = new Set<() => void>();
  * Request the record drawer for one table (fired by the sidebar tree; the
  * owning OverviewPanel consumes it).
  *
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @param table - The table name.
  */
 export function requestTableRecord(key: string, table: string): void {
