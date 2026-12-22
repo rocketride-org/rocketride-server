@@ -33,7 +33,7 @@ The node exposes three guardrail settings alongside its WorkOS Agent Connection:
 
 ### Allowed organizations
 
-Leave `organizations` empty to allow every organization reachable by the API key, or pass a comma-separated list of organization IDs such as `org_example_a,org_example_b`. A non-empty value containing only whitespace or commas (such as `, ,`) is rejected at startup instead of falling back to unrestricted access. When set:
+Leave `organizations` empty or whitespace-only to allow every organization reachable by the API key, or pass a comma-separated list of organization IDs such as `org_example_a,org_example_b`. A nonblank separator-only value containing commas and no IDs (such as `, ,`) is rejected at startup instead of falling back to unrestricted access. When set:
 
 - `workos_users_search` without an `organization_id` (or with one outside the allowlist) is refused with an error naming `workos.organizations`.
 - `workos_user_get` performs a point-in-time membership check against allowed organizations before calling `GET /user_management/users/{id}`. For small allowlists (five or fewer organizations) it queries each allowed organization directly; for larger allowlists it runs a bounded scan and returns an `incomplete_membership_check` error rather than falsely reporting `404` if a cursor remains at the page limit.
