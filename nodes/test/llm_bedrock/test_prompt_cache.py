@@ -197,13 +197,11 @@ def _chat(monkeypatch, model: str = _SONNET):
     config = {
         'model': 'custom',
         'custom': {'customModel': model, 'modelTotalTokens': 200000, 'modelOutputTokens': 8192},
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
-    chat = _load_driver().Chat('llm_bedrock', resolveConfig(schema, config), {})
+    chat = _load_driver().Chat('llm_bedrock', resolveConfig(schema, config), {}, 'AKIDEXAMPLE', 'secret-example')
     # Counting is not what these tests are about; a fixed estimate keeps them
     # independent of how the node counts tokens.
     chat.getTokens = lambda value: (len(value) + 3) // 4

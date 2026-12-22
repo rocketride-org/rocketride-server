@@ -91,6 +91,18 @@ ENGINE_TYPE_KEY = 'type'
 #: is refused, since the server's value would land in it.
 CREDENTIAL_KEY = 'credential'
 
+#: Written by the pipeline's author, never by a node: the root key a node
+#: whose service declares ``credentials`` names its connection under
+#: (``"connection": "Sales DB"``). The server reads it and looks the name up
+#: for whoever runs the pipeline; the resolver skips it like
+#: ``CREDENTIAL_KEY``, so the node's view never serves it. It is no setting:
+#: a services.json that declares a root setting, group or branch by this name
+#: is refused, and no parameter can target it.
+CONNECTION_KEY = 'connection'
+
+#: The root keys that are the server's to read, never a node setting.
+SERVER_KEYS = (CREDENTIAL_KEY, CONNECTION_KEY)
+
 #: Property types whose stored value is never validated: the resolved value of
 #: a constant is always its default, and the rest are credential- or
 #: upload-shaped placeholders the Phase 2 gateway owns.
@@ -356,6 +368,88 @@ def _enum_values(enum: Any) -> Optional[List[Any]]:
     return None
 
 
+def _deprecated(declared: Any) -> bool:
+    """Whether a declaration carries ``"deprecated": true``: a property, a group, a branch, or a list entry's flags."""
+    return isinstance(declared, Mapping) and declared.get('deprecated') is True
+
+
+class _Choice(NamedTuple):
+    """One choice of a list enum or a selector, as a person picks it."""
+
+    value: Any
+    title: str
+    deprecated: bool
+
+
+def _choices(enum: Any) -> List[_Choice]:
+    """
+    Every choice of an enum member, in declaration order, the deprecated ones included.
+
+    A list entry is a bare value, a ``[value, label]`` pair, or a pair with its
+    flags as a third member (``["echo", "Echo", {"deprecated": true}]``). A
+    selector's choice is a branch, titled by its ``title`` and flagged beside it.
+
+    Args:
+        enum: The member, in any of its three forms.
+
+    Returns:
+        The choices; empty when the member is no enum.
+    """
+    if isinstance(enum, dict):
+        return [
+            _Choice(
+                name,
+                branch['title'] if isinstance(branch, dict) and isinstance(branch.get('title'), str) else str(name),
+                _deprecated(branch),
+            )
+            for name, branch in enum.items()
+        ]
+    if isinstance(enum, list):
+        choices = []
+        for entry in enum:
+            if isinstance(entry, (list, tuple)) and entry:
+                label = entry[1] if len(entry) > 1 and entry[1] is not None else entry[0]
+                choices.append(_Choice(entry[0], str(label), len(entry) > 2 and _deprecated(entry[2])))
+            else:
+                choices.append(_Choice(entry, str(entry), False))
+        return choices
+    return []
+
+
+def default_of(descriptor: Mapping[str, Any]) -> Any:
+    """
+    The value a leaf takes when nothing is stored for it.
+
+    Its declared default, unless that is a deprecated choice: then the first
+    choice that is not deprecated takes its place, so a deprecated choice is
+    never a default. An array's default keeps only its choices that are not
+    deprecated. A default that is no choice at all, and one whose choices are
+    all deprecated, is left as declared. The settings form applies the same
+    rule, so what it shows is what a run uses.
+
+    Args:
+        descriptor: The leaf's descriptor.
+
+    Returns:
+        The default, or None when the leaf declares none.
+    """
+    declared = descriptor.get('default')
+    if declared is None:
+        return declared
+
+    # An array of choices: its default list without the deprecated ones
+    item = descriptor.get('item') or descriptor.get('items')
+    if descriptor.get('type') == 'array' and isinstance(declared, list) and isinstance(item, Mapping):
+        withdrawn = [choice.value for choice in _choices(item.get('enum')) if choice.deprecated]
+        return [value for value in declared if value not in withdrawn] if withdrawn else declared
+
+    # A single choice: the first that is not deprecated in place of one that is
+    choices = _choices(descriptor.get('enum'))
+    if not any(choice.value == declared and choice.deprecated for choice in choices):
+        return declared
+    return next((choice.value for choice in choices if not choice.deprecated), declared)
+
+
 def coerce(value: Any, descriptor: Dict[str, Any]) -> Any:
     """
     Coerce a string to the leaf's declared scalar type.
@@ -421,22 +515,52 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
     return f'expects {kind}, got {type(value).__name__}'
 
 
-def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: List[str]) -> None:
+def _blank_is_refused(descriptor: Dict[str, Any]) -> bool:
+    """
+    Whether empty text in this setting of a node is refused by the setting's own ``minLength`` or ``pattern``.
+
+    The default never stands in for empty text. So where there is a default, and a rule empty text does not meet, the
+    node would get a value it may be unable to use. A choice (``enum``) is left to its node, as several read an empty one as
+    "none chosen"; a selector is judged by ``resolveConfig``. The whole rule for empty text is in
+    ``docs/development/nodes/services-schema.md``.
+    """
+    if descriptor.get('type') != 'string' or not descriptor.get('default') or descriptor.get('enum') is not None:
+        return False
+    if (descriptor.get('minLength') or 0) > 0:
+        return True
+    pattern = descriptor.get('pattern')
+    if not isinstance(pattern, str) or not pattern:
+        return False
+    try:
+        return re.search(pattern, '') is None
+    except re.error:
+        return False
+
+
+def _validate_value(
+    key: str, value: Any, descriptor: Dict[str, Any], problems: List[str], *, setting: bool = False
+) -> None:
     """
     Check one value against its leaf descriptor, appending any problem to ``problems``.
 
     Step 1: required leaves need a value; text of nothing but whitespace is
-    none. Step 2: type, enum, bounds, every value as written.
+    none. A deprecated leaf is never required: it is kept where it is in use
+    and asked of no one. Step 2: type, enum, bounds, every value as written.
+
+    ``setting`` is True for a setting of the node itself, whose empty text its
+    own rule may refuse (``_blank_is_refused``). Inside a list that rule is not
+    asked: some nodes skip a half-filled row.
     """
     kind = descriptor.get('type')
-    required = bool(descriptor.get('required')) and kind not in UNCHECKED_TYPES
+    required = bool(descriptor.get('required')) and kind not in UNCHECKED_TYPES and not _deprecated(descriptor)
     # Step 1: a missing value. For a required leaf, text that strips to nothing is missing too: a pasted
     # blank must not stand in for a host, a name or a prompt. An optional leaf keeps it as written, where
     # whitespace may be the value itself (a separator); the value is never rewritten either way
     if value is None or value == '' or (required and isinstance(value, str) and not value.strip()):
         if required:
             problems.append(f'"{key}" is required')
-        return
+        if required or value is None or not (setting and _blank_is_refused(descriptor)):
+            return
     if kind in UNCHECKED_TYPES:
         return
 
@@ -517,6 +641,12 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         if not isinstance(item, dict):
             return
         fields = _group_fields(item)
+        # A null is no element of any declared kind: a node that reads its list would fail on it, or drop the request
+        if fields is not None or (item.get('type') is not None and item['type'] not in UNCHECKED_TYPES):
+            missing = [index for index, element in enumerate(value) if element is None]
+            if missing:
+                problems.extend(f'"{key}[{index}]" needs a value' for index in missing)
+                return
         if fields is not None:
             for index, element in enumerate(value):
                 _validate_object(f'{key}[{index}]', element, fields, problems)
@@ -640,6 +770,130 @@ def _collect_reserved_object(
             _collect_reserved(member, child, found)
 
 
+def deprecation_warnings(view: 'ConfigView') -> List[str]:
+    """
+    Each deprecated setting a resolved configuration uses, one sentence each, in the schema's order.
+
+    A deprecated field or group is named when a value is stored under it
+    (``Legacy mode is deprecated``). A deprecated choice is named when it is
+    a leaf's value, or one of an array's values
+    (``Model: "Claude Opus 4.1" is deprecated``). Only what the configuration
+    reaches is named: a leaf of a branch it does not select is not. A
+    deprecated setting is accepted as before, so these are warnings, never a
+    refusal. Like :func:`reserved_problems`, this is not part of
+    ``resolveConfig``.
+
+    Args:
+        view: A resolved configuration (``resolveConfig``).
+
+    Returns:
+        The sentences, empty when the configuration uses nothing deprecated or the view has no schema.
+    """
+    index = view._index()
+    if index is None:
+        return []
+    # The stored tree by leaf path; a key the schema has no place for is the resolver's to report, not this
+    stored: Dict[str, Any] = {}
+    _flatten_conn_config(view._stored, '', index, stored, [])
+    reached = {path: short for short, path in view._paths.items()}
+    sentences: List[str] = []
+    _collect_deprecated(view._schema.get('properties'), '', reached, stored, view._values, sentences, set())
+    return sentences
+
+
+def _title_of(prop: Dict[str, Any]) -> str:
+    """A property's title for a person: its ``title``, else its name."""
+    title = prop.get('title')
+    return title if isinstance(title, str) and title else str(prop.get('name') or prop.get('path') or '')
+
+
+def _leaf_paths(properties: Any, prefix: str) -> List[str]:
+    """Every leaf path under ``properties``, a selector's branches included, as :func:`_walk` records them."""
+    paths: List[str] = []
+    for prop in properties if isinstance(properties, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        name, children, enum = prop.get('name'), prop.get('properties'), prop.get('enum')
+        if isinstance(children, list) and not isinstance(enum, dict):
+            paths += _leaf_paths(children, f'{prefix}{name}.' if name else prefix)
+            continue
+        if not name and not prop.get('path'):
+            continue
+        path = prop.get('path') or f'{prefix}{name}'
+        paths.append(path)
+        if isinstance(enum, dict):
+            level = _parent_prefix(path)
+            for branch, body in enum.items():
+                if isinstance(body, dict):
+                    paths += _leaf_paths(body.get('properties'), f'{level}{branch}.')
+    return paths
+
+
+def _collect_deprecated(
+    properties: Any,
+    prefix: str,
+    reached: Dict[str, str],
+    stored: Dict[str, Any],
+    values: Dict[str, Any],
+    out: List[str],
+    seen: set,
+) -> None:
+    """
+    Note each deprecated setting the configuration uses under ``properties``, in the schema's order.
+
+    Args:
+        properties: The schema's properties at this level.
+        prefix: The dotted prefix of this level ('' at the root).
+        reached: Each reachable leaf's path -> its short name in the view.
+        stored: The stored values by leaf path.
+        values: The view's resolved values by short name.
+        out: The sentences, appended to.
+        seen: The paths already named or checked: a leaf hoisted above a selector is emitted in every branch.
+    """
+    for prop in properties if isinstance(properties, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        name, children, enum = prop.get('name'), prop.get('properties'), prop.get('enum')
+        title = _title_of(prop)
+
+        # A group: named when a value is stored under a leaf of it the configuration reaches
+        if isinstance(children, list) and not isinstance(enum, dict):
+            group_prefix = f'{prefix}{name}.' if name else prefix
+            held = any(path in reached and stored.get(path) is not None for path in _leaf_paths(children, group_prefix))
+            if _deprecated(prop) and held and group_prefix not in seen:
+                seen.add(group_prefix)
+                out.append(f'{title} is deprecated')
+            _collect_deprecated(children, group_prefix, reached, stored, values, out, seen)
+            continue
+
+        if not name and not prop.get('path'):
+            continue
+        path = prop.get('path') or f'{prefix}{name}'
+        if path in reached and path not in seen:
+            seen.add(path)
+            value = values.get(reached[path])
+            # The field itself, when a value is stored for it
+            if _deprecated(prop) and stored.get(path) is not None:
+                out.append(f'{title} is deprecated')
+            # The choice that is its value
+            for choice in _choices(enum):
+                if choice.deprecated and choice.value == value:
+                    out.append(f'{title}: "{choice.title}" is deprecated')
+            # Each choice among an array's values
+            item = prop.get('item') or prop.get('items')
+            if prop.get('type') == 'array' and isinstance(value, (list, tuple)) and isinstance(item, Mapping):
+                for choice in _choices(item.get('enum')):
+                    if choice.deprecated and choice.value in value:
+                        out.append(f'{title}: "{choice.title}" is deprecated')
+
+        # A selector's branches, each at the selector's own level
+        if isinstance(enum, dict):
+            level = _parent_prefix(path)
+            for branch, body in enum.items():
+                if isinstance(body, dict):
+                    _collect_deprecated(body.get('properties'), f'{level}{branch}.', reached, stored, values, out, seen)
+
+
 def _thawed(value: Any) -> Any:
     """A plain copy of a parameter value: read-only mappings become dicts, tuples lists, at every depth."""
     if isinstance(value, Mapping):
@@ -705,7 +959,7 @@ def _validate_object(key: str, value: Any, fields: List[Dict[str, Any]], problem
             _validate_value(f'{key}.{name}', value.get(name), child, problems)
     for branch, (selector, branch_fields) in blocks.items():
         member = value.get(branch)
-        if branch != value.get(selector, declared[selector].get('default')):
+        if branch != value.get(selector, default_of(declared[selector])):
             if member is not None:
                 problems.append(f'"{key}.{branch}" is the block of a branch "{selector}" does not select')
             continue
@@ -977,6 +1231,25 @@ class ConfigView(Mapping):
         matches = [path for path, leaf in index.leaves.items() if leaf.name == key]
         return matches[0] if len(matches) == 1 else None
 
+    def leaf_default(self, key: str) -> Any:
+        """
+        Return the default of a leaf named by ``key``, whichever branch holds it (:func:`default_of`).
+
+        Args:
+            key: A leaf path, a short key of this view, or a short name exactly one leaf carries.
+
+        Returns:
+            The value the leaf takes when nothing is stored for it; None when ``key`` names no leaf or the
+            leaf declares no default.
+        """
+        index = self._index()
+        path = self.leaf_path(key)
+        if path is None:
+            return None
+        if index is not None and path in index.leaves:
+            return default_of(index.leaves[path].descriptor)
+        return default_of(self._descriptors[self._short(path)]) if self._short(path) in self._descriptors else None
+
     def to_dict(self) -> Dict[str, Any]:
         """Return a plain copy of every value, bypassing refusals (framework use)."""
         return dict(self._values)
@@ -1048,7 +1321,7 @@ class ConfigView(Mapping):
                 continue
             descriptor = index.leaves[path].descriptor if index is not None else self._descriptors[self._short(path)]
             found: List[str] = []
-            _validate_value(path, value, descriptor, found)
+            _validate_value(path, value, descriptor, found, setting=True)
             if found:
                 problems[str(target)] = '; '.join(found)
                 continue
@@ -1219,10 +1492,11 @@ def _flatten_conn_config(
             continue
         if path in indexed.leaves:
             out[path] = value
-        elif not prefix and key == CREDENTIAL_KEY:
-            # The server's value. The schema declares nothing of that name at
-            # the root (refused at load), so a "credential" prefix only leads
-            # to a dotted name such as "credential.v1", never to this key
+        elif not prefix and key in SERVER_KEYS:
+            # The server's value, or the connection's name the server reads.
+            # The schema declares nothing of either name at the root (refused
+            # at load), so such a prefix only leads to a dotted name such as
+            # "credential.v1", never to this key
             continue
         elif path in indexed.prefixes:
             if value is None:
@@ -1232,6 +1506,76 @@ def _flatten_conn_config(
             continue
         else:
             problems.append(f'unknown config key "{path}"')
+
+
+def _declares_root_block(properties: Any, name: str) -> bool:
+    """
+    Whether a schema's root holds a value under ``name``: a setting, a group, or a selector's choice with properties.
+
+    A root selector's choice of that name with no properties stores nothing under its name, so it holds no value
+    there.
+
+    Args:
+        properties: The resolved schema's root ``properties``.
+        name: The root key.
+
+    Returns:
+        True when something at the root would be stored under ``name``.
+    """
+    for prop in properties if isinstance(properties, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        enum = prop.get('enum')
+        if prop.get('name') == name or prop.get('path') == name:
+            return True
+        if isinstance(enum, dict) and isinstance(enum.get(name), dict) and enum[name].get('properties'):
+            return True
+        # A group with no name keeps its children at the level it sits on
+        if not prop.get('name') and isinstance(prop.get('properties'), list) and not isinstance(enum, dict):
+            if _declares_root_block(prop['properties'], name):
+                return True
+    return False
+
+
+def _secret_settings(properties: Any, prefix: str = '') -> List[str]:
+    """
+    The path of every setting marked ``"secret": true`` that ``properties`` declare, at any depth.
+
+    Groups, every branch of a selector (selected or not) and an array's item (``item`` or ``items``) are all
+    walked: a secret anywhere in a node's settings is one. A leaf is named by its resolved ``path``, or by
+    ``prefix`` and its name when it has none.
+
+    Args:
+        properties: The resolved schema's ``properties`` (a node's settings, never its connection's fields).
+        prefix: The dotted prefix of the level walked.
+
+    Returns:
+        The paths, in declaration order, each once.
+    """
+    found: List[str] = []
+    for prop in properties if isinstance(properties, list) else []:
+        if not isinstance(prop, dict):
+            continue
+        name = prop.get('name') or ''
+        path = prop.get('path') or f'{prefix}{name}'
+        enum = prop.get('enum')
+        inner: List[str] = [path] if prop.get('secret') is True else []
+        if isinstance(prop.get('properties'), list) and not isinstance(enum, dict):
+            inner += _secret_settings(prop['properties'], f'{path}.' if name else prefix)
+        if isinstance(enum, dict):
+            # A selector's branches resolve at its own level
+            for branch, body in enum.items():
+                if isinstance(body, dict):
+                    inner += _secret_settings(body.get('properties'), f'{_parent_prefix(path)}{branch}.')
+        # An array's item: the engine expands "item"; an "items" is passed through as written, flags included
+        for member in ('item', 'items'):
+            if isinstance(prop.get(member), dict):
+                inner += _secret_settings([prop[member]], f'{path}[].')
+        # A hoisted leaf is emitted in every branch at one path: named once
+        for each in inner:
+            if each not in found:
+                found.append(each)
+    return found
 
 
 def resolveConfig(
@@ -1257,7 +1601,11 @@ def resolveConfig(
     Raises:
         ConfigError: A leaf named ``node`` (the reserved identity record), a
             root setting, group or branch named ``credential`` (the server's
-            key), an unknown key, a selector value with no branch, a
+            key), a root setting or group named ``connection`` or a root
+            selector's choice of that name declaring properties (the
+            connection's name lives there), a setting marked ``secret`` at
+            any depth (a secret is a field of the node's connection, never a
+            setting), an unknown key, a selector value with no branch, a
             type/range/enum/required/length violation on a reachable leaf, or
             two reachable leaves sharing a short name. Every problem found is
             listed in the one message.
@@ -1270,7 +1618,13 @@ def resolveConfig(
     # Step 0: the reserved names. A leaf called "node" would shadow the identity
     # record on every view, so the services.json that declares one is refused
     # at load, whatever its stored values
-    service = schema.get('title') or schema.get('type') or 'this node'
+    service = (
+        schema.get('title')
+        or schema.get('type')
+        or provider
+        or (node.provider if node is not None else '')
+        or 'this node'
+    )
     for path, leaf in indexed.leaves.items():
         if leaf.name == RESERVED_KEY:
             raise ConfigError(
@@ -1278,18 +1632,42 @@ def resolveConfig(
                 f'that name is reserved for the node identity record (config.{RESERVED_KEY})'
             )
 
-    # The server's key. The server writes a credentialed node's value at the
+    # The server's keys. The server writes a credentialed node's value at the
     # root under CREDENTIAL_KEY and refuses a pipeline that stores the key
-    # itself, so a root leaf, group or branch of that name could never hold a
-    # value of its own: it would read the server's value as a setting, and a
-    # pipeline that sets it would never start. Refused at load like "node";
-    # the same name deeper down is the node's own. The root's declared
-    # children by exact name, never the prefixes: a branch named
-    # "credential.v1" is one segment, not a "credential" block
-    if CREDENTIAL_KEY in indexed.leaves or CREDENTIAL_KEY in indexed.children.get('', ()):
+    # itself, and it reads the connection's name from CONNECTION_KEY, so a
+    # root leaf, group or branch block of either name could never hold a value
+    # of its own: it would read the server's value or the name as a setting.
+    # Refused at load like "node"; the same name deeper down is the node's
+    # own. The root's declared children by exact name, never the prefixes: a
+    # branch named "credential.v1" is one segment, not a "credential" block.
+    # A root selector's choice named "connection" that declares no properties
+    # stores nothing under that key, so it is no collision and is allowed
+    whose = {
+        CREDENTIAL_KEY: "that key is the server's, which puts a node's resolved credential under it",
+        CONNECTION_KEY: 'that key names the connection the node runs on, which the server reads',
+    }
+    for reserved in SERVER_KEYS:
+        declared = reserved in indexed.leaves or reserved in indexed.children.get('', ())
+        if declared and reserved == CONNECTION_KEY:
+            declared = _declares_root_block(schema.get('properties'), reserved)
+        if declared:
+            raise ConfigError(
+                f'The services.json of {service!s} declares "{reserved}" at the root of its settings: {whose[reserved]}'
+            )
+
+    # No secret is a node setting: a key, token or password is a field of the
+    # node's connection, which the server keeps in the keyring, never a value
+    # the pipeline stores. A setting marked "secret" anywhere in the settings
+    # (a group, any selector branch, an array item) refuses the service at
+    # load, whatever its stored values. The connection's own fields are the
+    # schema's "credentials", never its "properties", so none is read here
+    secrets = _secret_settings(schema.get('properties'))
+    if secrets:
+        named = ', '.join(f'"{path}"' for path in secrets)
+        settings = 'settings' if len(secrets) > 1 else 'setting'
         raise ConfigError(
-            f'The services.json of {service!s} declares "{CREDENTIAL_KEY}" at the root of its settings: '
-            "that key is the server's, which puts a node's resolved credential under it"
+            f'The services.json of {service!s} declares the secret {settings} {named}: a secret belongs in the '
+            'node\'s connection (a field of its "credentials" block), never in its own settings'
         )
 
     # Step 1: the stored tree, by path. Unknown keys are reported here. A root
@@ -1308,13 +1686,14 @@ def resolveConfig(
     stored: Dict[str, Any] = {}
     _flatten_conn_config(tree, '', indexed, stored, problems)
 
-    # Step 2: the effective value of every path - stored non-None wins over the default.
+    # Step 2: the effective value of every path - stored non-None wins over the default (default_of: never a
+    # deprecated choice).
     def value_of(path: str) -> Any:
         leaf = indexed.leaves[path]
         if leaf.descriptor.get('type') == 'constant':
             return leaf.descriptor.get('default')
         value = stored.get(path)
-        return leaf.descriptor.get('default') if value is None else value
+        return default_of(leaf.descriptor) if value is None else value
 
     # Step 3: reachability. A path under a branch is reachable when its selector
     # is reachable and holds that branch; a hoisted leaf is under no branch.
@@ -1355,7 +1734,7 @@ def resolveConfig(
         if not reachable(path):
             continue
         value = value_of(path)
-        _validate_value(path, value, leaf.descriptor, problems)
+        _validate_value(path, value, leaf.descriptor, problems, setting=True)
         name = leaf.name
         if name in paths:
             problems.append(f'"{path}" and "{paths[name]}" both resolve to "{name}"; one of them must be renamed')

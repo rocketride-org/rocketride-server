@@ -28,7 +28,6 @@
 from __future__ import annotations
 
 import functools
-import json
 from typing import Any
 
 from .. import google_client
@@ -42,12 +41,9 @@ SERVICE = google_client.GoogleService(
     superset_scopes=frozenset({f'{_G}/drive'}),
 )
 
-resolve_refresh_url = functools.partial(google_client.resolve_refresh_url, SERVICE)
-resolve_token_uri = functools.partial(google_client.resolve_token_uri, SERVICE)
-token_scope_report = functools.partial(google_client.token_scope_report, SERVICE)
+scope_report = functools.partial(google_client.scope_report, SERVICE)
 build_service = functools.partial(google_client.build_service, SERVICE)
 execute = functools.partial(google_client.execute, SERVICE)
-_decode_blob = google_client._decode_blob
 
 # The compact file field set requested on every metadata read/write.
 _FILE_FIELDS = 'id,name,description,mimeType,parents,webViewLink,modifiedTime,size,trashed,driveId'
@@ -70,39 +66,24 @@ def _domain_or_unknown(raw_email: str) -> str | None:
     return None if domain in _CONSUMER_DOMAINS else domain
 
 
-def resolve_account_domain(auth_type: str, cfg: dict) -> str | None:
+def resolve_account_domain(signin: Any) -> str | None:
     """Resolve the account's own domain for the sharing gate.
 
-    Service auth: the domain of ``adminEmail`` (the impersonated user). User
-    auth: the token's ``hd`` (hosted-domain) claim, else the domain of its
-    ``email`` claim. Consumer domains (gmail.com/googlemail.com) resolve to
-    UNKNOWN — a personal account is not an organisation, so "same domain" must
-    never match another random consumer address. Returns None (UNKNOWN) when the
-    domain can't be determined; callers treat UNKNOWN by gating anyone/domain
-    grants and allowing user/group.
+    The sign-in's ``hd`` (hosted-domain) claim, else the domain of its
+    ``email`` claim, as the server serves them with the token; for an (app)
+    service, the domain of the user it acts for (its ``ServiceAccount.email``),
+    UNKNOWN when it acts as the service account itself. Consumer domains
+    (gmail.com/googlemail.com) resolve to UNKNOWN: a personal account is not an
+    organisation, so "same domain" must never match another random consumer
+    address. Returns None (UNKNOWN) when the domain can't be determined; callers
+    treat UNKNOWN by gating anyone/domain grants and allowing user/group.
     """
-    if auth_type == 'user':
-        token = str(cfg.get('userAuth') or '').strip()
-        if not token:
-            return None
-        try:
-            info = json.loads(_decode_blob(token))
-        except Exception:
-            return None
-        if not isinstance(info, dict):
-            # Valid JSON that isn't an object (array/string/number) must degrade
-            # to UNKNOWN, not crash Drive initialization with AttributeError.
-            return None
-        hd = info.get('hd')
-        if isinstance(hd, str) and hd.strip():
-            return hd.strip().lower()
-        email = info.get('email')
-        if isinstance(email, str) and '@' in email:
-            return _domain_or_unknown(email)
-        return None
-    admin = str(cfg.get('adminEmail') or '').strip()
-    if admin and '@' in admin:
-        return _domain_or_unknown(admin)
+    hd = str(getattr(signin, 'hosted_domain', '') or '').strip()
+    if hd:
+        return hd.lower()
+    email = str(getattr(signin, 'email', '') or '').strip()
+    if '@' in email:
+        return _domain_or_unknown(email)
     return None
 
 

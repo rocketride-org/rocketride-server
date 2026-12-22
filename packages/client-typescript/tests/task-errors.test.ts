@@ -31,7 +31,7 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException, agentConnectionsSection } from '../src/client/exceptions';
+import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
 
 /** A client stub: enough surface for DataPipe.open(), no transport. */
@@ -86,13 +86,12 @@ describe('task error codes', () => {
 		expect(e.dapResult.names).toEqual(['ROCKETRIDE_A']);
 	});
 
-	it('reads missing as an empty list, and authUrl and pipelineKey as absent, when the packet has none', () => {
+	it('reads missing as an empty list, and authUrl as absent, when the packet has none', () => {
 		const e = new DAPException({ message: 'boom' });
 
 		expect(e.missing).toEqual([]);
 		expect(e.authUrl).toBeUndefined();
-		expect(e.pipelineKey).toBeUndefined();
-		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7, pipelineKey: '' }).missing).toEqual([]);
+		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7 }).missing).toEqual([]);
 	});
 
 	it('names the argument an invalid-argument refusal names (R307), and nothing else', () => {
@@ -120,29 +119,32 @@ describe('task error codes', () => {
 		const e = new DAPException({
 			message: 'refused',
 			code: 'TASK_AUTH_REQUIRED',
-			missing: [{ node: 'a', type: 'qdrant', reason: 'r', extra: 1, text: '"a" (qdrant: r)' }, { node: 'b', type: 'qdrant' }, null, 'c', { node: 'd', type: 'qdrant', reason: 'r', scopes: ['x', 2], credentialId: 5, text: 7 }],
+			missing: [
+				{ node: 'a', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', extra: 1, text: 'no Qdrant connection called "Vectors" is available to you' },
+				{ node: 'b', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name' },
+				null,
+				'c',
+				{ node: 'd', title: 'Product docs', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'org', scopes: [{ field: 'collection', value: 'x' }, 'x', 2], credentialId: 5, text: 'Vectors (the organization\'s) does not allow x' },
+			],
 		});
 
-		// The node's sentence (text) is carried as the server sent it; one that is no string is dropped
+		// An entry without its sentence (text) is dropped; a field that is not its type is left out
 		expect(e.missing).toEqual([
-			{ node: 'a', type: 'qdrant', reason: 'r', text: '"a" (qdrant: r)' },
-			{ node: 'd', type: 'qdrant', reason: 'r', scopes: ['x'] },
+			{ node: 'a', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', text: 'no Qdrant connection called "Vectors" is available to you' },
+			{ node: 'd', title: 'Product docs', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'org', scopes: [{ field: 'collection', value: 'x' }], text: 'Vectors (the organization\'s) does not allow x' },
 		]);
 	});
 
 	it('keeps the credential refusal fields own fields, so they cross a bus that copies own fields', () => {
-		const e = new CommandException({ message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'a', type: 'qdrant', reason: 'r' }], authUrl: 'https://h/?settings=x', pipelineKey: 'dev:p' });
+		const missing = [{ node: 'a', title: 'Product docs', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name', text: 'names no connection' }];
+		const e = new CommandException({ message: 'refused', code: 'TASK_AUTH_REQUIRED', missing, authUrl: 'https://h/?settings=x' });
 
-		expect(Object.keys(e)).toEqual(expect.arrayContaining(['missing', 'authUrl', 'pipelineKey']));
-		expect(JSON.parse(JSON.stringify(e))).toMatchObject({ missing: [{ node: 'a', type: 'qdrant', reason: 'r' }], authUrl: 'https://h/?settings=x', pipelineKey: 'dev:p' });
+		expect(Object.keys(e)).toEqual(expect.arrayContaining(['missing', 'authUrl']));
+		expect(JSON.parse(JSON.stringify(e))).toMatchObject({ missing, authUrl: 'https://h/?settings=x' });
 	});
 
-	it("names the Settings sections an authUrl opens exactly as the server writes them (packages/ai's CONNECTIONS_LANDING_SECTION and connections_url)", () => {
-		// The landing, and an agent's section with its key escaped as encodeURIComponent escapes it
+	it("names the Settings section an authUrl opens exactly as the server writes it (packages/ai's CONNECTIONS_LANDING_SECTION)", () => {
 		expect(CONNECTIONS_LANDING_SECTION).toBe('agent-connections:agents');
-		expect(agentConnectionsSection('dev:docBrain')).toBe('agent-connections:agent:dev%3AdocBrain');
-		expect(agentConnectionsSection('acme.docBrain')).toBe('agent-connections:agent:acme.docBrain');
-		expect(agentConnectionsSection("app:acme.docs/p_1-x.y!~*'() z")).toBe("agent-connections:agent:app%3Aacme.docs%2Fp_1-x.y!~*'()%20z");
 	});
 
 	it('open() keeps the server message and moves the checklist to hint', async () => {
@@ -263,14 +265,14 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect((caught as CommandException).message).toBe('Pipeline validation failed: acme.echo is not published to you');
 	});
 
-	it('use() refused for credentials carries the nodes, the page and the agent', async () => {
+	it('use() refused for credentials carries the nodes and the page', async () => {
 		const client = new RocketRideClient({ env: {} });
 		const missing = [
-			{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
-			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
+			{ node: 'qdrant_1', title: 'Product docs', type: 'qdrant', label: 'Qdrant', reason: 'no_connection_name', text: 'names no connection' },
+			{ node: 'qdrant_2', title: 'Qdrant', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'not_allowed', level: 'user', scopes: [{ field: 'collection', value: 'docs' }], credentialId: 'row-1', text: 'Vectors (yours) does not allow docs' },
 		];
-		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain';
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'The pipeline needs a credential', code: 'TASK_AUTH_REQUIRED', missing, authUrl, pipelineKey: 'dev:docBrain' });
+		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagents';
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'The pipeline cannot start', code: 'TASK_AUTH_REQUIRED', missing, authUrl });
 
 		const caught = await client.use({ pipeline: { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
 
@@ -279,17 +281,16 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(e.code).toBe('TASK_AUTH_REQUIRED');
 		expect(e.missing).toEqual(missing);
 		expect(e.authUrl).toBe(authUrl);
-		expect(e.pipelineKey).toBe('dev:docBrain');
 	});
 
 	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
 		const client = new RocketRideClient({ env: {} });
-		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
+		const missing = [{ node: 'q', title: 'Qdrant', type: 'qdrant', label: 'Qdrant', name: 'Vectors', reason: 'name_not_found', text: 'no Qdrant connection called "Vectors" is available to you' }];
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing });
 
 		const caught = (await client.validate({ pipeline: { schema: 2, components: [] } }).catch((e: unknown) => e)) as CommandException;
 
-		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
-		expect(caught.pipelineKey).toBe('dev:p');
+		expect(caught.missing).toEqual(missing);
 		// A server with no public origin sends no page
 		expect(caught.authUrl).toBeUndefined();
 	});
