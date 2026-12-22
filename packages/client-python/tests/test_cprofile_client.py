@@ -72,8 +72,17 @@ async def client():
 
 @pytest.fixture
 async def unprofiled_task(client):
-    """A private task on an engine with no profiling session yet."""
-    token = (await client.use(pipeline=_unprofiled_pipeline(f'cprofile_idle_{uuid.uuid4().hex[:8]}')))['token']
+    """A private task on an engine with no profiling session yet.
+
+    It runs with ISOLATED: without it the run lands on a shared engine, which
+    only sys.admin may profile. No fixture user starts a session, so the five
+    tests can share the one engine its threads and args key.
+    """
+    token = (
+        await client.use(
+            pipeline=_unprofiled_pipeline(f'cprofile_idle_{uuid.uuid4().hex[:8]}'), threads=13, args=ISOLATED
+        )
+    )['token']
     try:
         yield token
     finally:
