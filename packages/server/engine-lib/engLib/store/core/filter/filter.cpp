@@ -422,22 +422,6 @@ Error IServiceFilterInstance::endFilterInstance() noexcept {
     pipe.reset();
     pDown.reset();
 
-    // Release any Python entry reference under the GIL before teardown or
-    // member destruction runs on a thread that does not hold it
-    if (pyCurrentEntry) {
-#if PY_VERSION_HEX >= 0x030D0000
-        const bool canLock = Py_IsInitialized() && !Py_IsFinalizing();
-#else
-        const bool canLock = Py_IsInitialized() && !_Py_IsFinalizing();
-#endif
-        if (canLock) {
-            engine::python::LockPython lock;
-            pyCurrentEntry = {};
-        } else {
-            (void)pyCurrentEntry.release();
-        }
-    }
-
     // Release the tag buffer if allocated
     if (m_pTagBuffer) Memory::release(&m_pTagBuffer);
 
