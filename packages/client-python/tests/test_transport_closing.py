@@ -7,6 +7,7 @@ binds ``on_closing``, which fires as soon as the receive loop stops.
 """
 
 import asyncio
+import traceback
 
 import pytest
 
@@ -112,4 +113,5 @@ async def test_a_failed_connect_names_the_address(dial, expected):
         server.close()
 
     assert str(raised.value).startswith(expected.format(uri=uri))
-    assert 's3' not in str(raised.value) and 'cr@t' not in str(raised.value)
+    printed = ''.join(traceback.format_exception(raised.value))  # what an uncaught error or logging.exception shows
+    assert 's3' not in printed and 'cr@t' not in printed

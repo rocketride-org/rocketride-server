@@ -1227,11 +1227,12 @@ export class RocketRideClient extends DAPClient {
 			const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
-			// Left as given for the WebSocket library to reject, without its user:password@ (its error quotes it):
-			// everything up to the last @ after the scheme, so a password holding a space or an @ goes too
-			const start = httpUrl.indexOf('://') + 3;
-			const at = httpUrl.lastIndexOf('@');
-			return `${start > 2 && at >= start ? httpUrl.slice(0, start) + httpUrl.slice(at + 1) : httpUrl}${path}`;
+			// Refused here, so nothing is dialled: no host can be picked out of an address URL cannot read. The
+			// message leaves out everything up to the last @ after the scheme, so a password holding a space or an @ goes too
+			const start = uri.includes('://') ? uri.indexOf('://') + 3 : 0;
+			const at = uri.lastIndexOf('@');
+			if (at < start) throw new Error(`Invalid URI '${uri}'`);
+			throw new Error(`Invalid URI '${uri.slice(0, start)}${uri.slice(at + 1)}' (user name and password left out; percent-encode a / ? # or @ in them)`);
 		}
 	}
 

@@ -203,6 +203,17 @@ def _without_userinfo(uri: str, text: Optional[str] = None) -> str:
     return re.sub(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@', r'\1', text)
 
 
+def _discard_opening(opening: 'asyncio.Future') -> None:
+    """
+    Drop a connect given up on: retrieve its error, or close a connection it opened anyway.
+
+    Args:
+        opening: The ``websockets.connect`` task, now done.
+    """
+    if not opening.cancelled() and opening.exception() is None:
+        asyncio.ensure_future(opening.result().close())
+
+
 def _headers_keyword() -> str:
     """
     Return the websockets.connect keyword that carries extra handshake headers.
@@ -619,7 +630,7 @@ class TransportWebSocket(TransportBase):
             raise ImportError(error_msg)
 
         try:
-            self._debug_message(f'Connecting to WebSocket server at {self._uri}')
+            self._debug_message(f'Connecting to WebSocket server at {_without_userinfo(self._uri)}')
 
             # Convert ms to seconds for websockets library, or use default
             effective_open_timeout = timeout / 1000.0 if timeout is not None else CONST_SOCKET_TIMEOUT
@@ -628,27 +639,39 @@ class TransportWebSocket(TransportBase):
             header_kwargs = {_headers_keyword(): self._headers} if self._headers else {}
 
             # Auth rides the first DAP message unless the caller set handshake headers
-            self._websocket = await websockets.connect(
-                self._uri,
-                ping_interval=CONST_WS_PING_INTERVAL,
-                ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=CONST_SOCKET_TIMEOUT,
-                open_timeout=effective_open_timeout,
-                max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
-                compression=None,
-                **header_kwargs,
+            opening = asyncio.ensure_future(
+                websockets.connect(
+                    self._uri,
+                    ping_interval=CONST_WS_PING_INTERVAL,
+                    ping_timeout=CONST_WS_PING_TIMEOUT,
+                    close_timeout=CONST_SOCKET_TIMEOUT,
+                    open_timeout=effective_open_timeout,
+                    max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
+                    compression=None,
+                    **header_kwargs,
+                )
             )
+            # websockets 11-13 wait close_timeout for a peer that never answered to hang up before their open_timeout
+            # raises, so the timeout is kept here and that cleanup goes on without the caller
+            try:
+                self._websocket = await asyncio.wait_for(asyncio.shield(opening), effective_open_timeout)
+            except BaseException:
+                opening.cancel()
+                opening.add_done_callback(_discard_opening)
+                raise
 
             self._connected = True
             self._draining = False
-            self._debug_message(f'Successfully connected to {self._uri}')
+            self._debug_message(f'Successfully connected to {_without_userinfo(self._uri)}')
 
             # Start background receive task — _run_receive_task owns its cleanup
             self._receive_task = asyncio.create_task(self._run_receive_task())
             self._debug_message('Started background message receiving')
 
         except Exception as e:
-            self._debug_message(f'Failed to connect to {self._uri}: {e}')
+            self._debug_message(
+                f'Failed to connect to {_without_userinfo(self._uri)}: {_without_userinfo(self._uri, str(e))}'
+            )
             self._connected = False
 
             # Cancel receive task if it was started before the exception
@@ -672,6 +695,10 @@ class TransportWebSocket(TransportBase):
                 # The library's own text can quote the URI as given, password included
                 message = f'Failed to connect to {address}: {_without_userinfo(self._uri, str(e))}'
             await self._transport_disconnected(message, has_error=True)
+            if address != self._uri:
+                # A traceback would print the library's error, which quotes the password; it stays the
+                # __context__ that hint_for and the engine's _dial_refused read
+                raise ConnectionError(message) from None
             raise ConnectionError(message)
 
     async def accept(self, websocket) -> None:

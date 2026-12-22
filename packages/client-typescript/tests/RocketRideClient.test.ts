@@ -2251,10 +2251,17 @@ describe('RocketRideClient URI normalization', () => {
 		['https://api.rocketride.ai', 'wss://api.rocketride.ai/task/service'],
 		['ws://localhost:5565', 'ws://localhost:5565/task/service'],
 		['http://localhost:5565', 'ws://localhost:5565/task/service'],
-		['http://user:s3 cr@t@:1', 'http://:1/task/service'],
 	])('normalizes %s to %s', (inputUri, expectedUri) => {
 		const client = new RocketRideClient({ auth: 'test-key', uri: inputUri });
 		expect((client as any)._uri).toBe(expectedUri);
+	});
+
+	it.each([
+		['http://user:s3 cr@t@:1', "Invalid URI 'http://:1' (user name and password left out; percent-encode a / ? # or @ in them)"],
+		['http://bad host/path@127.0.0.1:9', "Invalid URI 'http://127.0.0.1:9' (user name and password left out; percent-encode a / ? # or @ in them)"],
+		['http://bad host:5565', "Invalid URI 'http://bad host:5565'"],
+	])('refuses %s, which URL cannot read, without its user:password@', (inputUri, message) => {
+		expect(() => new RocketRideClient({ auth: 'test-key', uri: inputUri })).toThrow(new Error(message));
 	});
 });
 
