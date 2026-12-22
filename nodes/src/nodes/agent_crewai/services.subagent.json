@@ -44,6 +44,7 @@
 			"default": "Specialist"
 		},
 		"goal": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -53,6 +54,7 @@
 			"default": ""
 		},
 		"backstory": {
+			"advanced": true,
 			"param": true,
 			"tool": false,
 			"type": "string",
@@ -62,6 +64,7 @@
 			"default": ""
 		},
 		"task_description": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"format": "textarea",
@@ -70,6 +73,7 @@
 			"default": ""
 		},
 		"expected_output": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"format": "textarea",

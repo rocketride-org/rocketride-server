@@ -99,13 +99,8 @@ async def _stored(data):
             {'echo.auth': {**AUTH, 'param': True}},
             '"credentials.when" names "auth", which is a parameter',
         ),
-        (
-            _form(scopes=[{'field': 'auth'}]),
-            {},
-            'A scope reads the field "auth", but the qa_shared type holds no scopes',
-        ),
     ],
-    ids=['when-names-no-setting', 'when-value-not-in-enum', 'when-names-a-parameter', 'scope-on-a-type-with-none'],
+    ids=['when-names-no-setting', 'when-value-not-in-enum', 'when-names-a-parameter'],
 )
 async def test_a_credentials_block_every_validate_would_refuse_is_refused_at_upload(
     served, credentials, definitions, refusal

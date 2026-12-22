@@ -1,0 +1,81 @@
+{
+	"title": "Google Drive (app)",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_drive_app://",
+	"classType": ["tool"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	//
+	// Required:
+	//		The same package as Google Drive: the node reads its provider to
+	//		know it acts through a Google Cloud connection, rather than with a
+	//		Google sign-in.
+	//
+	"path": "nodes.tool_google_workspace.drive",
+	"icon": "drive.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/drive",
+	"description": [
+		"Exposes Google Drive operations as agent tools, for a user of your Google Workspace with no one signing in: for ",
+		"schedules, webhooks and other runs with no person behind them.\n",
+		"List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, ",
+		"create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. ",
+		"Supports My Drive and shared drives.\n",
+		"Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Authenticates ",
+		"as an app through a Google Cloud connection: a service account's key, acting for the user named in Act as user ",
+		"through domain-wide delegation, or as the service account itself."
+	],
+	"lanes": {},
+	"propertyDefinitions": {
+		"driveAccess": {
+			"type": "string",
+			"title": "Access level",
+			"description": [
+				"Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write ",
+				"(create, update, copy, move, trash, folders, and sharing)."
+			],
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		},
+		"allowPublicSharing": {
+			"type": "boolean",
+			"title": "Allow public / external sharing",
+			"description": [
+				"Off by default. When off, permission_create refuses anyone-with-link grants and grants to a domain or user ",
+				"outside the account's own domain. Turn on to allow sharing files publicly or with external parties."
+			],
+			"param": true,
+			"tool": false,
+			"default": false
+		},
+		"allowHardDelete": {
+			"type": "boolean",
+			"title": "Allow permanent delete",
+			"description": [
+				"Off by default. When off, file_delete (which permanently deletes a file, bypassing Trash and irreversibly) is ",
+				"refused. Turn on to allow permanent deletion; file_trash is the recoverable alternative."
+			],
+			"param": true,
+			"tool": false,
+			"default": false
+		}
+	},
+	"properties": ["type", "google.actAsUser", "driveAccess", "allowPublicSharing", "allowHardDelete"],
+	//
+	// Required:
+	//		The node's Google Cloud connection: a service account's key
+	//		(core/services.common.gcp.json), declared as every node of the type
+	//		declares it. beginGlobal reads the key with
+	//		self.server.credentials('google_cloud') and signs in as the
+	//		service account, acting for the node's user when it names one.
+	//
+	"credentials": {
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"]
+	}
+}

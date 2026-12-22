@@ -120,7 +120,12 @@ rocketride validate ingest.pipe --source <id>        # override the source compo
 Validates against the connected server without executing anything. Exit 0
 when every file passes; failures name the file and the problem. Run it
 after every edit to a `.pipe` file — it is the fastest health check there
-is.
+is. For each node whose connection cannot serve it, it prints
+`    connection: <node>: <sentence>` under the file (a node that names no
+connection, a name no connection of the node's type has for you, a
+disabled connection, one that does not allow the node's value; see
+ROCKETRIDE_PIPELINES.md "Connections"). A node whose connection is found
+and allows it prints nothing. The `--json` report does not carry these lines.
 
 A file holding a number the CLI cannot read back as written is reported
 invalid by both CLIs before the pipeline is sent (in `validate`, and for
@@ -146,6 +151,13 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
   `rocketride start --pipeline p.pipe --json --args a b`.
+
+A start (or upload) the server refuses because a node's connection cannot
+serve it prints the `Error:` line on stderr, then one line per node:
+`  <node>: <sentence>` (for example `  llm_1: no OpenAI connection called
+"OpenAI" is available to you`). The CLI has no connection commands: add and
+change connections in Settings > Agent Connections, or with
+`client.credentials` from the SDK.
 
 There is no live-monitor command: continuous monitoring belongs to the
 platform's event monitor and server monitor apps — the CLI is one-shot,
@@ -326,17 +338,17 @@ team order decide. Output shows each row's handle (`@me`, `@<team>`,
 pipeline deploys under its file name.
 
 ```bash
-rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deploy-to <team>]   # next registry version from ONE .pipe: the pipe plus the readme, icon and README-referenced files its store block names; a folder argument is refused (--kind pipe|node; --deploy-to also points a team at it in the same call)
+rocketride deploy add pipelines/ingest/ingest.pipe --comment "v2 parse" [--deploy-to <team>]   # next registry version from ONE .pipe: the pipe plus the readme, icon and README-referenced files its store block names; a folder argument is refused (--kind pipe|node; --deploy-to also points a team at it in the same call, says whether it is live there, and adds the `deployment` to --json)
 rocketride deploy publish <projectId> 3 --team <team>             # point the team at version 3
 rocketride deploy list                                              # deployments overview
 rocketride deploy get <projectId> --team <team>                   # one deployment's state + schedules
-rocketride deploy versions <projectId>                              # registry versions
+rocketride deploy versions <projectId>                              # registry versions, each with its state (private, submit, ready, rejected, failed; none on a version stored before versions had one)
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
 rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
 rocketride deploy history <projectId>                               # deploy/publish audit trail, every row (list, versions, history and failures read the server's pages in turn)
 rocketride deploy failures <projectId> [version]                    # why the deployed engine failed or its schedule was refused: when, version, kind and sentence, then the real text (only when the failed run was the publishing side's own) or who started it; readable by an org admin, or, for a caller with task.monitor on some team, by the version's publisher or by a caller with task.monitor on a team someone else pointed at the deployment
-rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated; a request source (webhook, chat, dropper, tools) is refused
-rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400   # a request source is refused; a listener (telegram, discord) needs --ttl
+rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated; a request source (webhook, chat, dropper, tools) and a component that is no source are refused
+rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400   # a request source and a component that is no source are refused; a listener (telegram, discord) needs --ttl; "none" clears and asks none of this
 rocketride deploy schedule pause <projectId> <sourceId> --team <team>
 rocketride deploy schedule resume <projectId> <sourceId> --team <team>
 rocketride deploy schedule preview "0 9 * * 1-5"                    # validate a cron + next firings

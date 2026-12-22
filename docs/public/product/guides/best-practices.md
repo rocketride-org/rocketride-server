@@ -12,41 +12,49 @@ Practical guidance for building reliable, maintainable RocketRide pipelines.
 **Keep API keys out of `.pipe` files.**
 
 A `.pipe` file is plain JSON, and anything written in it ends up in version
-control. Most nodes that call a service (the LLM, embedding and vector store
-nodes, among others) take their key from a connection: add each key once in
-Settings > Agent Connections, where it is stored encrypted, and choose that
-connection for the node. The pipeline itself names no key:
+control. A node that calls a service (the LLM, embedding and vector store nodes,
+n8n, Telegram, among others) takes its key from a **connection**: add each key
+once in Settings > Agent Connections, where it is stored encrypted, and the node
+names that connection in its config. In the pipeline file, the node holds the
+connection's name and no key:
 
 ```json
 {
   "provider": "rocketride.llm_openai",
   "config": {
-    "model": "gpt-4o"
+    "connection": "OpenAI",
+    "model": "gpt-6.2-sol"
   }
 }
 ```
 
-A pipeline saved with an `apikey` in the config of a node that now takes its key
-from a connection (such as `llm_openai` or `llm_anthropic`) is refused when it is
-validated, started or published, naming `apikey` as a setting the node does not
-declare: remove it from the file and choose a connection for the node.
+The person who runs the pipeline, their home team or their workspace must have a
+connection of the node's type by that name. Use the type's standard name
+(`OpenAI`, `Anthropic`, `Qdrant`) unless you have a reason not to: it is the name
+the connection screen offers, so a pipeline you share finds the connection most
+people already have.
 
-A few nodes can sign in either with their own key field or with a connection
-(for example `tool_n8n`'s `apiKey` and `telegram`'s `botToken`, chosen by the
-node's `authMode`). In a pipeline you share, set `authMode` to `"connection"`,
-leave the node's own key empty and choose an n8n or Telegram connection for the
-node, never the key itself.
+A pipeline that still holds a key in a node's settings (such as an `apikey` on
+`llm_openai`) is refused when it is validated, started or published, naming the
+setting as one the node does not declare: remove it from the file and name a
+connection instead.
+
+A node whose other mode needs no secret (a request with no auth, a database with
+authentication off) takes a connection only in its connection mode: for example
+`tool_http_request` with `"authType": "connection"`. In any other mode it names
+none, and a `connection` key there is refused.
 
 Nothing fills a `${ROCKETRIDE_...}` placeholder. A `${...}` in a pipeline is
 ordinary text: nothing fills it, and its setting takes it as it takes any other
 text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
 prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
 passed with each call, and only for a field the node marks as one; never a
-secret. Stored organization, team and user environment variables have been
-removed: nothing reads them.
+secret. No organization, team or user environment variable is read by a run.
 
-Connections are chosen **per node**: a node gets only the connection chosen for
-it, and nodes do not share credential state.
+Each node gets only the connection it names (found as yours, else your home
+team's, else the workspace's), within what that connection allows, and nodes do
+not share credential state. Give a connection only what its nodes need: list the
+models, collections or databases it may reach rather than allowing all.
 
 ## Choosing a preprocessor
 

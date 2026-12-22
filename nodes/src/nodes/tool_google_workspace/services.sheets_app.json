@@ -1,0 +1,59 @@
+{
+	"title": "Google Sheets (app)",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_sheets_app://",
+	"classType": ["tool"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	//
+	// Required:
+	//		The same package as Google Sheets: the node reads its provider to
+	//		know it acts through a Google Cloud connection, rather than with a
+	//		Google sign-in.
+	//
+	"path": "nodes.tool_google_workspace.sheets",
+	"icon": "sheets.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/sheets",
+	"description": [
+		"Exposes Google Sheets operations as agent tools, with no one signing in: for schedules, webhooks and other runs ",
+		"with no person behind them.\n",
+		"Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run ",
+		"arbitrary batchUpdate requests (formatting, charts, conditional formatting).\n",
+		"Authenticates as an app through a Google Cloud connection: a service account's key, reaching the spreadsheets ",
+		"shared with the account's email, or acting for the user named in Act as user through domain-wide delegation."
+	],
+	"lanes": {},
+	"propertyDefinitions": {
+		"sheetsAccess": {
+			"type": "string",
+			"title": "Access level",
+			"description": [
+				"Sheets scopes to request. readonly: read values and metadata only. write: full read/write (create, update, ",
+				"append, clear, and structure changes such as add/delete/duplicate sheet)."
+			],
+			"default": "write",
+			"enum": [
+				["readonly", "Read-only"],
+				["write", "Read/write"]
+			]
+		}
+	},
+	"properties": ["type", "google.actAsUser", "sheetsAccess"],
+	//
+	// Required:
+	//		The node's Google Cloud connection: a service account's key
+	//		(core/services.common.gcp.json), declared as every node of the type
+	//		declares it. beginGlobal reads the key with
+	//		self.server.credentials('google_cloud') and signs in as the
+	//		service account, acting for the node's user when it names one;
+	//		the signed token request goes only to the key's token address, and
+	//		the token only to the Sheets API.
+	//
+	"credentials": {
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"]
+	}
+}
