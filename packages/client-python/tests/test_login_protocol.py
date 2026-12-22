@@ -222,7 +222,8 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
 
     The server lets that header win over the auth message, so a login with another key than the socket was opened
     with opens a new socket, whose header is that key. connect(key) opens one socket, with that key, as TypeScript does.
-    attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it.
+    attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it. It changes
+    only the handshake: a set_env() that drops the key before that login leaves the client's own key to sign in.
     A plain ws:// address other than this machine gets no Bearer header: the request goes out before any TLS.
     """
     from unittest.mock import patch
@@ -232,6 +233,8 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
     keyless = RocketRideClient(uri='http://localhost:5565', env={})
     set_env = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
     set_env.set_env({'ROCKETRIDE_APIKEY': GOOD_KEY})
+    cleared = RocketRideClient(uri='http://localhost:5565', auth=GOOD_KEY, env={})
+    cleared.set_env({'ROCKETRIDE_APIKEY': 'rr_other'})
     remote = RocketRideClient(uri='http://rocketride.example:5565', auth=GOOD_KEY, env={})
 
     async def run():
@@ -244,6 +247,10 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
             await set_env.attach()
             await set_env.login()
             await set_env.disconnect()
+            await cleared.attach()
+            cleared.set_env({})
+            await cleared.login()
+            await cleared.disconnect()
             await remote.connect()
             await remote.disconnect()
 
@@ -257,6 +264,8 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
         ({'Authorization': 'Bearer rr_other'}, []),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': 'Bearer rr_other'}, []),
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         (None, [GOOD_KEY]),
     ]

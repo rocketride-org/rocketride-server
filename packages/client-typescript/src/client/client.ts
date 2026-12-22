@@ -850,6 +850,8 @@ export class RocketRideClient extends DAPClient {
 	private _setEnvKey?: string;
 	// A probe (getServerInfo) never signs in, so its socket carries no key, whatever the environment holds
 	private _probe = false;
+	/** The userToken a login earned with the key its socket's handshake carried: a later login with it is the same account, so it keeps that socket. */
+	private _handshakeToken?: { transport: TransportWebSocket; token: string };
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -1431,9 +1433,11 @@ export class RocketRideClient extends DAPClient {
 		// The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the real key can rewrite a header, never a WebSocket message
 		const headers = handshakeHeaders(operation.credentialKey, operation.endpoint);
 		const existing = this._transport;
-		// A socket whose handshake carried another key would sign in as that key (the server lets the header win), so it is opened again with this one
+		// A socket whose handshake carried another key would sign in as that key (the server lets the header win), so it is opened again with this one.
+		// Not for the userToken that socket's key earned: the same account, which the server lets the token keep
 		const openedWith = (existing as TransportWebSocket | undefined)?.headers?.Authorization;
-		if (existing?.getConnectionInfo() === operation.endpoint && (!openedWith || openedWith === headers?.Authorization)) {
+		const earned = !!existing && this._handshakeToken?.transport === existing && this._handshakeToken.token === operation.credentialKey;
+		if (existing?.getConnectionInfo() === operation.endpoint && (!openedWith || openedWith === headers?.Authorization || earned)) {
 			const transport = existing as TransportWebSocket;
 			operation.transport = transport;
 			await transport.connect(timeout);
@@ -1552,6 +1556,10 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			const openedWith = operation.transport?.headers?.Authorization;
+			if (result.userToken && operation.transport && openedWith && openedWith === handshakeHeaders(operation.credentialKey, operation.endpoint)?.Authorization) {
+				this._handshakeToken = { transport: operation.transport, token: result.userToken };
+			}
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 

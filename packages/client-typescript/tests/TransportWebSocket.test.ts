@@ -884,7 +884,7 @@ test('the node socket accepts an answer as large as the server may send', async 
 	await harness.cleanup();
 });
 
-test("a login sends its key on the handshake, an attach sends the client's key, a login with another key after a logout opens a new socket, and a plain ws:// address elsewhere gets no key", async () => {
+test("a login sends its key on the handshake, an attach sends the client's key, a login with another key after a logout opens a new socket (the userToken the socket's key earned keeps it), and a plain ws:// address elsewhere gets no key", async () => {
 	FakeNodeWebSocket.instances = [];
 	const client = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
 
@@ -899,7 +899,8 @@ test("a login sends its key on the handshake, an attach sends the client's key, 
 				for (const sent of socket.sent.slice(answered.get(socket) ?? 0)) {
 					answered.set(socket, (answered.get(socket) ?? 0) + 1);
 					const request = JSON.parse(String(sent)) as DAPMessage;
-					socket.message({ type: 'response', request_seq: request.seq, command: request.command, success: true, body: {} } as DAPMessage);
+					const body = request.command === 'auth' ? { userToken: `tok_${(request.arguments as { auth: string }).auth}` } : {};
+					socket.message({ type: 'response', request_seq: request.seq, command: request.command, success: true, body } as DAPMessage);
 				}
 			}
 			await new Promise<void>((resolve) => setTimeout(resolve, 5));
@@ -915,6 +916,9 @@ test("a login sends its key on the handshake, an attach sends the client's key, 
 	// attach() opens the socket the next login() uses, so it carries the key that login sends
 	const keyed = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_three', persist: false, env: {} });
 	await serve(keyed.attach());
+	await serve(keyed.login());
+	// Its userToken is the same account, which the server lets the token keep, so the socket stays
+	await serve(keyed.logout());
 	await serve(keyed.login());
 	await serve(keyed.disconnect());
 	// A plain ws:// address other than this machine: the request goes out before any TLS, so no key in it

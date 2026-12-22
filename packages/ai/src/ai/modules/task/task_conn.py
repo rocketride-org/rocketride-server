@@ -680,18 +680,22 @@ class TaskConn(
             # and the client then sends a placeholder here. An empty credential still
             # fails, and a header the server refuses is reported like any refused
             # credential, then the message's key decides. A header that is the message's
-            # own key is not checked twice, and a browser sign-in code (cd_) in the message
-            # always decides, since the header cannot carry it
-            result = None
+            # own key is not checked twice. The message decides when it carries a browser
+            # sign-in code (cd_), which the header cannot carry, or its account's own
+            # userToken: the server hands that out only to a login the message decided
+            # (a header login answers with none), so a client sending it, on a reconnect or
+            # the CLI's next command, continues that sign-in, and a proxy's key must not
+            # move the session to another account
+            result = await self._server._server.authenticate_credential(credential)
             sent = credential.removeprefix('Bearer ').strip() if isinstance(credential, str) else ''
-            if sent and not sent.startswith('cd_') and self.handshake_auth and self.handshake_auth != sent:
-                result = await self._server._server.authenticate_credential(self.handshake_auth)
-                if isinstance(result, tuple):
-                    await self._report_auth_failed(result[0], f'Authorization header: {result[1]}')
-                    result = None
-            from_header = result is not None
-            if result is None:
-                result = await self._server._server.authenticate_credential(credential)
+            own = bool(sent) and not isinstance(result, tuple) and getattr(result, 'userToken', None) == sent
+            from_header = False
+            if sent and not sent.startswith('cd_') and not own and self.handshake_auth and self.handshake_auth != sent:
+                header = await self._server._server.authenticate_credential(self.handshake_auth)
+                if isinstance(header, tuple):
+                    await self._report_auth_failed(header[0], f'Authorization header: {header[1]}')
+                else:
+                    result, from_header = header, True
             if isinstance(result, tuple):
                 error_code, error_message = result
                 await self._report_auth_failed(error_code, error_message)
