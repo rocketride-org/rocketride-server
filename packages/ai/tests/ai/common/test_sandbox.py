@@ -2495,3 +2495,46 @@ def test_with_target_is_bound_before_the_next_context(target):
     out = execute_sandboxed(code, allowed_modules={'contextlib'})
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == 2
+
+
+_ENDLESS = 'def count():\n    n = 0\n    while True:\n        assert n < 3\n        n += 1\n        yield n\n'
+
+
+@pytest.mark.parametrize(
+    'statement',
+    ['[[*a]] = [count(), 0]', '[[a], [*b]] = [[1, 2], count()]', '((*a,),) = [count(), 0]'],
+)
+def test_a_length_that_does_not_fit_stops_before_anything_nested_is_iterated(statement):
+    """Python raises without looking inside what comes after: an endless iterator there is never listed."""
+    out = execute_sandboxed(_ENDLESS + statement)
+    assert 'ValueError' in out['stderr'] and 'unpack' in out['stderr']
+
+
+@pytest.mark.parametrize('target', ['[a, [b]]', '(a, (b,))'])
+def test_a_nested_target_is_iterated_after_the_names_before_it_are_bound(target):
+    """The nested value is read when Python reaches its target."""
+    out = execute_sandboxed(f'a = 0\ndef g():\n    yield a\n{target} = [1, g()]\nresult = [a, b]')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'a, *[[x, y]] = [0, h.LISTS[0]]\nx[0] = 1',
+        '*((x,),), = h.LISTS\nx[0] = 1',
+        '*[[x]], z = [h.LISTS[0], 0]\nx[0] = 1',
+        '*(*[[x]],), = h.LISTS\nx[0] = 1',
+        'for a, *((x,),) in [(0, h.LISTS[0])]:\n    x[0] = 1',
+    ],
+)
+def test_a_target_nested_under_a_star_keeps_the_items_refused(stand_in, body):
+    """What a star captures is unpacked again: that unpacking is guarded too (#4430)."""
+    stand_in.LISTS = [[[0]]]
+    if body.startswith('a, *[[x, y]]'):
+        stand_in.LISTS = [[[0], [0]]]
+    before = repr(stand_in.LISTS)
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}', allowed_modules={_STAND_IN})
+    assert _refused(out), out['stderr']
+    assert repr(stand_in.LISTS) == before
+    stand_in.LISTS = [[0]]

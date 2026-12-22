@@ -1591,16 +1591,47 @@ def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
 
 
 def _unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> list:
-    """RestrictedPython's ``guarded_unpack_sequence``, taking no more items than Python itself would: it lists the
-    whole iterable first, so ``a, b = itertools.count()`` never reached the ``ValueError`` Python raises after the
-    third item. Only a starred target takes everything.
+    """The items of *it*, through the guard, for Python to unpack into a tuple target.
+
+    It takes no more than Python itself would (RestrictedPython's ``guarded_unpack_sequence`` lists the whole
+    iterable first, so ``a, b = itertools.count()`` never reached the ``ValueError``): only a starred target
+    takes everything. A target nested in this one gets the same guard when Python reaches it, not before, so an
+    earlier name is already bound and a length that does not fit stops the statement where Python stops it.
     """
     items = _getiter_(it)
     ret = list(items if spec['starred'] else itertools.islice(items, spec['min_len'] + 1))
-    if len(ret) >= spec['min_len']:
-        for index, child_spec in spec['childs']:
-            ret[index] = _unpack_sequence(ret[index], child_spec, _getiter_)
+    _guard_nested_targets(ret, spec, _getiter_)
     return ret
+
+
+def _guard_nested_targets(values: list, spec: Dict[str, Any], _getiter_: Callable) -> None:
+    """Wrap each of *values* that Python will unpack again, so that unpacking goes through the guard too."""
+    fits = len(values) >= spec['min_len'] if spec['starred'] else len(values) == spec['min_len']
+    if not fits:
+        return  # Python raises before it looks inside any of them
+    for index, child_spec in spec['childs']:
+        values[index] = _Unpacking(values[index], child_spec, _getiter_)
+    if spec['rest'] is not None:
+        # ``*(a, (b, c)) = x``: what the star captures is unpacked again, and RestrictedPython has no spec for it
+        before, after, rest_spec = spec['rest']
+        end = len(values) - after
+        captured = values[before:end]
+        _guard_nested_targets(captured, rest_spec, _getiter_)
+        values[before:end] = captured
+
+
+class _Unpacking:
+    """A value in the place of a nested target: unpacked through the guard when Python unpacks it."""
+
+    __slots__ = ('_value', '_spec', '_getiter')
+
+    def __init__(self, value: Any, spec: Dict[str, Any], _getiter_: Callable) -> None:
+        """Keep *value* and its target's *spec* until then."""
+        self._value, self._spec, self._getiter = value, spec, _getiter_
+
+    def __iter__(self) -> Any:
+        """The guarded items."""
+        return iter(_unpack_sequence(self._value, self._spec, self._getiter))
 
 
 def _iter_unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> Any:
@@ -1629,10 +1660,21 @@ class _SandboxTransformer(RestrictingNodeTransformer):
         return target
 
     def gen_unpack_spec(self, tpl: ast.Tuple) -> ast.Dict:
-        """RestrictedPython's spec, plus whether the target is starred (see :func:`_unpack_sequence`)."""
+        """RestrictedPython's spec, plus whether the target is starred, and the spec of a tuple under the star
+        (see :func:`_unpack_sequence`).
+        """
         spec = super().gen_unpack_spec(tpl)
-        spec.keys.append(ast.Constant('starred'))
-        spec.values.append(ast.Constant(any(isinstance(element, ast.Starred) for element in tpl.elts)))
+        starred = False
+        rest: ast.expr = ast.Constant(None)
+        for index, element in enumerate(tpl.elts):
+            if isinstance(element, ast.Starred):
+                starred = True
+                if isinstance(element.value, ast.Tuple):
+                    after = len(tpl.elts) - index - 1
+                    inner = self.gen_unpack_spec(element.value)
+                    rest = ast.Tuple(elts=[ast.Constant(index), ast.Constant(after), inner], ctx=ast.Load())
+        spec.keys += [ast.Constant('starred'), ast.Constant('rest')]
+        spec.values += [ast.Constant(starred), rest]
         return spec
 
     def visit_Assign(self, node: ast.Assign) -> Any:
