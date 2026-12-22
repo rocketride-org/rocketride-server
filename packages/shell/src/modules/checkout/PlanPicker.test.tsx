@@ -9,6 +9,22 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { PlanPicker } from './PlanPicker';
 import type { CheckoutPlan } from './types';
 
+test('loading the checkout module adds no payment script to the page', async () => {
+	const page = globalThis as { window?: unknown; document?: unknown };
+	const added: unknown[] = [];
+	const element = () => ({ style: {}, addEventListener() {}, setAttribute() {} });
+	page.window = page;
+	page.document = { defaultView: page, createElement: element, querySelectorAll: () => [], head: { appendChild: (node: unknown) => added.push(node) }, addEventListener() {} };
+	try {
+		await import('./CheckoutModal');
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(added.length, 0);
+	} finally {
+		delete page.window;
+		delete page.document;
+	}
+});
+
 const plan = (interval: CheckoutPlan['interval'], description: string[]): CheckoutPlan => ({
 	id: `pro-${interval}`,
 	appId: 'app',
