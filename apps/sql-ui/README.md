@@ -142,13 +142,13 @@ database` above the grid rather than letting you find out by seeing a row
 twice.
 
 The total under the grid comes from a `COUNT(*)` over the same `WHERE`. It
-is counted when the table opens, then cached per connection, table, filters
+is counted when the table opens, then cached per database, table, filters
 and search for 30 seconds, so turning pages, changing the page size or
-sorting within that time does not count again. The app drops a connection's
+sorting within that time does not count again. The app drops a database's
 cached counts after every Run from a query editor (a SELECT can write
 through a function), after any other statement it sends that is not a read
 (the table designer's Apply), whether or not the statement succeeded, and
-when a direct connection is closed. Rows written outside this app are not in
+when a direct database is closed. Rows written outside this app are not in
 the total until it is next counted: at the first page read 30 seconds or
 more after the last count, or sooner when a page disagrees with the cached
 total (a page with rows past it, or a short page that ends before it). Until
@@ -201,7 +201,7 @@ those is not a separator. Each dialect's own rules apply: MySQL needs
 whitespace after `--` before it is a comment (`SELECT 1--2` is arithmetic),
 and a `$tag$` that continues an identifier opens no PostgreSQL dollar quote.
 The text inside MySQL's `/*! … */` and MariaDB's `/*M! … */` executable
-comments is code, because the server runs it; a connection whose dialect
+comments is code, because the server runs it; a database whose dialect
 could not be probed reads it as code too. PostgreSQL ends a `--` comment at a
 bare carriage return. ClickHouse takes `--`, `//`, `# ` and `#!` line
 comments (any other `#` is code), nests block comments, and reads a
@@ -265,7 +265,7 @@ back.
 
 A `SELECT … INTO` (a new table, a file or variables) returns no rows, so it
 goes out as typed with `no limit applied`. On ClickHouse, and on a
-connection whose dialect could not be probed, a per-group `LIMIT n BY` is not
+database whose dialect could not be probed, a per-group `LIMIT n BY` is not
 the statement's limit: the header's `LIMIT` follows it. There the limit is
 also inserted in front of a trailing `SETTINGS` or `FORMAT` clause, since
 ClickHouse rejects a `LIMIT` after either.
@@ -498,7 +498,7 @@ time; the rerun is a fresh run with its own entry.
 
 ## Saved queries
 
-**Saved** in the query editor's header opens a drawer for this connection.
+**Saved** in the query editor's header opens a drawer for this database.
 **Save editor text** keeps the editor's statement under the name you type
 (or one taken from its first line). Each saved query can be opened into the
 editor, renamed or deleted. Opening one over text you have not run asks
@@ -507,8 +507,8 @@ first, as loading from history does.
 Saved queries are stored like history: in your RocketRide workspace
 preferences on the server, under the key `sql.savedQueries`, as typed,
 literal values included, never with results. The bounds are 50 per
-connection, 16,384 characters per statement, 120 characters per name and
-256 KB across all connections. A save past a bound is refused with a
+database, 16,384 characters per statement, 120 characters per name and
+256 KB across all databases. A save past a bound is refused with a
 sentence saying which one; nothing is trimmed. Each edit re-reads the stored
 list and changes one entry, so a query saved from another frame on this page
 is kept, but two edits at the same instant can still overwrite each other.
