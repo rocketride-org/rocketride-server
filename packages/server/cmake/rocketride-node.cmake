@@ -184,7 +184,9 @@ function(rocketride_add_node targetName)
 
     # Third-party libraries engineMod does not re-export, so the node links its
     # own copy. Python/pybind11 are required even for a node holding no python
-    # code - filter.hpp puts pybind11 types on its virtual interface
+    # code - filter.hpp puts pybind11 types on its virtual interface. Every Py*
+    # symbol must come from libengine.so: on Linux libpython is LLVM bitcode,
+    # which this GNU ld link cannot read
     find_package(Python3 COMPONENTS Development REQUIRED)
     find_package(pybind11 REQUIRED)
     target_link_libraries(${targetName} PRIVATE Python3::Python pybind11::embed)
