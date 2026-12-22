@@ -1,0 +1,123 @@
+{
+	"title": "Scalekit AgentKit",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_scalekit://",
+	"classType": [
+		"tool"
+	],
+	"capabilities": [
+		"invoke",
+		"experimental"
+	],
+	"register": "filter",
+	"node": "python",
+	"path": "nodes.tool_scalekit",
+	"prefix": "scalekit",
+	"icon": "scalekit.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_scalekit",
+	"description": [
+		"Use apps connected through Scalekit AgentKit.",
+		"Discover and run permitted tools for one user.",
+		"Choose a Scalekit connection and specify the user and allowed app connections."
+	],
+	"tile": [],
+	"lanes": {},
+	"properties": [
+		"type",
+		"scalekit.identifier",
+		"scalekit.connections",
+		"scalekit.allowIdentifierOverride",
+		"scalekit.toolAllow",
+		"scalekit.toolDeny",
+		"scalekit.readOnly"
+	],
+	"propertyDefinitions": {
+		"scalekit.environmentUrl": {
+			"type": "string",
+			"title": "Environment URL",
+			"description": "HTTPS origin of the Scalekit environment.",
+			"required": true,
+			"secret": true
+		},
+		"scalekit.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "OAuth client ID for this environment.",
+			"required": true,
+			"secret": true
+		},
+		"scalekit.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "OAuth client secret for this environment.",
+			"required": true,
+			"secret": true
+		},
+		"scalekit.identifier": {
+			"type": "string",
+			"title": "Identifier",
+			"description": "User whose connected accounts the agent can use.",
+			"required": true
+		},
+		"scalekit.connections": {
+			"type": "string",
+			"title": "Connections",
+			"description": "Comma-separated allowed connection names.",
+			"required": true
+		},
+		"scalekit.allowIdentifierOverride": {
+			"type": "boolean",
+			"title": "Allow identifier override",
+			"description": "Let the agent act as other users. Enable only for trusted agents.",
+			"default": false,
+			"enum": [
+				[
+					true,
+					"Yes"
+				],
+				[
+					false,
+					"No"
+				]
+			]
+		},
+		"scalekit.toolAllow": {
+			"type": "string",
+			"title": "Allowed tools",
+			"description": "Comma-separated tool name globs to allow.",
+			"default": "*"
+		},
+		"scalekit.toolDeny": {
+			"type": "string",
+			"title": "Denied tools",
+			"description": "Comma-separated tool name globs to block even when allowed.",
+			"default": "*delete*,*remove*"
+		},
+		"scalekit.readOnly": {
+			"type": "boolean",
+			"title": "Read only",
+			"description": "Restrict tools by name to get, list, search, fetch or read.",
+			"default": true,
+			"enum": [
+				[
+					true,
+					"Yes"
+				],
+				[
+					false,
+					"No"
+				]
+			]
+		}
+	},
+	"credentials": {
+		"type": "scalekit",
+		"label": "Scalekit",
+		"description": "AgentKit environment and OAuth client credentials.",
+		"properties": [
+			"scalekit.environmentUrl",
+			"scalekit.clientId",
+			"scalekit.clientSecret"
+		]
+	}
+}
