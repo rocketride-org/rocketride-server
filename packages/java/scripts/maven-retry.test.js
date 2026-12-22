@@ -67,3 +67,16 @@ test('cached repository failures and large chunks trigger a retry', async () => 
 		assert.deepEqual(calls, [[], ['-U']]);
 	}
 });
+
+test('compilation and test failures take precedence over earlier transfer failures', async () => {
+	for (const message of ['COMPILATION ERROR', 'There are test failures']) {
+		let calls = 0;
+		const failure = new Error(message);
+		await assert.rejects(withMavenRetry(async (_, output) => {
+			calls++;
+			output('Could not transfer metadata example');
+			throw failure;
+		}, { sleep: async () => {} }), (error) => error === failure);
+		assert.equal(calls, 1);
+	}
+});
