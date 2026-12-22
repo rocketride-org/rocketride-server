@@ -441,6 +441,20 @@ async def test_requires_app_id(registry):
 
 
 @pytest.mark.asyncio
+async def test_a_bare_slug_reads_the_callers_own_app(registry, monkeypatch):
+    """`app deploy brandy` stores acme.brandy, so `app versions brandy` reads acme.brandy too."""
+    asked = []
+
+    async def deployments_versions(org_id, project_id):
+        asked.append(project_id)
+        return []
+
+    monkeypatch.setattr(account_singleton, 'deployments_versions', deployments_versions, raising=False)
+    await handle_deploy_app(_FakeConn(developer_id='acme'), _request('versions', appId='brandy'))
+    assert asked and set(asked) == {'acme.brandy'}
+
+
+@pytest.mark.asyncio
 async def test_unknown_subcommand_errors(registry):
     """An unknown subcommand reports itself instead of falling through."""
     conn = _FakeConn()
