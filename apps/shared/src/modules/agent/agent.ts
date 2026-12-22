@@ -46,7 +46,7 @@ import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type Pro
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent } from './run';
-import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta, updateSession } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
@@ -81,6 +81,11 @@ export const PICK_MODEL_MESSAGE = 'Pick a model for this chat in the model menu 
 // =============================================================================
 // AGENT SESSION
 // =============================================================================
+
+/** A row as it is stored: its text, card and body redacted. */
+function redactedRow(row: ChatMessage): ChatMessage {
+	return { ...row, text: redactText(row.text), ...(row.card ? { card: redactDeep(row.card) } : {}), ...(row.body ? { body: redactDeep(row.body) } : {}) };
+}
 
 /** A row after the last of `rows`, numbered and timed as the chat numbers and times its own. */
 function rowAfter(rows: ChatMessage[], text: string, sender: ChatMessage['sender']): ChatMessage {
@@ -313,12 +318,13 @@ export class AgentSession {
 	}
 
 	/**
-	 * Deletes one group with every session in it (files and rows).
+	 * Deletes the named sessions of one group (files and rows), and the group once none is left under it.
 	 *
 	 * @param groupId - The group's id.
+	 * @param sessionIds - The sessions to delete with it.
 	 */
-	static deleteGroup(groupId: string): Promise<void> {
-		return deleteAgentGroup(groupId);
+	static deleteGroup(groupId: string, sessionIds: readonly string[]): Promise<void> {
+		return deleteAgentGroup(groupId, sessionIds);
 	}
 
 	/**
@@ -376,6 +382,20 @@ export class AgentSession {
 	 */
 	static loaded(sessionId: string): AgentSession | null {
 		return open.get(sessionId)?.session ?? null;
+	}
+
+	/**
+	 * Reads a conversation from its file as it is stored now, into a session of the caller's own:
+	 * for a host that draws its own chat and saves with {@link saveRows}.
+	 *
+	 * @param sessionId - The session GUID.
+	 * @returns The hydrated session.
+	 * @throws When the conversation has no file: it was deleted.
+	 */
+	static async readSession(sessionId: string): Promise<AgentSession> {
+		const session = await AgentSession.load(sessionId);
+		if (!session.stored) throw new Error('It was deleted.');
+		return session;
 	}
 
 	/** Reads a conversation from its file, once its running Undo has added its note and a closed instance's last saves have landed. */
@@ -1019,16 +1039,56 @@ export class AgentSession {
 	 * Persists the conversation: the session file (version 2: rows with cards, turns, runs, the model)
 	 * and its catalog row. The session saves its chat itself after each completed exchange, and writes
 	 * land in the order asked.
-	 * Every row, card, record and the title pass through redactText, so a pasted key is stored
+	 * Every row, card, body, record and the title pass through redactText, so a pasted key is stored
 	 * only as `[redacted]` (the history a turn sends is redacted in run.ts).
 	 *
 	 * @param messages - The full conversation as rendered by the chat hook.
 	 * @param options - `catalog: false` writes the file only (see saveSession).
 	 */
 	async save(messages: ChatMessage[], options?: { catalog?: boolean }): Promise<void> {
-		const rows = this.withCards(messages, false).map((m) => ({ ...m, text: redactText(m.text), ...(m.card ? { card: redactDeep(m.card) } : {}) }));
+		const rows = this.withCards(messages, false).map(redactedRow);
 		this.messages = rows;
-		const file: AgentSessionFile = {
+		const file = this.file(rows);
+		const write = this.saving.then(() => saveSession(file, options));
+		this.saving = write.catch(() => undefined);
+		await write;
+		this.stored = true;
+	}
+
+	/**
+	 * Writes rows into the stored conversation by id: a row stored already is replaced in its place, a
+	 * new one goes at the end, and every other stored row stays, so two panes or tabs of one
+	 * conversation keep each other's turns. For a host whose row ids are unique across panes; the
+	 * chat's own ids (TurnController) count up from the last row, so save() replaces the whole list.
+	 * The catalog row is the caller's to commit. Rows are redacted as in {@link save}.
+	 *
+	 * @param rows - The rows the caller wrote or changed.
+	 * @returns The conversation as stored, or null when it was deleted meanwhile (nothing is written).
+	 */
+	async saveRows(rows: readonly ChatMessage[]): Promise<ChatMessage[] | null> {
+		const own = new Map(rows.map((row) => [row.id, redactedRow(row)]));
+		const write = this.saving.then(async () => {
+			const written = await updateSession(this.sessionId, (stored) => {
+				// step: a conversation that had a file and has none now was deleted; writing would bring it back
+				if (!stored) return this.stored ? undefined : this.file([...own.values()]);
+				const known = new Set(stored.messages.map((row) => row.id));
+				return { ...stored, messages: [...stored.messages.map((row) => own.get(row.id) ?? row), ...[...own.values()].filter((row) => !known.has(row.id))] };
+			});
+			if (!written) return null;
+			this.stored = true;
+			this.messages = written.messages;
+			return written.messages;
+		});
+		this.saving = write.then(
+			() => undefined,
+			() => undefined
+		);
+		return write;
+	}
+
+	/** The session file as this session holds it, with these rows. */
+	private file(rows: ChatMessage[]): AgentSessionFile {
+		return {
 			version: 2,
 			sessionId: this.sessionId,
 			title: redactText(this.title),
@@ -1041,9 +1101,5 @@ export class AgentSession {
 			...(this.chosen ? { model: this.chosen } : {}),
 			...(this.group !== undefined ? { group: this.group } : {}),
 		};
-		const write = this.saving.then(() => saveSession(file, options));
-		this.saving = write.catch(() => undefined);
-		await write;
-		this.stored = true;
 	}
 }

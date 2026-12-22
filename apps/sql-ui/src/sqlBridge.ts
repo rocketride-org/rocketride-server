@@ -29,7 +29,8 @@
 //
 //   STATE  'databases'      controller → documents: the saved-database
 //                             list, and the outdated records by id and
-//                             label. Retained — a document opening later
+//                             label, or why it could not be
+//                             read. Retained — a document opening later
 //                             renders from the current snapshot. The
 //                             CONTROLLER realm owns the list (loads it with
 //                             persistence, commits every mutation); document
@@ -265,9 +266,11 @@ export function createSidebarToolBridge(ctx: SqlToolMountContext): SqlSidebarBri
 	});
 
 	// The list rides to every document as retained state — now, whenever the
-	// store changes, and never before the owner load has read the file.
+	// store changes, and never before the owner load is over: it read the
+	// file, or says why it could not.
 	const publishDatabases = (): void => {
-		if (getSavedDatabasesStatus() !== 'ready') return;
+		const status = getSavedDatabasesStatus();
+		if (status !== 'ready' && status !== 'failed') return;
 		channel.publishState('databases', getSavedDatabasesSnapshot());
 	};
 	publishDatabases();

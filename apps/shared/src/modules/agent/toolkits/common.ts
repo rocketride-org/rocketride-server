@@ -218,6 +218,8 @@ export interface SecretSpan {
 	sure: boolean;
 	/** The model connection type a key of its shape is issued for (`anthropic`); unset when the shape names no one provider's. */
 	type?: string;
+	/** For a bare number under its key: the quote its replacement needs to stay a JSON string (`"`, or `\"` inside a JSON string). */
+	quote?: string;
 }
 
 /** A marker the file tools show in place of a secret value: `«secret:<id>»`. */
@@ -254,8 +256,23 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'a password in a URL', sure: true, pattern: /(?<=\b[a-z][\w+.-]*:\/\/[^\s/:@?#«»]*:)[^\s/@?#«»]+(?=@)/gi },
 ];
 
-/** A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as written, group 3 a number. */
-const JSON_FIELD = /"((?:[^"\\\n]|\\.){1,100})"\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|(-?\d[\d.eE+-]*))/g;
+/**
+ * A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as
+ * written, group 3 a number. `slashes` is how many backslashes precede each quote: 0 in plain JSON, 1 in JSON
+ * inside a JSON string (`\"password\": \"…\"`), 3 one string deeper. A backslash of the field's own is then
+ * written `slashes + 1` times.
+ */
+function jsonField(slashes: number): RegExp {
+	const quote = `${slashes > 0 ? '(?<!\\\\)' : ''}\\\\{${slashes}}"`;
+	const plain = '[^"\\\\\\n]';
+	const escape = `\\\\{${slashes + 1}}`;
+	const char = `(?:${plain}|${escape}(?:${escape}|\\\\{${slashes}}"|${plain}))`;
+	const close = `\\\\{${slashes}}"`;
+	return new RegExp(`${quote}(${char}{1,100})${close}\\s*:\\s*(?:${close}(${char}*)${close}|(-?\\d[\\d.eE+-]*))`, 'g');
+}
+
+/** {@link jsonField} at each depth looked at, by its backslashes: plain JSON, and JSON up to three strings deep. */
+const JSON_FIELDS: ReadonlyArray<{ slashes: number; pattern: RegExp }> = [0, 1, 3, 7].map((slashes) => ({ slashes, pattern: jsonField(slashes) }));
 
 /** A plain number. Under a token name it is a count or a limit (`"max_token": "4096"`), not a secret. */
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
@@ -317,15 +334,24 @@ function credentials(text: string): SecretSpan[] {
 			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}) });
 		}
 	}
-	for (const m of text.matchAll(JSON_FIELD)) {
-		const [whole, key, quoted, number] = m;
-		const named = secretKind(unescapeJson(key));
-		const raw = quoted ?? number;
-		const value = quoted === undefined ? number : unescapeJson(quoted);
-		// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
-		if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
-		const end = m.index + whole.length - (quoted === undefined ? 0 : 1);
-		spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false });
+	for (const { slashes, pattern } of JSON_FIELDS) {
+		// each string around the field escapes it once more
+		const plain = (raw: string): string => {
+			for (let n = slashes; n >= 0; n = n > 0 ? (n - 1) / 2 : -1) raw = unescapeJson(raw);
+			return raw;
+		};
+		const quote = `${'\\'.repeat(slashes)}"`;
+		for (const m of text.matchAll(pattern)) {
+			const [whole, rawKey, quoted, number] = m;
+			const key = plain(rawKey);
+			const named = secretKind(key);
+			const raw = quoted ?? number;
+			const value = quoted === undefined ? number : plain(quoted);
+			// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
+			if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
+			const end = m.index + whole.length - (quoted === undefined ? 0 : quote.length);
+			spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false, ...(quoted === undefined ? { quote } : {}) });
+		}
 	}
 	return spans.sort((a, b) => a.start - b.start);
 }
@@ -366,13 +392,14 @@ export function replaceSpans<T extends { start: number; end: number }>(text: str
 
 /**
  * Hides every credential in a text (see `findSecrets`) as `[redacted]`.
- * `${NAME}` placeholders, file markers and the run token stay.
+ * `${NAME}` placeholders, file markers and the run token stay. A number is
+ * replaced by a string, so JSON stays JSON.
  *
  * @param text - Text on its way to the model, the chat or the session file.
  */
 export function redactText(text: string): string {
 	const spans = findSecrets(text);
-	return spans.length === 0 ? text : replaceSpans(text, spans, () => REDACTED);
+	return spans.length === 0 ? text : replaceSpans(text, spans, (_found, { quote = '' }) => `${quote}${REDACTED}${quote}`);
 }
 
 /**

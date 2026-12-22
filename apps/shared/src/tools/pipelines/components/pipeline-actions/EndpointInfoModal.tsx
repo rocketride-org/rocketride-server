@@ -20,8 +20,9 @@ import type { IOpenToolNote } from './openTool';
 import { CallExamples } from '../../panels/params/CallExamplesBlock';
 import type { ICallExampleParam } from '../../panels/params/callExamples';
 import { acceptedLanes } from '../../panels/params/callBody';
-import type { EndpointKeyMinter, IMintedEndpointKey } from './endpointKey';
-import { Button, commonStyles } from 'shell';
+import { currentAccountOf } from '../../developerRequired';
+import { serverHasNoAccountKeys, type EndpointKeyMinter, type IMintedEndpointKey } from './endpointKey';
+import { Button, commonStyles, ConnectionManager } from 'shell';
 
 // =============================================================================
 // Styles
@@ -300,6 +301,9 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 	// endpoint's own note when it carries one; unknown when neither is known
 	const exampleLanes = lanes || endpointInfo.lanes ? acceptedLanes(lanes, endpointInfo.lanes) : undefined;
 
+	// An open-source server makes no keys: the modal says which key callers send instead
+	const noAccountKeys = serverHasNoAccountKeys(currentAccountOf(ConnectionManager.getInstance()));
+
 	/** Create API key: task.data on this address, frozen to the home team, shown once.
 	 *  A mint is tied to the endpoint it started for: the modal stays mounted
 	 *  between endpoints, so a result that lands after the endpoint changed is
@@ -419,8 +423,8 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 					{isWebhookEndpoint && address && (
 						<div style={styles.configItem}>
 							<div style={styles.configLabel}>Key for this endpoint</div>
-							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. Create API key mints a key scoped to task.data on {address}, frozen to your home team, with no expiry. Nothing broader.</div>
-							{minted ? (
+							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. {noAccountKeys ? 'This server has one API key (RR_APIKEY) and cannot create a key for a single endpoint. Callers send that key, which gives full access to the server, so share it only with systems you trust.' : `Create API key mints a key scoped to task.data on ${address}, frozen to your home team, with no expiry. Nothing broader.`}</div>
+							{noAccountKeys ? null : minted ? (
 								<>
 									<div style={styles.configValueRow}>
 										<div style={styles.configValue}>{minted.key}</div>

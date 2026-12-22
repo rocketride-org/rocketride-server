@@ -29,7 +29,8 @@ import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import type { Workspace } from '../../workspace/vfs/workspace';
 import { createAtaEngine } from './ata';
 import { isExactVersion, isValidPackageName, linkResolvedDependencies, relinkDependencies, resolveDependencies } from './deps';
-import { packAppSource } from './pack';
+import { projectListing, runListingPreflight } from 'shared/tools/appdev';
+import { appPackIO, packAppSource } from './pack';
 
 /** Type files in the fake `heavy` package, more than one session may fetch. */
 const HEAVY_FILES = 3000;
@@ -162,14 +163,23 @@ test('stops a heavy package at 1,000 requests and reports it once', { timeout: 2
 // THE DEPLOY PACK (pack.ts) — one test file per folder, so its cases live here
 // =============================================================================
 
-/** A workspace whose view lists `entries` by folder and has nothing staged, and a client that serves every file it is asked for. */
-function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>): { ws: Workspace; client: RocketRideClient; listed: string[]; read: string[] } {
+/**
+ * A workspace whose view lists `entries` by folder and has nothing staged, and a client that serves every file it is
+ * asked for. A file reads as its text in `texts`, else as `{}`.
+ */
+function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>, texts: Record<string, string> = {}): { ws: Workspace; client: RocketRideClient; listed: string[]; read: string[] } {
 	const listed: string[] = [];
 	const read: string[] = [];
 	const view = {
 		list: async (dir: string) => {
 			listed.push(dir);
 			return entries[dir] ?? [];
+		},
+		read: async (path: string) => texts[path] ?? '{}',
+		stat: async (path: string) => {
+			if (entries[path]) return 'dir';
+			const cut = path.lastIndexOf('/');
+			return entries[path.slice(0, cut)]?.find((entry) => entry.name === path.slice(cut + 1))?.type ?? null;
 		},
 		changedPaths: () => new Map(),
 	};
@@ -206,10 +216,66 @@ test('the deploy pack stops at a .env file in the app folder, naming it, before 
 	});
 	assert.deepEqual(netrc.read, [], 'nothing was read');
 
-	const packed = packWorkspace(app(['.env.example']));
+	const packed = packWorkspace(app(['.env.example']), { 'apps/x-ui/package.json': JSON.stringify({ appManifest: { id: 'x', name: 'X' } }) });
 	assert.ok((await packAppSource(packed.client, 'x-ui', packed.ws)).byteLength > 0, 'a template with no secrets packs');
 	assert.equal(packed.read.length, 2, 'package.json and config/.env.example');
 	assert.ok(!packed.listed.includes('apps/x-ui/node_modules'), 'the build trees are never walked');
+});
+
+test('Requirements and Deploy agree: each fault is one failed row, and the same words refuse the deploy before anything is read', async () => {
+	const file = (name: string) => ({ name, type: 'file' as const });
+	const dir = (name: string) => ({ name, type: 'dir' as const });
+	/** Runs both over one app: a sound one, but for the manifest fields and the extra file given. */
+	const both = async (fields: Record<string, unknown>, extra?: [name: string, text: string]) => {
+		const manifest = { id: 'x', name: 'X', icon: './icon.svg', readme: './README.md', ...fields };
+		const app = packWorkspace(
+			{
+				apps: [dir('x-ui'), file('icon.png')],
+				'apps/x-ui': [file('package.json'), file('icon.svg'), file('README.md'), dir('src'), dir('node_modules'), ...(extra ? [file(extra[0])] : [])],
+				'apps/x-ui/src': [file('App.tsx')],
+				'apps/x-ui/node_modules': [file('README.md')],
+				pipelines: [file('a.pipe')],
+			},
+			{ 'apps/x-ui/package.json': JSON.stringify({ appManifest: manifest }), ...(extra && { [`apps/x-ui/${extra[0]}`]: extra[1] }) }
+		);
+		const rows = await runListingPreflight(projectListing({ appManifest: manifest }), appPackIO(app.ws.view, 'x-ui'));
+		const refused = await packAppSource(app.client, 'x-ui', app.ws).then(
+			() => null,
+			(err: Error) => err.message
+		);
+		if (refused) assert.deepEqual(app.read, [], 'nothing was read');
+		return { failed: rows.filter((row) => row.state === 'fail' && row.tier === 'package'), rows, refused };
+	};
+
+	const faults: Array<[Record<string, unknown>, [string, string] | undefined, RegExp]> = [
+		[{}, ['.env', 'SECRET=x'], /apps\/x-ui\/\.env is a \.env file/],
+		[{}, ['.npmrc', '//registry.npmjs.org/:_authToken=abc'], /apps\/x-ui\/\.npmrc holds a registry credential/],
+		[{ include: ['no-such-folder'] }, undefined, /Missing in the workspace: no-such-folder/],
+		[{ include: ['../up'] }, undefined, /must be a plain workspace-relative path/],
+		[{ icon: 'src' }, undefined, /src is a folder, not a file/],
+		[{ icon: '../icon.png' }, undefined, /\.\.\/icon\.png has a "\.\." segment/],
+		[{ icon: '/etc/hosts' }, undefined, /\/etc\/hosts is an absolute path/],
+		[{ icon: 'gone.png' }, undefined, /gone\.png does not exist in the app folder/],
+		[{ readme: 'node_modules/README.md' }, undefined, /node_modules\/README\.md exists but the deploy leaves it out/],
+		[{ id: 'my app' }, undefined, /is not an app slug/],
+	];
+	for (const [fields, extra, reason] of faults) {
+		const { failed, refused } = await both(fields, extra);
+		assert.equal(failed.length, 1, String(reason));
+		assert.match(failed[0]!.note!, reason);
+		assert.ok(refused?.includes(failed[0]!.note!), `Deploy says it too: ${refused}`);
+	}
+
+	// step: sound apps pass both; an include entry that exists is said to be left out, as the pack leaves it out
+	for (const [fields, extra] of [[{}, undefined], [{ icon: '', readme: '' }, undefined], [{}, ['.npmrc', 'registry=https://registry.npmjs.org/']]] as Array<[Record<string, unknown>, [string, string] | undefined]>) {
+		const { failed, refused } = await both(fields, extra);
+		assert.deepEqual([failed, refused], [[], null]);
+	}
+	const included = await both({ include: ['pipelines'] });
+	assert.equal(included.refused, null);
+	const row = included.rows.find((r) => r.id === 'include');
+	assert.equal(row?.state, 'warn');
+	assert.match(row!.note!, /packs only the app folder and leaves out pipelines/);
 });
 
 // =============================================================================

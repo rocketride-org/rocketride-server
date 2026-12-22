@@ -153,6 +153,8 @@ export interface AnswerBodyData {
 	state: 'running' | 'done' | 'failed' | 'interrupted';
 	/** Epoch ms the request started. */
 	startedAt: number;
+	/** A question not sent yet: it waits for the answer before it. */
+	queued?: boolean;
 	/** Epoch ms it settled. */
 	endedAt?: number;
 	/** Every thinking message, oldest first (capped). */

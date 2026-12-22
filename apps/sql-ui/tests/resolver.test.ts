@@ -85,7 +85,8 @@ function storeClient(stored: unknown[]): RocketRideClient {
 	return {
 		fsMkdir: async () => undefined,
 		fsReadJson: async () => JSON.parse(JSON.stringify(stored)),
-		fsWriteJson: async () => undefined,
+		fsReadJsonVersioned: async () => ({ value: JSON.parse(JSON.stringify(stored)) }),
+		fsWriteJsonVersioned: async (_path: string, value: unknown[]) => { stored = value; },
 	} as unknown as RocketRideClient;
 }
 
@@ -130,7 +131,7 @@ describe('a direct record\'s temp pipeline', () => {
 		const revive = revivalFor(endpoint.key)!;
 
 		// Deleted: refused, nothing started
-		deleteSavedDatabase(db.id);
+		await deleteSavedDatabase(db.id);
 		await assert.rejects(revive(), /Bound was deleted or is no longer opened directly/);
 
 		// The id now names a pipeline-bound record: refused too

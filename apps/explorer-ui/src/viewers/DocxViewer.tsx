@@ -26,7 +26,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { renderAsync } from 'docx-preview';
+import { renderDocx } from './docxSafe';
 import { viewerStyles } from './styles';
 
 const styles = {
@@ -60,11 +60,7 @@ export const DocxViewer: React.FC<Props> = ({ content, loadError }) => {
 				const data = await response.arrayBuffer();
 				if (cancelled || !containerRef.current) return;
 				containerRef.current.innerHTML = '';
-				await renderAsync(data, containerRef.current, undefined, {
-					inWrapper: true,
-					ignoreWidth: false,
-					ignoreHeight: true,
-				});
+				await renderDocx(data, containerRef.current);
 			} catch {
 				if (!cancelled) setError('Failed to render document.');
 			}

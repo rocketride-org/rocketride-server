@@ -416,6 +416,22 @@ class TestTransaction:
         assert fake.pipes[0].tools == ['begin', 'commit']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('call', ['execute', 'commit', 'rollback'])
+    async def test_a_transaction_whose_idle_pipe_was_reaped_ended_rolled_back(self, call):
+        """The first call after a reap finds PIPE_RECLAIMED: the transaction is over, and a rollback answers ok True."""
+        reaped = PipeException({'message': 'Tool pipe with id 1 not found', 'code': 'PIPE_RECLAIMED'})
+        api, fake = make_api(fail={call: reaped})
+        tx = await api.transaction(token=TOKEN)
+        if call != 'rollback':
+            with pytest.raises(PipeException, match='not found'):
+                await (tx.query(sql='select 1') if call == 'execute' else tx.commit())
+            assert tx.is_open is False
+        assert await tx.rollback() == {'ok': True}
+        assert tx.is_open is False
+        assert fake.pipes[0].tools == ['begin', call]
+        assert fake.pipes[0].closes == 1
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('code', [None, 'TASK_ENGINE_UNAVAILABLE'])
     async def test_any_other_commit_failure_the_server_reports_leaves_the_outcome_unknown(self, code):
         """The database failed the COMMIT itself (or the server failed it): it may have been applied, so ok False."""

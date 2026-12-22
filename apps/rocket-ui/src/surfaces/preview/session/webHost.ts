@@ -45,10 +45,10 @@ import { createBusAppBuilderHost, projectListing, applyListing, probePackage, ru
 import type { IAppBuilderHost } from 'shared/tools/appdev';
 import { watchPlace } from '../../../agent/watch';
 import { getWorkspace } from '../../workspace/vfs/workspace';
-import { appFileExists, readAppImageDataUri, readAppPackage, readAppText, writeAppFile, writeAppPackage } from './appStore';
+import { readAppImageDataUri, readAppPackage, readAppText, writeAppFile, writeAppPackage } from './appStore';
 import { openWorkspaceFile } from '../../workspace/vfs/openWorkspaceFile';
 import { pickLocalFile } from '../../../utils/pickLocalFile';
-import { packAppSource } from './pack';
+import { appPackIO, packAppSource } from './pack';
 import type { WebDevSession } from './devSession';
 
 // =============================================================================
@@ -194,16 +194,18 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		},
 		runPreflight: async () => {
 			// The SHARED tiered bar (one implementation for every host), fed
-			// with this host's IO: store-VFS file existence + the live
-			// dependency probe (the hard gate for Node-only packages).
+			// with this host's IO: the deploy pack's own reading of the app +
+			// the live dependency probe (the hard gate for Node-only packages).
+			const view = getWorkspace().view;
+			const io = appPackIO(view, folder);
 			let pkg;
 			try {
-				pkg = await readAppPackage(folder);
+				pkg = await readAppPackage(folder, view);
 			} catch {
-				return runListingPreflight(null, { fileExists: async () => false });
+				return runListingPreflight(null, io);
 			}
 			return runListingPreflight(projectListing(pkg), {
-				fileExists: (rel) => appFileExists(folder, rel),
+				...io,
 				dependencies: (pkg.dependencies as Record<string, string> | undefined) ?? {},
 				probeDependency: (name, range) => probePackage({ name, version: range }),
 			});

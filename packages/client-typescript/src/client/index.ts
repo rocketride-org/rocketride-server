@@ -57,6 +57,11 @@ export * from './deploy-helpers.js';
 // pure, so browser hosts and the Node packer share one rule set
 export * from './pipe-store.js';
 
+// What an app's manifest may name and which .npmrc holds a credential — pure,
+// so the browser App Builder checks an app by the Node packer's rules
+export * from './app-source.js';
+export { isNpmrcFile, npmrcHoldsToken } from '../app-pack/env-files.js';
+
 // Export the database API namespace (DatabaseApi class, DatabaseDialect enum)
 export * from './database.js';
 

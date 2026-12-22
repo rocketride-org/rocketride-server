@@ -665,6 +665,21 @@ test('rocketride_client results hide secrets but keep a control id, the handle a
 	assert.equal(redactText('{"token": "tk_run_0001"}'), '{"token": "[redacted]"}', 'a tk_ value is no longer kept: only a control id is a handle');
 });
 
+test('redactText hides a secret field in JSON written inside a JSON string, at any depth, and the text stays JSON', () => {
+	const fields = { password: 'PW-1', apikey: 'say "hi" \\ there', note: 'kept', auth: { client_secret: 12345, max_token: '4096' }, last: 'kept too' };
+	const hidden = { password: '[redacted]', apikey: '[redacted]', note: 'kept', auth: { client_secret: '[redacted]', max_token: '4096' }, last: 'kept too' };
+	let text = JSON.stringify(fields);
+	let expected = JSON.stringify(hidden);
+	for (let depth = 0; depth <= 3; depth++) {
+		assert.equal(redactText(text), expected, `depth ${depth}`);
+		assert.equal(redactText(expected), expected, `depth ${depth}, already redacted`);
+		// one string deeper, as an answer that quotes the question holds it
+		text = JSON.stringify({ q: `typed: ${text}` });
+		expected = JSON.stringify({ q: `typed: ${expected}` });
+	}
+	assert.equal(redactText('{\\"password\\": \\"${NAME}\\"}'), '{\\"password\\": \\"${NAME}\\"}', 'a placeholder stays');
+});
+
 test('rocketride_client returns a large result whole, as JSON, and cuts only a runaway one past 1,000,000 characters', async () => {
 	const tasks = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `task ${i}`, note: 'a scheduled summary of the morning mail' }));
 	const large = await clientTool(scriptedClient({ getTasks: tasks(2_000) }).client).execute({ method: 'getTasks' });
@@ -1192,6 +1207,11 @@ function fakeStore(): { files: Map<string, unknown>; modelCalls: string[] } {
 			if (!files.has(path)) throw new Error(`File not found: ${path}`);
 			return files.get(path);
 		},
+		fsReadJsonVersioned: async (path: string) => {
+			if (!files.has(path)) throw new Error(`File not found: ${path}`);
+			return { value: files.get(path) };
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => void files.set(path, value),
 		chat: model('chat'),
 		use: model('use'),
 	});

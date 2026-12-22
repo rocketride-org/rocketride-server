@@ -9,9 +9,13 @@
  * Messages are the shell's ChatMessage rows. A question is a plain user
  * message; files are a user message whose body lists them (BODY_UPLOAD);
  * every answer is a bot message whose body carries its progress, thinking
- * and results (BODY_ANSWER). Bodies are plain JSON, so the conversation is
- * saved verbatim. The rows live in a ref that is always current, so a save
- * after a request settles writes exactly what is on screen. A request refused
+ * and results (BODY_ANSWER). Bodies are plain JSON. A turn is saved when it
+ * is sent and again when it settles, so a page that closes meanwhile leaves
+ * its question behind, shown as interrupted and sent again from its bubble.
+ * A save writes only the rows this pane wrote, by id, so another pane or tab
+ * of the conversation keeps its turns, and the pane then shows what is
+ * stored. A question waits for the answers before it, which its history
+ * holds; files and other typed input are sent at once. A request refused
  * until its uses are allowed asks the host to open the consent dialog at
  * once, and is sent again once the dialog allowed them; one whose request
  * waits for an admin keeps the dialog's words about it.
@@ -23,13 +27,13 @@ import type { ConsentQuestion } from 'rocketride';
 import { clockTime, titleFromFiles, titleFromQuestion } from './friendly';
 import { openConversation } from './history';
 import type { AgentSession, AgentSessionMeta } from './history';
+import { historyOf, shownRows, storedRow } from './conversationRows';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
 import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
 import { consentActionOf, resendAfterConsent, resendAfterPaneSave } from './refusal';
 import type { ConsentResend } from './refusal';
 import { plainTextOf } from './results';
 import { FILE_CONCURRENCY, failureOf, runLimited, sendFile, sendTyped } from './send';
-import type { HistoryTurn } from './send';
 import { mediaNoun, mediaWords, takesFile } from './sources';
 
 // =============================================================================
@@ -71,6 +75,8 @@ export interface ConversationApi {
 	loading: boolean;
 	/** Why it could not load, if it could not. */
 	loadError: string | null;
+	/** Why the last save failed, until one succeeds. */
+	saveError: string | null;
 	/** The conversation's id (null until a new one is first saved). */
 	savedId: string | null;
 	/** Sends typed text. */
@@ -98,6 +104,8 @@ export interface ConversationApi {
 	 * null), so the bubble says when it was asked and whose admins answer it.
 	 */
 	consentWaiting: (answerId: number | null, words: string) => void;
+	/** What sends an answer's request again, or null when it cannot be (its files are gone with the page that held them). */
+	sendAgain: (answerId: number) => (() => void) | null;
 }
 
 // =============================================================================
@@ -111,6 +119,27 @@ const THINKING_MAX = 200;
 const UNTITLED = 'New session';
 
 // =============================================================================
+// THIS PAGE
+// =============================================================================
+
+/** The answers and uploads whose request runs in this page, by row id: a pane closed and opened again shows them running. */
+const live = new Set<number>();
+
+/** The panes showing each conversation in this page, by session id: each hears what another one stored. */
+const panes = new Map<string, Set<(stored: ChatMessage[]) => void>>();
+
+/** Hears what is stored of a conversation; returns the unsubscribe. */
+function hear(id: string, pane: (stored: ChatMessage[]) => void): () => void {
+	const set = panes.get(id) ?? new Set();
+	set.add(pane);
+	panes.set(id, set);
+	return () => {
+		set.delete(pane);
+		if (set.size === 0 && panes.get(id) === set) panes.delete(id);
+	};
+}
+
+// =============================================================================
 // HELPERS
 // =============================================================================
 
@@ -119,21 +148,6 @@ let idCounter = 0;
 function nextId(): number {
 	idCounter = (idCounter + 1) % 1000;
 	return Date.now() * 1000 + idCounter;
-}
-
-/**
- * A stored answer that was still running when the conversation was saved is
- * shown as interrupted: nothing is listening for it any more.
- *
- * @param messages - Rows as stored.
- * @returns Rows as shown.
- */
-function settleStale(messages: ChatMessage[]): ChatMessage[] {
-	return messages.map((m) => {
-		if (m.body?.kind !== BODY_ANSWER) return m;
-		const data = m.body.data as AnswerBodyData;
-		return data?.state === 'running' ? { ...m, body: { ...m.body, data: { ...data, state: 'interrupted' } } } : m;
-	});
 }
 
 /**
@@ -150,25 +164,6 @@ function refusalSentence(agent: AgentInfo, source: AgentSource, names: string[])
 	const noun = mediaNoun(source);
 	if (names.length === 1) return `${agent.listing.name} takes ${takes}. ${names[0]} isn't ${noun}, so it wasn't sent.`;
 	return `${agent.listing.name} takes ${takes}. ${names.length} of these files aren't, so they weren't sent.`;
-}
-
-/**
- * The earlier turns of a conversation, for a question's history: questions
- * as the caller's turns, answers' text as the agent's.
- *
- * @param messages - The conversation so far.
- * @returns The turns, oldest first.
- */
-function historyOf(messages: ChatMessage[]): HistoryTurn[] {
-	const turns: HistoryTurn[] = [];
-	for (const m of messages) {
-		if (m.sender === 'user' && !m.body) turns.push({ role: 'user', content: m.text });
-		else if (m.sender === 'bot' && m.body?.kind === BODY_ANSWER) {
-			const text = plainTextOf((m.body.data as AnswerBodyData)?.result);
-			if (text) turns.push({ role: 'assistant', content: text });
-		}
-	}
-	return turns;
 }
 
 // =============================================================================
@@ -190,7 +185,13 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 	const sessionRef = useRef<AgentSession | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const [saveError, setSaveError] = useState<string | null>(null);
 	const [savedId, setSavedId] = useState<string | null>(sessionId);
+	// The ids of the rows this pane wrote: the only ones it saves.
+	const ownRef = useRef(new Set<number>());
+	// The questions sent so far: each waits for the ones before it. How many have not settled.
+	const questionsRef = useRef<Promise<void>>(Promise.resolve());
+	const askingRef = useRef(0);
 	// The files of each upload bubble this pane sent, by the bubble's id: never saved with the conversation.
 	const uploadsRef = useRef(new Map<number, File[]>());
 
@@ -215,11 +216,21 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		rerender();
 	}, []);
 
-	const append = useCallback((...rows: ChatMessage[]) => setRows((cur) => [...cur, ...rows]), [setRows]);
+	const append = useCallback(
+		(...rows: ChatMessage[]) => {
+			for (const row of rows) ownRef.current.add(row.id);
+			setRows((cur) => [...cur, ...rows]);
+		},
+		[setRows]
+	);
+
+	/** Shows what is stored, with this pane's own rows as it holds them. */
+	const showStored = useCallback((stored: ChatMessage[]) => setRows((cur) => shownRows(stored, cur, ownRef.current, live)), [setRows]);
 
 	/** Rewrites one message's body data. */
 	const updateBody = useCallback(
 		<T>(id: number, mutate: (data: T) => T) => {
+			ownRef.current.add(id);
 			setRows((cur) => cur.map((m) => (m.id === id && m.body ? { ...m, body: { ...m.body, data: mutate(m.body.data as T) } } : m)));
 		},
 		[setRows]
@@ -238,17 +249,26 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		let cancelled = false;
 		setLoading(true);
 		setLoadError(null);
+		setSaveError(null);
 		setSavedId(sessionId);
 		sessionRef.current = null;
+		ownRef.current = new Set();
 		rowsRef.current = [];
 		rerender();
+		// step: another pane may store a turn while this one reads the file: what it stored is newer
+		let heard: ChatMessage[] | null = null;
+		const onStored = (stored: ChatMessage[]) => {
+			if (sessionRef.current) showStored(stored);
+			else heard = stored;
+		};
+		let unhear = sessionId ? hear(sessionId, onStored) : null;
 		openConversation(agentId, sessionId)
 			.then((session) => {
 				if (cancelled) return;
 				sessionRef.current = session;
-				rowsRef.current = settleStale(session.messages);
+				unhear ??= hear(session.sessionId, onStored);
+				showStored(heard ?? session.messages);
 				setLoading(false);
-				rerender();
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return;
@@ -257,24 +277,55 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			});
 		return () => {
 			cancelled = true;
+			unhear?.();
 		};
-	}, [agentId, sessionId]);
+	}, [agentId, sessionId, showStored]);
 
 	// ── Save ──────────────────────────────────────────────────────────────
 
-	/** Writes the conversation file and hands its row to the host. */
-	const save = useCallback(async (firstTitle: string) => {
-		const session = sessionRef.current;
-		if (!session) return;
-		if (session.title === UNTITLED || !session.title) session.title = firstTitle;
-		try {
-			await session.save(rowsRef.current, { catalog: false });
-			setSavedId(session.sessionId);
-			latest.current.onSaved(session.meta(), alive.current);
-		} catch (err) {
-			console.log('[playground] save failed:', failureOf(err).message);
-		}
-	}, []);
+	/** Writes this pane's rows into the conversation file, shows what is stored, and hands its row to the host. */
+	const save = useCallback(
+		async (firstTitle: string) => {
+			const session = sessionRef.current;
+			if (!session) return;
+			if (session.title === UNTITLED || !session.title) session.title = firstTitle;
+			try {
+				const stored = await session.saveRows(rowsRef.current.filter((row) => ownRef.current.has(row.id)).map(storedRow));
+				if (!stored) {
+					setSaveError('it was deleted.');
+					return;
+				}
+				setSaveError(null);
+				setSavedId(session.sessionId);
+				// step: every pane showing the conversation shows it; this one may have closed, with another in its place
+				for (const pane of [...(panes.get(session.sessionId) ?? [])]) pane(stored);
+				latest.current.onSaved(session.meta(), alive.current);
+			} catch (err) {
+				setSaveError(failureOf(err).message);
+				// a pane that closed has nowhere to say it
+				if (!alive.current) console.log('[playground] save failed:', failureOf(err).message);
+			}
+		},
+		[]
+	);
+
+	/** Saves a turn as it is sent, so its question outlives the page. */
+	const begun = useCallback(
+		(title: string, ...ids: number[]) => {
+			for (const id of ids) live.add(id);
+			void save(title);
+		},
+		[save]
+	);
+
+	/** Saves a turn as it settled; until that is stored, a pane opened meanwhile still shows it running. */
+	const settled = useCallback(
+		async (title: string, ...ids: number[]) => {
+			await save(title);
+			for (const id of ids) live.delete(id);
+		},
+		[save]
+	);
 
 	// ── Send typed text ────────────────────────────────────────────────────
 
@@ -287,26 +338,48 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			if (!sessionRef.current) return;
 			if (!c || !source?.typed || !text.trim()) return;
 
-			const history = historyOf(rowsRef.current);
+			const lane = source.typed;
 			const started = Date.now();
+			const questionId = nextId();
 			const answerId = nextId();
-			append({ id: nextId(), text, sender: 'user', timestamp: clockTime(started) }, { id: answerId, text: '', sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_ANSWER, data: { state: 'running', startedAt: started, thinking: [] } satisfies AnswerBodyData } });
+			const title = titleFromQuestion(text);
+			// step: a question's history holds the answers before it, so it is sent once those have settled
+			const asks = lane === 'questions';
+			const queued = asks && askingRef.current > 0;
+			append({ id: questionId, text, sender: 'user', timestamp: clockTime(started) }, { id: answerId, text: '', sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_ANSWER, data: { state: 'running', startedAt: started, thinking: [], ...(queued ? { queued } : {}) } satisfies AnswerBodyData } });
+			begun(title, answerId);
 
-			void sendTyped(c, source.address, source.typed, text, history, p, {
-				onThinking: (line) => updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, thinking: [...d.thinking, line].slice(-THINKING_MAX) })),
-			})
-				.then((result: ResultBody) => {
+			const send = async (): Promise<void> => {
+				if (queued) updateBody<AnswerBodyData>(answerId, ({ queued: _waited, ...d }) => ({ ...d, startedAt: Date.now() }));
+				const rows = rowsRef.current;
+				const history = asks ? historyOf(rows.slice(0, rows.findIndex((row) => row.id === questionId))) : [];
+				try {
+					const result: ResultBody = await sendTyped(c, source.address, lane, text, history, p, {
+						onThinking: (line) => updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, thinking: [...d.thinking, line].slice(-THINKING_MAX) })),
+					});
 					updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, state: 'done', endedAt: Date.now(), result }));
 					setRows((cur) => cur.map((m) => (m.id === answerId ? { ...m, text: plainTextOf(result) } : m)));
-				})
-				.catch((err: unknown) => {
+				} catch (err) {
 					const failure = failureOf(err);
 					updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, state: 'failed', endedAt: Date.now(), error: failure.message, code: failure.code, ...(failure.missing ? { missing: failure.missing } : {}), ...(failure.consent ? { consent: failure.consent } : {}) }));
 					askConsentFor(answerId);
-				})
-				.finally(() => void save(titleFromQuestion(text)));
+				}
+				void settled(title, answerId);
+			};
+			if (!asks) {
+				void send();
+				return;
+			}
+			askingRef.current += 1;
+			questionsRef.current = questionsRef.current
+				.then(send)
+				// step: whatever went wrong with one question, the ones after it are still sent
+				.catch((err: unknown) => console.log('[playground] a question did not settle:', failureOf(err).message))
+				.finally(() => {
+					askingRef.current -= 1;
+				});
 		},
-		[append, save, setRows, updateBody, askConsentFor]
+		[append, begun, settled, setRows, updateBody, askConsentFor]
 	);
 
 	// ── Send files ─────────────────────────────────────────────────────────
@@ -352,6 +425,9 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			if (accepted.length === 0) return;
 			append({ id: answerId, text: '', sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_ANSWER, wide: accepted.length > 1, data: { state: 'running', startedAt: started, thinking: [], files: answerFiles } satisfies AnswerBodyData } });
 
+			const title = titleFromFiles(files.map((f) => f.name));
+			begun(title, uploadId, answerId);
+
 			// step: per-file updates in both bubbles
 			const setUpload = (i: number, patch: Partial<UploadFile>) => {
 				const at = acceptedAt[i];
@@ -382,10 +458,10 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			}).finally(() => {
 				updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, state: (d.files ?? []).every((f) => f.state === 'failed') ? 'failed' : 'done', endedAt: Date.now() }));
 				askConsentFor(answerId);
-				void save(titleFromFiles(files.map((f) => f.name)));
+				void settled(title, uploadId, answerId);
 			});
 		},
-		[append, save, updateBody, askConsentFor]
+		[append, begun, settled, updateBody, askConsentFor]
 	);
 
 	// ── After the consent dialog, or a connection saved from a refusal ──────
@@ -408,6 +484,15 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 
 	const connectionSaved = useCallback((answerId: number | null) => resend(resendAfterPaneSave(rowsRef.current, answerId)), [resend]);
 
+	const sendAgain = useCallback(
+		(answerId: number) => {
+			const again = resendAfterConsent(true, rowsRef.current, answerId);
+			if (!again || (again.kind === 'files' && !uploadsRef.current.has(again.uploadId))) return null;
+			return () => resend(again);
+		},
+		[resend]
+	);
+
 	const consentWaiting = useCallback(
 		(answerId: number | null, words: string) => {
 			// step: the answer named, else the newest one refused for consent (none when nothing was sent yet)
@@ -419,5 +504,5 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		[save, updateBody]
 	);
 
-	return { messages: rowsRef.current, loading, loadError, savedId, sendText, sendFiles, consentAnswered, connectionSaved, consentWaiting };
+	return { messages: rowsRef.current, loading, loadError, saveError, savedId, sendText, sendFiles, consentAnswered, connectionSaved, consentWaiting, sendAgain };
 }

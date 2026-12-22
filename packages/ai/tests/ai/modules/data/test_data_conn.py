@@ -48,6 +48,7 @@ def _make_conn():
     # what runs once a request's reply has been sent
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._reclaimed = {}
     return conn
 
 
@@ -3229,3 +3230,52 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+# =============================================================================
+# A frame for a pipe the idle reaper took back
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_frame_for_a_reaped_pipe_says_the_server_took_it_back(monkeypatch):
+    """A late tool, write or close is refused with PIPE_RECLAIMED, also once the slot is another request's."""
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    monkeypatch.setattr(data_conn, 'CONST_DATA_SHUTDOWN_TIMEOUT', 0.01)
+    conn = _make_conn()
+    conn._record_hold = lambda *a, **k: None
+    idle = DataConnPipe(pipe_id=1, pipe=MagicMock(pipeId=1), is_open=True, last_activity_time=0.0)
+    idle.correlation_id = 'req-a'
+    conn._pipe_map = {1: idle}
+    conn._open_by_correlation = {'req-a': 1}
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._pipe_timeout = 1
+    conn._shutdown_event = asyncio.Event()
+
+    monitor = asyncio.ensure_future(conn._monitor_pipes())
+    for _ in range(500):
+        if not conn._pipe_map:
+            break
+        await asyncio.sleep(0.01)
+    conn._shutdown_event.set()
+    await monitor
+
+    late = {'_caller': {'correlationId': 'req-a'}}
+    for verb in ('Tool', 'Write', 'Close'):
+        with pytest.raises(ValueError, match='not found') as refused:
+            conn._binding_for(1, late, verb)
+        assert refused.value.code == 'PIPE_RECLAIMED'
+
+    # The slot goes to another request: the late frame still hears of its own pipe, never the other's
+    other = DataConnPipe(pipe_id=1, pipe=MagicMock(pipeId=1), is_open=True)
+    other.correlation_id = 'req-b'
+    conn._pipe_map = {1: other}
+    with pytest.raises(ValueError) as refused:
+        conn._binding_for(1, late, 'Tool')
+    assert refused.value.code == 'PIPE_RECLAIMED'
+    assert conn._binding_for(1, {'_caller': {'correlationId': 'req-b'}}, 'Tool') is other
+
+    # A pipe nobody reaped is only not open: the outcome of its work is not claimed
+    with pytest.raises(ValueError, match='not found') as refused:
+        conn._binding_for(9, {'_caller': {'correlationId': 'req-c'}}, 'Tool')
+    assert getattr(refused.value, 'code', None) is None

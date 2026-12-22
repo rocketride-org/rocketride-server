@@ -85,6 +85,7 @@ def _make_stream_conn(monkeypatch, lane='raw'):
     conn.debug_message = MagicMock()
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._reclaimed = {}
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     entry = MagicMock(objectId='obj-1', objectFailed=False)
     entry.response.toDict = MagicMock(return_value={})

@@ -347,6 +347,7 @@ def _engine_pipe(monkeypatch, engine):
     conn.debug_message = lambda message: None
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._reclaimed = {}
     conn.build_response = lambda request, body=None: body
 
     # One open text-lane pipe, its object answering with an empty result; a

@@ -180,7 +180,7 @@ export type ListingPatch = AppListingPatch;
 
 /** One pre-flight readiness check row. */
 export interface PreflightCheck {
-	/** Stable id ("manifest", "appid", "name", "icon", "readme", "include", "desc", "pricing"). */
+	/** Stable id ("manifest", "appid", "name", "icon", "readme", "include", "env-files", "desc", "pricing"). */
 	id: string;
 	/** Check outcome. */
 	state: 'pass' | 'warn' | 'fail';

@@ -81,6 +81,10 @@ _TRANSACTION_PIPE_MIME = 'text/plain'
 # database. Once anything ran in it, every refusal carries none until the next begin: the outcome is unknown
 _TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
 
+# The code of a call on a pipe the server took back after it sat idle: the call did not run, and the transaction
+# the pipe held was rolled back
+_PIPE_RECLAIMED = 'PIPE_RECLAIMED'
+
 
 class DatabaseDialect(str, Enum):
     """
@@ -145,8 +149,10 @@ class DatabaseTransaction:
     The server reaps a pipe that receives no call for 60 seconds and rolls its
     transaction back. The SDK sends no keepalive: keep a transaction's
     statements together, and do not hold one open across a wait for a person.
-    After a reap the next call on the transaction fails with the server's
-    error, and nothing of it is committed but what no rollback undoes (above).
+    After a reap the next statement or commit fails with the code
+    ``PIPE_RECLAIMED`` and the transaction has ended: nothing of it is
+    committed but what no rollback undoes (above), and ``rollback()`` answers
+    ``ok: True``.
     """
 
     def __init__(self, pipe: Any, node_id: str) -> None:
@@ -160,8 +166,8 @@ class DatabaseTransaction:
         self._pipe: Optional[Any] = pipe
         self._node_id = node_id
         # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed; 'ended'
-        # once it ended without a commit (rolled back, closed, or a commit refused with TRANSACTION_NOT_COMMITTED:
-        # nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
+        # once it ended without a commit (rolled back, closed, reaped idle, or a commit refused with
+        # TRANSACTION_NOT_COMMITTED: nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
         # commit failure: the server may have committed some or all of it
         self._state = 'open'
         # Set once the pipe has closed: a rollback of a transaction that ended without a commit waits for it, so a
@@ -193,7 +199,9 @@ class DatabaseTransaction:
                 neither a list nor a tuple.
             RuntimeError: If the transaction has ended.
             PipeException: If the server refuses or fails the statement; the
-                transaction stays open for a rollback.
+                transaction stays open for a rollback. With ``code``
+                ``PIPE_RECLAIMED`` the pipe was reaped idle and the
+                transaction has ended, rolled back.
         """
         # Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
         # SQL node holds a transaction, and it binds positional values only. The annotation names the same two
@@ -210,7 +218,13 @@ class DatabaseTransaction:
             input_['params'] = params
 
         # Step 3: the statement runs on the transaction's pipe, so the node runs it inside the transaction
-        return await self._pipe.tool(tool='execute', node_id=self._node_id, input=input_)
+        try:
+            return await self._pipe.tool(tool='execute', node_id=self._node_id, input=input_)
+        except PipeException as e:
+            # Step 4: the server had taken the pipe back and rolled the transaction back: it has ended
+            if e.code == _PIPE_RECLAIMED:
+                await self.close()
+            raise
 
     async def commit(self) -> Dict[str, Any]:
         """
@@ -220,7 +234,9 @@ class DatabaseTransaction:
         code ``TRANSACTION_NOT_COMMITTED`` only when the transaction wrote
         nothing (no statement or insert batch ran in it, savepoint statements
         aside), so nothing of it can be in the database, and a later
-        ``rollback()`` answers ``ok: True``. Every other failure (any other
+        ``rollback()`` answers ``ok: True``. So does one after the code
+        ``PIPE_RECLAIMED``: the pipe was reaped idle before the commit, which
+        never ran. Every other failure (any other
         refusal, the database failing the COMMIT, an answer that never comes)
         leaves the outcome unknown: some or all of it may have been committed,
         and a later ``rollback()`` says so (``ok: False``).
@@ -233,7 +249,7 @@ class DatabaseTransaction:
             PipeException: If the server refuses or fails the commit. Nothing
                 was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
                 which a refusal carries only when the transaction wrote
-                nothing; otherwise the outcome is unknown.
+                nothing, or ``PIPE_RECLAIMED``; otherwise the outcome is unknown.
             Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.
         """
         # Step 1: only an open transaction commits
@@ -246,9 +262,9 @@ class DatabaseTransaction:
             self._state = 'committed'
             return result
         except PipeException as e:
-            # Step 3: only a refusal the server marks as committing nothing of the transaction ended it without a
-            # commit; any other failure keeps the outcome unknown
-            if e.code == _TRANSACTION_NOT_COMMITTED:
+            # Step 3: only a refusal the server marks as committing nothing of the transaction, or a pipe reaped before
+            # the commit reached it, ended it without a commit; any other failure keeps the outcome unknown
+            if e.code in (_TRANSACTION_NOT_COMMITTED, _PIPE_RECLAIMED):
                 self._state = 'ended'
             raise
         finally:
@@ -262,7 +278,7 @@ class DatabaseTransaction:
         Once the transaction has ended it raises nothing, so a rollback in an
         error handler never replaces the error it handles: it answers
         ``ok: True`` only when the transaction certainly ended without a
-        commit (rolled back, closed, or a commit refused with
+        commit (rolled back, closed, reaped idle, or a commit refused with
         ``TRANSACTION_NOT_COMMITTED``), answered once the pipe has closed when
         another rollback or close is still under way; and ``ok: False`` when
         it committed or when a commit's outcome is unknown (any other commit
@@ -279,6 +295,7 @@ class DatabaseTransaction:
         Raises:
             PipeException: If the server refuses or fails the rollback of an
                 open transaction; the pipe is closed, which rolls it back.
+                Not for a pipe reaped idle: that is ``ok: True``.
         """
         # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising; only an end
         # known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
@@ -292,6 +309,11 @@ class DatabaseTransaction:
         self._state = 'ended'
         try:
             return await self._pipe.tool(tool='rollback', node_id=self._node_id, input={})
+        except PipeException as e:
+            # The server reaped the idle pipe and rolled the transaction back already
+            if e.code == _PIPE_RECLAIMED:
+                return {'ok': True}
+            raise
         finally:
             await self._release()
 
@@ -325,7 +347,7 @@ class DatabaseTransaction:
                 await self.commit()
             return False
 
-        # Step 2: the block raised: roll back; a rollback that fails (the pipe was reaped) must not replace the
+        # Step 2: the block raised: roll back; a rollback that fails (the connection was lost) must not replace the
         # block's error, and closing the pipe rolls back in any case
         try:
             await self.rollback()

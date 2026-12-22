@@ -319,6 +319,21 @@ describe('DatabaseApi.transaction', () => {
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
 	});
 
+	it.each(['execute', 'commit', 'rollback'])('a transaction whose idle pipe was reaped ended rolled back (first call after it: %s)', async (call) => {
+		const reaped = new PipeException({ message: 'Tool pipe with id 1 not found', code: 'PIPE_RECLAIMED' });
+		const f = fakeClient({ [call]: reaped });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		if (call !== 'rollback') {
+			await expect(call === 'execute' ? tx.query({ sql: 'select 1' }) : tx.commit()).rejects.toThrow('not found');
+			expect(tx.isOpen).toBe(false);
+		}
+		await expect(tx.rollback()).resolves.toEqual({ ok: true });
+		expect(tx.isOpen).toBe(false);
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', call]);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
 	it.each([undefined, 'TASK_ENGINE_UNAVAILABLE'])('any other commit failure the server reports leaves the outcome unknown (code %s)', async (code) => {
 		// A commit failure without the not-committed code: a lost acknowledgement looks like this
 		const packet: Record<string, unknown> = { message: 'commit failed: server closed the connection unexpectedly' };

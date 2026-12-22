@@ -1,0 +1,117 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * A conversation's rows as they are shown, sent as history and stored. Pure
+ * functions over plain data, so node:test drives them directly.
+ */
+
+import type { ChatMessage } from 'shell';
+import { redactSecrets } from 'shared/modules/agent/toolkits/common';
+import { BODY_ANSWER, BODY_UPLOAD } from './model';
+import type { AnswerBodyData, ResultBody, UploadBodyData } from './model';
+import { plainTextOf } from './results';
+import type { HistoryTurn } from './send';
+
+// =============================================================================
+// SHOWN
+// =============================================================================
+
+/**
+ * A stored row whose request was still running when it was saved, and runs
+ * no more in this page, is shown as interrupted: nothing here is listening
+ * for it.
+ *
+ * @param row - The row as stored.
+ * @param live - The rows whose request runs in this page.
+ * @returns The row as shown.
+ */
+function settleStale(row: ChatMessage, live: ReadonlySet<number>): ChatMessage {
+	if (!row.body || live.has(row.id)) return row;
+	if (row.body.kind === BODY_ANSWER) {
+		const data = row.body.data as AnswerBodyData;
+		return data?.state === 'running' ? { ...row, body: { ...row.body, data: { ...data, state: 'interrupted' } } } : row;
+	}
+	if (row.body.kind === BODY_UPLOAD) {
+		const data = row.body.data as UploadBodyData;
+		const files = (data?.files ?? []).map((f) => (f.state === 'waiting' || f.state === 'uploading' ? { ...f, state: 'failed' as const, reason: 'Interrupted before it finished.' } : f));
+		return { ...row, body: { ...row.body, data: { files } } };
+	}
+	return row;
+}
+
+/**
+ * The rows a pane shows once it has read what is stored: the stored rows in
+ * their order, its own rows as it holds them (they are ahead of the store
+ * while a request runs), then its own rows not stored yet.
+ *
+ * @param stored - The conversation as stored.
+ * @param shown - The rows the pane shows now.
+ * @param own - The ids of the rows this pane wrote.
+ * @param live - The rows whose request runs in this page.
+ * @returns The rows to show.
+ */
+export function shownRows(stored: readonly ChatMessage[], shown: readonly ChatMessage[], own: ReadonlySet<number>, live: ReadonlySet<number>): ChatMessage[] {
+	const mine = new Map(shown.filter((row) => own.has(row.id)).map((row) => [row.id, row]));
+	const known = new Set(stored.map((row) => row.id));
+	return [...stored.map((row) => mine.get(row.id) ?? settleStale(row, live)), ...[...mine.values()].filter((row) => !known.has(row.id))];
+}
+
+// =============================================================================
+// HISTORY
+// =============================================================================
+
+/**
+ * The earlier turns of a conversation, for a question's history: questions
+ * as the caller's turns, answers' text as the agent's.
+ *
+ * @param messages - The rows before the question.
+ * @returns The turns, oldest first.
+ */
+export function historyOf(messages: readonly ChatMessage[]): HistoryTurn[] {
+	const turns: HistoryTurn[] = [];
+	for (const m of messages) {
+		if (m.sender === 'user' && !m.body) turns.push({ role: 'user', content: m.text });
+		else if (m.sender === 'bot' && m.body?.kind === BODY_ANSWER) {
+			const text = plainTextOf((m.body.data as AnswerBodyData)?.result);
+			if (text) turns.push({ role: 'assistant', content: text });
+		}
+	}
+	return turns;
+}
+
+// =============================================================================
+// STORED
+// =============================================================================
+
+/** A result with the values of its secret-named fields hidden; its lanes and `result_types` stay, so it still draws. */
+function storedResult(result: ResultBody): ResultBody {
+	return Object.fromEntries(Object.entries(result).map(([key, value]) => [key, key === 'result_types' ? value : redactSecrets(value)]));
+}
+
+/**
+ * A row as it goes to the store: an answer's results lose the values of
+ * fields named for a secret. The session store redacts what looks like a
+ * secret in any text; only the results are read by field name here, since a
+ * refusal's own fields (`credentialId`) are names, not secrets.
+ *
+ * @param row - The row.
+ * @returns The row to store.
+ */
+export function storedRow(row: ChatMessage): ChatMessage {
+	if (row.body?.kind !== BODY_ANSWER) return row;
+	const data = row.body.data as AnswerBodyData;
+	return {
+		...row,
+		body: {
+			...row.body,
+			data: {
+				...data,
+				...(data.result ? { result: storedResult(data.result) } : {}),
+				...(data.files ? { files: data.files.map((f) => (f.result ? { ...f, result: storedResult(f.result) } : f)) } : {}),
+			},
+		},
+	};
+}

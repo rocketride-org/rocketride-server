@@ -46,8 +46,8 @@ export interface RecentAgentsApi {
 	refresh: () => Promise<void>;
 	/** Adds (or touches) an agent. */
 	openAgent: (address: string, label: AgentLabel) => Promise<void>;
-	/** Removes an agent with every conversation in it. */
-	removeAgent: (id: string) => Promise<void>;
+	/** Removes an agent with the conversations named (those the user was told of). */
+	removeAgent: (id: string, sessionIds: readonly string[]) => Promise<void>;
 	/** Removes an agent's row only when the store's queue finds no conversation under it (nothing else is deleted). */
 	removeEmptyAgent: (id: string) => Promise<void>;
 	/** Deletes one conversation. */
@@ -180,9 +180,9 @@ export function useRecentAgents(connected: boolean): RecentAgentsApi {
 
 	const openAgent = useCallback((address: string, label: AgentLabel) => write(() => saveRecentAgent({ id: address, title: label.name, ...(label.icon ? { icon: label.icon } : {}), ...(label.way ? { subtitle: label.way } : {}), date: Date.now() })), [write]);
 	const remove = useCallback(
-		(id: string) =>
+		(id: string, sessionIds: readonly string[]) =>
 			write(() =>
-				track(removing.current, id, () => removeRecentAgent(id), (at) => {
+				track(removing.current, id, () => removeRecentAgent(id, sessionIds), (at) => {
 					removedAt.current.set(id, Math.max(removedAt.current.get(id) ?? at, at));
 				})
 			),
@@ -214,7 +214,12 @@ export function useRecentAgents(connected: boolean): RecentAgentsApi {
 				if (covering.length === 0) break;
 				await Promise.all(covering.map((a) => a.done));
 			}
-			await write(() => commitConversation(meta));
+			// step: its file is saved but the list is what reaches it, so a failure says which conversation it is
+			await write(() =>
+				commitConversation(meta).catch((err: unknown) => {
+					throw new Error(`"${meta.title}" is saved but could not be added to this list: ${failureOf(err).message}`);
+				})
+			);
 		},
 		[write]
 	);

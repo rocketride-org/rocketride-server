@@ -13,7 +13,7 @@ Either way, the search at the top of the sidebar ("Open an agent…") opens anot
 
 ## What it does
 
-- **Recent agents and conversations.** The sidebar is a tree: each agent you have opened, and under it its conversations, newest first. They are kept in your own file store through the shared agent session store (`.agents/rocketride.playground/`), so they are the same in the browser, RocketRide and VS Code.
+- **Recent agents and conversations.** The sidebar is a tree: each agent you have opened, and under it its conversations, newest first. They are kept in your own file store through the shared agent session store (`.agents/rocketride.playground/`), so they are the same in the browser, RocketRide and VS Code. A question is kept from the moment it is sent: if the page closes or the connection drops before the answer, the conversation shows the request as interrupted, with **Send again**. What looks like a key or a password is stored as `[redacted]`, in your questions and in the answers.
 - **The bottom bar follows the agent.** An agent that reads questions gets the chat input; one that reads files gets a drop bar; one that reads both gets the chat input with an attach button.
 - **Answers in the conversation.** Your files upload with their progress in your bubble; the agent's bubble shows what it is doing while it works, then the results: a field table, text, documents, a gallery, or a table, with tabs when an answer carries several kinds.
 - **Agents that work on their own.** An agent whose source listens or scans takes nothing here; the Playground says so and offers what you can do instead. Nothing is ever sent to it.
