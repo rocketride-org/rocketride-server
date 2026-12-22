@@ -103,7 +103,7 @@ test('a linked section that is listed opens as it is', async () => {
 	assert.equal(await opened('billing'), 'billing');
 });
 
-test('a linked id no section has opens the nav's first section, whatever the id begins with', async () => {
+test('a linked id no section has opens the first section the nav draws, whatever the id begins with', async () => {
 	// An id that begins with a listed section's id, or with the part of one before its ":"
 	assert.equal(await opened('agent-connections:anything'), 'general');
 	assert.equal(await opened('billing:invoice:7'), 'general');
