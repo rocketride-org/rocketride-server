@@ -176,6 +176,10 @@ def test_read_only_blocks_non_leading_or_substring_matches(server, name):
     assert server.client(readOnly=False).permitted(name)
 
 
+def test_acronym_splitter_linear_on_long_uppercase(server):
+    assert server.client().permitted('get_' + 'A' * 16384)
+
+
 @pytest.mark.parametrize('name', ['send', 'post', 'remove_list', 'DELETE_GET', 'update', ''])
 def test_denied_before_network(server, name):
     assert not server.client().run('execute', {**ARGS, 'tool_name': name})['success']

@@ -15,7 +15,7 @@ from threading import Lock
 
 import httpx
 
-_ACRONYM_RE = re.compile(r'([A-Z]+)([A-Z][a-z])')
+_ACRONYM_RE = re.compile(r'(?<=[A-Z])(?=[A-Z][a-z])')
 _CAMEL_RE = re.compile(r'([a-z0-9])([A-Z])')
 _TOKEN_SPLIT_RE = re.compile(r'[^a-z0-9]+')
 _READ_VERBS = frozenset({'get', 'list', 'search', 'fetch', 'read'})
@@ -72,7 +72,7 @@ _WRITE_VERBS = frozenset(
 
 
 def _is_read_only_name(name):
-    tokens = _TOKEN_SPLIT_RE.split(_CAMEL_RE.sub(r'\1_\2', _ACRONYM_RE.sub(r'\1_\2', name)).lower())
+    tokens = _TOKEN_SPLIT_RE.split(_CAMEL_RE.sub(r'\1_\2', _ACRONYM_RE.sub('_', name)).lower())
     return bool(tokens) and tokens[0] in _READ_VERBS and not any(token in _WRITE_VERBS for token in tokens[1:])
 
 
