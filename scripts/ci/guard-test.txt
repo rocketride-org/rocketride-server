@@ -1,0 +1,3 @@
+A file that changes nothing. It exists only to open a pull request from a branch
+that predates the merge queue workflows, to show the old workflow guard cancel
+its run. Never merge this.
