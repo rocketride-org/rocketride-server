@@ -6,8 +6,9 @@
 """
 The Atlas node builds one MongoClient per caller at start and closes it at the end.
 
-The node's own IGlobal and Store run; only the MongoClient is stood in, spec'd
-on the installed pymongo, so no server is needed.
+The node's own IGlobal and Store run; the server is rocketlib's stand-in,
+serving the node's MongoDB Atlas connection, and the MongoClient is stood in,
+spec'd on the installed pymongo, so no server is needed.
 """
 
 import importlib
@@ -16,8 +17,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 from nodes.store_atlas.IGlobal import IGlobal
+
+
+def _serve(monkeypatch, **fields) -> None:
+    """Serve ``fields`` as the node's ``atlas`` connection (server is a read-only property, replaced on the class)."""
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'atlas': fields}))
 
 
 def test_one_client_serves_every_store_and_closes_at_the_end(monkeypatch):
@@ -31,10 +38,9 @@ def test_one_client_serves_every_store_and_closes_at_the_end(monkeypatch):
     client = MagicMock(spec=pymongo.MongoClient)
     mongo_client = MagicMock(name='MongoClient', return_value=client)
     monkeypatch.setattr(driver, 'MongoClient', mongo_client)
+    _serve(monkeypatch, host=' mongodb://u:p@cluster/ ')
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(
-        logicalType='rocketride.mongodb', connConfig={'host': ' mongodb://u:p@cluster/ ', 'database': 'db'}
-    )
+    glb.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig={'database': 'db'})
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
 
     glb.beginGlobal()
@@ -52,8 +58,8 @@ def test_one_client_serves_every_store_and_closes_at_the_end(monkeypatch):
     assert glb.client is None
 
 
-def test_the_nodes_ca_is_trusted_beside_the_machines_roots_and_its_file_removed_at_the_end(monkeypatch):
-    """A CA setting reaches pymongo as tlsCAFile beside the machine's roots; with none the client is built as before."""
+def test_the_connections_ca_is_trusted_beside_the_machines_roots_and_its_file_removed_at_the_end(monkeypatch):
+    """The connection's CA reaches pymongo as tlsCAFile beside the machine's roots; with none the client has no file."""
     import ssl
     from pathlib import Path
 
@@ -68,24 +74,23 @@ def test_the_nodes_ca_is_trusted_beside_the_machines_roots_and_its_file_removed_
     uri = 'mongodb+srv://u:p@cluster0.abc12.mongodb.net/?retryWrites=true'
     glb = IGlobal.__new__(IGlobal)
 
-    # The resolved config as the node reads it: the reader alone, with no schema in the way
-    glb._config_restricted = {'host': uri, 'caCertificate': private_ca('MongoDB Atlas node test CA')}
+    _serve(monkeypatch, host=uri, caCertificate=private_ca('MongoDB Atlas connection test CA'))
     glb.client = glb._build_client(None)
     path = mongo_client.call_args.kwargs['tlsCAFile']
     assert mongo_client.call_args.args == (uri,)
     # pymongo trusts the file in place of the machine's roots, so the file holds them with the CA
-    assert 'MongoDB Atlas node test CA' in common_names(ssl.create_default_context(cafile=path))
+    assert 'MongoDB Atlas connection test CA' in common_names(ssl.create_default_context(cafile=path))
     glb.endGlobal()
     assert not Path(path).exists(), 'the CA file outlived the node'
 
-    glb._config_restricted = {'host': uri}
+    _serve(monkeypatch, host=uri)
     glb.client = glb._build_client(None)
     glb.endGlobal()
     mongo_client.assert_called_with(uri)
 
 
-def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkeypatch):
-    """Failing first: with no CA on the node the client was built on pymongo's roots alone, the operator's CA left out."""
+def test_the_servers_outbound_ca_is_trusted_without_a_ca_on_the_connection(monkeypatch):
+    """With no CA on the connection the client trusts the operator's CA beside pymongo's roots."""
     import ssl
     from pathlib import Path
 
@@ -100,7 +105,7 @@ def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkey
     uri = 'mongodb+srv://u:p@cluster0.abc12.mongodb.net/?retryWrites=true'
     glb = IGlobal.__new__(IGlobal)
 
-    glb._config_restricted = {'host': uri}
+    _serve(monkeypatch, host=uri)
     glb.client = glb._build_client(None)
     path = mongo_client.call_args.kwargs.get('tlsCAFile')
     assert path, 'the client was built without the outbound CA'
@@ -112,7 +117,7 @@ def test_the_servers_outbound_ca_is_trusted_without_a_ca_of_the_nodes_own(monkey
     # tlsCAFile beside tls=false), the last of a repeated tls option deciding as in pymongo (which warns of the
     # duplicate), its value percent-decoded
     for plain in (uri + '&tls=false', uri + '&tls=true&tls=false', uri + '&tls=%66alse'):
-        glb._config_restricted = {'host': plain}
+        _serve(monkeypatch, host=plain)
         glb.client = glb._build_client(None)
         glb.endGlobal()
         mongo_client.assert_called_with(plain)

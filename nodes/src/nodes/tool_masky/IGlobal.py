@@ -6,12 +6,12 @@
 """
 Masky node - global (shared) state.
 
-Reads the resolved node configuration and creates the ``MaskyDriver`` that
-serves the ``masky.*`` tools. The schema types, bounds and pins every setting
-and requires the API key; this module keeps the semantic checks the schema
-cannot express (an http(s) base URL, a finite credit cap, a key that is
-<REDACTED>), so a bad value fails the pipeline at start rather than on the
-first record.
+Reads the resolved node configuration, fetches the node's Masky connection
+(its API key and endpoint) and creates the ``MaskyDriver`` that serves the
+``masky.*`` tools. The schema types, bounds and pins every setting; this
+module keeps the semantic checks the schema cannot express (an http(s)
+endpoint, a finite credit cap, a key that is <REDACTED>), so a bad value fails
+the pipeline at start rather than on the first record.
 """
 
 from __future__ import annotations
@@ -29,12 +29,12 @@ from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS, MASKY_BASE_URL
 from .masky_driver import MaskyDriver
 
-#: The credential type a node with no API key of its own asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'masky'
 
 
 def validate_base_url(raw: str) -> str:
-    """Return the base URL if it is http:// or https:// with a host; raise ValueError otherwise."""
+    """Return the connection's endpoint if it is http:// or https:// with a host; raise ValueError otherwise."""
     url = (raw or '').strip()
     try:
         parts = urllib.parse.urlsplit(url)
@@ -44,47 +44,27 @@ def validate_base_url(raw: str) -> str:
     scheme = parts.scheme.lower() if parts else ''
     if scheme in ('https', 'http') and host:
         return url
-    raise ValueError('baseUrl must be an http:// or https:// address with a host name.')
+    raise ValueError("the Masky connection's endpoint must be an http:// or https:// address with a host name.")
 
 
-def _endpoint_of(base_url: str) -> tuple:
+def check_api_key(value: Any) -> str:
     """
-    The endpoint a base URL names, for comparing two spellings: scheme and host in any case, the default port as
-    none, the path without its trailing slash; empty is Masky's own API (``normalize_base_url``).
-    """
-    url = normalize_base_url(base_url)
-    try:
-        parts = urllib.parse.urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return (url,)
-    scheme = parts.scheme.lower()
-    if port == {'https': 443, 'http': 80}.get(scheme):
-        port = None
-    return (scheme, (parts.hostname or '').lower(), port, parts.path.rstrip('/'))
-
-
-def check_api_key(value: Any, *, connection: bool = False) -> str:
-    """
-    Return the stripped key; raise ValueError when it is blank or holds ``<REDACTED>`` where a key was taken out.
+    Return the Masky connection's key, stripped; raise ValueError when it is blank or holds ``<REDACTED>``.
 
     Args:
-        value: The key as configured.
-        connection: The key is the Masky connection's, not the node's API Key setting; the message names where it
-            is written, never the key.
+        value: The key as the connection holds it.
+
+    Raises:
+        ValueError: The key is blank, or holds ``<REDACTED>`` where a key was taken out; the message names where
+            it is written, never the key.
     """
     key = str(value or '').strip()
     if not key:
         raise ValueError('Masky API key not configured. Get one at https://masky.ai/developer')
     if '<REDACTED>' in key:
-        if connection:
-            raise ValueError(
-                "tool_masky: the Masky connection's API key holds <REDACTED> in place of a key; write the key "
-                'itself in the connection (Settings > Agent Connections)'
-            )
         raise ValueError(
-            "tool_masky: the node's API Key setting holds <REDACTED> in place of a key; write the key itself in "
-            'it, or leave it empty to use a Masky connection'
+            "tool_masky: the Masky connection's API key holds <REDACTED> in place of a key; write the key "
+            'itself in the connection (Settings > Agent Connections)'
         )
     return key
 
@@ -147,16 +127,15 @@ def read_control_settings(cfg: Mapping) -> Dict[str, Any]:
 
 
 def read_call_settings(cfg: Mapping) -> Dict[str, Any]:
-    """Read one call's own node settings from its resolved view; raise ValueError on a semantic problem.
+    """Read one call's own node settings from its resolved view.
 
     The resolver has already applied the defaults and checked every type, range
-    and enum, so the view is read as is. What remains is the base URL scheme.
-    The instance runs this on its settings (``IInstance._call_settings``) and
-    adds its control's settings (``read_control_settings``) over them.
+    and enum, so the view is read as is. The instance runs this on its settings
+    (``IInstance._call_settings``) and adds its control's settings
+    (``read_control_settings``) over them.
     """
     return {
         'server_name': cfg['serverName'],
-        'base_url': validate_base_url(cfg['baseUrl']),
         'timeout_sec': cfg['timeoutSec'],
         'poll_interval_sec': cfg['pollIntervalSec'],
         'default_avatar': str(cfg['defaultAvatar'] or '').strip(),
@@ -196,12 +175,6 @@ def read_settings(cfg: Mapping) -> Dict[str, Any]:
 def config_warnings(cfg: Mapping) -> List[str]:
     """Problems worth flagging in the editor; never raises."""
     found: List[str] = []
-    # An empty key is the connection mode (the server checks the node has a connection); a key set must be usable
-    if str(cfg['apikey'] or '').strip():
-        try:
-            check_api_key(cfg['apikey'])
-        except ValueError as e:
-            found.append(str(e))
     try:
         settings = read_settings(cfg)
     except ValueError as e:
@@ -227,16 +200,14 @@ class IGlobal(IGlobalBase):
     Read-only mode, deletion, public sharing, the credit cap and the scene video
     share page widen what a call may do with the key, so they are the node's
     configuration, read here once (``read_control_settings``). Every other setting
-    but the key, the tool namespace and the base URL is each call's: the instance
-    reads them with ``read_call_settings`` from its settings, adds this control's,
-    and works through a call view of the driver (``MaskyDriver.for_call``), which also holds
+    but the tool namespace is each call's: the instance reads them with
+    ``read_call_settings`` from its settings, adds this control's, and works
+    through a call view of the driver (``MaskyDriver.for_call``), which also holds
     everything the call makes (images, jobs, conversations).
 
-    One IGlobal serves every caller whose resolved configuration is identical,
-    possibly in different organizations. That is safe because what it keeps is
-    the configuration's: the client is built from the configuration's own key and
-    base URL, and the pricing is Masky's public rates, so both are the same for
-    every caller that shares it, and no call writes anything here.
+    The client is built on the key and endpoint of the Masky connection this
+    control fetched when it started, held by this instance, and the pricing is
+    Masky's public rates; no call writes anything here.
     """
 
     driver: MaskyDriver | None = None
@@ -251,20 +222,24 @@ class IGlobal(IGlobalBase):
     #: Who may open a scene video's share page (the node's setting)
     share: str = 'private'
     # Names the Masky account in a caller's node state (a digest of the key and
-    # the base URL), so a caller's live conversation is kept per account
+    # the endpoint), so a caller's live conversation is kept per account
     account: str = ''
 
     def beginGlobal(self) -> None:
-        """Check the key and base URL, build the account's client and driver, and read the public pricing."""
+        """
+        Fetch the Masky connection, build the account's client and driver, and read the public pricing.
+
+        Raises:
+            ValueError: A control setting the node refuses, no Masky connection to be had (the server's words), or a
+                connection whose key is blank or a placeholder, or whose endpoint is not an http(s) address.
+        """
         from depends import load_depends
 
         load_depends(__file__)
 
-        # Step 1: the resolved config: the key a secret written in the node's API Key
-        # setting or, left empty, its Masky connection's (no process-env fallback);
-        # the base URL the node's hidden API base URL setting (Masky's API unless set)
-        # beside its own key, or the connection's endpoint beside the connection's key;
-        # the tool namespace and the control settings the node's own
+        # Step 1: the resolved config: the tool namespace and the control settings the
+        # node's own; the key and the endpoint are its Masky connection's (no
+        # process-env fallback)
         cfg = self.config
 
         # The node's settings, not params: a call cannot widen them. A value the node
@@ -276,19 +251,15 @@ class IGlobal(IGlobalBase):
         self.max_credits_per_call = control['max_credits_per_call']
         self.share = control['share']
 
+        # The key and endpoint of its Masky connection, held by this instance
         try:
-            if str(cfg.apikey or '').strip():
-                api_key = check_api_key(cfg.apikey)
-                base_url = validate_base_url(cfg.baseUrl)
-            else:
-                # No key of the node's own: the key and endpoint of its Masky connection, held by this instance
-                api_key, base_url = self._fetch_connection(cfg.baseUrl)
+            api_key, base_url = self._fetch_connection()
         except ValueError as e:
             warning(str(e))
             raise
 
         # Step 2: the account's name for a caller's state, hashed so the key never appears there; the
-        # base URL normalized as the client normalizes it, so two spellings of one endpoint are one account
+        # endpoint normalized as the client normalizes it, so two spellings of one endpoint are one account
         endpoint = normalize_base_url(base_url)
         self.account = hashlib.sha256(json.dumps([endpoint, api_key]).encode('utf-8')).hexdigest()[:16]
 
@@ -305,39 +276,28 @@ class IGlobal(IGlobalBase):
         # uses Masky's live rates without a request at call time. Never fails start.
         self.driver.load_pricing()
 
-    def _fetch_connection(self, node_base_url: Any) -> tuple:
+    def _fetch_connection(self) -> tuple:
         """
         The Masky connection's API key and endpoint, fetched from the server for this control.
 
         The key goes only to the connection's endpoint (Masky's own API when it names none): the client, the
-        account's name for a caller's state and every call are built on it. A base URL set on the node beside a
-        connection is refused rather than either one silently deciding where the key goes; the node's default
-        (Masky's own API) is no setting of its own.
-
-        Args:
-            node_base_url: The node's base URL as resolved (its hidden default when unset).
+        account's name for a caller's state and every call are built on it.
 
         Returns:
             ``(api_key, base_url)``.
 
         Raises:
-            ValueError: A node base URL beside the connection, no connection to be had (the server's words, and what
-                to do), or a connection whose key is blank or a placeholder, or whose endpoint is not an http(s)
-                address. Never quotes the key.
+            ValueError: No connection to be had (the server's words, and what to do), or a connection whose key is
+                blank or a placeholder, or whose endpoint is not an http(s) address. Never quotes the key.
         """
-        if _endpoint_of(str(node_base_url or '').strip()) != _endpoint_of(MASKY_BASE_URL):
-            raise ValueError(
-                "tool_masky runs on a Masky connection, so its endpoint is the connection's; clear the node's base "
-                'URL, and set a custom endpoint on the connection instead'
-            )
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
             raise ValueError(
-                f'tool_masky has no API key of its own, and no Masky connection could be had ({e}); set its API key, '
-                'or choose a connection for this node in its settings, or add one under Settings > Agent Connections'
+                f'tool_masky runs on a Masky connection, but none could be had ({e}); choose a connection for this '
+                'node in its settings, or add one under Settings > Agent Connections'
             ) from None
-        api_key = check_api_key(fields.get('apikey'), connection=True)
+        api_key = check_api_key(fields.get('apikey'))
         base_url = validate_base_url(str(fields.get('endpoint') or '').strip() or MASKY_BASE_URL)
         return api_key, base_url
 

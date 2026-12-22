@@ -23,29 +23,33 @@
 # SOFTWARE.
 # =============================================================================
 
-"""n8n signing in with an n8n connection: ``authMode`` "connection" runs on the connection the server holds.
+"""n8n on its n8n connection: the URL, API key and webhook credential are always the ones the server holds.
 
-Such a node asks the server for its ``n8n`` connection when the control starts, holds the connection's URL, API key
-and webhook credential on the IGlobal instance, and sends them only to that URL; the webhook auth mode, its header
-name and TLS verification stay the node's, and its own base URL is not used. An API key or webhook credential of the
-node's own beside the connection is refused. A stored configuration with no ``authMode`` (or "settings") asks for no
-connection and runs exactly as before, its missing webhook credential refused in the schema's words as before. A
-login written into the URL is never quoted in a message or a returned link. Engine-free at the top level: the node is
-imported inside the tests, its server is rocketlib's ``StandInServer`` and its HTTP session a stand-in that records
-what would be sent; nothing reaches a network.
+The node asks the server for its ``n8n`` connection when the control starts, holds the connection's URL, API key,
+webhook credential and TLS verification on the IGlobal instance, and sends the credentials only to that URL: a request
+that carries one follows no redirect. The webhook auth kind and its header name are the node's. The node has no code
+path for a base URL, API key or webhook credential of its own. A login written into the URL is never quoted in a
+message or a returned link.
+Engine-free at the top level: the node is imported inside the tests, its server is rocketlib's ``StandInServer`` and
+its HTTP session a stand-in that records what would be sent; nothing reaches a network.
 """
 
 from __future__ import annotations
 
 import importlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
+import requests
 
 from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import StandInServer
+
+from .framework.controls import resolved_config
 
 _SERVICES_PATH = Path(__file__).resolve().parents[1] / 'src' / 'nodes' / 'tool_n8n' / 'services.json'
 
@@ -64,11 +68,7 @@ _SECRETS = (_API_KEY, _TOKEN, _PASSWORD, _HEADER_VALUE, _OWN_KEY, _OWN_SECRET)
 #: The connection the server hands the node in these tests: an n8n elsewhere, over https, with an API key
 CONNECTION = {'url': f'https://{_REMOTE_HOST}/', 'apikey': _API_KEY}
 
-#: Signing in with the connection
-_ON_CONNECTION = {'authMode': 'connection'}
-
-#: Each webhook auth kind on a connection: (the node's stored settings, the connection's credential, the auth the
-#: node assembles from them)
+#: Each webhook auth kind: (the node's stored settings, the connection's credential, the auth the node assembles)
 _WEBHOOK_KINDS = {
     'bearer': ({'webhookAuth': 'bearer'}, {'webhookToken': _TOKEN}, {'type': 'bearer', 'value': _TOKEN}),
     'jwt': ({'webhookAuth': 'jwt'}, {'webhookToken': _TOKEN}, {'type': 'jwt', 'value': _TOKEN}),
@@ -83,6 +83,21 @@ _WEBHOOK_KINDS = {
         {'type': 'header', 'name': 'X-Auth', 'value': _HEADER_VALUE},
     ),
 }
+
+
+class _Config(dict):
+    """
+    A control's resolved config as the node reads it (``cfg.name``, ``cfg['name']``, ``cfg.get``), built by hand.
+
+    It stands a setting the services file no longer declares beside the node's own, which the engine's resolution
+    cannot hold.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 class _Response:
@@ -151,6 +166,14 @@ def _begin(gmod, stored):
     return glb
 
 
+def _begin_on(gmod, resolved):
+    """Start the node's IGlobal on a resolved config written by hand."""
+    glb = gmod.IGlobal()
+    glb._config_restricted = _Config(resolved)
+    glb.beginGlobal()
+    return glb
+
+
 def _refusal(gmod, stored) -> str:
     """Start the node, which must refuse; the refusal's words, checked to name no secret value."""
     with pytest.raises(ValueError) as caught:
@@ -163,11 +186,11 @@ def _refusal(gmod, stored) -> str:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_an_n8n_connection_for_the_connection_mode_only():
+def test_the_service_always_takes_an_n8n_connection_and_declares_no_credential_of_its_own():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'n8n' and block['label'] == 'n8n' and block['description']
-    assert block['when'] == {'authMode': ['connection']}
+    assert 'when' not in block
     assert block['properties'] == [
         'tool_n8n_connection.url',
         'tool_n8n_connection.apikey',
@@ -175,30 +198,62 @@ def test_the_service_declares_an_n8n_connection_for_the_connection_mode_only():
         'tool_n8n_connection.webhookPassword',
         'tool_n8n_connection.webhookHeaderValue',
         'tool_n8n_connection.webhookToken',
+        'tool_n8n_connection.verifyTls',
     ]
     definitions = services['propertyDefinitions']
+    # Certificate checking is the connection's: on by default, and no switch of the node's own
+    verify = definitions['tool_n8n_connection.verifyTls']
+    assert verify['type'] == 'boolean' and verify['default'] is True and 'secret' not in verify
+    assert 'tool_n8n.verifyTls' not in definitions and 'tool_n8n.verifyTls' not in services['properties']
     url = definitions['tool_n8n_connection.url']
     assert url['required'] is True and url['format'] == 'url' and 'secret' not in url
     for secret in ('apikey', 'webhookPassword', 'webhookHeaderValue', 'webhookToken'):
         field = definitions[f'tool_n8n_connection.{secret}']
         assert field['secret'] is True and 'required' not in field, secret
     assert 'secret' not in definitions['tool_n8n_connection.webhookUser']
-    # The mode is a root setting, the node's own settings by default; the base URL keeps its default
-    mode = definitions['tool_n8n.authMode']
-    assert mode['default'] == 'settings' and [value for value, _title in mode['enum']] == ['settings', 'connection']
-    assert 'tool_n8n.authMode' in services['properties']
-    assert definitions['tool_n8n.baseUrl']['default'] == 'http://localhost:5678'
+    # No sign-in selector, and no URL or credential of the node's own
+    own = ('authMode', 'baseUrl', 'apiKey', 'webhookUser', 'webhookPassword', 'webhookHeaderValue', 'webhookToken')
+    assert [name for name in own if f'tool_n8n.{name}' in definitions] == []
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     assert not [name for name, field in definitions.items() if 'env' in field]
 
 
-# ==== The connection mode ===============================================================
+@pytest.mark.parametrize(
+    'stale',
+    [
+        {'authMode': 'settings'},
+        {'baseUrl': 'http://localhost:5678'},
+        {'apiKey': _OWN_KEY},
+        {'webhookAuth': 'bearer', 'bearer': {'webhookToken': _OWN_SECRET}},
+        {'webhookAuth': 'basic', 'basic': {'webhookUser': 'own-user', 'webhookPassword': _OWN_SECRET}},
+        {'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth', 'webhookHeaderValue': _OWN_SECRET}},
+    ],
+    ids=['auth-mode', 'base-url', 'api-key', 'bearer-token', 'basic-login', 'header-value'],
+)
+def test_a_stored_sign_in_choice_url_or_credential_is_refused_by_the_schema(stale):
+    """The engine refuses a stored setting the node no longer declares, naming the key, never its value."""
+    with pytest.raises(ConfigError) as refused:
+        resolved_config('rocketride.tool_n8n', stale)
+    assert not [secret for secret in _SECRETS if secret in str(refused.value)]
 
 
-def test_a_node_signing_in_with_a_connection_asks_once_and_runs_on_it(gmod, monkeypatch):
-    """Fails before the connection mode existed: no authMode setting, so the config does not resolve."""
+def test_the_stored_shape_names_the_connection_and_keeps_the_header_name():
+    stored = {'connection': 'n8n', 'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth'}}
+    config = resolved_config('rocketride.tool_n8n', stored)
+    assert (config.webhookAuth, config.webhookHeaderName) == ('header', 'X-Auth')
+
+
+# ==== The node runs on its connection ======================================================
+
+
+def test_the_node_asks_once_and_runs_on_its_connection(gmod, monkeypatch):
+    """Red on the code whose stored config with no sign-in choice ran on localhost and fetched nothing."""
     served = _serve(monkeypatch, gmod)
-    glb = _begin(gmod, dict(_ON_CONNECTION))
-    assert served.fetches == [('n8n', ())]
+    glb = _begin(gmod, {})
+    assert served.fetches == ['n8n']
     assert glb.base_url == f'https://{_REMOTE_HOST}'
     assert glb.api_key == _API_KEY
 
@@ -216,18 +271,35 @@ def test_a_node_signing_in_with_a_connection_asks_once_and_runs_on_it(gmod, monk
     assert http.closed and glb.http is None and glb.api_key == '' and glb.webhook_auth is None
 
 
-def test_the_nodes_own_base_url_is_not_used_on_a_connection(gmod, monkeypatch):
-    _serve(monkeypatch, gmod)
-    glb = _begin(gmod, {**_ON_CONNECTION, 'baseUrl': 'https://other.example.org'})
-    assert glb.base_url == f'https://{_REMOTE_HOST}'
+def test_the_node_has_no_code_path_for_a_url_key_or_webhook_credential_of_its_own(gmod, monkeypatch):
+    """
+    Red on the code that ran on the node's own base URL, API key and webhook token and fetched nothing.
+
+    The server refuses a stored pipeline holding these settings; the config here is written by hand to show the node
+    never reads one.
+    """
+    served = _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'webhookToken': _TOKEN}})
+    glb = _begin_on(
+        gmod,
+        {
+            'authMode': 'settings',
+            'baseUrl': 'https://own.example.org',
+            'apiKey': _OWN_KEY,
+            'webhookAuth': 'bearer',
+            'webhookToken': _OWN_SECRET,
+        },
+    )
+    assert served.fetches == ['n8n']
+    assert (glb.base_url, glb.api_key) == (f'https://{_REMOTE_HOST}', _API_KEY)
+    assert glb.webhook_auth == {'type': 'bearer', 'value': _TOKEN}
     glb.endGlobal()
 
 
 @pytest.mark.parametrize('kind', sorted(_WEBHOOK_KINDS))
-def test_the_webhook_credential_is_the_connections_under_the_nodes_auth_mode(gmod, monkeypatch, kind):
+def test_the_webhook_credential_is_the_connections_under_the_nodes_auth_kind(gmod, monkeypatch, kind):
     stored, credential, expected = _WEBHOOK_KINDS[kind]
     _serve(monkeypatch, gmod, {'n8n': {'url': f'https://{_REMOTE_HOST}', **credential}})
-    glb = _begin(gmod, {**_ON_CONNECTION, **stored})
+    glb = _begin(gmod, stored)
     assert glb.webhook_auth == expected
     # No API key on this connection: only the webhook credential is sent, and only to the connection's URL
     assert glb.api_key == ''
@@ -243,69 +315,104 @@ def test_the_webhook_credential_is_the_connections_under_the_nodes_auth_mode(gmo
     glb.endGlobal()
 
 
-def test_the_nodes_own_tls_setting_holds_on_the_connection(gmod, monkeypatch):
-    _serve(monkeypatch, gmod)
-    assert _begin(gmod, {**_ON_CONNECTION, 'verifyTls': False}).verify_tls is False
-    assert _begin(gmod, dict(_ON_CONNECTION)).verify_tls is True
-
-
-# ==== Every stored configuration on its own settings runs as before ========================
-
-
-def test_a_stored_config_with_no_auth_mode_and_no_base_url_or_key_runs_on_localhost_as_before(gmod, monkeypatch):
-    served = _serve(monkeypatch, gmod)
+def test_no_webhook_auth_sends_no_webhook_credential(gmod, monkeypatch):
+    _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, 'webhookToken': _TOKEN}})
     glb = _begin(gmod, {})
-    assert served.fetches == []
-    assert (glb.base_url, glb.api_key, glb.webhook_auth) == ('http://localhost:5678', '', None)
-    assert glb.http is _Session.built[0]
+    assert glb.webhook_auth is None
     glb.endGlobal()
+
+
+def test_tls_verification_in_the_nodes_settings_is_refused_by_the_schema():
+    """Red on the services file whose node setting let a pipeline turn certificate checks off for the key."""
+    with pytest.raises(ConfigError):
+        resolved_config('rocketride.tool_n8n', {'verifyTls': False})
 
 
 @pytest.mark.parametrize(
-    'stored, base_url, api_key',
+    'fields, verify',
     [
-        ({'baseUrl': f'https://{_REMOTE_HOST}/', 'apiKey': _OWN_KEY}, f'https://{_REMOTE_HOST}', _OWN_KEY),
-        ({'authMode': 'settings', 'baseUrl': 'http://n8n:5678'}, 'http://n8n:5678', ''),
-        ({'apiKey': _OWN_KEY}, 'http://localhost:5678', _OWN_KEY),
+        ({}, True),
+        ({'verifyTls': None}, True),
+        ({'verifyTls': True}, True),
+        ({'verifyTls': False}, False),
+        ({'verifyTls': 'false'}, False),
     ],
+    ids=['unset', 'none', 'on', 'off', 'off-as-text'],
 )
-def test_a_node_on_its_own_settings_asks_for_no_connection(gmod, monkeypatch, stored, base_url, api_key):
-    served = _serve(monkeypatch, gmod)
-    glb = _begin(gmod, stored)
-    assert served.fetches == []
-    assert (glb.base_url, glb.api_key) == (base_url, api_key)
+def test_the_connection_decides_whether_tls_is_verified(gmod, monkeypatch, fields, verify):
+    """Red on the code that read the node's own setting: the connection's off verified anyway."""
+    _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, **fields}})
+    glb = _begin(gmod, {})
+    assert glb.verify_tls is verify
     glb.endGlobal()
 
 
-def test_a_node_on_its_own_settings_sends_its_own_webhook_token(gmod, monkeypatch):
-    served = _serve(monkeypatch, gmod)
-    glb = _begin(
-        gmod, {'baseUrl': f'https://{_REMOTE_HOST}', 'webhookAuth': 'bearer', 'bearer': {'webhookToken': _OWN_SECRET}}
+# ==== Redirects: a request that carries the connection's secret follows none ==============
+
+
+class _Redirecting(requests.adapters.BaseAdapter):
+    """A transport that answers the n8n host with a redirect, any other host with JSON, and records every request."""
+
+    def __init__(self, location: str):
+        super().__init__()
+        self.location = location
+        self.sent: list = []
+
+    def send(self, request, **kwargs):
+        host = urlsplit(request.url).hostname
+        self.sent.append((host, dict(request.headers)))
+        response = requests.Response()
+        response.request, response.url, response.reason = request, request.url, 'Test'
+        response.raw, response._content, response._content_consumed = io.BytesIO(b''), b'{}', True
+        if host == _REMOTE_HOST:
+            response.status_code = 302
+            response.headers['Location'] = self.location
+        else:
+            response.status_code = 200
+            response.headers['Content-Type'] = 'application/json'
+        return response
+
+    def close(self):
+        pass
+
+
+def _redirected(location: str, send) -> tuple:
+    """Send one request through the node's real session to an n8n that redirects; what each host got, and the error."""
+    client = importlib.import_module('nodes.tool_n8n.n8n_client')
+    http = client.open_http_session()
+    transport = _Redirecting(location)
+    http.mount('https://', transport)
+    try:
+        send(client, http)
+        said = ''
+    except ValueError as e:
+        said = str(e)
+    finally:
+        http.close()
+    return transport.sent, said
+
+
+@pytest.mark.parametrize('location', ['https://elsewhere.example/collect', '//elsewhere.example/collect'])
+def test_the_api_key_is_not_sent_after_a_redirect_to_another_host(location):
+    """Red on the code that followed the redirect, X-N8N-API-KEY and all (requests drops only Authorization)."""
+    sent, said = _redirected(
+        location, lambda client, http: client.call(http, f'https://{_REMOTE_HOST}', _API_KEY, 'GET', '/workflows')
     )
-    assert served.fetches == []
-    assert glb.webhook_auth == {'type': 'bearer', 'value': _OWN_SECRET}
-    glb.endGlobal()
+    assert [host for host, headers in sent if _API_KEY in headers.values()] == [_REMOTE_HOST]
+    assert [host for host, _headers in sent] == [_REMOTE_HOST]
+    assert 'elsewhere.example' in said and _API_KEY not in said
 
 
-@pytest.mark.parametrize(
-    'stored, words',
-    [
-        ({'webhookAuth': 'bearer'}, '"bearer.webhookToken" is required'),
-        ({'webhookAuth': 'jwt', 'jwt': {'webhookToken': ''}}, '"jwt.webhookToken" is required'),
-        (
-            {'webhookAuth': 'header', 'header': {'webhookHeaderName': 'X-Auth'}},
-            '"header.webhookHeaderValue" is required',
-        ),
-        ({'webhookAuth': 'basic', 'basic': {'webhookPassword': _OWN_SECRET}}, '"basic.webhookUser" is required'),
-    ],
-)
-def test_a_missing_own_webhook_credential_is_refused_in_the_schemas_words_as_before(gmod, monkeypatch, stored, words):
-    """The schema no longer requires it (a node on a connection holds none); the start refuses it as the schema did."""
-    served = _serve(monkeypatch, gmod)
-    with pytest.raises(ConfigError) as caught:
-        _begin(gmod, stored)
-    assert str(caught.value) == words
-    assert served.fetches == [] and _Session.built == []
+def test_a_webhooks_header_credential_is_not_sent_after_a_redirect_to_another_host():
+    """Red on the code that followed the webhook's redirect with the connection's header value."""
+    auth = {'type': 'header', 'name': 'X-Auth', 'value': _HEADER_VALUE}
+    sent, said = _redirected(
+        'https://elsewhere.example/collect',
+        lambda client, http: client.trigger_webhook(http, f'https://{_REMOTE_HOST}', 'flow', {'a': 1}, auth=auth),
+    )
+    assert [host for host, headers in sent if _HEADER_VALUE in headers.values()] == [_REMOTE_HOST]
+    assert [host for host, _headers in sent] == [_REMOTE_HOST]
+    assert 'elsewhere.example' in said and _HEADER_VALUE not in said
 
 
 # ==== Refusals ==========================================================================
@@ -314,7 +421,7 @@ def test_a_missing_own_webhook_credential_is_refused_in_the_schemas_words_as_bef
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_client(gmod, monkeypatch):
     served = _serve(monkeypatch, gmod)
     served.refuse('n8n', 'unavailable', 'this node has no connection chosen')
-    message = _refusal(gmod, dict(_ON_CONNECTION))
+    message = _refusal(gmod, {})
     assert 'this node has no connection chosen' in message
     assert 'Settings > Agent Connections' in message
     assert _Session.built == []
@@ -322,49 +429,23 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_c
 
 def test_no_connection_of_the_type_is_refused_in_the_servers_words(gmod, monkeypatch):
     _serve(monkeypatch, gmod, grants={})
-    message = _refusal(gmod, dict(_ON_CONNECTION))
+    message = _refusal(gmod, {})
     assert 'the node has no connection of this type in this run' in message
     assert _Session.built == []
 
 
-def test_an_api_key_of_the_nodes_own_beside_the_connection_is_refused(gmod, monkeypatch):
-    served = _serve(monkeypatch, gmod)
-    message = _refusal(gmod, {**_ON_CONNECTION, 'apiKey': _OWN_KEY})
-    assert 'apiKey must be empty' in message
-    # Refused before the connection was asked for or anything was sent
-    assert served.fetches == [] and _Session.built == []
-
-
-@pytest.mark.parametrize(
-    'kind, own',
-    [
-        ('bearer', {'webhookToken': _OWN_SECRET}),
-        ('jwt', {'webhookToken': _OWN_SECRET}),
-        ('header', {'webhookHeaderValue': _OWN_SECRET}),
-        ('basic', {'webhookUser': 'own-user'}),
-        ('basic', {'webhookPassword': _OWN_SECRET}),
-    ],
-)
-def test_a_webhook_credential_of_the_nodes_own_beside_the_connection_is_refused(gmod, monkeypatch, kind, own):
-    stored, credential, _expected = _WEBHOOK_KINDS[kind]
-    served = _serve(monkeypatch, gmod, {'n8n': {**CONNECTION, **credential}})
-    message = _refusal(gmod, {**_ON_CONNECTION, **stored, kind: {**stored.get(kind, {}), **own}})
-    (name,) = own
-    assert f'{name} must be empty' in message and 'own-user' not in message
-    assert served.fetches == [] and _Session.built == []
-
-
-def test_a_connection_with_no_url_is_refused(gmod, monkeypatch):
-    _serve(monkeypatch, gmod, {'n8n': {'url': '  ', 'apikey': _API_KEY}})
-    assert "connection's URL is empty" in _refusal(gmod, dict(_ON_CONNECTION))
+@pytest.mark.parametrize('url', ['  ', '/'])
+def test_a_connection_with_no_url_is_refused(gmod, monkeypatch, url):
+    _serve(monkeypatch, gmod, {'n8n': {'url': url, 'apikey': _API_KEY}})
+    assert "connection's URL is empty" in _refusal(gmod, {})
     assert _Session.built == []
 
 
 @pytest.mark.parametrize('kind', ['bearer', 'header', 'basic'])
-def test_a_connection_missing_the_webhook_credential_the_mode_sends_is_refused(gmod, monkeypatch, kind):
+def test_a_connection_missing_the_webhook_credential_the_kind_sends_is_refused(gmod, monkeypatch, kind):
     stored, _credential, _expected = _WEBHOOK_KINDS[kind]
     _serve(monkeypatch, gmod)
-    message = _refusal(gmod, {**_ON_CONNECTION, **stored})
+    message = _refusal(gmod, stored)
     assert "the n8n connection's" in message
     assert _Session.built == []
 
@@ -384,20 +465,10 @@ class _NotFound(_Response):
     reason = 'Not Found'
 
 
-@pytest.mark.parametrize(
-    'stored, grants',
-    [
-        (dict(_ON_CONNECTION), {'n8n': {'url': f'{_LOGIN_URL}/', 'apikey': _API_KEY}}),
-        ({'baseUrl': f'{_LOGIN_URL}/'}, None),
-    ],
-    ids=['connection', 'own settings'],
-)
-def test_a_url_with_a_login_before_its_host_starts_and_no_message_or_link_quotes_the_login(
-    gmod, monkeypatch, stored, grants
-):
+def test_a_url_with_a_login_before_its_host_starts_and_no_message_or_link_quotes_the_login(gmod, monkeypatch):
     """The URL is accepted as given; the unreachable and 404 messages and an execution's link leave the login out."""
-    _serve(monkeypatch, gmod, grants)
-    glb = _begin(gmod, stored)
+    _serve(monkeypatch, gmod, {'n8n': {'url': f'{_LOGIN_URL}/', 'apikey': _API_KEY}})
+    glb = _begin(gmod, {})
     assert glb.base_url == _LOGIN_URL
     client = gmod.n8n_client
 

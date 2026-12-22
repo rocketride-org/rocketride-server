@@ -23,7 +23,7 @@ When both lanes are connected for the same frame, the node calls Gemini once and
 
 Choose a vision model from the **Model** selector, choose a connection (see Authentication),
 and set the prompts for the analysis task. Each listed model pins its model id and context limit. The
-default is **Gemini 2.5 Flash - Fast Vision (1M tokens)** (`models/gemini-2.5-flash`).
+default is **Gemini Helium** (`models/gemini-helium`).
 
 The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one connection and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -31,30 +31,51 @@ The model settings (the selector, a custom model id and its token limits), the s
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Gemini 2.5 Flash - Fast Vision (1M tokens) **(default)** | `models/gemini-2.5-flash` | 1,048,576 | — |
-| Gemini 2.5 Pro - High Quality Vision (1M tokens) | `models/gemini-2.5-pro` | 1,048,576 | — |
-| Gemini 2.5 Flash Lite - Fastest & Cheapest (1M tokens) | `models/gemini-2.5-flash-lite` | 1,048,576 | — |
-| Gemini 3.1 Pro - Latest Vision (1M tokens) | `models/gemini-3.1-pro-preview` | 1,048,576 | — |
-| Gemini 3.1 Flash Image Preview (131k tokens) | `models/gemini-3.1-flash-image-preview` | 131,072 | — |
+| Gemini Helium **(default)** | `models/gemini-helium` | 1,048,576 | 65,536 |
+| Gemini Neon | `models/gemini-4-neon` | 1,048,576 | 65,536 |
+| Gemini Hydrogen | `models/gemini-4-hydrogen` | 1,048,576 | 65,536 |
+| Gemini Carbon | `models/gemini-4-carbon` | 1,048,576 | 65,536 |
+| Gemini 3.8 Flash | `models/gemini-3.8-flash` | 1,048,576 | 65,536 |
+| Gemini 3.6 Flash | `models/gemini-3.6-flash` | 1,048,576 | 65,536 |
+| Gemini 3.5 Flash-Lite | `models/gemini-3.5-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 2.5 Flash-Lite | `models/gemini-2.5-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 3.1 Flash-Lite | `models/gemini-3.1-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 3.1 Flash Image Preview | `models/gemini-3.1-flash-image-preview` | 131,072 | — |
+| Gemini 3.1 Pro | `models/gemini-3.1-pro-preview` | 1,048,576 | 65,536 |
+| Gemini 2.5 Pro | `models/gemini-2.5-pro` | 1,048,576 | — |
+| Gemini 2.5 Flash | `models/gemini-2.5-flash` | 1,048,576 | — |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`,
+`models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro` and `models/gemini-2.5-flash`.
+The settings form does not offer them for a new choice. A pipeline that already uses one
+keeps it, and the form shows it marked deprecated. Move such pipelines to a current
+model, for example `models/gemini-3.8-flash` in place of `models/gemini-2.5-flash`,
+`models/gemini-helium` or `models/gemini-4-neon` in place of `models/gemini-2.5-pro` and
+`models/gemini-3.1-pro-preview`, or `models/gemini-3.5-flash-lite` in place of
+`models/gemini-3.1-flash-lite`.
+
+Every current model pins its whole output window (65,536 tokens): Gemini counts a
+model's thinking against the output cap, and the Gemini 3 and 4 models think before
+they answer.
 
 #### Choosing a model
 
-- **Flash Lite**: fastest and cheapest; good for high-throughput frame pipelines where speed matters more than detail
-- **Flash**: balanced speed and quality; the recommended default for most vision tasks
-- **Pro**: highest quality analysis; use when accuracy is critical and latency is acceptable
-- **3.1 Pro Preview / Flash Image Preview**: latest generation previews; expect higher capability but potential instability as models are still in preview
+- **Gemini Helium**: Google's general-purpose model; fast, with strong reasoning
+- **Gemini Neon / Gemini Carbon**: deepest reasoning, at a higher price and latency
+- **Flash**: balanced speed and quality
+- **Flash-Lite**: fastest and cheapest; good for high-throughput frame pipelines where speed matters more than detail
 
 ### Custom model
 
-Select **Custom model** to enter a Gemini model id such as `models/gemini-2.5-pro`, its
+Select **Custom model** to enter a Gemini model id such as `models/gemini-3.6-flash`, its
 total context length in tokens (default 1,048,576), and optionally its output token
 limit (at least 1,024). Choose a model that accepts image input. The output limit is
 sent to Gemini as each request's output cap; the node lowers it to the context
 limit, requires at least 1,024, and reports it to nodes that ask for the model's
 output length.
 
-When the output limit is empty (always, for a listed model), each request carries
+When the output limit is empty (a retired model, or a Custom model left empty), each request carries
 an output cap of 4,096 tokens and a longer reply stops there; choose **Custom model**
 and set a higher output limit when you expect long answers. The output cap and the
 input (the image and the prompt) share the context window: keep the output limit
@@ -87,11 +108,10 @@ to perform on each image. The **Prompt** field defaults to
 The node has no `apikey` field and holds no key. Its service declares a `gemini`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Google Gemini type: add one in Settings → Agent Connections with your Google AI API key
-(get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then
-choose it for the node (for yourself, your team or the workspace). The node fetches its
+(get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
 key when the pipeline starts. A pipeline
-started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
-naming the node ("no connection chosen").
+started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
+naming the node ("has no connection yet: pick one in its settings, or add one").
 
 When the configuration is saved, it is checked against the node's schema. It no longer
 sends a probe request to Gemini: a connection's key is tested in Agent Connections.
@@ -119,15 +139,16 @@ Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_gemini.profile` | `string` | **Vision Model**<br/>Select the Gemini vision model to use | `"gemini-2_5-flash"` |
-| `model` | `string` | **Model**<br/>Gemini Vision model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Gemini vision model to use<br/>One of: `models/gemini-helium`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`, `models/gemini-4-carbon`, `models/gemini-3.8-flash`, `models/gemini-3.6-flash`, `models/gemini-3.5-flash-lite`, `models/gemini-2.5-flash-lite`, `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`, `models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro`, `models/gemini-2.5-flash`, `custom` | `"models/gemini-helium"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `1048576` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
-- `google-genai` `>=1.14.0`
+- `google-genai` `>=2,<3`
 
 ## Source
 

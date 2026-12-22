@@ -298,3 +298,56 @@ export function currentAccountOf<A>(source: IAccountSource<A>): A | undefined {
 export function isValidDeveloperId(slug: string): boolean {
 	return DEVELOPER_ID_RE.test(slug);
 }
+
+// =============================================================================
+// PUBLIC NAME
+// =============================================================================
+//
+// The workspace publishes under its name (the public name) beside its
+// developer id, so the name is asked for on the same step and must be a real
+// one: not the default a new workspace is given at sign-up.
+
+/** The longest a public name may be. */
+export const PUBLIC_NAME_MAX = 48;
+
+/** The names sign-up gives a new workspace: "<First>'s Workspace", else "My Workspace". */
+const DEFAULT_WORKSPACE_NAME_RE = /(^my workspace$)|(['\u2019]s workspace$)/i;
+
+/**
+ * Whether a workspace's name is the one sign-up gave it (a personal
+ * workspace no one has named yet).
+ *
+ * @param name - The workspace's name.
+ * @returns True for "My Workspace" and "<First>'s Workspace".
+ */
+export function isDefaultWorkspaceName(name: string | null | undefined): boolean {
+	return DEFAULT_WORKSPACE_NAME_RE.test((name ?? '').trim());
+}
+
+/**
+ * What is wrong with a public name, if anything.
+ *
+ * @param name - The name as typed.
+ * @returns '' when the name is fine, else the line to show.
+ */
+export function publicNameProblem(name: string): string {
+	const trimmed = name.trim();
+	if (!trimmed) return 'Enter a public name.';
+	if (trimmed.length > PUBLIC_NAME_MAX) return `Use ${PUBLIC_NAME_MAX} characters or fewer.`;
+	if (DEFAULT_WORKSPACE_NAME_RE.test(trimmed)) return 'Use your own name or your studio\u2019s.';
+	return '';
+}
+
+/**
+ * The public name field's first value: the workspace's name, unless it is a
+ * default one; then the person's own name; else ''.
+ *
+ * @param workspaceName - The workspace's current name.
+ * @param personName - The signed-in person's name.
+ * @returns The value to start with.
+ */
+export function publicNameDefault(workspaceName: string | undefined, personName: string | undefined): string {
+	const workspace = (workspaceName ?? '').trim();
+	if (workspace && !DEFAULT_WORKSPACE_NAME_RE.test(workspace)) return workspace;
+	return (personName ?? '').trim();
+}
