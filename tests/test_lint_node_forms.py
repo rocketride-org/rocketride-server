@@ -207,6 +207,19 @@ def test_a_name_the_block_lists_but_the_file_does_not_define_is_refused(tmp_path
     assert 'undefined-property' in rules(root)
 
 
+def test_a_field_a_shared_definitions_file_defines_is_defined_for_every_form_that_lists_it(tmp_path):
+    """One kind of key is one type: its nodes list the fields a common file defines once, so their forms agree."""
+    shared = {'propertyDefinitions': {'shared.key': {'type': 'string', 'title': 'Key', 'secret': True}}}
+    first, second = form(properties=['shared.key']), form(properties=['shared.key'])
+    second['protocol'] = 'other_thing://'
+    root = write_tree(
+        tmp_path,
+        {'core/services.common.shared.json': shared, 'a_node/services.json': first, 'b_node/services.json': second},
+    )
+
+    assert rules(root) == []
+
+
 def test_a_form_field_that_is_a_group_or_a_selector_is_refused(tmp_path):
     """A form's fields are top-level values a person enters, never a group or a selector."""
     group = form()
@@ -934,3 +947,106 @@ def test_no_service_file_in_the_tree_declares_a_variable():
     )
 
     assert found == []
+
+
+# =============================================================================
+# An array's item the engine never resolves
+# =============================================================================
+
+
+def _listing(item_key, item):
+    """A service file with one array field whose item is written under ``item_key``."""
+    return {
+        'title': 'A node',
+        'protocol': 'thing://',
+        'propertyDefinitions': {
+            'thing.module': {'type': 'string', 'title': 'Module'},
+            'thing.modules': {'type': 'array', 'title': 'Modules', item_key: item},
+        },
+        'properties': ['type', 'thing.modules'],
+    }
+
+
+def test_an_item_that_names_its_properties_under_items_is_reported(tmp_path):
+    """Before: tool_python's allowedModules took [5]: the names stayed names, so no element was checked."""
+    root = write_tree(
+        tmp_path, {'thing/services.json': _listing('items', {'type': 'object', 'properties': ['thing.module']})}
+    )
+
+    [found] = [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'items-unresolved']
+    assert found.file == 'thing/services.json'
+    assert found.detail.startswith('thing.modules names its item') and '"item": {"name": "entry"' in found.detail
+
+
+def test_an_item_written_item_or_an_inline_scalar_under_items_is_not_reported(tmp_path):
+    root = write_tree(
+        tmp_path,
+        {
+            'one/services.json': _listing('item', {'name': 'entry', 'properties': ['thing.module']}),
+            'two/services.json': _listing('items', {'type': 'string'}),
+            # A default is a value the node receives, not a field: a JSON Schema in it is the application's own
+            'three/services.json': {
+                'title': 'A node',
+                'protocol': 'three://',
+                'propertyDefinitions': {
+                    'three.schema': {'type': 'object', 'default': {'items': {'properties': ['a']}}},
+                },
+                'properties': ['type', 'three.schema'],
+            },
+        },
+    )
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'items-unresolved'] == []
+
+
+def _selector(branches):
+    """A service file with one selector whose enum map holds the given branches."""
+    return {
+        'title': 'A node',
+        'protocol': 'pick://',
+        'propertyDefinitions': {
+            'pick.module': {'type': 'string', 'title': 'Module'},
+            'pick.profile': {'type': 'string', 'title': 'Profile', 'enum': branches},
+        },
+        'properties': ['type', 'pick.profile'],
+    }
+
+
+_UNRESOLVED_FIELD = {'name': 'modules', 'type': 'array', 'items': {'type': 'object', 'properties': ['pick.module']}}
+
+
+def test_a_selector_branch_named_items_is_a_branch_not_an_array_item(tmp_path):
+    """Before: the enum map's "items" branch was read as the map's own array item, and reported."""
+    root = write_tree(
+        tmp_path, {'pick/services.json': _selector({'items': {'title': 'Items', 'properties': ['pick.module']}})}
+    )
+
+    assert [finding for finding in LINT.lint(root, secrets={}) if finding.rule == 'items-unresolved'] == []
+
+
+def test_a_branch_or_definition_named_default_is_still_walked(tmp_path):
+    """Before: a key "default" was skipped as a field's value even where it named a branch or a definition."""
+    listing = _listing('items', {'type': 'object', 'properties': ['thing.module']})
+    listing['propertyDefinitions']['default'] = listing['propertyDefinitions'].pop('thing.modules')
+    root = write_tree(
+        tmp_path,
+        {
+            'pick/services.json': _selector({'default': {'title': 'Default', 'properties': [_UNRESOLVED_FIELD]}}),
+            'thing/services.json': listing,
+        },
+    )
+
+    found = sorted(
+        (finding.file, finding.detail.split(' names')[0])
+        for finding in LINT.lint(root, secrets={})
+        if finding.rule == 'items-unresolved'
+    )
+    assert found == [
+        ('pick/services.json', 'pick.profile.enum.default.properties[0]'),
+        ('thing/services.json', 'default'),
+    ]
+
+
+def test_no_service_file_in_the_tree_leaves_an_item_unresolved():
+    """Before: 11 fields in 5 files (5 arrays nodes use, 6 unused definitions in core)."""
+    assert LINT.unresolved_items(LINT.parse_all(ROOT)) == []

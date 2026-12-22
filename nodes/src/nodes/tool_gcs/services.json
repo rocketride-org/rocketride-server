@@ -16,41 +16,13 @@
 	//
 	// Optional:
 	//		Local property definitions. The node holds no key: it reads Cloud
-	//		Storage through a Google Cloud Storage connection (see "credentials").
+	//		Storage through a Google Cloud connection (see "credentials").
 	//
 	"propertyDefinitions": {
-		"google_storage.serviceAccountKey": {
-			"type": "string",
-			"title": "Service account key",
-			"description": "The JSON key file of a Google Cloud service account that may read the buckets listed: its whole text, as Google downloads it. The node signs in with it for a short-lived read-only token when the pipeline starts.",
-			"format": "textarea",
-			"secret": true,
-			"required": true
-		},
-		"google_storage.customEndpoint": {
-			"type": "string",
-			"title": "Custom endpoint (optional)",
-			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
-			"format": "url"
-		},
-		"google_storage.caCertificate": {
-			"type": "string",
-			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private Cloud Storage endpoint or an emulator behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
-			"format": "textarea",
-			"role": "ca"
-		},
-		"google_storage.scopes": {
-			"type": "array",
-			"title": "Buckets",
-			"description": "The buckets this connection may read. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every bucket in the account.",
-			"item": { "name": "bucket", "type": "string", "title": "Bucket" },
-			"default": []
-		},
 		"gcs.bucketName": {
 			"type": "string",
 			"title": "Bucket Name",
-			"description": "The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud Storage connection lists.",
+			"description": "The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google Cloud connection allows.",
 			"param": true,
 			"tool": false,
 			"default": ""
@@ -76,14 +48,18 @@
 	"properties": ["type", "gcp.projectId", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
 	//
 	// Optional:
-	//     The fields of this node's own google_storage connection, defined above;
-	//     beginGlobal reads them with self.server.credentials('google_storage')
+	//     The node's Google Cloud connection: a service account's key, which
+	//     the node signs in with for a read-only token, and Cloud Storage's
+	//     endpoint and its CA. Every node of the type declares this same form
+	//     (core/services.common.gcp.json). beginGlobal reads it with
+	//     self.server.credentials('google_cloud'). The buckets a call may read
+	//     are what the connection allows of bucketName.
 	//
 	"credentials": {
-		"type": "google_storage",
-		"label": "Google Cloud Storage",
-		"description": "Google Cloud Storage through its JSON API, read only: a service account's key, which the node signs in with for a read-only token, and the buckets the connection may read.",
-		"properties": ["google_storage.serviceAccountKey", "google_storage.customEndpoint", "google_storage.caCertificate", "google_storage.scopes"],
-		"scopes": [{ "field": "bucketName", "perCall": true }]
+		"type": "google_cloud",
+		"label": "Google Cloud",
+		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"],
+		"scopes": [{ "field": "bucketName", "segment": true }]
 	}
 }
