@@ -624,6 +624,46 @@ describe('monitor key scope', () => {
 		expect((calls[calls.length - 1].args as { types: string[] }).types).toEqual([]);
 	});
 
+	it('a remove while setEvents is in flight takes an add that landed meanwhile', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				settle.push({ resolve, reject });
+			});
+
+		const b = client.addMonitor({ token: tok }, ['summary']); // B, pending
+		const c = client.addMonitor({ token: tok }, ['summary']); // C, pending
+		const r = client.setEvents(tok, ['status']); // R, pending
+		await new Promise((r) => setTimeout(r, 0));
+		expect(settle.length).toBe(3);
+		settle[1].resolve();
+		await c; // C accepted
+		// A remove while R is in flight: replayed on R's refusal, it must take C's reference, not B's
+		const before = settle.length;
+		const rm = client.removeMonitor({ token: tok }, ['summary']);
+		await new Promise((r) => setTimeout(r, 0));
+		for (const p of settle.slice(before)) p.resolve();
+		await rm;
+		settle[2].reject(new Error('status refused'));
+		await expect(r).rejects.toThrow('status refused');
+		settle[0].reject(new Error('summary refused'));
+		await expect(b).rejects.toThrow('summary refused');
+		for (let i = 0; i < 20; i++) {
+			for (const p of settle.splice(0)) p.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+		expect((calls[calls.length - 1].args as { types: string[] }).types).toEqual([]);
+	});
+
 	it('setEvents drops its key turn and journal once no replacement runs or waits', async () => {
 		const { client } = makeClientShell();
 		const tok = '=control/0123456789abcdef0123456789abcdef';

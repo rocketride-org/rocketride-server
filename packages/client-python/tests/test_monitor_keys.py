@@ -2009,6 +2009,40 @@ async def test_an_add_in_flight_when_set_events_began_and_accepted_meanwhile_kee
 
 
 @pytest.mark.asyncio
+async def test_a_remove_while_set_events_is_in_flight_takes_an_add_that_landed_meanwhile():
+    """B and C add summary (pending), replace with R, C accepted, remove, R refused, B refused: nothing stands."""
+    tok = '=control/0123456789abcdef0123456789abcdef'
+    key_str = f't:{tok}'
+    shell = _ClientShell()
+    gates = _gated(shell)
+
+    with pytest.warns(DeprecationWarning):
+        b = asyncio.create_task(shell.add_monitor({'token': tok}, ['summary']))  # B, pending
+        await asyncio.sleep(0)
+        c = asyncio.create_task(shell.add_monitor({'token': tok}, ['summary']))  # C, pending
+        await asyncio.sleep(0)
+        r = asyncio.create_task(shell.set_events(tok, ['status']))  # R, pending
+        await asyncio.sleep(0)
+        gates[1].set_result(None)
+        await c  # C accepted
+        # A remove while R is in flight: replayed on R's refusal, it must take C's reference, not B's
+        rm = asyncio.create_task(shell.remove_monitor({'token': tok}, ['summary']))
+        await asyncio.sleep(0)
+        gates[-1].set_result(None)
+        await rm
+        gates[2].set_exception(RuntimeError('status refused'))
+        with pytest.raises(RuntimeError, match='status refused'):
+            await r
+        gates[0].set_exception(RuntimeError('summary refused'))
+        with pytest.raises(RuntimeError, match='summary refused'):
+            await b
+    await _settle_gated(shell, gates)
+
+    assert key_str not in shell._monitor_keys
+    assert shell.calls[-1]['types'] == []
+
+
+@pytest.mark.asyncio
 async def test_set_events_drops_its_key_lock_once_no_replacement_runs_or_waits():
     """_set_events_locks holds a key only while a replacement for it runs or waits, accepted or refused."""
     tok = '=control/0123456789abcdef0123456789abcdef'
