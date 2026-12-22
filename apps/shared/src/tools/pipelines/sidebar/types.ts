@@ -73,9 +73,9 @@ export interface DirEntry {
 
 /**
  * One live run of an entry, kept when the server names the run: by its
- * control id, by its full address, or both. An entry can hold several (the
- * Builder's Play and an app's run of the same pipeline are two controls at
- * one address), and they are what lets the entry outlive the end of one of
+ * control id, by its full address, or both. An entry can hold several (your
+ * run of a pipeline and your own app's run of it are two controls at one
+ * address), and they are what lets the entry outlive the end of one of
  * them and follow its runs when their file appears in the workspace or
  * leaves it (taskFold's reconcileTasks): the key alone does not say which
  * run a `projectId.sourceId` entry is.

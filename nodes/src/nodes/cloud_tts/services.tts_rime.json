@@ -163,19 +163,21 @@
 			"default": "coda",
 			"enum": {
 				"coda": {
-					"title": "Coda    - Flagship, best quality",
+					"title": "Coda",
 					"properties": ["tts_rime.coda.voice"]
 				},
-				"arcana": {
-					"title": "Arcana  - Expressive, multilingual",
-					"properties": ["tts_rime.arcana.voice"]
-				},
 				"mistv3": {
-					"title": "Mist v3 - Lowest latency",
+					"title": "Mist v3",
 					"properties": ["tts_rime.mistv3.voice"]
 				},
+				"arcana": {
+					"title": "Arcana",
+					"deprecated": true,
+					"properties": ["tts_rime.arcana.voice"]
+				},
 				"mistv2": {
-					"title": "Mist v2 - Pronunciation control",
+					"title": "Mist v2",
+					"deprecated": true,
 					"properties": ["tts_rime.mistv2.voice"]
 				}
 			}
@@ -192,7 +194,8 @@
 		"type": "rime",
 		"label": "Rime",
 		"description": "The Rime text-to-speech API, with an API key.",
-		"properties": ["tts_rime.apikey"]
+		"properties": ["tts_rime.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -208,7 +211,7 @@
 			// (ROCKETRIDE_TTS_RIME_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_RIME_KEY"],
 			"avoidMocks": true,
-			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_RIME_KEY}" } },
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_RIME_KEY}" }, "scopes": { "model": "*" } },
 			"profiles": ["coda"],
 			"outputs": ["audio"],
 			"cases": [

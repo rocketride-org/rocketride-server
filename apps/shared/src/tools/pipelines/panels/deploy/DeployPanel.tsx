@@ -6,11 +6,13 @@
 /**
  * DeployPanel — the file view's DEPLOY page (mockups 2.13 and 2.14).
  *
- * The publish + promotion surface for one project: the version strip from
- * the org registry (Deploy card + one card per immutable version with its
- * review badge, the audiences it is live on, and its verbs), and "Where this
- * project is live": one row per rung that holds a publication (Me, each
- * team, the store), each with its sources.
+ * The publish + promotion surface for one project: one "Publish…" button
+ * (it makes a version of the saved pipeline, then asks who gets it and runs
+ * the check), the version strip from the org registry (one card per
+ * immutable version with its review badge, the audiences it is live on, and
+ * its verbs: Publish to… for another audience or a rollback, Submit for
+ * review), and "Where this project is live": one row per rung that holds a
+ * publication (Me, each team, the store), each with its sources.
  *
  * The version cards and the Publish dialog are the App Builder's own pieces
  * (shared/components/deploy): the same badge, the same Publish to… / Submit
@@ -31,7 +33,9 @@
  * (the liveEvents precedent).
  *
  * Every pointer move (deploy/rollback) is confirmed before it runs — it
- * changes what an audience is served. Publishing is gated on a SAVED,
+ * changes what an audience is served — and the confirmation lists the
+ * connections the version uses that the audience lacks (a warning, never a
+ * block) when the host gives `publishCheck`. Publishing is gated on a SAVED,
  * clean document: the host passes `canPublish` + the reason when blocked.
  * No process or engine state is drawn anywhere: a row means serving.
  */
@@ -48,7 +52,8 @@ import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import { createLatestGate } from 'shared/utils/latestGate';
-import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
+import { DeleteVersionMark, PublishConfirmDialog, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
+import type { IPublishCheckHost } from 'shared/components/deploy';
 import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';
 import { audienceOfTarget, publishTargetsOf, rowOfTarget, servingOf, whereLiveRungsOf } from './whereLive';
 import type { IWhereLiveRung } from './whereLive';
@@ -88,12 +93,15 @@ export interface IDeployPanelProps {
 	publishDisabledReason?: string;
 	/** The document holds unsaved changes; publishing saves it FIRST. */
 	requiresSave?: boolean;
-	/** Save the document (the 'Save & deploy' path). */
+	/** Save the document (Publish…'s 'Save and continue' path). */
 	onSaveDocument?: () => Promise<void>;
 	/** Publish the CURRENT saved pipeline (host snapshots the file). */
 	onPublish: (comment: string, deployTo?: string) => Promise<void>;
 	/** Point a team at a version (promotion and rollback alike). */
 	onDeploy: (version: number, teamId: string) => Promise<void>;
+	/** The check the confirmation runs once an audience is chosen: what the
+	    version uses and what that audience lacks. Absent: it checks nothing. */
+	publishCheck?: IPublishCheckHost;
 	/** Open a deployment record drawer: the TEAM record (header/badge
 	    gestures, no sourceId) or one SOURCE's record (source-row gesture). */
 	onOpenDeployment?: (teamId: string, sourceId?: string) => void;
@@ -207,30 +215,18 @@ const S = {
 		color: 'var(--rr-color-success)',
 		border: '1px solid color-mix(in srgb, var(--rr-color-success) 40%, transparent)',
 	} as CSSProperties,
-	publishCard: (enabled: boolean): CSSProperties => ({
-		minWidth: 148,
-		border: '1.5px dashed var(--rr-border-hover)',
-		borderRadius: 6,
-		display: 'flex',
-		flexDirection: 'column',
-		alignItems: 'center',
-		justifyContent: 'center',
-		gap: 6,
-		color: 'var(--rr-text-secondary)',
-		fontSize: 12.5,
-		background: 'var(--rr-bg-surface-alt)',
-		cursor: enabled ? 'pointer' : 'default',
-		opacity: enabled ? 1 : 0.55,
-		flexShrink: 0,
-		padding: '14px 12px',
-		textAlign: 'center' as const,
-	}),
 	stripLabel: {
 		...commonStyles.labelUppercase,
 		display: 'flex',
 		alignItems: 'baseline',
 		gap: 10,
 		paddingBottom: 8,
+	} as CSSProperties,
+	// The Publish… button, at the label row's right end, in the button's own case.
+	publishButton: {
+		marginLeft: 'auto',
+		textTransform: 'none',
+		letterSpacing: 0,
 	} as CSSProperties,
 	errorText: {
 		color: 'var(--rr-color-error)',
@@ -330,7 +326,7 @@ function shortSha(sha: string): string {
  * The DEPLOY-page lifecycle surface: version strip and where-live table.
  * See the module docstring for the rules.
  */
-export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, serverHost = '', onOpenLink }) => {
+export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, publishCheck, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, serverHost = '', onOpenLink }) => {
 	// --- Panel-owned registry data (fetched, never passed in) -----------------
 
 	const [versions, setVersions] = useState<DeployVersionCard[]>([]);
@@ -339,15 +335,17 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 	// after a verb) and answer in any order: only the newest writes.
 	const [refreshGate] = useState(createLatestGate);
 
-	/** (Re-)fetch the registry snapshot; a failed fetch keeps the last data. */
-	const refresh = useCallback(async (): Promise<void> => {
+	/** (Re-)fetch the registry snapshot; a failed fetch keeps the last data. Answers the versions read, newest first, or null when none were. */
+	const refresh = useCallback(async (): Promise<DeployVersionCard[] | null> => {
 		const ticket = refreshGate.take();
 		try {
 			const snapshot = await fetchLifecycle();
 			if (refreshGate.isLatest(ticket)) setVersions(snapshot.versions);
+			return snapshot.versions;
 		} catch (err) {
 			// A project that was never published has no registry — empty strip.
 			console.log('[DeployPanel] fetch failed:', err);
+			return null;
 		} finally {
 			if (refreshGate.isLatest(ticket)) setLoading(false);
 		}
@@ -443,6 +441,29 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 		}
 	};
 
+	/** Publish…'s first step: save a dirty document, make the version, then
+	    open the choice of who gets it for that version (whose confirmation
+	    runs the check). A failure stays in the dialog. */
+	const makeVersionThenChoose = async (): Promise<void> => {
+		setBusy(true);
+		setError('');
+		try {
+			// Save-first: the registry snapshots what is on disk, so a dirty doc saves before publishing.
+			if (requiresSave && onSaveDocument) await onSaveDocument();
+			await onPublish(publishComment.trim());
+			setPublishOpen(false);
+			setPublishComment('');
+			// step: the newest version is the one just made: who gets it is asked next
+			const made = (await refresh())?.[0]?.version;
+			if (made !== undefined) setPickerVersion(made);
+		} catch (err) {
+			// step: a save the user dropped while it waited its turn stops the publish, and is no failure to show
+			if (!(err instanceof SaveDroppedError)) setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+
 	/** Close any open dialog and drop the error it displayed — a canceled
 	    verb must not leave its failure text under the version strip. */
 	const closeDialogs = (): void => {
@@ -471,26 +492,24 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 			<div style={S.stripLabel}>
 				<span>Deployed versions</span>
 				<span style={{ ...commonStyles.textMuted, fontSize: 11.5, textTransform: 'none', letterSpacing: 0 }}>org registry &middot; immutable &middot; newest first</span>
-			</div>
-			<div style={S.strip}>
-				{/* Publish card — the only affordance that creates a version.
-				    Gated on a SAVED, clean document (the host owns the check). */}
+				{/* Publish… — the one way in: it makes a version of the saved
+				    pipeline, then asks who gets it and runs the check. Gated on a
+				    SAVED, clean document (the host owns the check); a dirty doc is
+				    not a dead end when the host can save: it saves first. */}
 				{controlTeams.length > 0 &&
 					(() => {
-						// A dirty doc is not a dead end: when the host can save,
-						// the card stays live and the dialog saves first.
 						const clickable = (canPublish || (requiresSave && Boolean(onSaveDocument))) && !busy;
-						const hint = canPublish ? `snapshot the current pipeline as v${nextVersion}` : requiresSave && onSaveDocument ? `saves your changes, then deploys v${nextVersion}` : (publishDisabledReason ?? 'unavailable');
+						const hint = canPublish ? `Makes v${nextVersion} of the saved pipeline, then asks who gets it` : requiresSave && onSaveDocument ? `Saves your changes and makes v${nextVersion}, then asks who gets it` : (publishDisabledReason ?? 'unavailable');
 						return (
-							<div style={S.publishCard(clickable)} {...buttonize(() => setPublishOpen(true), clickable)} title={hint}>
-								<div style={{ fontSize: 20, fontWeight: 300 }}>+</div>
-								<div>
-									<b>Deploy</b>
-								</div>
-								<div style={{ fontSize: 11 }}>{hint}</div>
-							</div>
+							<span style={S.publishButton}>
+								<Button variant="primary" small disabled={!clickable} title={hint} onClick={() => setPublishOpen(true)}>
+									Publish…
+								</Button>
+							</span>
 						);
 					})()}
+			</div>
+			<div style={S.strip}>
 				{versions.map((v, index) => {
 					const live = liveByVersion.get(v.version) ?? [];
 					// Only legal moves render (the App Builder's rules): a pipe
@@ -674,32 +693,21 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 			{/* ── Publish dialog ────────────────────────────────────────── */}
 			{publishOpen && (
 				<Modal
-					title={`Deploy v${nextVersion}`}
+					title={`Publish ${pipelineName || 'this pipeline'}`}
 					onClose={closeDialogs}
 					footer={
 						<>
 							<Button variant="secondary" disabled={busy} onClick={closeDialogs}>
 								Cancel
 							</Button>
-							<Button
-								variant="primary"
-								disabled={busy}
-								onClick={() =>
-									void run(async () => {
-										// Save-first: the registry snapshots what is on
-										// disk, so a dirty doc saves before publishing.
-										if (requiresSave && onSaveDocument) await onSaveDocument();
-										await onPublish(publishComment.trim());
-									})
-								}
-							>
-								{busy ? 'Deploying…' : requiresSave ? 'Save & deploy' : 'Deploy'}
+							<Button variant="primary" disabled={busy} onClick={() => void makeVersionThenChoose()}>
+								{busy ? `Making v${nextVersion}…` : requiresSave ? 'Save and continue' : 'Continue'}
 							</Button>
 						</>
 					}
 				>
 					<div style={{ fontSize: 12.5, color: 'var(--rr-text-secondary)', marginBottom: 10 }}>
-						Snapshots the current saved pipeline as immutable version v{nextVersion} in the org registry.
+						Makes version v{nextVersion} of the saved pipeline; next you choose who gets it.
 						{requiresSave ? ' Your unsaved changes are saved first.' : ''}
 					</div>
 					<InputField placeholder="What changed? (optional comment)" value={publishComment} onChange={(e) => setPublishComment(e.target.value)} disabled={busy} />
@@ -726,23 +734,24 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 			)}
 
 			{/* ── Pointer-move confirmation (deploy and rollback alike) ───
-			    The message node carries the failure text: a rejected move
-			    keeps this dialog open, and the strip's error line is
+			    with the check of the connections the version uses for the
+			    chosen audience. The dialog carries the failure text: a
+			    rejected move keeps it open, and the strip's error line is
 			    suppressed while any dialog is up — without this the dialog
 			    would fail silently and look inert. */}
 			{pendingDeploy && (
-				<ConfirmDialog
+				<PublishConfirmDialog
 					title={pendingDeploy.fromVersion !== undefined && pendingDeploy.fromVersion > pendingDeploy.version ? `Roll ${pendingDeploy.team.name} back to v${pendingDeploy.version}?` : `Publish v${pendingDeploy.version} to ${pendingDeploy.team.name}?`}
-					message={
-						<>
-							{pendingDeploy.fromVersion !== undefined ? `This repoints ${pendingDeploy.team.name} from v${pendingDeploy.fromVersion} to v${pendingDeploy.version}. Nothing is rebuilt, and its schedules and history carry over.` : `This is the first publish to ${pendingDeploy.team.name}; it serves v${pendingDeploy.version} at once.`}
-							{error && <div style={S.errorText}>{error}</div>}
-						</>
-					}
+					message={pendingDeploy.fromVersion !== undefined ? `This repoints ${pendingDeploy.team.name} from v${pendingDeploy.fromVersion} to v${pendingDeploy.version}. Nothing is rebuilt, and its schedules and history carry over.` : `This is the first publish to ${pendingDeploy.team.name}; it serves v${pendingDeploy.version} at once.`}
 					confirmLabel={pendingDeploy.fromVersion !== undefined && pendingDeploy.fromVersion > pendingDeploy.version ? 'Rollback' : 'Publish'}
-					cancelLabel="Cancel"
+					version={pendingDeploy.version}
+					target={pendingDeploy.team.id}
+					label={pendingDeploy.team.name}
+					{...(publishCheck ? { check: publishCheck } : {})}
 					onConfirm={() => void run(() => onDeploy(pendingDeploy.version, pendingDeploy.team.id))}
 					onCancel={closeDialogs}
+					busy={busy}
+					{...(error ? { error } : {})}
 				/>
 			)}
 		</div>

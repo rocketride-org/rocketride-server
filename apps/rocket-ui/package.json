@@ -9,7 +9,7 @@
 	"appManifest": {
 		"id": "pipeBuilder",
 		"projectId": "f648481f-cee8-4edd-95c6-c7bd192457d7",
-		"name": "Rocket Builder",
+		"name": "RocketRide",
 		"description": "Design, run, and deploy AI pipelines visually.",
 		"readme": "./README.md",
 		"icon": "./icon.svg",
