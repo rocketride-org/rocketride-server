@@ -59,6 +59,14 @@ on:
         required: false
         type: string
         default: test
+      test_platforms:
+        description: >-
+          Platforms whose job runs the test step, space-separated (`ubuntu`,
+          `windows`, `macos`). Empty runs it on all three. Every platform still
+          builds, and still tests an engine it compiled
+        required: false
+        type: string
+        default: ''
       retention_days:
         # 1 day is enough to chain build → release → docker within the same
         # workflow run; downloads inside a run work even after "expiry".
@@ -405,7 +413,7 @@ jobs:
           compression-level: 0
 
       - name: Run the test suites
-        if: inputs.codeql == false && inputs.test
+        if: inputs.codeql == false && inputs.test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform))
         # Integration tests boot a local server on :5565 and connect a test
         # client. Both sides need the same shared secret to authenticate: the
         # server requires RR_APIKEY, the test client sends ROCKETRIDE_APIKEY,
@@ -441,7 +449,7 @@ jobs:
       # the node sources, as the node suite's own run does: an engine holds no
       # node but the shared core until it is given some.
       - name: Test rocketride_graph on AGE 1.6.0 / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_platforms == '' || contains(inputs.test_platforms, matrix.platform)) && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
       # The test servers' side of a failure. Printed rather than uploaded:

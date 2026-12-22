@@ -234,6 +234,10 @@ jobs:
       container_test: ${{ github.event_name != 'pull_request' || needs.changes.outputs.container == 'true' }}
       # `changes` only runs on pull requests; everything else gets every suite.
       test_targets: ${{ needs.changes.outputs.tests || 'test' }}
+      # Repository variable CI_PR_TEST_PLATFORMS: set it to `ubuntu` when the queue
+      # is long, and pull requests run the test step on Ubuntu only. Delete it to
+      # test on every platform again. Pushes to develop always test on all three.
+      test_platforms: ${{ github.event_name == 'pull_request' && vars.CI_PR_TEST_PLATFORMS || '' }}
     secrets: inherit
 
   # ---------------------------------------------------------------------------
@@ -602,6 +606,7 @@ jobs:
     steps:
       - name: Verify results
         env:
+          TEST_PLATFORMS: ${{ github.event_name == 'pull_request' && vars.CI_PR_TEST_PLATFORMS || '' }}
           # Must match the `test:` input passed to the build job above.
           TESTS_RAN: ${{ github.event_name != 'pull_request'
                      || contains(fromJSON('["develop", "stage", "main"]'), github.event.pull_request.base.ref)
@@ -618,6 +623,9 @@ jobs:
           if [[ "${{ needs.build.result }}" == "success" && "$TESTS_RAN" != "true" ]]; then
             echo "❌ Built without tests (pull request into a feature branch). Push to this branch after it targets develop, or add the ci:test label and push, to run the suite."
             exit 1
+          fi
+          if [[ -n "$TEST_PLATFORMS" ]]; then
+            echo "::notice::Tests ran only on: $TEST_PLATFORMS (repository variable CI_PR_TEST_PLATFORMS). The push to develop runs them on every platform."
           fi
           echo "✅ All CI checks passed (or were correctly skipped)."
           echo "Results: init=${{ needs.init.result }}, changes=${{ needs.changes.result }}, build=${{ needs.build.result }}, helm-changes=${{ needs.helm-changes.result }}, helm-lint=${{ needs.helm-lint.result }}, ruff-check=${{ needs['ruff-check'].result }}, eslint-scripts=${{ needs['eslint-scripts'].result }}, gitleaks=${{ needs.gitleaks.result }}, shell-contract=${{ needs['shell-contract'].result }}"
