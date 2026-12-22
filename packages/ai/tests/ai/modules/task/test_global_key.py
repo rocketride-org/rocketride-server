@@ -982,3 +982,173 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
     assert tried == [control.key]
     assert result['released'] == 1
     assert stopped == ([(control.key, 'connection revoked')] if revoked else [])
+
+
+# =============================================================================
+# A PERSON WHO CAN NO LONGER REACH A CONNECTION
+# =============================================================================
+
+#: The reason a run of a person who can no longer reach its connection ends with.
+UNREACHABLE = 'connection no longer reachable'
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_lost_reach_to_a_row_has_their_control_on_it_ended_and_no_one_elses(
+    catalog, engines, released, monkeypatch
+):
+    """Failing first: removed from the team that owns a connection, a person's run on it went on using it.
+
+    Only that person's control ends; another person's control on the same row runs on, since the row stays valid.
+    """
+    ts = _server()
+    mine = await _start(ts, _pipeline())
+    theirs = await _start(ts, _pipeline(), user='user-b')
+    _on_row(mine)
+    _on_row(theirs)
+    stopped = _stops(ts, monkeypatch)
+
+    ended = ts.reach_lost('user-a', ['row-1'])
+    await _drain(ts)
+
+    assert ended == 1
+    assert stopped == [(mine.key, UNREACHABLE)]
+    assert released == [(mine.task, mine.key)]
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_lost_reach_to_a_row_keeps_their_control_on_another_row(
+    catalog, engines, released, monkeypatch
+):
+    """Only the rows named: the person's control on a row they still reach is neither released nor stopped."""
+    ts = _server()
+    on_lost = await _start(ts, _pipeline())
+    on_kept = await _start(ts, _other())
+    _on_row(on_lost, 'row-1')
+    _on_row(on_kept, 'row-2')
+    stopped = _stops(ts, monkeypatch)
+
+    ended = ts.reach_lost('user-a', ['row-1'])
+    await _drain(ts)
+
+    assert ended == 1
+    assert stopped == [(on_lost.key, UNREACHABLE)]
+    assert released == [(on_lost.task, on_lost.key)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', HOLDS)
+async def test_a_person_who_lost_reach_has_the_iglobals_of_their_running_control_released(
+    catalog, engines, released, monkeypatch, how
+):
+    """Failing first: the slot built from the row kept serving the person after they lost reach to it."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    _hold_old_global(control, monkeypatch, how)
+    engine = control.task
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 1
+    await _drain(ts)
+
+    # None: every configuration of the control, every caller's slot of it
+    assert released == [(engine, control.key)] and released.keys == [None]
+    assert stopped == [(control.key, UNREACHABLE)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['starting', 'moved', 'dormant'])
+async def test_a_person_who_lost_reach_has_their_starting_or_waiting_control_ended(
+    catalog, engines, released, monkeypatch, how
+):
+    """Its engine holds no IGlobal, but its next node or request would fetch the row: it goes, with nothing released."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    if how == 'starting':
+        monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    else:
+        _waiting(control, monkeypatch, how)
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 1
+    await _drain(ts)
+
+    assert stopped == [(control.key, UNREACHABLE)] and released == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_on_the_row_only_through_another_callers_fetch_is_not_ended(
+    catalog, engines, released, monkeypatch
+):
+    """A row another caller's fetch chose on the person's control (``caller_rows``) is not the control's own."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control, 'row-2')
+    control.caller_rows.add('row-1')
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 0
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+
+
+@pytest.mark.asyncio
+async def test_an_empty_row_list_does_nothing(catalog, engines, released, monkeypatch):
+    """No rows named: no control of the person is touched, whatever rows it runs on."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', []) == 0
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+    assert ts._task_control[control.key] is control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'user_id, row_ids',
+    [('', ['row-1']), ('user-a', ['']), ('user-a', ['r' * 257]), ('user-a', 'row-1')],
+    ids=['no-user', 'empty-row', 'long-row', 'one-string'],
+)
+async def test_an_id_the_bus_would_not_carry_is_refused_before_anything_is_done(
+    catalog, engines, released, monkeypatch, user_id, row_ids
+):
+    """Each id is checked as the bus checks it, before any control is touched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    stopped = _stops(ts, monkeypatch)
+
+    with pytest.raises(ValueError):
+        ts.reach_lost(user_id, row_ids)
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_found_the_row_before_the_person_lost_reach_is_refused_at_its_registration(
+    catalog, engines, released, monkeypatch
+):
+    """Failing first: the start found the row for the person, who lost reach to it before the control was registered:
+    the event's walk found no control, and the run would have gone on using the row.
+    """
+    ts = _server()
+    limit_of = ts._concurrency_limit_of
+
+    async def lost_meanwhile(control):
+        _on_row(control)
+        assert ts.reach_lost('user-a', ['row-1']) == 0
+        return await limit_of(control)
+
+    ts._concurrency_limit_of = lost_meanwhile
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _pipeline())
+
+    assert getattr(refused.value, 'reason', None) == UNREACHABLE
+    assert not ts._task_control.values()

@@ -125,6 +125,8 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
     bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
     assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
         TOPIC_CREDENTIALS_CHANGED: {'row_id': bound, 'revoked': 1},
+        # A person who can no longer reach a row: their runs on it end on every process, stamped when heard
+        'credentials.unreachable': {'user_id': bound, 'row_id': bound},
         TOPIC_CONSENT_REVOKED: {
             'org_id': bound,
             'owner_kind': 4,
