@@ -1506,18 +1506,15 @@ export class RocketRideClient extends DAPClient {
 			this._assertCurrentOperation(operation);
 			if (response.success !== true) {
 				const sent = String(authArguments.auth ?? '').trim();
-				// An empty or null message reads as no message, as in the Python SDK
-				const message = response.message || 'Authentication failed';
-				const refusal: Record<string, unknown> = { ...(response as unknown as Record<string, unknown>), message };
-				if (message === NO_AUTH_MESSAGE && !sent) {
-					throw new AuthenticationException({ ...refusal, hint: NO_AUTH_HINT });
+				if (response.message === NO_AUTH_MESSAGE && !sent) {
+					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), hint: NO_AUTH_HINT });
 				}
 				// A refusal with no code is the key's. A coded one (a protocol the server does not speak), too many
 				// attempts, a failure on the server's side and a refused sign-in code (cd_) keep the server's text alone
-				if (sent && !sent.startsWith('cd_') && !refusal.code && ![NO_AUTH_MESSAGE, TOO_MANY_MESSAGE, BAD_REQUEST_MESSAGE].includes(message)) {
-					throw new AuthenticationException({ ...refusal, message: `${KEY_REJECTED_MESSAGE}. Server said: ${message}`, hint: KEY_REJECTED_HINT });
+				if (sent && !sent.startsWith('cd_') && !(response as { code?: unknown }).code && ![NO_AUTH_MESSAGE, TOO_MANY_MESSAGE, BAD_REQUEST_MESSAGE].includes(response.message ?? '')) {
+					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), message: `${KEY_REJECTED_MESSAGE}. Server said: ${response.message}`, hint: KEY_REJECTED_HINT });
 				}
-				throw new AuthenticationException(refusal);
+				throw new AuthenticationException(response as unknown as Record<string, unknown>);
 			}
 
 			const result = response.body as unknown as ConnectResult;

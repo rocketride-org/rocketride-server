@@ -413,8 +413,7 @@ class ConnectionMixin(DAPClient):
             # on_disconnected as the server's own close does, and a login that follows waits it out
             if sent_on is not None and sent_on.is_connected():
                 sent_on.disconnect()
-            # An empty or null message reads as no message
-            message = response.get('message') or 'Authentication failed'
+            message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
             sent = str(auth_args['auth'] or '').strip()
             if message == _NO_AUTH_MESSAGE and not sent:
