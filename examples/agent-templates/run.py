@@ -30,7 +30,7 @@ Connections chosen for the template's llm_anthropic node.
 import asyncio
 import sys
 
-from rocketride import Question, RocketRideClient
+from rocketride import Answer, Question, RocketRideClient
 
 
 async def main(pipe_file: str, message: str) -> None:
@@ -41,8 +41,12 @@ async def main(pipe_file: str, message: str) -> None:
             question = Question()
             question.addQuestion(message)
             response = await client.chat(token=token, question=question)
-            for answer in response.get('answers') or []:
-                print(answer)
+            if not response.get('answers'):
+                sys.exit('The run gave no answer.')
+            answer = Answer.fromResult(response)
+            if answer.error:
+                sys.exit(f'The run failed: {answer.error.message}')
+            print(answer.getText())
         finally:
             await client.terminate(token)
 
