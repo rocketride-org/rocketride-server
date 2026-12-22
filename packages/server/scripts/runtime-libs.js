@@ -24,7 +24,9 @@
 /**
  * The C++ runtime check's pure parts, kept apart from the builder so
  * node's own test runner can load them: reading nm's output, the host's
- * multiarch lib dir, and finding the real compiler behind a ccache link.
+ * multiarch lib dir, finding the real compiler behind a ccache link, and
+ * which functions of libc.so.6 or system imports of the runtime a built
+ * library takes over.
  * Also the embedded Python check's: reading readelf's output and the
  * staged _sysconfigdata.
  */
@@ -53,6 +55,23 @@ function parseNmSymbols(stdout, undefinedOnly) {
 		const name = fields[fields.length - 1];
 		if (undefinedOnly && (type === 'w' || type === 'v')) continue;
 		names.add(name.split('@')[0]);
+	}
+	return names;
+}
+
+/**
+ * The function names in `nm -D --defined-only` output: types T, W and i
+ * (an indirect function, such as glibc's memcpy), never data.
+ *
+ * @param {string} stdout - `nm -D --defined-only` output.
+ * @returns {Set<string>} The names, each without its version suffix.
+ */
+function definedFunctions(stdout) {
+	const names = new Set();
+	for (const line of stdout.split('\n')) {
+		const fields = line.trim().split(/\s+/);
+		if (fields.length < 2 || !['T', 'W', 'i'].includes(fields[fields.length - 2])) continue;
+		names.add(fields[fields.length - 1].split('@')[0]);
 	}
 	return names;
 }
@@ -152,6 +171,53 @@ function embeddedPythonProblems(dynamicOut, relocOut) {
 }
 
 /**
+ * The symbols a built library defines that libc.so.6 defines as functions
+ * or that the C++ runtime imports from the system.
+ *
+ * The engine names libengine.so before libc.so.6, so the loader finds a
+ * function libengine.so exports first, for every library in the process, the
+ * runtime's own imports included: a definition of a name libc.so.6 defines
+ * replaces glibc's. A do-nothing __cxa_thread_atexit_impl, kept for glibc
+ * older than 2.18, did so and left every thread_local destructor unrun; a
+ * getrandom kept for glibc older than 2.25 did so for every module that calls
+ * it, though the runtime never imports it.
+ * Weak imports count: the loader binds them to the first definition as well.
+ * A sanitizer runtime takes over glibc's functions on purpose, and it marks each
+ * one with an `__interceptor_<name>` or `___interceptor_<name>` partner in the
+ * same file: such a name is not reported.
+ *
+ * @param {string} runtimeImportsOut - `nm -D --undefined-only` output of the runtime trio.
+ * @param {Set<string>} runtimeDefined - What the runtime trio defines (its imports from itself).
+ * @param {Map<string, Set<string>>} definitions - Each built library's dynamic definitions, by name.
+ * @param {Set<string>} libcFunctions - The functions libc.so.6 defines (definedFunctions).
+ * @returns {string[]} One `<library>: <symbol>` line each, sorted; empty when none.
+ */
+function takenOverSystemSymbols(runtimeImportsOut, runtimeDefined, definitions, libcFunctions) {
+	const runtimeImports = parseNmSymbols(runtimeImportsOut, false);
+	const found = [];
+	for (const [file, names] of definitions) {
+		for (const name of names) {
+			const systemImport = runtimeImports.has(name) && !runtimeDefined.has(name);
+			if (!systemImport && !libcFunctions.has(name)) continue;
+			if (interceptedOnPurpose(names, name)) continue;
+			found.push(`${file}: ${name}`);
+		}
+	}
+	return found.sort();
+}
+
+/**
+ * Whether a file's definition of a name is a sanitizer runtime's interceptor.
+ *
+ * @param {Set<string>} names - The file's dynamic definitions.
+ * @param {string} name - One of them.
+ * @returns {boolean} True when the file also defines its `__interceptor_` partner.
+ */
+function interceptedOnPurpose(names, name) {
+	return names.has(`__interceptor_${name}`) || names.has(`___interceptor_${name}`);
+}
+
+/**
  * What is missing from the build of the Linux engine's embedded Python.
  *
  * The python3 port is built with --with-lto=thin, which puts -flto into the
@@ -173,4 +239,12 @@ function embeddedPythonBuildProblems(sysconfigdata) {
 	];
 }
 
-module.exports = { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems, embeddedPythonBuildProblems };
+module.exports = {
+	parseNmSymbols,
+	definedFunctions,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+	takenOverSystemSymbols,
+};

@@ -23,7 +23,9 @@
 			"id": "llm_anthropic_1",
 			"name": "Anthropic",
 			"provider": "rocketride.llm_anthropic",
-			"config": {},
+			"config": {
+				"connection": "Anthropic"
+			},
 			"input": [
 				{
 					"lane": "questions",

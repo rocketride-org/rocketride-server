@@ -14,20 +14,19 @@
 		"List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, ",
 		"create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. ",
 		"Supports My Drive and shared drives.\n",
-		"Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Authenticates ",
-		"via a Google service account or user OAuth."
+		"Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Signs in ",
+		"with a Google connection: a person's Google sign-in. For runs with no one signing in (schedules, webhooks), use ",
+		"Google Drive (app)."
 	],
 	"lanes": {},
 	"propertyDefinitions": {
-		"access": {
+		"driveAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": [
 				"Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write ",
 				"(create, update, copy, move, trash, folders, and sharing)."
 			],
-			"param": true,
-			"tool": false,
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
@@ -57,5 +56,21 @@
 			"default": false
 		}
 	},
-	"properties": ["type", "google.authType", "access", "allowPublicSharing", "allowHardDelete"]
+	"properties": ["type", "driveAccess", "allowPublicSharing", "allowHardDelete"],
+	//
+	// Required:
+	//		The node's Google sign-in connection: the grant the person signed in
+	//		with and the accesses it allows (core/services.common.google.json).
+	//		beginGlobal reads its token with self.server.credentials('google').
+	//		What the connection allows of driveAccess (the Google accesses this
+	//		service may use) is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["google.grant"],
+		"scopes": [{ "field": "driveAccess", "title": "Google Drive access" }]
+	}
 }

@@ -58,7 +58,7 @@ export interface NamedForeignKey {
  * both expose INFORMATION_SCHEMA; ClickHouse has no foreign keys, and
  * unknown dialects return empty (the designer then hides FK drops).
  *
- * @param session - The connection's session.
+ * @param session - The database's session.
  * @param dialect - The engine dialect.
  * @param table - The table name.
  * @returns The table's named foreign keys (possibly empty).

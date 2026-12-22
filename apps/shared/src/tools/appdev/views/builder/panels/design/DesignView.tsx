@@ -44,7 +44,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Monitor, RefreshCw, RotateCw, Settings, Smartphone, Tablet } from 'lucide-react';
-import { AnchoredPopup, Button, ToggleGroup } from 'shell';
+import { AnchoredPopup, Button, Checkbox, ToggleGroup } from 'shell';
 import { AgentWatchSlot } from '../../../../../../components/agent-watch/AgentWatchSlot';
 import { ComponentGallery } from './panels/components';
 import { LogList, LOG_LIST_CAP } from './panels/console/LogList';
@@ -201,11 +201,6 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		whiteSpace: 'nowrap',
 	},
-	inheritAuthBox: {
-		accentColor: 'var(--rr-brand)',
-		cursor: 'pointer',
-		margin: 0,
-	},
 	layoutGroup: {
 		display: 'flex',
 		gap: 2,
@@ -232,7 +227,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	// One row of the gear menu (checkbox row and action rows alike).
 	gearMenuRow: {
@@ -262,7 +257,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	resMenuItem: {
 		display: 'flex',
@@ -317,9 +312,10 @@ const styles: Record<string, React.CSSProperties> = {
 		flexShrink: 0,
 		position: 'relative',
 		padding: 12,
+		// Literal: a picture of device hardware (bezel), not UI chrome; no theme token draws hardware
 		background: '#1c1c1e',
 		borderRadius: 26,
-		boxShadow: '0 2px 12px rgba(0,0,0,0.25)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
 	// Desktop hardware: no bezel ring — just the frame slot the outlined
 	// glass sits in. Same DOM position as deviceShell.
@@ -331,6 +327,7 @@ const styles: Record<string, React.CSSProperties> = {
 	// (portrait), on tablet and phone alike — both device classes have one.
 	// Lit ring + glint so it reads against the near-black bezel even when
 	// the frame is scaled far below actual size.
+	// Literal lens colours (here and landscape): a picture of camera hardware; no theme token draws hardware.
 	cameraDot: {
 		position: 'absolute',
 		top: 2,
@@ -372,7 +369,7 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		background: 'var(--rr-bg-default)',
 		isolation: 'isolate',
-		boxShadow: '0 2px 12px rgba(0,0,0,0.18)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
 	// The device "glass": exact device CSS dimensions (set inline), clipped
 	// so the app's corners round with it. position:relative is load-bearing:
@@ -503,6 +500,10 @@ const styles: Record<string, React.CSSProperties> = {
 	},
 	devBadgeErr: {
 		color: 'var(--rr-color-error)',
+	},
+	// Waiting for the user's Reload preview: no failure, so the neutral text colour
+	devBadgeHeld: {
+		color: 'var(--rr-text-secondary)',
 	},
 };
 
@@ -938,8 +939,8 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 											) : watch.target}
 										</span>
 									) : null}
-									<span style={watch.state === 'error' ? styles.devBadgeErr : styles.devBadgeOk}>
-										watch: {watch.state}
+									<span style={watch.state === 'error' ? styles.devBadgeErr : watch.state === 'held' ? styles.devBadgeHeld : styles.devBadgeOk}>
+										watch: {watch.state === 'held' ? 'waiting for reload' : watch.state}
 										{watch.durationMs != null ? ` · ${(watch.durationMs / 1000).toFixed(1)}s` : ''}
 									</span>
 								</>
@@ -1093,19 +1094,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 						</span>
 						<AnchoredPopup anchorRef={gearBtnRef} open={gearOpen} onClose={closeGear} align="end" style={styles.gearMenu}>
 							{host.setInheritAuth && (
-								<label style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
-									{/* raw: the shell has no checkbox control */}
-									<input
-										type="checkbox"
+								<div style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
+									<Checkbox
 										checked={inheritAuth}
-										onChange={(e) => {
-											setInheritAuth(e.target.checked);
-											host.setInheritAuth?.(e.target.checked);
+										label="Inherit Auth"
+										onChange={(checked) => {
+											setInheritAuth(checked);
+											host.setInheritAuth?.(checked);
 										}}
-										style={styles.inheritAuthBox}
 									/>
-									Inherit Auth
-								</label>
+								</div>
 							)}
 							{/* raw menu rows: the shell's PopupRow is a div with no keyboard focus or activation */}
 							{host.setPreviewTheme && (

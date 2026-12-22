@@ -24,17 +24,19 @@
 """
 Aparavi AQL tool node — global (shared) state.
 
-Reads configuration (or, with no server URL and no password of the node's own, its Aparavi connection) and creates
-the AqlClient HTTP client for Aparavi REST API access.
+Fetches the node's Aparavi connection and creates the AqlClient HTTP client for Aparavi REST API access on its server
+and login.
 """
 
 from __future__ import annotations
 
 from rocketlib import IGlobalBase
 
+from ai.common.utils import refuse_login
+
 from .aql_client import AqlClient
 
-#: The credential type a node with no server URL and no password asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'aparavi'
 
 
@@ -48,69 +50,51 @@ class IGlobal(IGlobalBase):
     client: AqlClient | None = None
 
     def beginGlobal(self) -> None:
-        """Initialize the Aparavi HTTP client from node configuration, or from its Aparavi connection.
+        """Fetch the node's Aparavi connection and open the HTTP client on its server and login.
 
-        A node with neither a server URL nor a password runs on its Aparavi connection: the connection's server and
-        login, held in this instance's client. A node with a password and no URL is refused, as the resolver refused
-        an empty URL before the connection mode existed.
+        The client is held on this instance until the control ends.
 
         Raises:
-            Exception: No URL beside a password, or (on a connection) no connection to be had, an unusable one, or a
-                username of the node's own that is not the connection's. Never quotes the password.
+            Exception: No connection could be had, or it lacks what the node needs (``_fetch_connection``). Never
+                quotes the password.
         """
-        cfg = self.config
-        # Decided on the URL as stored, so every stored configuration starts as it did: an absent or empty URL was
-        # the schema's refusal before the connection existed; a whitespace-only one passed it and still starts
-        raw_url = str(cfg.url or '')
-        url = raw_url.strip()
-        user = cfg.user or ''
-        password = cfg.password or ''
-        if not raw_url and not password:
-            url, user, password = self._fetch_connection(user)
-        elif not raw_url:
-            raise Exception(
-                'aparavi_aql: the Aparavi Server URL is required (leave the URL and the password empty to use an '
-                'Aparavi connection)'
-            )
-
-        # Create the HTTP client
+        url, user, password = self._fetch_connection()
         self.client = AqlClient(url=url, user=user, password=password)
 
-    def _fetch_connection(self, node_user: str) -> tuple:
+    def _fetch_connection(self) -> tuple:
         """
         The Aparavi connection's server URL, username and password, fetched from the server for this control.
 
-        The login goes only to the connection's server. A username set on the node beside a connection must be the
-        connection's: a different one is refused rather than either one silently winning.
-
-        Args:
-            node_user: The node's own username (may be empty).
+        The login goes only to the connection's server. The Aparavi REST API has no anonymous mode, so a connection
+        missing its username or password is refused here, before anything is sent.
 
         Returns:
             ``(url, user, password)``; the password as the connection holds it.
 
         Raises:
-            Exception: No connection could be had (the server's words, and what to do), its URL is empty, or the
-                node names another user.
+            Exception: No connection could be had (the server's words, and what to do), or its URL is empty or holds
+                a login, or its username or password is empty. Names the field, never its value.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
             raise Exception(
-                f'aparavi_aql has no server URL or password of its own, and no Aparavi connection could be had ({e}); '
-                'set its server URL, or choose a connection for this node in its settings, or add one under Settings '
-                '> Agent Connections'
+                f'aparavi_aql connects with an Aparavi connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
         url = str(fields.get('url') or '').strip()
-        user = str(fields.get('user') or '')
         if not url:
             raise Exception("aparavi_aql: the Aparavi connection's server URL is empty")
-        if node_user and node_user != user:
-            raise Exception(
-                "aparavi_aql runs on an Aparavi connection, so its login is the connection's; clear the node's "
-                "Username, or set it to the connection's"
-            )
-        return url, user, str(fields.get('password') or '')
+        # The URL is a plain field, quoted wherever the URL is: the login is the connection's own two fields
+        refuse_login(url, "aparavi_aql: the Aparavi connection's server URL")
+        user = str(fields.get('user') or '').strip()
+        if not user:
+            raise Exception("aparavi_aql: the Aparavi connection's username is empty")
+        # Kept exactly as given: a password's whitespace is its own
+        password = str(fields.get('password') or '')
+        if not password:
+            raise Exception("aparavi_aql: the Aparavi connection's password is empty")
+        return url, user, password
 
     def endGlobal(self) -> None:
         """Close and release the HTTP client."""
