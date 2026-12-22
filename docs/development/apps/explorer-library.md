@@ -36,7 +36,7 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 
 ## Saved connections
 
-`createSavedConnectionsStore({ storePath, logPrefix, log, accept, afterCommit })`
+`createSavedConnectionsStore({ storePath, logPrefix, log, accept })`
 keeps the user's list in one server-store file per app (Graph:
 `.workspace/rocketride.graph.json`). Records extend `SavedConnectionBase`
 (`id`, `name`).
@@ -51,18 +51,11 @@ keeps the user's list in one server-store file per app (Graph:
 - `upsert` returns a promise that resolves once the store write landed and
   rejects when it failed (or when `reset()` closes the list before a queued
   save was written). A caller that needs nothing durable may ignore it.
-- `replaceIfUnchanged(original, next)` writes `next` only while the list
-  still holds `original` exactly, and resolves `true` once the write is
-  durable; it resolves `false` (nothing written) when the record changed or
-  is gone, and takes the rewrite back when the write fails.
 - Document realms call `apply(list)` with the controller's published list: a
   read-only replica. An identical list is ignored, which stops the
   publish/apply loop when both realms share the store.
 - `reset()` is skipped while any listener remains.
 - `accept(record)` drops stored records the app can no longer use.
-- `afterCommit(previous, next, client)` runs once a commit's write has
-  landed, with the list before and after it and the owner realm's client;
-  a failed write runs nothing, and a failure inside it is the app's to log.
 
 ## Bridge, ops and navigation
 
