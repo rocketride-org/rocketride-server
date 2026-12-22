@@ -61,7 +61,7 @@ from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels, task_argv
-from .base import reap_reading, reap_said, wait_through_cancels
+from .base import keep_reads, reap_reading, reap_said, wait_through_cancels
 from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
@@ -1914,7 +1914,9 @@ async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[s
         The refusal's last 4000 characters, masked, or ''.
     """
     # Only stderr: the task's stdout is the engine's to read, and stays open
+    kept = keep_reads(process.stderr)
     said = await reap_reading(process, process.stderr.read(), pipes=(2,))
+    kept.clear()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
         return masked_said(said, scrub).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)

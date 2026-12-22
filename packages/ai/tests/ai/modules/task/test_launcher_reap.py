@@ -110,21 +110,44 @@ async def test_stderr_can_be_read_again_after_a_cancelled_read(holders, monkeypa
     reading.cancel()
     with pytest.raises(asyncio.CancelledError):
         await reading
-    await asyncio.wait_for(base.reap_said(process), LIMIT)
+    assert await asyncio.wait_for(base.reap_said(process), LIMIT) == b'refused'
+
+
+async def test_a_cancel_during_the_grace_closes_the_pipes_it_was_given(holders, monkeypatch):
+    """The chosen pipe does not stay open behind a cancelled reap, and the other is left alone."""
+    monkeypatch.setattr(base, 'CONST_PIPE_GRACE', 30)
+    process = await _start(holders, 0)
+    reaping = asyncio.ensure_future(base.reap(process, pipes=(2,)))
+    await asyncio.sleep(0.5)
+    assert process.returncode is not None and not reaping.done()
+    reaping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reaping
+    assert process._transport.get_pipe_transport(2).is_closing()
+    assert not process._transport.get_pipe_transport(1).is_closing()
+    process._transport.close()
 
 
 async def test_output_nobody_takes_does_not_hold_the_reap(holders):
     """A pipe paused on a full buffer is closed too, and what had arrived can still be read."""
     loud = CHILD.replace("write('refused')", "write('x' * 40000)")
+    # It stays: with a small kernel pipe it blocks in that write, so this test ends it itself
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         '-c',
         loud,
-        '0',
+        '60',
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=1024,
     )
     holders.append(int(await process.stdout.readline()))
+
+    async def paused():
+        while not process.stderr._paused:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(paused(), LIMIT)
+    process.kill()
     await asyncio.wait_for(base.reap(process), LIMIT)
     assert (await asyncio.wait_for(process.stderr.read(), LIMIT)).startswith(b'xxx')

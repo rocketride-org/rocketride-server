@@ -344,12 +344,46 @@ async def reap(process: asyncio.subprocess.Process, pipes: Sequence[int] = (1, 2
             stdin.abort()
         output = [pipe for pipe in map(transport.get_pipe_transport, pipes) if pipe is not None]
         deadline = time.monotonic() + CONST_PIPE_GRACE
-        while any(not pipe.is_closing() for pipe in output) and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)
-        for pipe in output:
-            # A paused one too: what had arrived stays readable, and wait() needs it closed
-            pipe.close()
+        try:
+            while any(not pipe.is_closing() for pipe in output) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            # On a cancel too. A paused one too: what had arrived stays readable, and wait() needs it closed
+            for pipe in output:
+                pipe.close()
     await process.wait()
+
+
+def keep_reads(stream: Optional[asyncio.StreamReader]) -> bytearray:
+    """
+    Make ``stream.read()`` keep what it takes, and return where it is kept.
+
+    A cancelled read to the end drops the chunks it had already taken, and a
+    roll-back reads the same stream again. Until the caller clears what is
+    returned, every read to the end starts with it.
+
+    Args:
+        stream: The child's output, or None when it has no pipe.
+
+    Returns:
+        What was taken and not yet cleared.
+    """
+    if stream is None:
+        return bytearray()
+    kept = getattr(stream, '_kept', None)
+    if kept is None:
+        kept = stream._kept = bytearray()
+        read = stream.read
+
+        async def keeping(n: int = -1) -> bytes:
+            if n >= 0:
+                return await read(n)
+            while chunk := await read(65536):
+                kept.extend(chunk)
+            return bytes(kept)
+
+        stream.read = keeping
+    return kept
 
 
 async def reap_reading(process: asyncio.subprocess.Process, read: Awaitable[Any], pipes: Sequence[int] = (1, 2)) -> Any:
@@ -387,7 +421,9 @@ async def reap_said(process: asyncio.subprocess.Process) -> bytes:
     Returns:
         Its stderr, as far as it arrived.
     """
+    kept = keep_reads(getattr(process, 'stderr', None))
     _, said = await reap_reading(process, process.communicate())
+    kept.clear()
     return said
 
 
