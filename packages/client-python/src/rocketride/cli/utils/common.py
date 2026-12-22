@@ -150,6 +150,26 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     return ''
 
 
+def missing_lines(err: Exception) -> List[str]:
+    """
+    The lines that say which node of a refused run needs which connection.
+
+    One per ``missing`` entry of a ``TASK_AUTH_REQUIRED`` refusal: its node
+    and its sentence (``  db_1: Sales DB (yours) is disabled``).
+
+    Args:
+        err: What the command raised.
+
+    Returns:
+        The lines, in the server's order; none for any other failure.
+    """
+    from rocketride.core.exceptions import DAPException
+
+    if not isinstance(err, DAPException):
+        return []
+    return [f'  {entry["node"]}: {entry["text"]}' for entry in err.missing]
+
+
 async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: Iterable[Optional[str]] = ()) -> int:
     """
     Run one CLI command action with uniform lifecycle handling.
@@ -184,6 +204,9 @@ async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: 
             code = await fn(out)
     except Exception as err:  # noqa: BLE001
         code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        # A refused run: which node needs which connection, beneath the error, on stderr with it
+        for line in missing_lines(err):
+            print(line, file=sys.stderr)
     finally:
         await disconnect_all()
         out.finish()

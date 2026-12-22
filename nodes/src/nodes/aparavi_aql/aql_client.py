@@ -104,7 +104,9 @@ class AqlClient:
             {"rows": [...], "count": int, "columns": [...]}
 
         Raises:
-            RuntimeError on HTTP error or non-JSON response.
+            RuntimeError on HTTP error or non-JSON response. The text reaches the LLM and the tool's caller: an HTTP
+            or connection failure names the node's Aparavi connection and the kind of failure, never the server's
+            address, which requests quotes in its own text.
         """
         try:
             resp = self._session.post(
@@ -118,9 +120,18 @@ class AqlClient:
             resp.raise_for_status()
             envelope = resp.json()
         except requests.HTTPError as exc:
-            raise RuntimeError(f'Aparavi API HTTP error: {exc}') from exc
+            status = exc.response.status_code if exc.response is not None else 'error'
+            raise RuntimeError(
+                f"Aparavi API answered HTTP {status}: check the login and server of the node's Aparavi connection"
+            ) from exc
+        except requests.JSONDecodeError as exc:
+            # Before RequestException, which it also is: the server answered, with a body that is not JSON
+            raise RuntimeError(f'Aparavi API returned unexpected response: {exc}') from exc
         except requests.RequestException as exc:
-            raise RuntimeError(f'Aparavi API connection error: {exc}') from exc
+            raise RuntimeError(
+                f"Aparavi API could not be reached ({type(exc).__name__}): check the server of the node's Aparavi "
+                'connection'
+            ) from exc
         except (ValueError, KeyError) as exc:
             raise RuntimeError(f'Aparavi API returned unexpected response: {exc}') from exc
 

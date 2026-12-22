@@ -54,5 +54,6 @@ export function registerVscodeOps(busHost: BusHost, context: vscode.ExtensionCon
 	return registerVscodeSettingsOps(busHost.rootBus, {
 		context,
 		broadcast: (op, params) => busHost.broadcastEmitOp(op, params),
+		publishRetained: (topic, snapshot) => busHost.retained.publish(topic, snapshot),
 	});
 }

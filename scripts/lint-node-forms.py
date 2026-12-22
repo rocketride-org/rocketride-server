@@ -40,7 +40,8 @@ rule:
   label, description   both are required, non-empty, and a description says
                        nothing about a proxy: the Add connection form shows
                        them, and nothing else names the type for a person.
-  undefined-property   a name the block lists that the file does not define.
+  undefined-property   a name the block lists that neither the file nor a shared
+                       definitions file (core/services.common.*.json) defines.
   nested-field         a form's fields are top-level fields: a name defined
                        only inside a group, or a field that is a group or a
                        selector once its base is followed, is refused, as the
@@ -84,6 +85,10 @@ rule:
                        was to read its value from (``${ROCKETRIDE_<NAME>}``). No
                        pipeline takes one: a secret is the node's connection's,
                        any other value is written in the node's setting.
+  items-unresolved     an array field whose item is written ``"items"`` and names
+                       properties. The engine resolves the names only under
+                       ``"item"``, so under ``"items"`` they stay names and no
+                       element of the array is checked at all.
 
 The last rule is what the cut is gated on: the central file goes, and a name
 resolves to the file's own ``propertyDefinitions`` or to the global name space,
@@ -724,7 +729,9 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     for value in own.values():
         defined_inside(value.get('properties') if isinstance(value, dict) else None)
         defined_inside(value.get('enum') if isinstance(value, dict) else None)
-    missing = [one for one in listed if one not in own]
+    # A name a shared definitions file defines (core/services.common.*.json) is defined for every form that lists
+    # it: the nodes of one kind of key list the same shared fields, so their forms are one
+    missing = [one for one in listed if one not in own and one not in context.survives]
     deep = [one for one in missing if one in inside]
     if deep:
         out.append(
@@ -951,6 +958,55 @@ def env_declarations(parsed: dict) -> list[Finding]:
     return out
 
 
+def unresolved_items(parsed: dict) -> list[Finding]:
+    """
+    Every array field whose item is written ``"items"`` and names properties, which the engine leaves unresolved.
+
+    The engine expands an array's ``"item"`` (services.cpp, expandChildren) and nothing under ``"items"``, so names
+    written there reach the resolver as names, and the resolver, finding no fields, checks no element: ``[5]`` passed
+    for a list of objects. An ``"items"`` holding one inline scalar descriptor (``{"type": "string"}``) names nothing
+    and is read the same under either key, so it is left alone.
+
+    Args:
+        parsed: ``{name: parsed file}``.
+
+    Returns:
+        One finding per such field, naming it.
+    """
+    out: list[Finding] = []
+
+    def walk(node, where: str, name: str, names: bool = False) -> None:
+        # names: the node is a map whose keys are names, not field metadata (a selector's enum map, or
+        # propertyDefinitions), so a branch or definition called "items" or "default" is walked as one
+        if isinstance(node, dict):
+            items = node.get('items')
+            if not names and isinstance(items, dict) and isinstance(items.get('properties'), list):
+                out.append(
+                    Finding(
+                        'items-unresolved',
+                        name,
+                        f'{where or "a field"} names its item\'s properties under "items", which the engine does not '
+                        'resolve, so no element is checked: write "item": {"name": "entry", "properties": [...]}',
+                    )
+                )
+            for key, child in node.items():
+                if key == 'default' and not names:
+                    continue
+                walk(
+                    child,
+                    key if where in ('', 'propertyDefinitions') else f'{where}.{key}',
+                    name,
+                    not names and key in ('enum', 'propertyDefinitions'),
+                )
+        elif isinstance(node, list):
+            for index, child in enumerate(node):
+                walk(child, f'{where}[{index}]', name)
+
+    for name in sorted(parsed):
+        walk(parsed[name], '', name)
+    return out
+
+
 def parse_all(root, rev: str | None = None, problems: list | None = None) -> dict:
     """
     Every service file under one repository root, parsed.
@@ -996,6 +1052,7 @@ def lint(root, rev: str | None = None, secrets: dict | None = None) -> list[Find
         out.extend(check_form(name, service, context, forms))
     out.extend(unresolved_properties(parsed))
     out.extend(env_declarations(parsed))
+    out.extend(unresolved_items(parsed))
     return out
 
 

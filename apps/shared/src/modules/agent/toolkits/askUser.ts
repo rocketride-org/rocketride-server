@@ -27,12 +27,12 @@
 /**
  * `ask_user`: the model asks the user something no tool can answer (a decision, a connection a node needs).
  * The turn ends after that wave with the question as its answer and outcome needs_input; the user's next
- * message answers it. A connection is chosen by the user in Agent Connections, so the card's button opens
- * Settings there: at the pipeline's own page when the model names an agent Agent Connections lists, else at
- * the landing. The agent never sees or asks for the key itself.
+ * message answers it. For a connection the model names the node, the connection's type and the name the node
+ * gives; the card says in the server's words why the name does not serve, and its button opens the connection
+ * screen for that type and name. The agent never sees or asks for the key itself.
  */
 
-import { connectionsSectionOf } from '../../../tools/pipelines/authRequired';
+import { cleanName, connectionSentence, usedConnection } from '../connections';
 import { AgentTool, AgentToolkit } from '../tools';
 import type { NeedsInputRequest } from '../turn';
 import { messageOf, requireClient, textArg, type ClientGetter } from './common';
@@ -53,21 +53,26 @@ const MAX_CHOICES = 4;
 /** The longest one choice may be, in characters. */
 const MAX_CHOICE_CHARS = 80;
 
+/** The longest a node's title may be, in characters, to stand on the card in place of its id. */
+const MAX_TITLE_CHARS = 120;
+
 /** What the model reads about asking the user, joined into the prompt with the toolkit. */
 const INSTRUCTIONS = `## Asking the user
 
 - When you need something only the user can give, such as a decision or a connection for a node, call ask_user, because the turn then ends with your question and their reply comes as the next message.
-- When a node has no usable connection (validate reports it unbound or insufficient), use kind "connection" with the node's id, because the chat then offers to open Agent Connections, where the user chooses one. Never ask for a key or password itself.
+- When validate or a refused run says a node's connection cannot serve it, use kind "connection" with the node's id, its title, its connection type and the name it gives, because the chat then offers to add or open that connection. Never ask for a key, password or token itself.
 - Give choices when the answer is one of a few, because each becomes a button.`;
 
 /** What the model reads about the tool. */
 const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes as the next message.
 
 - question: what you need from them, in a sentence or two.
-- kind: "question" (default) or "connection" for a node they must choose a connection for in Agent Connections.
+- kind: "question", or "connection" for a node whose connection the user must add or fix. Leave it out for a question.
 - choices: for a question, up to ${MAX_CHOICES} short answers to offer as buttons.
 - node: for kind "connection", the node's component id as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).
-- agent: for kind "connection", optional: the pipeline's agent key as rocketride_client's credentials.agents() lists it, so the button opens that pipeline's own page.
+- title: for kind "connection", the node's title as validate's credentials entry or the refusal gives it, such as Summarize; the card shows it in place of the id.
+- type: for kind "connection", the connection type the node takes, as validate's credentials entry names it, such as openai.
+- name: for kind "connection", the connection name the node gives in its config; the type's standard name when it gives none.
 
 Call it alone or last in a step, because nothing after it in the turn runs.`;
 
@@ -86,7 +91,7 @@ export class AskUserToolkit extends AgentToolkit {
 	request: NeedsInputRequest | null = null;
 
 	/**
-	 * @param client - The host's client getter, for the agents Agent Connections lists.
+	 * @param client - The host's client getter, for the connection types and the person's connections.
 	 */
 	constructor(private readonly client: ClientGetter) {
 		super();
@@ -101,10 +106,12 @@ export class AskUserToolkit extends AgentToolkit {
 					type: 'object',
 					properties: {
 						question: { type: 'string', description: 'What you need from the user' },
-						kind: { type: 'string', enum: ['question', 'connection'], description: 'question (default) or connection' },
+						kind: { type: 'string', enum: ['question', 'connection'], description: 'question, or connection for a node whose connection the user must add or fix' },
 						choices: { type: 'array', items: { type: 'string' }, description: `Up to ${MAX_CHOICES} short answers to offer` },
 						node: { type: 'string', description: 'For kind connection: the node that needs one, such as llm_openai_1' },
-						agent: { type: 'string', description: "For kind connection, optional: the pipeline's agent key as credentials.agents() lists it" },
+						title: { type: 'string', description: "For kind connection: the node's title as validate gives it, such as Summarize" },
+						type: { type: 'string', description: 'For kind connection: the connection type the node takes, such as openai' },
+						name: { type: 'string', description: "For kind connection: the connection name the node gives; the type's standard name when it gives none" },
 					},
 					required: ['question'],
 					additionalProperties: false,
@@ -130,8 +137,10 @@ export class AskUserToolkit extends AgentToolkit {
 		if (kind === 'connection') {
 			const node = textArg(args, 'node');
 			if (!NODE_ID.test(node)) throw new Error('For kind "connection", pass node: the component id of the node that needs one, as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).');
-			const section = connectionsSectionOf(await this.listedAgent(textArg(args, 'agent')));
-			this.request = { id, kind, question, node, section };
+			// The node's title, shown on the card in place of its id; dropped when it is not one line of plain text
+			const title = textArg(args, 'title');
+			const shown = title && title.length <= MAX_TITLE_CHARS && !/[\r\n<>]/.test(title) ? { title } : {};
+			this.request = { id, kind, question, node, ...shown, ...(await this.connectionOf(textArg(args, 'type'), args.name)) };
 			return ASKED;
 		}
 
@@ -142,16 +151,26 @@ export class AskUserToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * The agent key the model named, when Agent Connections lists it, so the button opens a page that exists;
-	 * '' for none named, one not listed, or a list that cannot be read (the button then opens the landing).
+	 * The connection a request names: its type, the name (the type's standard name when none is given), and
+	 * why it does not serve in the server's words, from the person's connections as the server lists them.
+	 *
+	 * @param type - The connection type the model named.
+	 * @param given - The name the model gave, if any.
+	 * @throws When the type is unknown, the name is not a connection name, or the types or connections cannot be read.
 	 */
-	private async listedAgent(key: string): Promise<string> {
-		if (!key) return '';
-		try {
-			return (await requireClient(this.client).credentials.agents()).some((agent) => agent.key === key) ? key : '';
-		} catch (err) {
-			console.log(`[agent] could not read the agents Agent Connections lists: ${messageOf(err)}`);
-			return '';
-		}
+	private async connectionOf(type: string, given: unknown): Promise<Pick<NeedsInputRequest, 'type' | 'name' | 'text' | 'found'>> {
+		const client = requireClient(this.client);
+		const types = await client.credentials.types().catch((err: unknown) => {
+			throw new Error(`Could not read the connection types: ${messageOf(err)}`);
+		});
+		const known = types.find((entry) => entry.type === type);
+		if (!known) throw new Error(`For kind "connection", pass type: the connection type the node takes, as validate's credentials entry names it (credentials.types() lists every type).`);
+		const name = given === undefined || given === '' ? known.standardName : cleanName(given);
+		if (!name) throw new Error('For kind "connection", name must be a connection name: 1 to 64 letters, digits, spaces, -, _ and . characters.');
+		const rows = await client.credentials.list().catch((err: unknown) => {
+			throw new Error(`Could not read your connections: ${messageOf(err)}`);
+		});
+		const found = usedConnection(rows, type, name);
+		return { type, name, text: connectionSentence(known.label, name, found), ...(found ? { found: true } : {}) };
 	}
 }

@@ -251,9 +251,10 @@ function walkProperties(properties, prefix, definitions, rows) {
 			rows.push(`| \`${esc(leafPath)}\` | ${typeCell} | ${desc} | ${def} |`);
 		}
 
-		// Step 3: an array of objects describes its items one level down
-		if (descriptor.type === 'array' && descriptor.items && Array.isArray(descriptor.items.properties)) {
-			walkProperties(descriptor.items.properties, `${leafPath}[].`, definitions, rows);
+		// Step 3: an array of objects describes its items one level down (`item`, or the older `items`)
+		const item = descriptor.type === 'array' ? descriptor.item || descriptor.items : undefined;
+		if (item && Array.isArray(item.properties)) {
+			walkProperties(item.properties, `${leafPath}[].`, definitions, rows);
 		}
 
 		// Step 4: a selector's branches, with shared properties hoisted to this level

@@ -286,6 +286,46 @@ test("a reader waiting on a partition's read across a change of user gets the ne
 	assert.deepEqual(await ready, { user: 'bob' });
 });
 
+test("a reader waiting on the startup app's read across two changes of user gets the last user's bag", async () => {
+	const { held, connectAs } = shellWithHeldToolFile('bob', 'carol');
+	const store = new WorkspaceStore({ defaultAppId: 'acme.tool' });
+	connectAs(store, 'alice');
+	await settle();
+	connectAs(store, 'bob');
+	await settle();
+	const ready = store.ensurePartition(TOOL).then(() => store.prefsFor(TOOL));
+	connectAs(store, 'carol');
+	await settle();
+	held.bob();
+	await settle();
+	held.carol();
+	assert.deepEqual(await ready, { user: 'carol' });
+});
+
+test("a global.json save pending or held for the previous user is not sent for the next", async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	// held: alice's global.json is never read, and bob's read fails; pending: alice's is read, bob's never is.
+	for (const held of [true, false]) {
+		const at = { userId: 'alice' };
+		const writes: string[] = [];
+		const client = {
+			getAccountInfo: () => ({ userId: at.userId }),
+			fsReadJson: () => ((at.userId === 'alice') === held ? new Promise(() => {}) : held ? Promise.reject(new Error('Connection lost')) : Promise.resolve({ version: 3, shellPrefs: {}, settings: {} })),
+			fsWriteJson: async (path: string) => void writes.push(path),
+		} as unknown as RocketRideClient;
+		const store = new WorkspaceStore({ defaultAppId: 'vscode', headless: true });
+		store.setConnection(client, true);
+		await settle();
+		store.setPref(SHELL, 'k', 'alice');
+		at.userId = 'bob';
+		store.setConnection(client, true);
+		store.flushNow();
+		await settle();
+		t.mock.timers.tick(1000);
+		assert.deepEqual(writes, [], held ? 'held' : 'pending');
+	}
+});
+
 test("a realm's write for the previous user, still waiting for its file, is not saved for the next", async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	for (const op of ['shell.setPref', 'shell.updateSetting'] as const) {

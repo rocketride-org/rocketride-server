@@ -18,13 +18,13 @@ The node consumes text, writes non-empty output as UTF-8 `.txt` files on the con
 
 ## Configuration
 
-Configure the SMB server, destination path, user name and password first; anonymization settings only matter when sensitive content should be masked before export.
+Name the node's SMB share connection (see [Authentication](#authentication)) and set the destination path first; anonymization settings only matter when sensitive content should be masked before export.
 
 ### SMB destination
 
-The node validates the server name as a hostname or IP address and requires a store path between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`.
+The node requires a store path between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`. The server is the connection's; the node checks its name as a hostname or IP address when it starts.
 
-On the first text a caller sends, the node refuses to run without both a username and a password, then signs in to the server as that user, verifies the share, and checks the full destination path. Use a `DOMAIN\\user` username. Choose a share that the running task can reach.
+When the pipeline starts, the node fetches its connection, refuses to run without both a username and a password, then signs in to the connection's server as that user, verifies the share, and checks the full destination path. Choose a share that the running task can reach.
 
 ### Anonymization
 
@@ -32,11 +32,11 @@ The node writes the incoming text unchanged. It is one component of a pipeline a
 
 ## Authentication
 
-A username and password are both required; the username must contain a domain-like prefix and the password may be at most 127 characters. An empty username or password, or one of only whitespace, fails validation and stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. The password names no environment variable; it is stored with the pipeline beside its username and server. Every SMB call the node makes names the configured user and runs on a session the node opened for that configuration: each configuration keeps its connections and sessions apart from every other in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails. The validation probe opens its own session the same way and closes it when the probe finishes, so validation leaves no session behind.
+The node always signs in with an **SMB share** connection (Settings > Agent Connections > Add connection > SMB share), named in the node's settings. The connection holds the SMB server's host name or IP address, a user name and a password; the login goes only to that server. A username and password are both required; the username must contain a domain-like prefix (`DOMAIN\user`) and the password may be at most 127 characters. An empty username or password, or one of only whitespace, stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. Every SMB call the node makes names the connection's user and runs on a session the node opened for that configuration: each configuration keeps its connections and sessions apart from every other in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails.
 
-Guest shares are not supported: a share that takes no username or password cannot be written to. An existing pipeline whose username or password is blank now fails at start, where it used to connect with the engine's own account; set both and run it again.
+Guest shares are not supported: a share that takes no username or password cannot be written to.
 
-Configuration validation probes the target, and treats the two failure kinds differently. A rejected or expired credential, a share the account may not enter, or a share name that does not exist fails validation, because each is a configuration mistake to fix. A target that is merely unreachable — no route, refused connection, timeout, dropped transport — is reported as a warning and does not reject the configuration: validation also runs on the Platform host, which often has no network path to the customer's share, and a transient failure such as the share being locked by another process is treated the same way. The store path itself is exempt, since it is created on first write; only the share it lives under has to be reachable and permitted.
+Saving the node checks its own settings only: the server and login are the connection's, which only a start fetches, so saving never signs in. A rejected credential, a share the account may not enter or one that is not there is reported when the pipeline starts.
 
 ## Limitations
 
@@ -59,10 +59,8 @@ For each object, the node writes `<store path>/<the object's own path>.txt`, the
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `anonymize` |  |  |  |
-| `text_output.password` | `string` | **Password**<br/>Password for the SMB user name above. |  |
-| `text_output.server` | `string` | **Server Name**<br/>Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12. |  |
-| `text_output.username` | `string` | **User Name**<br/>User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account. |  |
+| `parameters.storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
+| `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Enable it if you want to mask any sensitive data in the text. If you leave it disabled, the text will be output as it is.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***********". If you disable it, the text will remain "SSN: 064 70 6733". | `false` |
 
 ## Dependencies
 

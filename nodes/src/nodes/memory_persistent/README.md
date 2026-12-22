@@ -40,35 +40,32 @@ node's state.
 | Profile | Backend | Session lifetime |
 | --- | --- | --- |
 | `memory` *(default)* | The node's state | Up to seven days after the last write. |
-| `redis` | Redis at `localhost:6379` | 24 hours. |
-| `connection` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
+| `redis` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
 
 Start with `memory`, then select `redis` when fifteen sessions per caller are
-not enough; change its host and port to reach a Redis instance other than
-the default `localhost:6379`. Select `connection` to use a Redis connection
-chosen in Settings > Agent Connections instead of the node's own Redis
-settings.
+not enough, and name a Persistent memory (Redis) connection that holds the
+Redis server's address and login.
 
 ## Configuration
 
 Choose a backend first. The default keeps sessions in the node's state, which
 the server stores for the caller, so any engine replica serves the next call;
 it holds at most 15 sessions per caller and keeps a session at most seven days
-after its last write. A Redis deployment needs its connection values and a
+after its last write. A Redis deployment needs a Redis connection and a
 retention policy. The history cap, auto-summarization and session TTL are
 per-call parameters. The generated schema below is the complete field
 reference.
 
 ### Backend
 
-`backend` accepts `memory`, `redis` or `connection` and defaults to `memory`. The memory
+`backend` accepts `memory` or `redis` and defaults to `memory`. The memory
 backend keeps each session as one value of the node's state, plus one index
 of the sessions, under the keys `memory_persistent.session:<id>` and
 `memory_persistent.sessions`. A scope holds at most 64 state keys, shared by
 every node of every pipeline that reaches it, so this node keeps at most 15
 sessions per caller (a quarter of them), and the server, not the engine
 process, holds them. Switch to `redis` for more sessions or for a retention
-policy of your own; `connection` is the Redis backend on a Redis connection.
+policy of your own.
 
 ### Whose sessions
 
@@ -79,28 +76,20 @@ answered it: two people calling one team deployment with the same
 a scan) keeps them in the scope of the rung it was started from. The memory
 nodes of one caller's pipelines share the caller's sessions when they use the
 same backend: the same `session_id` sent to two pipelines continues one
-conversation when both nodes use `memory`, or both use Redis (`redis` or
-`connection`) and reach the same Redis server. A `memory` node and a Redis
-node keep separate stores,
-so the same `session_id` names two conversations there.
+conversation when both nodes use `memory`, or both use `redis` and reach the
+same Redis server. A `memory` node and a Redis node keep separate stores, so
+the same `session_id` names two conversations there.
 
 ### Redis connection
 
-`redis_host`, `redis_port`, and `redis_password` are used only with the Redis
-backend. The Redis profile uses `localhost` and port `6379`; change the host
-and port to reach a deployed server. A non-empty password is passed to the
-Redis client, while an empty password becomes no password. Keep the memory
-backend selected when no reachable Redis service is available.
-
-The `connection` backend reaches Redis through a Redis connection chosen in
-Settings > Agent Connections. The connection holds the server's host and
-port, with a username, password and TLS switch where the server takes them.
-On that backend the node's own `redis_host`, `redis_port` and
-`redis_password` are not used: it connects with the connection's values only
+The `redis` backend reaches Redis through a Persistent memory (Redis)
+connection chosen in Settings > Agent Connections. The connection holds the
+server's host and port (6379 when it names none), with a username, password
+and TLS switch where the server takes them; an empty password is a server
+with no authentication. The node connects with the connection's values only
 and sends the password only to that server, while the session TTL and the
-history settings stay the node's own. The `redis` backend asks for no
-connection and runs as before, an empty password included (a server with no
-authentication).
+history settings stay the node's own. Keep the memory backend selected when
+no reachable Redis service is available.
 
 ### Session TTL (hours)
 
@@ -127,13 +116,10 @@ summarization check.
 
 ## Authentication
 
-For the `redis` backend, provide `redis_password` only when the target Redis
-server requires a password. The node passes that non-empty value directly to
-the Redis client; the source does not configure any additional authentication
-mechanism. For a login kept out of the pipeline, select the `connection`
-backend: a Redis connection, chosen in Settings > Agent Connections, holds the
-host, port, username, password and TLS switch, and the node uses it in place
-of its own Redis settings.
+The login is the Redis connection's only; no password is a setting of the
+node. Give the connection a password only when the target Redis server
+requires one, and a username for a server with access control lists. The
+`memory` backend holds no secret and takes no connection.
 
 ## Notes
 
@@ -182,13 +168,11 @@ connection is opened once per control and closed when the control ends.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
+| `backend` | `string (selector)` | **Backend**<br/>Storage backend: redis (production: the address and login are the node's Redis connection's, chosen in Settings > Agent Connections; the session and history settings are still the node's own) or memory (testing)<br/>One of: `memory`, `redis` | `"memory"` |
+| `max_history` | `integer` | **Max History Entries**<br/>Maximum history entries per session before auto-summarization | `100` |
 | `auto_summarize` | `boolean` | **Auto-Summarize**<br/>Automatically summarize older history entries when limit is reached | `true` |
-| `backend` | `string` | **Backend**<br/>Storage backend: redis (production) or memory (testing) | `"memory"` |
-| `max_history` | `number` | **Max History Entries**<br/>Maximum history entries per session before auto-summarization | `100` |
-| `redis_host` | `string` | **Redis Host**<br/>Redis server hostname | `"localhost"` |
-| `redis_password` | `string` | **Redis Password**<br/>Redis server password (leave empty for no auth) |  |
-| `redis_port` | `number` | **Redis Port**<br/>Redis server port | `6379` |
-| `session_ttl_hours` | `number` | **Session TTL (hours)**<br/>How long sessions persist before auto-expiry (0 = no expiry) | `0` |
+| `memory.session_ttl_hours` | `number` | **Session TTL (hours)**<br/>How long sessions persist before auto-expiry (0 = no expiry) | `0` |
+| `redis.session_ttl_hours` | `number` | **Session TTL (hours)**<br/>How long sessions persist before auto-expiry (0 = no expiry) | `24` |
 
 ## Dependencies
 
