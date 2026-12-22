@@ -161,8 +161,7 @@ export class DAPException extends Error {
 	 * `TASK_COMPLETED`, `TASK_STOPPED` (also a data request to a task that is
 	 * stopping); `TASK_AUTH_REQUIRED` when nodes cannot run on the connection
 	 * they name, listed in `missing`, with `authUrl`); classify on it rather
-	 * than on the message text, which
-	 * is written for people and may be reworded.
+	 * than on the message text, which is written for people and may be reworded.
 	 */
 	public readonly code?: string;
 
