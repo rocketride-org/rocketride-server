@@ -81,12 +81,11 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list.
+	//		(the region, generation settings) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list. The
+	//		AWS keys are the node's AWS connection's (see "credentials").
 	//
 	"propertyDefinitions": {
-		"llm_bedrock.accessKey": { "base": "aws.accessKey", "required": true },
-		"llm_bedrock.secretKey": { "base": "aws.secretKey", "required": true },
 		"llm_bedrock.region": { "base": "aws.region", "default": "us-east-1", "required": true },
 		"llm_bedrock.customModel": {
 			"param": true,
@@ -140,132 +139,217 @@
 			"type": "string",
 			"title": "Model",
 			"description": "LLM model",
-			"default": "meta.llama3-3-70b-instruct-v1:0",
+			"default": "amazon.nova-2-lite-v1:0",
 			"enum": {
-				"ai21.jamba-1-5-large-v1:0": {
-					"title": "Jamba 1.5 Large",
+				"anthropic.claude-fable-5-2": {
+					"title": "Claude Fable 5.2",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us"] }
 					]
 				},
-				"ai21.jamba-1-5-mini-v1:0": {
-					"title": "Jamba 1.5 Mini",
+				"anthropic.claude-haiku-5-5": {
+					"title": "Claude Haiku 5.5",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
 					]
 				},
-				"amazon.titan-text-express-v1": {
-					"title": "Titan Text Express",
+				"anthropic.claude-sonnet-5-5": {
+					"title": "Claude Sonnet 5.5",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+					]
+				},
+				"anthropic.claude-opus-5-5": {
+					"title": "Claude Opus 5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+					]
+				},
+				"anthropic.claude-fable-5-1": {
+					"title": "Claude Fable 5.1",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us"] }
+					]
+				},
+				"anthropic.claude-opus-5": {
+					"title": "Claude Opus 5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] }
+					]
+				},
+				"anthropic.claude-sonnet-5": {
+					"title": "Claude Sonnet 5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] }
 					]
 				},
 				"amazon.nova-2-lite-v1:0": {
 					"title": "Nova 2 Lite",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp"] }
 					]
 				},
-				"anthropic.claude-3-7-sonnet-20250219-v1:0": {
-					"title": "Claude Sonnet 3.7",
+				"amazon.nova-pro-v1:0": {
+					"title": "Nova Pro",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 300000 },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["us", "eu", "apac"] }
 					]
 				},
-				"anthropic.claude-sonnet-4-5-20250929-v1:0": {
-					"title": "Claude Sonnet 4.5",
+				"amazon.nova-micro-v1:0": {
+					"title": "Nova Micro",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["us", "eu"] }
 					]
 				},
-				"anthropic.claude-3-5-haiku-20241022-v1:0": {
-					"title": "Claude Haiku 3.5",
+				"anthropic.claude-opus-4-5-20251101-v1:0": {
+					"title": "Claude Opus 4.5",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
 					]
 				},
 				"anthropic.claude-haiku-4-5-20251001-v1:0": {
 					"title": "Claude Haiku 4.5",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+					]
+				},
+				"anthropic.claude-sonnet-4-5-20250929-v1:0": {
+					"title": "Claude Sonnet 4.5",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
-					]
-				},
-				"anthropic.claude-opus-4-20250514-v1:0": {
-					"title": "Claude Opus 4",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
-					]
-				},
-				"anthropic.claude-opus-4-5-20251101-v1:0": {
-					"title": "Claude Opus 4.5",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
-					]
-				},
-				"cohere.command-r-plus-v1:0": {
-					"title": "Command R+",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"cohere.command-r-v1:0": {
-					"title": "Command R",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-1-8b-instruct-v1:0": {
-					"title": "Llama 3.1 8B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-1-70b-instruct-v1:0": {
-					"title": "Llama 3.1 70B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-3-70b-instruct-v1:0": {
-					"title": "Llama 3.3 70B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-2-1b-instruct-v1:0": {
-					"title": "Llama 3.2 1B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-2-3b-instruct-v1:0": {
-					"title": "Llama 3.2 3B Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-2-11b-instruct-v1:0": {
-					"title": "Llama 3.2 11B Vision Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"meta.llama3-2-90b-instruct-v1:0": {
-					"title": "Llama 3.2 90B Vision Instruct",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"meta.llama4-scout-17b-instruct-v1:0": {
 					"title": "Llama 4 Scout 17B Instruct",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 3500000 }
 					]
 				},
 				"meta.llama4-maverick-17b-instruct-v1:0": {
 					"title": "Llama 4 Maverick 17B Instruct",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }
+					]
+				},
+				"anthropic.claude-3-7-sonnet-20250219-v1:0": {
+					"title": "Claude Sonnet 3.7",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
+					]
+				},
+				"meta.llama3-3-70b-instruct-v1:0": {
+					"title": "Llama 3.3 70B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-2-1b-instruct-v1:0": {
+					"title": "Llama 3.2 1B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-2-3b-instruct-v1:0": {
+					"title": "Llama 3.2 3B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-2-11b-instruct-v1:0": {
+					"title": "Llama 3.2 11B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-2-90b-instruct-v1:0": {
+					"title": "Llama 3.2 90B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"ai21.jamba-1-5-large-v1:0": {
+					"title": "Jamba 1.5 Large",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"ai21.jamba-1-5-mini-v1:0": {
+					"title": "Jamba 1.5 Mini",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"cohere.command-r-plus-v1:0": {
+					"title": "Command R+",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"cohere.command-r-v1:0": {
+					"title": "Command R",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-1-8b-instruct-v1:0": {
+					"title": "Llama 3.1 8B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"meta.llama3-1-70b-instruct-v1:0": {
+					"title": "Llama 3.1 70B Instruct",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"custom": {
@@ -274,18 +358,35 @@
 				}
 			}
 		},
-		"llm_bedrock.accessKey",
-		"llm_bedrock.secretKey",
 		"llm_bedrock.region"
 	],
 	//
 	// Optional:
+	//		The node's AWS connection, which it always takes: an AWS access key
+	//		(core/services.common.aws.json), declared as every node of the type
+	//		declares it. The node fetches it when it starts, with
+	//		self.server.credentials('aws'), and signs every Bedrock request with
+	//		it; the region and the model stay the node's.
+	//
+	"credentials": {
+		"type": "aws",
+		"label": "AWS",
+		"description": "Amazon Web Services with an access key: its ID and secret, and for temporary credentials from AWS STS their session token. Each request is signed with the key (AWS Signature Version 4); the secret itself is never sent. The connection reaches everything the key's IAM user or role may: give it only the permissions its nodes need.",
+		"properties": ["aws.accessKeyId", "aws.secretAccessKey", "aws.sessionToken"],
+		"scopes": [{ "field": "model" }]
+	},
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
 	//		values of the "model" selector; the framework writes the selected one
-	//		at "model" and the mock credentials at their paths.
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and names for the node: its fields and secret fields, as
+	//		rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["meta.llama4-maverick-17b-instruct-v1:0"],
+		"profiles": ["amazon.nova-2-lite-v1:0"],
+		// Dummy keys: the mocked SDK sends nothing
+		"connection": { "fields": { "accessKeyId": "AKIDMOCKPLACEHOLDER" }, "secretFields": { "secretAccessKey": "mock-secret-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

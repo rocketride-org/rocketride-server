@@ -8,7 +8,7 @@
 		"expect": {
 			"exit": 2,
 			"stdout": "",
-			"stderr": "Error: API key rejected (expired, revoked or for another host). Server said: Invalid or expired access_token — Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key).\n"
+			"stderr": "Error: API key rejected (expired, revoked or for another host). Server said: Invalid or expired access_token — Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead.\n"
 		}
 	}
 ]

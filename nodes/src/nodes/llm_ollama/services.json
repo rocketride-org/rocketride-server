@@ -129,138 +129,202 @@
 			"type": "string",
 			"title": "Model",
 			"description": "LLM model",
-			"default": "llama3.3:latest",
+			"default": "qwen3.8:latest",
 			"enum": {
-				"llama3.3:latest": {
-					"title": "Llama 3.3",
+				"qwen4:latest": {
+					"title": "Qwen4-35B-A3B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }
+					]
+				},
+				"qwen3.8:latest": {
+					"title": "Qwen3.8-27B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:12b": {
+					"title": "Gemma 4 12B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:31b": {
+					"title": "Gemma 4 31B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:26b": {
+					"title": "Gemma 4 26B A4B",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }
+					]
+				},
+				"gemma4:e4b": {
+					"title": "Gemma 4 E4B",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
-				"llama3.1:8b": {
-					"title": "Llama 3.1 8B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"llama3.1:70b": {
-					"title": "Llama 3.1 70B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"llama3.1:405b": {
-					"title": "Llama 3.1 405B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"phi4": {
-					"title": "Phi 4 14B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 16000 }
-					]
-				},
-				"llama3.2": {
-					"title": "Llama 3.2 3B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"llama3.2:1b": {
-					"title": "Llama 3.2 1B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"llama4:latest": {
-					"title": "Llama 4 Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 10000000 }
-					]
-				},
-				"mistral": {
-					"title": "Mistral 7B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
-					]
-				},
-				"qwen2.5": {
-					"title": "Qwen 2.5 7B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:0.5b": {
-					"title": "Qwen 2.5 0.5B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:1.5b": {
-					"title": "Qwen 2.5 1.5B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:3b": {
-					"title": "Qwen 2.5 3B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:14b": {
-					"title": "Qwen 2.5 14B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:32b": {
-					"title": "Qwen 2.5 32B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
-					]
-				},
-				"qwen2.5:72b": {
-					"title": "Qwen 2.5 72B",
+				"gemma4:e2b": {
+					"title": "Gemma 4 E2B",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"qwen3:latest": {
 					"title": "Qwen 3 Latest",
+					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 40000 }
+					]
+				},
+				"llama4:latest": {
+					"title": "Llama 4 Scout",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 10000000 }
 					]
 				},
 				"deepseek-r1:1.5b": {
 					"title": "DeepSeek R1 1.5B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"deepseek-r1:7b": {
 					"title": "DeepSeek R1 7B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"deepseek-r1:14b": {
 					"title": "DeepSeek R1 14B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"deepseek-r1:32b": {
 					"title": "DeepSeek R1 32B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
 					]
 				},
 				"deepseek-r1:671b": {
 					"title": "DeepSeek R1 671B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 160000 }
+					]
+				},
+				"phi4": {
+					"title": "Phi 4 14B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 16000 }
+					]
+				},
+				"llama3.3:latest": {
+					"title": "Llama 3.3 70B",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"llama3.2": {
+					"title": "Llama 3.2 3B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"llama3.2:1b": {
+					"title": "Llama 3.2 1B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"qwen2.5": {
+					"title": "Qwen 2.5 7B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:0.5b": {
+					"title": "Qwen 2.5 0.5B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:1.5b": {
+					"title": "Qwen 2.5 1.5B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:3b": {
+					"title": "Qwen 2.5 3B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:14b": {
+					"title": "Qwen 2.5 14B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:32b": {
+					"title": "Qwen 2.5 32B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"qwen2.5:72b": {
+					"title": "Qwen 2.5 72B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
+					]
+				},
+				"llama3.1:8b": {
+					"title": "Llama 3.1 8B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"llama3.1:70b": {
+					"title": "Llama 3.1 70B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"llama3.1:405b": {
+					"title": "Llama 3.1 405B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }
+					]
+				},
+				"mistral": {
+					"title": "Mistral 7B",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32000 }
 					]
 				},
 				"custom": {
@@ -281,7 +345,7 @@
 	//
 	"test": [
 		{
-			"profiles": ["llama4:latest"],
+			"profiles": ["qwen3.8:latest"],
 			"outputs": ["answers"],
 			"cases": [
 				{
@@ -294,9 +358,9 @@
 			]
 		},
 		{
-			"requires": ["ROCKETRIDE_OLLAMA_SERVERBASE", "ROCKETRIDE_OLLAMA_MODEL_QWEN2_5_0_5B"],
+			"requires": ["ROCKETRIDE_OLLAMA_SERVERBASE", "ROCKETRIDE_OLLAMA_MODEL_GEMMA4_E2B"],
 			"avoidMocks": true,
-			"profiles": ["qwen2.5:0.5b"],
+			"profiles": ["gemma4:e2b"],
 			"outputs": ["answers"],
 			"cases": [
 				{

@@ -22,6 +22,7 @@
 			"id": "agent_llm_1",
 			"provider": "rocketride.llm_openai_api",
 			"config": {
+				"connection": "OpenAI-compatible server",
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			},
@@ -79,6 +80,7 @@
 			"id": "sub_llm_1",
 			"provider": "rocketride.llm_openai_api",
 			"config": {
+				"connection": "OpenAI-compatible server",
 				"model": "llama3.1",
 				"modelTotalTokens": 32768
 			},

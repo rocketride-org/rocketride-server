@@ -248,6 +248,78 @@ class OrgInfo(TypedDict):
     audience: NotRequired[str]
 
 
+class ConnectionUse(TypedDict):
+    """
+    One node of a version's pipelines that takes a connection, as the server recorded it when the version was created.
+
+    The author never declares it and a client never sets it. A version created
+    before the record existed carries no ``uses`` at all: read a missing
+    ``uses`` as "not recorded", never as "uses nothing".
+
+    Attributes:
+        node (str): The node's id in its pipeline.
+        title (str): The node's title: the component's name, else its service's title.
+        provider (str): The node's provider, ``<namespace>.<name>``.
+        type (str): The connection type the node declares.
+        label (str): The type's label for people.
+        name (str | None): The connection name the node gives; None when it gives none.
+        settings (dict[str, Any]): Each setting the connection may narrow that
+            the node stores, with its stored value.
+        platformNode (bool): True for a node the platform ships (its provider
+            is in the ``rocketride`` namespace).
+        pipe (str): On an app version: the path of the pipeline file in the app's bundle.
+    """
+
+    node: str
+    title: str
+    provider: str
+    type: str
+    label: str
+    name: Optional[str]
+    settings: dict[str, Any]
+    platformNode: bool
+    pipe: NotRequired[str]
+
+
+#: Why an audience lacks a connection a version uses: the code a start refuses the node with.
+#: ``no_connection_name`` (the node names no connection), ``name_not_found`` (no connection of the node's type has
+#: that name at the audience's levels), ``connection_disabled`` (the connection the name finds there is disabled),
+#: ``sign_in_needed`` (it needs signing in again), ``admin_consent_needed`` (the connection is there, but the node is
+#: not a platform node: a run with no person is refused until the connection's owner has allowed that node for this
+#: agent).
+UnavailableReason = Literal[
+    'no_connection_name', 'name_not_found', 'connection_disabled', 'sign_in_needed', 'admin_consent_needed'
+]
+
+
+class UnavailableUse(ConnectionUse):
+    """
+    One use of a version that no connection at an audience's levels provides, or that a run with no person can make
+    only once its connection's owner allowed it, and why.
+
+    Attributes:
+        reason (UnavailableReason): Why the audience's people lack it.
+    """
+
+    reason: UnavailableReason
+
+
+class PublicationUses(TypedDict, total=False):
+    """
+    What a publish to an audience answers of the connections; ``deploy.uses()`` answers it before the publish.
+
+    Attributes:
+        uses (list[ConnectionUse]): What the version uses; absent for a version that records nothing.
+        unavailable (list[UnavailableUse]): The entries of ``uses`` whose connection no level of the audience
+            provides (a team: the team and the workspace; the workspace or the store: the workspace; a personal
+            space: the publisher's own levels). Absent when the version records nothing or the server could not
+            check.
+    """
+
+    uses: list[ConnectionUse]
+    unavailable: list[UnavailableUse]
+
+
 class AppManifestEntry(TypedDict, total=False):
     """
     A single app entry in the server-provided manifest.
@@ -269,6 +341,10 @@ class AppManifestEntry(TypedDict, total=False):
         publisher (str): The publisher's developer id, derived by the
             server from the id's namespace (``acme`` for ``acme.reports``);
             never authored.
+        publisherName (str): The publishing organization's display name, how
+            a person is shown who published it. Absent when the organization
+            has no name on record or the server could not read it: show
+            ``publisher`` then.
         description (str): Short description.
         icon (str): URL path to the app's icon.
         readme (str): URL of the version's readme (``/apps/<id>/v<N>/...``,
@@ -323,12 +399,19 @@ class AppManifestEntry(TypedDict, total=False):
             block, label to URL. Absent on an app.
         defaultSource (str): The source an agent entry's address names
             when it names none. Absent on an app.
+        teamId (str): The answering team's id on a team-rung entry (the
+            Desktop says 'In <team>'); may be ''. Absent otherwise.
+        uses (list[ConnectionUse]): What the entry's version uses: one
+            entry per node of its pipelines that takes a connection (an
+            app's carry ``pipe``). Absent for a version that records
+            nothing: read that as "not recorded", never as "uses nothing".
     """
 
     id: str
     moduleId: str
     name: str
     publisher: str
+    publisherName: str
     description: str
     icon: str
     readme: str
@@ -358,6 +441,72 @@ class AppManifestEntry(TypedDict, total=False):
     tags: list[str]
     links: dict[str, str]
     defaultSource: str
+    teamId: str
+    uses: list[ConnectionUse]
+
+
+class DesktopGroupApp(TypedDict):
+    """
+    One app in a Desktop group.
+
+    Attributes:
+        id (str): The app's id.
+        by (list[str]): Who put it there: ``'me'``, ``'team:<id>'`` or ``'org'``; an app can carry several.
+    """
+
+    id: str
+    by: list[str]
+
+
+class DesktopGroup(TypedDict):
+    """
+    One Desktop group. The first group of a layout has id ``'mine'``.
+
+    Attributes:
+        id (str): The group's id: 1 to 40 letters, digits, dashes or underscores.
+        name (str): The group's name, 1 to 40 characters.
+        collapsed (bool): Whether the group is drawn collapsed.
+        apps (list[DesktopGroupApp]): The group's apps, in order; an app sits in one group only.
+    """
+
+    id: str
+    name: str
+    collapsed: bool
+    apps: list[DesktopGroupApp]
+
+
+class DesktopLayout(TypedDict):
+    """
+    The person's Desktop groups in the active organization.
+
+    Pass ``rev`` back to ``client.account.set_desktop()``.
+
+    Attributes:
+        version (int): The document version, always 1.
+        rev (int): The stored revision; a save names the one it was built from.
+        groups (list[DesktopGroup]): The groups, ``'mine'`` first.
+        push (bool): Set when team and workspace apps arrive by push; a Remove on their tiles then sticks.
+    """
+
+    version: Literal[1]
+    rev: int
+    groups: list[DesktopGroup]
+    push: NotRequired[bool]
+
+
+class DesktopLayoutUpdate(TypedDict):
+    """
+    The Desktop groups ``client.account.set_desktop()`` stores.
+
+    A ``DesktopLayout`` from sign-in is one too: its ``rev`` and ``push`` are ignored.
+
+    Attributes:
+        version (int): The document version, always 1.
+        groups (list[DesktopGroup]): The groups, ``'mine'`` first.
+    """
+
+    version: Literal[1]
+    groups: list[DesktopGroup]
 
 
 class ConnectResult(TypedDict, total=False):
@@ -378,7 +527,7 @@ class ConnectResult(TypedDict, total=False):
         phoneNumber (str): Primary phone number in E.164 format.
         phoneNumberVerified (bool): True when the phone number has been verified.
         locale (str): BCP-47 locale tag (e.g. "en-US").
-        devTeam (str): The user's HOME team (the first of ``teamOrder``) — dev-mode runs bill to it and use its environment layer.
+        devTeam (str): The user's HOME team (the first of ``teamOrder``) — runs of pipelines you send bill to it and use its environment layer.
         teamOrder (list[str]): The user's team order in the active org: ``@team`` resolution walks it first to last.
         organization (OrgInfo | None): The organisation the user belongs to, or None.
         apps (list[AppManifestEntry]): Apps on the user's desktop — full manifest entries with subscription status.
@@ -414,6 +563,8 @@ class ConnectResult(TypedDict, total=False):
     # status or '' when the org has no plan, 'plan': the plan's name or None}. Absent from a server
     # that sells no plans (open source): nothing is gated on a plan there.
     platformPlan: dict
+    # The person's Desktop groups in the active org. Absent from a server that does not store groups (open source).
+    desktopLayout: DesktopLayout
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None

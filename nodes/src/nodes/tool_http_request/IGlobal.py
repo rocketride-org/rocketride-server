@@ -6,18 +6,17 @@
 """
 HTTP Request tool node - the guardrails of one call.
 
-The control holds every setting that decides what a call may do with the
-node's credential: the URL whitelist, the authentication type and its
-credential (the API key's header name among it), the allowed methods and the
+The control holds every setting that decides what a call may do: the URL
+whitelist, the authentication type (none, or the node's HTTP API connection,
+whose credential and origin the control holds), the allowed methods and the
 rate limits. They are the node's configuration, read once in ``beginGlobal``,
-so a call cannot widen the hosts it may reach, turn a credential on, move the
-key to another header, enable a method or raise its limits.
-``IGlobal.guardrails`` adds the one setting a call keeps, its default headers,
-and the instance counts the control's limits in ``self.state`` so every
-replica serving the control shares them. The schema types and bounds every
-leaf and requires each auth branch's credential fields; this module keeps the
-semantic checks the schema cannot express (header grammar, placeholder
-residue, the pinned-https whitelist a configured credential demands).
+so a call cannot widen the hosts it may reach, turn a credential on, enable a
+method or raise its limits. ``IGlobal.guardrails`` adds the one setting a call
+keeps, its default headers, and the instance counts the control's limits in
+``self.state`` so every replica serving the control shares them. The schema
+types and bounds every leaf; this module keeps the semantic checks the schema
+cannot express (header grammar, placeholder residue, the pinned-https
+whitelist default headers demand without a connection).
 """
 
 from __future__ import annotations
@@ -50,14 +49,17 @@ _METHOD_FLAGS = {
 _CONNECTION = 'the HTTP API connection (Settings > Agent Connections)'
 # RFC 9110 field-name token.
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-# Credential-bearing headers the agent must not set per call while config auth
-# is on, and must not place in defaultHeaders.
+# Credential-bearing headers the agent must not set per call while the connection's
+# credential is on, and must not place in defaultHeaders.
 _CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie', 'host'})
+# The other usual names a key or token travels under: a plain default header of one of them would hold a secret in
+# the pipeline's settings, so it is refused. The list catches the common carriers, not every one
+_KEY_HEADERS = frozenset({'x-api-key', 'api-key', 'x-auth-token'})
 # Body-derived headers: a default would win over multipart/json boundaries.
 _BODY_HEADERS = frozenset({'content-type', 'content-length', 'transfer-encoding'})
-_RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _BODY_HEADERS
+_RESERVED_DEFAULT_HEADERS = _CREDENTIAL_HEADERS | _KEY_HEADERS | _BODY_HEADERS
 # The authentication types the schema offers; ``none`` sends no configured credential.
-_AUTH_TYPES = ('none', 'bearer', 'basic', 'api_key', 'connection')
+_AUTH_TYPES = ('none', 'connection')
 
 #: The credential type the connection mode asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'http'
@@ -137,6 +139,50 @@ def _connection_auth(fields: Mapping) -> dict:
     return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
 
+def _connection_headers(fields: Mapping, auth: dict) -> dict[str, str]:
+    """
+    An HTTP API connection's secret headers, one ``Name: value`` per line of its ``apiHeaders``.
+
+    Args:
+        fields: The connection's fields as the server handed them.
+        auth: The connection's credential (``_connection_auth``), whose header none of these may be.
+
+    Returns:
+        The headers by name; blank lines are skipped, and a value loses the spaces around it.
+
+    Raises:
+        ValueError: A line is not ``Name: value``, a name is given twice, or a name is Authorization, the API key
+            header, Host, a hop-by-hop header or a body header. Never quotes a value.
+    """
+    reserved = {'authorization'}
+    if auth.get('type') == 'api_key':
+        reserved.add(str(auth['api_key']['key']).lower())
+    headers: dict[str, str] = {}
+    raw = fields.get('apiHeaders')
+    for number, line in enumerate((raw if isinstance(raw, str) else '').splitlines(), 1):
+        if not line.strip():
+            continue
+        name, sep, value = line.partition(':')
+        name = name.strip()
+        if not sep or not _HEADER_NAME.match(name):
+            raise ValueError(f"The HTTP API connection's secret headers: line {number} is not written as Name: value")
+        if name.lower() in reserved:
+            raise ValueError(
+                f"The HTTP API connection's secret headers cannot name {name}: the connection's credential travels in it"
+            )
+        if name.lower() in _CONNECTION_REFUSED_HEADERS:
+            raise ValueError(
+                f"The HTTP API connection's secret headers cannot name {name}: Host comes from the checked URL, and a "
+                'connection-level or body header is not a credential'
+            )
+        if any(known.lower() == name.lower() for known in headers):
+            raise ValueError(f"The HTTP API connection's secret headers name {name} more than once")
+        value = value.strip(' \t')
+        _check_wire_value(f"The connection's secret header {name}", value, _CONNECTION)
+        headers[name] = value
+    return headers
+
+
 def _config_text(cfg: Mapping, key: str) -> str:
     value = cfg.get(key)
     return value.strip() if isinstance(value, str) else ''
@@ -149,7 +195,7 @@ def _auth_type(value: object) -> str:
         value: The control's ``authType`` as its configuration holds it.
 
     Returns:
-        One of ``none``, ``bearer``, ``basic`` or ``api_key``.
+        ``none`` or ``connection``.
 
     Raises:
         ValueError: The value is not a string or names no type the node offers.
@@ -192,8 +238,8 @@ def _check_wire_value(label: str, value: str, setting: str) -> None:
     Args:
         label: The value's name, first in every message.
         value: The value to be sent.
-        setting: Where the value is written, as the form shows it: one of the node's settings by its title,
-            or the HTTP API connection. Named when the value holds ``<REDACTED>`` where a value was taken out.
+        setting: Where the value is written, as the form shows it: the Default headers setting, or the HTTP API
+            connection. Named when the value holds ``<REDACTED>`` where a value was taken out.
     """
     if '<REDACTED>' in value:
         raise ValueError(f'{label} holds <REDACTED> in place of a value; write the value itself in {setting}')
@@ -253,6 +299,8 @@ class Guardrails(NamedTuple):
     ca_bundle: Optional[str] = None
     #: That CA's text, for the sentence a public certificate meets; '' otherwise
     ca_pem: str = ''
+    #: The connection's secret header names, lower-cased: a call may not set one. Their values are in default_headers
+    secret_header_names: frozenset = frozenset()
 
 
 class IGlobal(IGlobalBase):
@@ -260,9 +308,10 @@ class IGlobal(IGlobalBase):
 
     #: The compiled URL whitelist every call of the control is held to (the node's setting); empty allows any public URL
     url_patterns: tuple = ()
-    #: The credential type every call of the control sends (the node's setting); ``none`` sends no configured credential
+    #: The authentication type of the control (the node's setting); ``none`` sends no configured credential
     auth_type: str = 'none'
-    #: The credential every call of the control sends, in the per-call ``auth`` shape (the node's setting); None sends none
+    #: The connection's credential every call of the control sends, in the per-call ``auth`` shape (set on the
+    #: instance in the connection mode); None sends none
     config_auth: Optional[dict] = None
     #: The HTTP methods every call of the control may send (the node's setting); a switch that is not true is off
     enabled_methods: frozenset = frozenset()
@@ -273,32 +322,32 @@ class IGlobal(IGlobalBase):
     #: A connection's own CA, pinned: the file requests verifies against, and its text (set on the instance then)
     ca_bundle: Optional[str] = None
     ca_pem: str = ''
+    #: The connection's secret headers, sent beside its credential on its origin (set on the instance then); None
+    #: in every other mode
+    connection_headers: Optional[Mapping] = None
 
     def beginGlobal(self) -> None:
-        """Read the whitelist, the credential, the allowed methods and the rate limits from the control's configuration.
+        """Read the whitelist, the authentication type, the allowed methods and the rate limits from the control's configuration.
+
+        In the connection mode, fetch the HTTP API connection: its credential and origin are held on the instance.
 
         Raises:
-            ValueError: A whitelist row, the authentication type, the credential or a rate
-                limit is malformed, or a credential is configured without a whitelist that
-                pins exact https hosts.
+            ValueError: A whitelist row, the authentication type or a rate limit is malformed, or the connection
+                cannot be had or used.
         """
         config = self.config
 
         # The whitelist and the authentication type are the node's settings, not params: a call
         # cannot widen the hosts it may reach or turn a credential on. Fail safe: an absent or
-        # None whitelist is the empty one, which allows every public URL only while no
-        # credential or default header is configured; an absent or None type is the schema's
-        # default, none, which sends no configured credential
+        # None whitelist is the empty one, which allows every public URL; an absent or None type
+        # is the schema's default, none, which sends no configured credential
         self.url_patterns = tuple(self._build_whitelist(config))
         self.auth_type = _auth_type(config.get('authType'))
 
-        # The credential, the header an API key travels in included, is the node's setting too: a
-        # call cannot move the key into another header. An incomplete credential fails the start.
-        # In the connection mode it is the connection's, and so is the origin every call is held to
+        # The credential, the header an API key travels in included, is the connection's: a call cannot
+        # move the key into another header. So is the origin every call is held to
         if self.auth_type == 'connection':
-            self.config_auth, self.origin = self._fetch_connection()
-        else:
-            self.config_auth = self._build_config_auth(config, self.auth_type)
+            self.config_auth, self.origin, self.connection_headers = self._fetch_connection()
 
         # A step below that fails ends the start: the engine then drops this global without calling endGlobal, so
         # what the connection left on it (its credential, and the CA file a connection with a CA wrote) is let go
@@ -310,14 +359,6 @@ class IGlobal(IGlobalBase):
             # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
             self.enabled_methods = frozenset(self._build_methods(config))
             self.limits = self._build_rate_limits(config)
-
-            # A configured credential refuses the start without a pinned whitelist, before any call. A connection's
-            # credential is pinned by the connection's origin instead (checked on every call), so a whitelist there
-            # is optional and only narrows it
-            if self.origin is None:
-                self._require_pinned_whitelist(
-                    list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None
-                )
         except BaseException:
             # The node's own part of endGlobal only: the base's teardown is for a start that finished
             self._let_connection_go()
@@ -331,7 +372,7 @@ class IGlobal(IGlobalBase):
     def _let_connection_go(self) -> None:
         """Drop the credential, the origin and the CA held on the instance, and remove the CA file a connection wrote."""
         bundle = self.__dict__.get('ca_bundle')
-        for name in ('config_auth', 'origin', 'ca_pem', 'ca_bundle'):
+        for name in ('config_auth', 'origin', 'connection_headers', 'ca_pem', 'ca_bundle'):
             self.__dict__.pop(name, None)
         if bundle:
             try:
@@ -372,16 +413,17 @@ class IGlobal(IGlobalBase):
         self.ca_pem = ca_pem
         self.ca_bundle = out.name
 
-    def _fetch_connection(self) -> tuple[dict, ConnectionOrigin]:
+    def _fetch_connection(self) -> tuple[dict, ConnectionOrigin, dict]:
         """
-        The HTTP API connection's credential and origin, fetched from the server for this control.
+        The HTTP API connection's credential, origin and secret headers, fetched from the server for this control.
 
         Returns:
-            The credential in the per-call ``auth`` shape, and the origin every call is held to.
+            The credential in the per-call ``auth`` shape, the origin every call is held to, and the secret headers
+            sent beside the credential.
 
         Raises:
             ValueError: The node has no connection (the server's refusal, in its words, with what to do), or the
-                connection's URL or credential is unusable. Never quotes a secret.
+                connection's URL, credential or secret headers are unusable. Never quotes a secret.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -395,8 +437,9 @@ class IGlobal(IGlobalBase):
         except ConnectionOriginError as e:
             raise ValueError(f'The HTTP API connection cannot be used: {e}') from None
         auth = _connection_auth(fields)
+        headers = _connection_headers(fields, auth)
         self._pin_connection_ca(str(fields.get('caCertificate') or ''))
-        return auth, origin
+        return auth, origin, headers
 
     def guardrails(self, cfg: Mapping) -> Guardrails:
         """
@@ -408,20 +451,26 @@ class IGlobal(IGlobalBase):
 
         Returns:
             The control's allowed methods, compiled whitelist and credential, the call's
-            default headers, and the control's rate limits (None when rate limiting is off).
+            default headers with the connection's secret headers over them, and the
+            control's rate limits (None when rate limiting is off).
 
         Raises:
-            ValueError: A default header is malformed or names the configured API key's
+            ValueError: A default header is malformed or names the connection's API key
                 header, or a default header would travel without a pinned https whitelist.
         """
         url_patterns = list(self.url_patterns)
         config_auth = copy.deepcopy(self.config_auth)
         default_headers = self._build_default_headers(cfg)
         self._refuse_credential_default_header(default_headers, config_auth)
-        # The connection's origin pins where its credential and the default headers go; every other mode needs the
-        # pinned whitelist for them, as before
-        if self.origin is None:
-            self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
+        # The connection's origin pins where its credential and the default headers go; with no connection the
+        # default headers need the pinned whitelist
+        if self.origin is None and default_headers:
+            self._require_pinned_whitelist(url_patterns, 'defaultHeaders is set')
+        # The connection's secret headers go over the defaults: a name in both, in any case, takes the connection's
+        secret = dict(self.connection_headers or {})
+        names = frozenset(name.lower() for name in secret)
+        default_headers = {name: value for name, value in default_headers.items() if name.lower() not in names}
+        default_headers.update(secret)
         return Guardrails(
             set(self.enabled_methods),
             url_patterns,
@@ -431,11 +480,12 @@ class IGlobal(IGlobalBase):
             self.origin,
             self.ca_bundle,
             self.ca_pem,
+            names,
         )
 
     @staticmethod
     def _refuse_credential_default_header(default_headers: dict[str, str], config_auth: dict | None) -> None:
-        """Refuse a default header that names the configured API key's header, in any letter case.
+        """Refuse a default header that names the connection's API key header, in any letter case.
 
         The credential headers every type sends are refused by ``_build_default_headers``;
         this adds the header an ``api_key`` credential travels in, so a call's default
@@ -443,10 +493,10 @@ class IGlobal(IGlobalBase):
 
         Args:
             default_headers: The call's default headers, by name.
-            config_auth: The control's credential, or None.
+            config_auth: The connection's credential, or None.
 
         Raises:
-            ValueError: A default header names the configured API key's header.
+            ValueError: A default header names the connection's API key header.
         """
         if config_auth is None or config_auth.get('type') != 'api_key':
             return
@@ -455,52 +505,6 @@ class IGlobal(IGlobalBase):
             raise ValueError(
                 'defaultHeaders cannot name the API key header; the configured key is the only value it carries'
             )
-
-    @staticmethod
-    def _build_config_auth(cfg: Mapping, auth_type: str) -> dict | None:
-        """Read the configured credential into the same shape as a per-call ``auth`` object.
-
-        Returns ``None`` when ``auth_type`` is ``none``. Every other type must be
-        complete and must not carry ``<REDACTED>`` in place of a value: a
-        credential that is configured but silently dropped is the failure this
-        node exists to avoid. The schema pins ``authType`` to its options and
-        requires the branch's fields; the checks here cover the wire grammar.
-
-        Args:
-            cfg: The control's configuration, flattened to its authType branch.
-            auth_type: The control's normalized authentication type (``_auth_type``).
-        """
-        if auth_type == 'none':
-            return None
-
-        if auth_type == 'bearer':
-            token = _config_text(cfg, 'authToken')
-            if not token:
-                raise ValueError('authType is "bearer" but authToken is empty')
-            _check_wire_value('authToken', token, 'the Bearer token setting')
-            return {'type': 'bearer', 'bearer': {'token': token}}
-
-        if auth_type == 'basic':
-            username = _config_text(cfg, 'authUsername')
-            password = _config_text(cfg, 'authPassword')
-            if not username:
-                raise ValueError('authType is "basic" but authUsername is empty')
-            _check_wire_value('authUsername', username, 'the Basic auth username setting')
-            _check_wire_value('authPassword', password, 'the Basic auth password setting')
-            return {'type': 'basic', 'basic': {'username': username, 'password': password}}
-
-        name = _config_text(cfg, 'authHeaderName')
-        value = _config_text(cfg, 'authHeaderValue')
-        if not name:
-            raise ValueError('authType is "api_key" but authHeaderName is empty')
-        if not _HEADER_NAME.match(name):
-            raise ValueError('authHeaderName is not a valid HTTP header name')
-        if name.lower() == 'host':
-            raise ValueError('authHeaderName cannot be Host; it is derived from the validated URL')
-        if not value:
-            raise ValueError('authType is "api_key" but authHeaderValue is empty')
-        _check_wire_value('authHeaderValue', value, 'the API key value setting')
-        return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
     @staticmethod
     def _build_default_headers(cfg: Mapping) -> dict[str, str]:
@@ -524,10 +528,15 @@ class IGlobal(IGlobalBase):
                 raise ValueError(f'defaultHeaders entry {index + 1} has a value but no header name')
             if not _HEADER_NAME.match(name):
                 raise ValueError(f'defaultHeaders entry {index + 1}: {name!r} is not a valid HTTP header name')
+            if name.lower() in _KEY_HEADERS:
+                raise ValueError(
+                    f'defaultHeaders entry {index + 1}: {name} cannot be a default header: a default header is not '
+                    'secret, and a key or token belongs in the HTTP API connection (its credential or secret headers)'
+                )
             if name.lower() in _RESERVED_DEFAULT_HEADERS:
                 raise ValueError(
                     f'defaultHeaders entry {index + 1}: {name} cannot be a default header; '
-                    'use the Authentication fields for credentials'
+                    'credentials belong in the HTTP API connection'
                 )
             if name.lower() in seen:
                 raise ValueError(f'defaultHeaders entry {index + 1}: {name} is listed more than once')
@@ -537,19 +546,8 @@ class IGlobal(IGlobalBase):
         return headers
 
     @staticmethod
-    def _whitelist_reason(config_auth: dict | None, default_headers: dict[str, str] | None) -> str | None:
-        """Why a pinned https whitelist is mandatory, or None when it is optional."""
-        if config_auth is not None:
-            return 'authType is set'
-        if default_headers:
-            return 'defaultHeaders is set'
-        return None
-
-    @staticmethod
-    def _require_pinned_whitelist(patterns: list[re.Pattern], reason: str | None) -> None:
-        """Configured credentials and default headers may only travel to exact https hosts."""
-        if not reason:
-            return
+    def _require_pinned_whitelist(patterns: list[re.Pattern], reason: str) -> None:
+        """Default headers, without a connection, may only travel to exact https hosts."""
         if not patterns:
             raise ValueError(
                 f'{reason} but the URL whitelist is empty; add at least one '

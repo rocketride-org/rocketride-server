@@ -14,10 +14,12 @@
  * Shift+Enter can insert a newline; it is styled from the same
  * `commonStyles.inputField` base the InputField wraps.
  *
- * With a `controlsRow` the composer has two rows at every width: the host's
- * controls above (one group at each edge of the container), the input and Send
- * below, centred, the input at most two thirds of the container's width. In a
- * narrow container the input takes the full width beside Send.
+ * With a `controlsRow` the composer is one bordered box at the chat column's
+ * width: the input on top, and along the box's bottom edge the host's `start`
+ * controls at the left and its `end` controls, Stop and Send at the right. In a
+ * narrow container the bar wraps: the right-hand group drops to a line of its
+ * own, still at the right. Without a `controlsRow` the composer is the row it
+ * has always been.
  */
 
 import { CHAT_COLUMN_MAX_WIDTH, type ChatTurnView } from '../types';
@@ -29,8 +31,8 @@ import { Button } from '../../button/Button';
 // STYLES
 // =============================================================================
 
-/** Below this width the two-thirds cap on the input does not apply (see textareaCapped). */
-const NARROW_INPUT_FLOOR = 480;
+/** The tallest the input grows before it scrolls. */
+const TEXTAREA_MAX_HEIGHT = 120;
 
 const styles = {
 	container: {
@@ -52,7 +54,7 @@ const styles = {
 		...commonStyles.inputField,
 		resize: 'none' as const,
 		minHeight: 36,
-		maxHeight: 120,
+		maxHeight: TEXTAREA_MAX_HEIGHT,
 		overflowY: 'auto' as const,
 		lineHeight: 1.5,
 		borderColor: focused ? 'var(--rr-border-focus)' : disabled ? 'var(--rr-border)' : 'var(--rr-border-input)',
@@ -60,41 +62,75 @@ const styles = {
 		transition: 'border-color 0.15s',
 	}),
 
-	// The host's controls, in a row of their own above the input: one group at
-	// each edge of the container, whatever the chat column's width.
-	controls: {
+	// With a controlsRow: the one box, the chat column's width and centred. It
+	// draws the input's border, so the focus ring follows the input's focus.
+	box: (focused: boolean, disabled: boolean): CSSProperties => ({
+		maxWidth: CHAT_COLUMN_MAX_WIDTH,
+		margin: '0 auto',
+		boxSizing: 'border-box',
+		// longhands only: React warns when a shorthand and its longhand change apart
+		borderWidth: 1,
+		borderStyle: 'solid',
+		borderColor: focused ? 'var(--rr-border-focus)' : disabled ? 'var(--rr-border)' : 'var(--rr-border-input)',
+		borderRadius: 8,
+		background: 'var(--rr-bg-input)',
+		transition: 'border-color 0.15s',
+	}),
+
+	// The input inside the box: no border of its own.
+	boxText: (disabled: boolean): CSSProperties => ({
+		display: 'block',
+		width: '100%',
+		boxSizing: 'border-box',
+		margin: 0,
+		padding: '10px 12px 4px',
+		border: 0,
+		outline: 'none',
+		background: 'transparent',
+		color: 'var(--rr-text-primary)',
+		fontFamily: 'inherit',
+		fontSize: 13,
+		lineHeight: 1.5,
+		resize: 'none',
+		minHeight: 40,
+		maxHeight: TEXTAREA_MAX_HEIGHT,
+		overflowY: 'auto',
+		opacity: disabled ? 0.6 : 1,
+	}),
+
+	// Along the box's bottom edge. It wraps in a narrow container. Every item's
+	// top margin spaces the lines and later items' left margin spaces the
+	// columns (flexbox gap needs Chrome 84 and Safari 14.1).
+	bar: {
 		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'space-between',
 		flexWrap: 'wrap',
-		gap: 8,
-		marginBottom: 8,
-	} as CSSProperties,
-
-	controlsGroup: {
-		display: 'flex',
 		alignItems: 'center',
-		gap: 8,
-		minWidth: 0,
+		padding: '0 6px 6px 8px',
 	} as CSSProperties,
 
-	// The input row under a controls row: centred in the container, not held to
-	// the chat column, because the input's own cap below is what bounds it.
-	innerWide: {
+	barStart: {
 		display: 'flex',
-		alignItems: 'flex-end',
-		justifyContent: 'center',
-		gap: 10,
+		flexWrap: 'wrap',
+		alignItems: 'center',
+		minWidth: 0,
+		// the space between the groups when they share a line; it leaves no inset when the end group wraps
+		marginRight: 8,
 	} as CSSProperties,
 
-	// The input under a controls row: at most two thirds of the container. The
-	// floor makes that cap moot in a narrow container, where the input takes
-	// all the width Send leaves.
-	textareaCapped: {
-		flex: 1,
+	// The left margin keeps the group at the right edge, on the start group's
+	// line or on one of its own.
+	barEnd: {
+		display: 'flex',
+		flexWrap: 'wrap',
+		alignItems: 'center',
+		justifyContent: 'flex-end',
 		minWidth: 0,
-		maxWidth: `max(66.667%, ${NARROW_INPUT_FLOOR}px)`,
+		marginLeft: 'auto',
 	} as CSSProperties,
+
+	// A group's first item, and each later one.
+	barLead: { display: 'flex', marginTop: 4 } as CSSProperties,
+	barItem: { display: 'flex', marginTop: 4, marginLeft: 6 } as CSSProperties,
 
 	// The optional hint line, centred under the row in the chat column.
 	hint: {
@@ -117,9 +153,10 @@ export interface ChatInputFieldProps {
 	/** Optional node rendered before the input field (reserved for attachments). */
 	leadingInputSlot?: ReactNode;
 	/**
-	 * The host's controls in a row of their own above the input row: `start` at
-	 * the container's left edge, `end` at its right. With it the input row is
-	 * centred and the input is at most two thirds of the container's width.
+	 * The host's controls along the bottom edge of the composer, which is then
+	 * one bordered box at the chat column's width with the input on top: `start`
+	 * at the left, `end` at the right before Stop and Send. The bar wraps in a
+	 * narrow container.
 	 */
 	controlsRow?: { start?: ReactNode; end?: ReactNode };
 	/** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
@@ -153,12 +190,13 @@ export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled
 	const applied = useRef(turn?.returned?.id ?? null);
 	const returned = turn?.returned;
 
-	// The textarea sizes itself from its value, so handed-back text grows it like typed text.
+	// The textarea sizes itself from its value, so handed-back text grows it like
+	// typed text.
 	useLayoutEffect(() => {
 		const el = textareaRef.current;
 		if (!el) return;
 		el.style.height = 'auto';
-		el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+		el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
 	}, [value]);
 
 	useEffect(() => draft?.set(value), [draft, value]);
@@ -187,39 +225,74 @@ export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled
 		setValue('');
 	};
 
+	// The input's behaviour, the same in both layouts; only its style differs.
+	const textareaProps = {
+		value,
+		disabled,
+		placeholder: disabled ? 'Connecting…' : placeholder,
+		onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setValue(e.target.value),
+		onFocus: () => setFocused(true),
+		onBlur: () => setFocused(false),
+		onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+			// Enter sends; Shift+Enter inserts a newline. Guard against firing
+			// mid-IME composition (CJK input methods).
+			if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+				e.preventDefault();
+				submit();
+			}
+			if (e.key === 'Escape' && turn?.phase === 'running' && !e.nativeEvent.isComposing) {
+				e.preventDefault();
+				turn.stop();
+			}
+		},
+	};
+
+	if (controlsRow) {
+		// A press on the bar's empty space (not on a control) puts the cursor in the input.
+		const focusInput = (e: React.MouseEvent<HTMLDivElement>) => {
+			const target = e.target as Node;
+			if (disabled || (target !== e.currentTarget && target.parentNode !== e.currentTarget)) return;
+			e.preventDefault();
+			textareaRef.current?.focus();
+		};
+		// The input stays the box's only textarea, ahead of the controls: the
+		// agent chat hands the focus to the last textarea in the conversation.
+		return (
+			<div style={styles.container}>
+				<div style={styles.box(focused, disabled)}>
+					<textarea ref={textareaRef} rows={1} style={styles.boxText(disabled)} {...textareaProps} />
+					<div style={styles.bar} onMouseDown={focusInput}>
+						<div style={styles.barStart}>
+							{leadingInputSlot && <span style={styles.barLead}>{leadingInputSlot}</span>}
+							{controlsRow.start && <span style={leadingInputSlot ? styles.barItem : styles.barLead}>{controlsRow.start}</span>}
+						</div>
+						<div style={styles.barEnd}>
+							{controlsRow.end && <span style={styles.barLead}>{controlsRow.end}</span>}
+							{turn && turn.phase !== 'idle' && (
+								<span style={controlsRow.end ? styles.barItem : styles.barLead}>
+									<Button variant="secondary" small disabled={turn.phase === 'stopping'} onClick={() => turn.stop()}>
+										{turn.phase === 'stopping' ? 'Stopping…' : 'Stop'}
+									</Button>
+								</span>
+							)}
+							<span style={controlsRow.end || (turn && turn.phase !== 'idle') ? styles.barItem : styles.barLead}>
+								<Button variant="primary" small disabled={!canSend} onClick={submit}>
+									Send
+								</Button>
+							</span>
+						</div>
+					</div>
+				</div>
+				{hint && <div style={styles.hint}>{hint}</div>}
+			</div>
+		);
+	}
+
 	return (
 		<div style={styles.container}>
-			{controlsRow && (
-				<div style={styles.controls}>
-					<div style={styles.controlsGroup}>{controlsRow.start}</div>
-					<div style={styles.controlsGroup}>{controlsRow.end}</div>
-				</div>
-			)}
-			<div style={controlsRow ? styles.innerWide : styles.inner}>
+			<div style={styles.inner}>
 				{leadingInputSlot}
-				<textarea
-					ref={textareaRef}
-					rows={1}
-					style={controlsRow ? { ...styles.textarea(focused, disabled), ...styles.textareaCapped } : styles.textarea(focused, disabled)}
-					value={value}
-					disabled={disabled}
-					placeholder={disabled ? 'Connecting…' : placeholder}
-					onChange={(e) => setValue(e.target.value)}
-					onFocus={() => setFocused(true)}
-					onBlur={() => setFocused(false)}
-					onKeyDown={(e) => {
-						// Enter sends; Shift+Enter inserts a newline. Guard against firing
-						// mid-IME composition (CJK input methods).
-						if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							submit();
-						}
-						if (e.key === 'Escape' && turn?.phase === 'running' && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							turn.stop();
-						}
-					}}
-				/>
+				<textarea ref={textareaRef} rows={1} style={styles.textarea(focused, disabled)} {...textareaProps} />
 				{turn && turn.phase !== 'idle' && (
 					<Button variant="secondary" disabled={turn.phase === 'stopping'} onClick={() => turn.stop()}>
 						{turn.phase === 'stopping' ? 'Stopping…' : 'Stop'}

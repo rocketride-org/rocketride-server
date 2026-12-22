@@ -5,6 +5,10 @@ tables; read, write, and clear ranges; add worksheets, tables, table rows,
 and charts; recalculate; and create new workbooks. Operates on `.xlsx` files
 in the acting user's OneDrive.
 
+**Excel** (`tool_excel`) acts as the person who signed in on its Microsoft
+365 connection. It has no (app) twin: Graph's workbook API does not support
+application-only tokens.
+
 ## What it does
 
 An agent-invocable tool node — no data flows through lanes. Each operation is
@@ -22,11 +26,8 @@ the need for sessions.
 
 | Field | Notes |
 |-------|-------|
-| `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). See the parent README's Connection section. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
-| `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
-| `excel.access` | `readonly` or `write` (default). Resolved by the shared `EXCEL` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
+| `connection` | The node's Microsoft 365 connection, by name. See Setup. |
+| `excelAccess` | `readonly` or `write` (default). Resolved by the shared `EXCEL` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. The connection must allow the level. |
 
 ### Access tiers → scopes
 
@@ -53,20 +54,28 @@ There are no destructive gate flags.
   `excel_add_table_rows`, `excel_add_chart`.
 - **Workbook (write):** `excel_calculate` (full recalculation),
   `excel_create_workbook` (new blank `.xlsx` at a OneDrive path).
-- **Diagnostics:** `excel_check_connection` verifies that granted OAuth
-  scopes cover the configured access tier.
+- **Diagnostics:** `excel_check_connection` probes Graph and checks that the
+  scopes the sign-in granted cover the configured access level.
 
 ## Setup
 
-Authenticate with either an **Entra app** (client-credentials flow, held by a
-Microsoft 365 users connection, acting as `microsoft.userPrincipalName`; see
-the parent README's Connection section) or **user OAuth** (click sign-in to populate
-`microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
-setup shared by every Microsoft 365 tool service. The app must be granted the
-delegated Graph `Files.ReadWrite` permission with admin consent — Graph's
-workbook API accepts only delegated `Files.ReadWrite` (not `Files.Read`) and
-documents application-only tokens as not supported, so user OAuth is the
-documented path.
+**Excel** takes a **Microsoft 365** connection, named in its config:
+
+```jsonc
+"config": { "connection": "Microsoft 365", "excelAccess": "write" }
+```
+
+A person creates the connection on the connection screen (Settings > Agent
+Connections) by signing in with Microsoft. The connection says which levels of
+`excelAccess` it allows, and signing in asks Microsoft for exactly those
+(delegated `Files.ReadWrite` for either level). The server keeps the sign-in
+fresh and hands the node a short-lived access token only. When the pipeline
+starts, a node whose `excelAccess` the connection does not allow is refused
+(reason `not_allowed`). The node acts as the person who signed in (`/me`).
+
+Graph's workbook API accepts only delegated `Files.ReadWrite` (not
+`Files.Read`) and documents application-only tokens as not supported. See the
+parent README's Authentication section for the connection.
 
 ## Limits
 
@@ -97,10 +106,14 @@ excel_add_table_rows   { "file": "Reports/q3.xlsx", "table": "Table1",
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `excel_check_connection`; if scopes are
-  missing, disconnect and reconnect the Microsoft account (user auth) or
-  grant/consent the Entra app permission (service auth) at the required tier.
-- **`access` is read-only:** write tools raise `MicrosoftAccessError`; raise
-  `excel.access` to `write`.
+  missing, allow the level on the Microsoft 365 connection and sign in again
+  there.
+- **Start refused `not_allowed`:** the connection does not allow the node's
+  `excelAccess`.
+- **Start refused `sign_in_needed`:** Microsoft does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`excelAccess` is read-only:** write tools raise `MicrosoftAccessError`;
+  raise `excelAccess` to `write`.
 - **Empty `values`:** the range may be outside the used range, or the file
   path/sheet name may not match exactly — call `excel_list_worksheets` to
   confirm names.

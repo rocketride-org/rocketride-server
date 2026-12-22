@@ -684,7 +684,7 @@ def setup_parser() -> argparse.ArgumentParser:
 
     d_add = deploy_subparsers.add_parser(
         'add',
-        help='Deploy a pipeline (.pipe) or a node package as the next registry version (deploying activates nothing)',
+        help='Deploy a pipeline (.pipe) or a node package as the next registry version (activates nothing without --deploy-to)',
     )
     _add_deploy_connection_args(d_add)
     d_add.add_argument('file', help='The .pipe file, or a node package JSON')
