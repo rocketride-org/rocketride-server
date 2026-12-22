@@ -267,6 +267,9 @@ CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store kee
 CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
 CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
 CONST_SERVER_BUS_MAX_MESSAGE_BYTES = 4096  # bytes of one received envelope a networked bus decodes
+# Seconds a wall-clock time another process sent is read as later, toward ending: hosts' clocks apart, and a clock
+# that ticks every 15.6 ms (Windows). A run started inside it after the event is ended too, and starts again
+CONST_SERVER_BUS_CLOCK_MARGIN = 2.0
 
 # =============================================================================
 # Desktop (plan 9.1, Step 6b)

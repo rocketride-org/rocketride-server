@@ -74,6 +74,7 @@ Central orchestration server managing:
 
 import itertools
 import json
+import math
 import time
 import errno
 import heapq
@@ -101,6 +102,7 @@ from typing import (
     FrozenSet,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -118,6 +120,7 @@ from ai.constants import (
     CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
+    CONST_SERVER_BUS_CLOCK_MARGIN,
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
@@ -143,12 +146,14 @@ from ai.account.server_bus import (
     TOPIC_CONSENT_ANSWERED,
     TOPIC_CONSENT_REVOKED,
     TOPIC_CREDENTIALS_CHANGED,
+    TOPIC_CREDENTIALS_UNREACHABLE,
     TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
     BusMessage,
+    check_message,
     server_bus,
 )
 from .task_conn import TaskConn
@@ -573,8 +578,9 @@ def _revoked_cause(reason: str, address: str) -> str:
 
     Args:
         reason: 'unpublished' (its deployment), ``CONST_DELETED_REASON`` (a team or org of its run) or
-            :data:`CONSENT_REVOKED_REASON` (a consent grant its start rested on) or ``PUBLISHER_LEFT`` (its
-            personal publication's publisher left the organization).
+            :data:`CONSENT_REVOKED_REASON` (a consent grant its start rested on), ``PUBLISHER_LEFT`` (its
+            personal publication's publisher left the organization) or :data:`CONNECTION_UNREACHABLE_REASON` (a
+            connection its start found that its person can no longer reach).
         address: The control's address.
 
     Returns:
@@ -586,11 +592,17 @@ def _revoked_cause(reason: str, address: str) -> str:
         return f'A consent the run of {address!r} rested on was revoked'
     if reason == PUBLISHER_LEFT:
         return f'The person who published {address!r} is no longer a member of the organization'
+    if reason == CONNECTION_UNREACHABLE_REASON:
+        return f'A connection the run of {address!r} found is no longer reachable by its person'
     return f'The deployment serving {address!r} was disabled or removed'
 
 
 #: Why a run ends, or is refused before it runs, when a consent grant it rested on is revoked.
 CONSENT_REVOKED_REASON = 'consent revoked'
+
+#: Why a run ends, or is refused before it runs, when its person can no longer reach a connection its start found
+#: (``TaskServer.reach_lost``): the connection itself stays as it was.
+CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
 
 
 #: A team or an org a deletion releases: ``(SCOPE_TEAM, <org id>, <team id>)``
@@ -1138,6 +1150,11 @@ class TaskServer(DAPBase):
     # (release_publisher_holds): a personal publication's run with no person whose start checked its publisher
     # before that is refused when it would be registered. Empty and read-only as a class default, as above
     _publisher_left_at: Mapping[str, float] = MappingProxyType({})
+
+    # Keyring rows a person can no longer reach, by person and then by row, at the monotonic time of the event
+    # (reach_lost): a start or a restart whose check began before that and found the row for that person is refused
+    # when it would take effect (_spec_revoked). Empty and read-only as a class default, as above
+    _reach_lost_at: Mapping[str, Mapping[str, float]] = MappingProxyType({})
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -5167,20 +5184,23 @@ class TaskServer(DAPBase):
 
     def _spec_revoked(self, control: TaskControl) -> Optional[str]:
         """
-        Why a spec's start checks no longer hold: a consent grant it rested on revoked after its check read it, or a
-        personal publication's publisher who left after its start read them as a member.
+        Why a spec's start checks no longer hold: a consent grant it rested on revoked after its check read it, a
+        personal publication's publisher who left after its start read them as a member, or a connection its start
+        found for its person that the person could no longer reach before that start's check began.
 
         Such an event that lands between the check (``task_consent.require_consent``,
-        ``task_credentials.require_publisher``) and the moment the spec takes effect finds no control to end
-        (:meth:`consent_revoked`, :meth:`release_publisher_holds`): its stamp is read here instead. Read only when a
-        control is registered or a restart or a repoint puts its spec in place, never per request.
+        ``task_credentials.require_publisher``, ``task_credentials.resolve_credentials``) and the moment the spec
+        takes effect finds no control to end (:meth:`consent_revoked`, :meth:`release_publisher_holds`,
+        :meth:`reach_lost`): its stamp is read here instead. Read only when a control is registered or a restart or a
+        repoint puts its spec in place, never per request.
 
         Args:
-            control: The control (or a restart's checked copy) whose start set ``consent_basis`` and
-                ``spec_checked_at``.
+            control: The control (or a restart's checked copy) whose start set ``consent_basis``, ``credentials``
+                and ``spec_checked_at``.
 
         Returns:
-            :data:`CONSENT_REVOKED_REASON` or ``PUBLISHER_LEFT``; None when the checks still hold.
+            :data:`CONSENT_REVOKED_REASON`, ``PUBLISHER_LEFT`` or :data:`CONNECTION_UNREACHABLE_REASON`; None when
+            the checks still hold.
         """
         basis = control.consent_basis
         if basis is not None and self._consent_revoked_at:
@@ -5190,7 +5210,30 @@ class TaskServer(DAPBase):
             left = self._publisher_left_at.get(str(control.userId or ''))
             if left is not None and left >= control.spec_checked_at:
                 return PUBLISHER_LEFT
+        if self._reach_lost_at and control.credentials:
+            lost = self._reach_lost_at.get(str(control.userId or ''))
+            if lost and self._found_lost_row(control, lost):
+                return CONNECTION_UNREACHABLE_REASON
         return None
+
+    @staticmethod
+    def _found_lost_row(control: TaskControl, lost: Mapping[str, float]) -> bool:
+        """
+        Whether a control's own start found a row its person lost reach to at or after that start's check began.
+
+        Args:
+            control: The control (or a restart's checked copy).
+            lost: The person's rows they can no longer reach, by the monotonic time of the event.
+
+        Returns:
+            True when one of the control's own resolved credentials names such a row. A row another caller's fetch
+            chose (``caller_rows``) is not the control's own and is not read.
+        """
+        checked = control.spec_checked_at
+        return any(
+            lost.get(credential.account.row_id, -math.inf) >= checked
+            for credential in (control.credentials or {}).values()
+        )
 
     def _refuse_if_revoked(self, control: TaskControl, state_epoch: float) -> None:
         """
@@ -5331,25 +5374,16 @@ class TaskServer(DAPBase):
             # A row another caller's fetch chose (their own) is released with the rest, never ended: the control
             # is not theirs to end
             ends = revoked and own_row
-            # Step 1: only a running engine holds IGlobals; a control whose spec moved runs on no engine of it yet.
-            # A revocation also reaches a control whose engine is starting and one waiting for its next request
+            # Steps 1 to 3: its IGlobals released on a running engine and, on a revocation, the control ended
             engine = control.task
-            if engine is None:
+            reached = self._release_and_end(control, ends=ends, reason='connection revoked')
+            if reached is None:
                 continue
-            running = not control.moved and engine.state is EngineState.RUNNING
-            starting = not control.moved and engine.state is EngineState.STARTING
-            if not running and not (ends and (starting or control.dormant)):
-                continue
-
-            # Step 2: every slot of the control on a running engine, every caller's: nothing to compare
+            running, starting = reached
             if running:
-                self._release_control_globals(engine, control)
                 released += 1
-
-            # Step 3: a revocation ends the control, whatever its work holds; counted before anything below can fail
             if ends:
                 ended += 1
-                self._in_background(self.stop_task(control.key, reason='connection revoked'), f'stop of {control.key}')
 
             # Step 4: work under way keeps the old global until it ends (a self-driven source still starting may
             # already hold what it fetched). Each control is counted on its own: one that cannot be read leaves
@@ -5400,6 +5434,157 @@ class TaskServer(DAPBase):
         if getattr(engine, 'self_driven', False):
             return True
         return bool(control.inflight) or any(control.open_pipes.values()) or engine.bindings_of(control.key) > 0
+
+    def _release_and_end(self, control: TaskControl, *, ends: bool, reason: str) -> Optional[Tuple[bool, bool]]:
+        """
+        One control's share of a change to a connection it runs on: its IGlobals released, and the control ended.
+
+        Only a running engine holds IGlobals, so only there is the engine told to end every slot of the control,
+        every caller's (:meth:`_release_control_globals`); a control whose spec moved runs on no engine of it yet.
+        When ``ends``, the control is stopped as the server stops one for any other reason (:meth:`stop_task`), in
+        the background, whether its engine runs, is starting, or waits for the control's next request (dormant, or
+        moved by a restart). A control with no engine, or one whose engine is in any other state, is not reached.
+
+        Args:
+            control: The control.
+            ends: Whether the control is ended.
+            reason: The stop's reason, which its listeners hear its run end with.
+
+        Returns:
+            ``(running, starting)`` for a control reached: whether its engine was running (a release was sent) and
+            whether it was starting; None for one not reached, to which nothing was done.
+        """
+        # Step 1: a control whose engine runs; on an end, also one whose engine is starting or that waits
+        engine = control.task
+        if engine is None:
+            return None
+        running = not control.moved and engine.state is EngineState.RUNNING
+        starting = not control.moved and engine.state is EngineState.STARTING
+        if not running and not (ends and (starting or control.dormant)):
+            return None
+
+        # Step 2: every slot of the control on a running engine, every caller's: nothing to compare
+        if running:
+            self._release_control_globals(engine, control)
+
+        # Step 3: an end stops the control, whatever its work holds
+        if ends:
+            self._in_background(self.stop_task(control.key, reason=reason), f'stop of {control.key}')
+        return running, starting
+
+    def reach_lost(self, user_id: str, row_ids: Sequence[str]) -> int:
+        """
+        A person can no longer reach some keyring rows that stay as they are: end their live runs on them, here and
+        in every other server process.
+
+        The account calls it on the server's loop once the change has committed: a member removed from a team or
+        who leaves it, one who leaves an organization or is removed from it, with the ids of the team's or the
+        organization's connections the person could reach through it. The rows are not disabled or deleted, so
+        :meth:`connection_changed`, which ends every run on a row, does not apply: only this person's runs end, at
+        this event, and nothing is added to a request.
+
+        Each live control of the person (``userId``) whose own start found one of the rows is ended as a revoked
+        connection ends one (:meth:`_release_and_end`, reason :data:`CONNECTION_UNREACHABLE_REASON`): its IGlobals
+        released on a running engine, and the control stopped in the background, whether running, starting or
+        waiting for its next request. Another person's control on the same rows runs on. A control reached only
+        through a row another caller's fetch chose (``caller_rows``) is not ended, as on a revocation: it is not
+        that caller's to end. An engine whose stop began (:meth:`_stopping_engines`) is not signalled again, unlike
+        on a revocation: the row stays valid, its stop is under way already, and which person it was handed the row
+        for is not recorded, so a signal could only hasten the end of other people's work.
+
+        The event is stamped first, by person and row: a start whose check began before it and found one of the
+        rows for the person, and is not registered yet, is refused when it would take effect (:meth:`_spec_revoked`).
+        A run the person starts after it (added back meanwhile) is kept.
+
+        Then every other server process is told, one message per row on the server bus
+        (``TOPIC_CREDENTIALS_UNREACHABLE``), carrying the event's wall-clock time: each ends its own runs of the
+        person on the row whose check began before that moment, so a message heard late or twice never ends a run
+        started after the event. Processes compare their clocks only there, and the line is drawn
+        ``CONST_SERVER_BUS_CLOCK_MARGIN`` later, toward ending: a run the person started within it after the event
+        (added back that fast) ends too, and starts again. A send that fails is logged by its error type, and each
+        other process's runs then keep going until they end. Never raises for the bus.
+
+        Args:
+            user_id: The person.
+            row_ids: The keyring rows they can no longer reach; empty is a no-op.
+
+        Returns:
+            The number of controls ended in this process: their stops run in the background, unwaited.
+
+        Raises:
+            ValueError: ``user_id`` or one of ``row_ids`` is not an id the server bus carries (a non-empty string
+                within its bound). Nothing is done then.
+        """
+        # Step 1: each id as the bus checks it, before anything is done; an empty list does nothing
+        if isinstance(row_ids, str):
+            raise ValueError('reach_lost: row_ids is a sequence of row ids, not one string')
+        at = f'{time.time():.6f}'
+        named = tuple(row_ids)
+        for row_id in named:
+            payload = {'user_id': user_id, 'row_id': row_id, 'at': at}
+            problem = check_message(TOPIC_CREDENTIALS_UNREACHABLE, payload, self.bus_sender_id())
+            if problem is not None:
+                raise ValueError(f'reach_lost: {problem}')
+        rows = tuple(dict.fromkeys(named))
+        if not rows:
+            return 0
+        payloads = [{'user_id': user_id, 'row_id': row_id, 'at': at} for row_id in rows]
+
+        # Step 2: this process's runs of the person on the rows
+        ended = self._end_unreachable(user_id, rows, time.monotonic())
+
+        # Step 3: every other process, in the background; a failure is said by its type
+        async def send() -> None:
+            """Each row's message, in turn; a failure said by type."""
+            try:
+                bus = server_bus()
+                for payload in payloads:
+                    await asyncio.to_thread(
+                        bus.publish, TOPIC_CREDENTIALS_UNREACHABLE, payload, sender=self.bus_sender_id()
+                    )
+            except Exception as e:  # noqa: BLE001 - the change stands; its reach elsewhere is said
+                error(
+                    'The server bus did not carry a connection a person can no longer reach to the other server '
+                    f'processes: {type(e).__name__}; their runs of the person on it run until they end'
+                )
+
+        self._in_background(send(), 'Telling the other server processes of a connection a person can no longer reach')
+        return ended
+
+    def _end_unreachable(self, user_id: str, rows: Sequence[str], lost_at: float) -> int:
+        """
+        End this process's live controls of a person whose own start found one of ``rows`` before ``lost_at``.
+
+        Stamped first (``_reach_lost_at``), keeping the later of two stamps for a row, so a start of the person
+        whose check began before ``lost_at`` and that is not registered yet is refused when it would take effect.
+
+        Args:
+            user_id: The person.
+            rows: The keyring rows they can no longer reach.
+            lost_at: The monotonic time of the event in this process; a control whose check began after it is kept.
+
+        Returns:
+            The number of controls ended.
+        """
+        # Step 1: stamped first, by person and row
+        stamps = dict(self._reach_lost_at.get(user_id, {}))
+        for row_id in rows:
+            stamps[row_id] = max(stamps.get(row_id, lost_at), lost_at)
+        self._reach_lost_at = {**self._reach_lost_at, user_id: MappingProxyType(stamps)}
+
+        # Step 2: the person's controls whose own start found one of the rows before the event
+        lost = dict.fromkeys(rows, lost_at)
+        ended = 0
+        for control in list(self._task_control.values()):
+            if str(control.userId or '') != user_id or not self._found_lost_row(control, lost):
+                continue
+            if self._release_and_end(control, ends=True, reason=CONNECTION_UNREACHABLE_REASON) is not None:
+                ended += 1
+        if ended:
+            self.debug_message(
+                f'User {user_id} can no longer reach {len(rows)} connection row(s): {ended} control(s) ended'
+            )
+        return ended
 
     async def release_team_holds(self, org_id: str, team_id: str) -> int:
         """
@@ -5593,7 +5778,7 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All eight subscriptions or none: when one cannot be taken,
+        first. All nine subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
@@ -5611,7 +5796,9 @@ class TaskServer(DAPBase):
         (``_on_bus_consent_revoked``). The eighth carries a member whose
         waiting consent request an admin answered or refused
         (``TOPIC_CONSENT_ANSWERED``), whose sessions here are refreshed
-        (``_on_bus_consent_answered``).
+        (``_on_bus_consent_answered``). The ninth carries a person who can no
+        longer reach a connection row (``TOPIC_CREDENTIALS_UNREACHABLE``), whose
+        runs here on it end (``_on_bus_reach_lost``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -5647,6 +5834,11 @@ class TaskServer(DAPBase):
                 bus.subscribe(TOPIC_CONSENT_REVOKED, self._on_bus_consent_revoked, on_gap=self._on_bus_consent_gap)
             )
             subscribed.append(bus.subscribe(TOPIC_CONSENT_ANSWERED, self._on_bus_consent_answered))
+            subscribed.append(
+                bus.subscribe(
+                    TOPIC_CREDENTIALS_UNREACHABLE, self._on_bus_reach_lost, on_gap=self._on_bus_reach_lost_gap
+                )
+            )
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -5657,7 +5849,8 @@ class TaskServer(DAPBase):
                 f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}, '
                 'a door handle open here on a database they retire stays open until it meets the '
                 'retirement at the provisioner; on a connection they write, '
-                f'{CONST_KEPT_CONNECTION}; a run here that rested on a consent grant they revoke runs until it ends'
+                f'{CONST_KEPT_CONNECTION}; a run here that rested on a consent grant they revoke, or of a person '
+                'who lost reach to its connection there, runs until it ends'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -6082,6 +6275,75 @@ class TaskServer(DAPBase):
                 f'here, so {released} control(s) holding one release their IGlobals and fetch again'
             )
         return released
+
+    def _on_bus_reach_lost(self, message: BusMessage) -> None:
+        """
+        A server process heard that a person can no longer reach a row: this process ends its own runs of them on it.
+
+        Runs on the bus's thread: the work is handed to the server's loop and not waited for. The message was
+        validated by the bus (exactly its three bounded fields); its time must read as a finite number, else it is
+        dropped with a warning that quotes nothing. One this process sent itself is skipped: its runs were reached
+        before it was published.
+
+        On the loop, the event's wall-clock time, read ``CONST_SERVER_BUS_CLOCK_MARGIN`` later toward ending, is
+        read as this process's monotonic time (never later than now), and the same walk as the process that took the
+        event runs with it (:meth:`_end_unreachable`): the bus keeps no order and may deliver late or twice, and a run
+        the person started after the event and that margin (added back meanwhile) is kept. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_CREDENTIALS_UNREACHABLE``.
+        """
+        # Step 1: our own message; this process's runs were reached before it went out
+        if message.sender == self._bus_sender:
+            return
+        loop = self._bus_loop
+        if loop is None:
+            return
+
+        # Step 2: the event's wall-clock time
+        try:
+            at = float(message.payload['at'])
+        except ValueError:
+            at = math.nan
+        if not math.isfinite(at):
+            warning('A connection a person can no longer reach arrived from another server process with no valid time')
+            return
+        user_id, row_id = message.payload['user_id'], message.payload['row_id']
+
+        def apply() -> None:
+            """On the loop: the event's moment here, then the walk; a failure is a warning."""
+            lost_at = time.monotonic() - max(0.0, time.time() - at - CONST_SERVER_BUS_CLOCK_MARGIN)
+            try:
+                self._end_unreachable(user_id, (row_id,), lost_at)
+            except Exception as e:  # noqa: BLE001 - a bus message never raises into the loop
+                warning(
+                    'A connection a person can no longer reach, heard from another server process, could not end the '
+                    f'runs here: {type(e).__name__}'
+                )
+
+        # Step 3: onto the server's loop
+        try:
+            loop.call_soon_threadsafe(apply)
+        except RuntimeError as e:
+            # The loop closed: the server is stopping, and its runs with it
+            warning(
+                f'A connection a person can no longer reach arrived from another server process after the stop: {e}'
+            )
+
+    def _on_bus_reach_lost_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: a person who lost reach to a row meanwhile may not be heard here.
+
+        Nothing can be replayed and who lost what is not known: their runs here on such a row run until they end.
+        Said in the log. Never raises.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        warning(
+            'The server bus reconnected after a gap: a person who lost reach to a connection meanwhile on another '
+            'server process may leave a run here on it running until it ends'
+        )
 
     async def consent_revoked(self, revoked: Revoked) -> int:
         """
