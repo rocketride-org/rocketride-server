@@ -241,7 +241,7 @@ export function installSkills(workspaceRoot: string): number {
 	const contents = new Map<string, Buffer>();
 	for (const rel of files) {
 		// a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
-		if (/[^\x00-\x7f]/.test(rel)) {
+		if (/[\u0080-\uffff]/.test(rel)) {
 			throw new Error(`${rel.split(path.sep).join('/')} is refused; init installs only skill files whose names are plain ASCII, so no name a file system reads as SKILL.md can skip the frontmatter check`);
 		}
 		let data = fs.readFileSync(path.join(source, rel));
