@@ -238,8 +238,7 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 			// ENDPOINT LIFECYCLE, served in this one realm — direct-mode temp
 			// pipelines are refcounted, and the refcount must have a single owner —
 			// and editor SAVES, committed here and answered once the write landed
-			// (upsert queues internally until the owner load installs the writer, so
-			// a racing save defers instead of dying).
+			// (a save made during the owner load waits for it; a failed load fails it).
 			serveOps(ctx.channel);
 
 			// The list rides to every document as retained state — now, whenever
