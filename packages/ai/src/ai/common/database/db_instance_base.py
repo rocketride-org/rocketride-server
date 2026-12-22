@@ -80,6 +80,7 @@ from .db_connection import (
     sanitize_value,
 )
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
+from .logins import write_refused
 from .sql_safety import is_sql_safe
 from .sql_session import DoorRefusalError, EngineSqlSession, ResultOverflowError, SqlSession, _isDbFailure
 
@@ -640,6 +641,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if not sql or not isinstance(sql, str) or not sql.strip():
             raise ValueError('"sql" is required and must be a non-empty string')
         self._requireExecute()
+        # A connection that may not write: anything but one read-shaped statement is refused before it is sent,
+        # since with no read-only user the node holds the main login, which the database would let write
+        if not self.IGlobal.may_write and not is_sql_safe(sql):
+            raise write_refused(self.IGlobal.connection)
         # The text is trimmed here, once, so what Step 3 reads is what Step 4 sends
         sql = sql.strip()
 
@@ -1387,6 +1392,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             items: The rows.
 
         Raises:
+            CredentialRefused: The node's connection does not let it write (code ``not_allowed``).
             TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
             RuntimeError: The table could not be created, or the database refused the batch.
         """
@@ -1394,6 +1400,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if not items:
             debug('No items to insert.')
             return
+
+        # Step 1b: a node whose connection handed it no write login writes nothing, and sends nothing
+        if not self.IGlobal.may_write:
+            raise write_refused(self.IGlobal.connection)
 
         # Step 2: the session runs the whole batch, held from its table check to its insert
         self._sqlSession().insert_rows(self.IGlobal.table, items)

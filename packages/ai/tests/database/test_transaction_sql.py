@@ -448,10 +448,10 @@ def _postgres_pipe(glb, monkeypatch):
     sent = []
     send = session.pipe_connection.execute
 
-    def record(text, *rest):
+    def record(text, *rest, **named):
         sent.append(text)
         # The file is SQLite, which runs one statement a call: only the test's own write runs there
-        return send(text, *rest) if text == _insert('a') else NO_ROWS
+        return send(text, *rest, **named) if text == _insert('a') else NO_ROWS
 
     monkeypatch.setattr(session.pipe_connection, 'execute', record)
     return a, sent
@@ -494,7 +494,7 @@ def test_outside_a_transaction_a_whole_text_is_sent_as_written(glb, monkeypatch,
     session = a._sqlSession()
     monkeypatch.setattr(session, 'dialect', lambda: PG)
     sent = []
-    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest: sent.append(text) or NO_ROWS)
+    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest, **named: sent.append(text) or NO_ROWS)
     _run(a, sql)
     assert sent == [sql]
     a.endInstance()
@@ -508,7 +508,7 @@ def test_on_other_databases_several_statements_are_the_databases_to_refuse(glb, 
     monkeypatch.setattr(session, 'dialect', lambda: dialect)
     _run(a, 'BEGIN')
     sent = []
-    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest: sent.append(text) or NO_ROWS)
+    monkeypatch.setattr(session.pipe_connection, 'execute', lambda text, *rest, **named: sent.append(text) or NO_ROWS)
     _run(a, SEVERAL_WITH_AN_END[0])
     assert sent == [SEVERAL_WITH_AN_END[0]]
     a.endInstance()
@@ -566,7 +566,7 @@ def test_a_database_without_transactions_is_sent_the_text_as_before(glb, monkeyp
     monkeypatch.setattr(
         a._sqlSession().pipe_connection,
         'execute',
-        lambda text, *rest: sent.append(text) or {'rows': [], 'affected_rows': 0},
+        lambda text, *rest, **named: sent.append(text) or {'rows': [], 'affected_rows': 0},
     )
     _run(a, sql)
     assert sent == [sql]

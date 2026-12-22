@@ -76,7 +76,7 @@ export const AgentSidebarPanel: React.FC<IAgentSidebarPanelProps> = ({ agent, on
 	};
 
 	return (
-		<div style={panelStyles.panelColumn}>
+		<div data-rr-tour="sessions" style={panelStyles.panelColumn}>
 			<div style={panelStyles.navSection}>
 				<SidebarMenu
 					menu={navMenu}
