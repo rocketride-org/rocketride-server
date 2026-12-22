@@ -26,6 +26,7 @@
 import asyncio
 import json
 import math
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -377,3 +378,25 @@ def test_progress_lines_reach_a_pipe_as_they_are_printed(monkeypatch):
     monkeypatch.setattr('sys.stdout', io.TextIOWrapper(pipe, encoding='utf-8'))
     Output(None).line('Deployed clock v5 (app 0.1.0); server build queued.')
     assert pipe.getvalue() == b'Deployed clock v5 (app 0.1.0); server build queued.\n'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='a closed pipe reads as EINVAL there')
+def test_progress_lines_after_the_reader_left_go_nowhere(monkeypatch):
+    # `app deploy --publish @me | head -1`: a line after the reader left must not end the deploy before it publishes
+    import os
+    import signal
+
+    from rocketride.cli.utils.output import Output
+
+    previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)  # as the CLI's interpreter has it
+    try:
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        stdout = os.fdopen(write_end, 'w', encoding='utf-8')
+        monkeypatch.setattr('sys.stdout', stdout)
+        out = Output(None)
+        out.line('Deployed clock v5 (app 0.1.0); server build queued.')
+        out.line('  build v5: building...')
+        stdout.close()
+    finally:
+        signal.signal(signal.SIGPIPE, previous)

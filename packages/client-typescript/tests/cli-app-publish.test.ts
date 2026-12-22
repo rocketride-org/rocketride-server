@@ -38,12 +38,13 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { PassThrough } from 'stream';
 import { RocketRideClient } from '../src/client/client';
 import { findApp } from '../src/app-pack/index';
 import * as common from '../src/cli/common';
 import { executeAppDeploy, executeAppPublish, executeAppReply, executeAppReview, executeAppUnbind, normalizePublishTarget, splitAppVersion } from '../src/cli/commands/app';
 import { executeDeploySourceConfig } from '../src/cli/commands/deploy';
-import { Output } from '../src/cli/output';
+import { Output, ignoreClosedStdout } from '../src/cli/output';
 
 type DeployClient = NonNullable<Awaited<ReturnType<typeof common.connectDeploy>>>;
 
@@ -446,5 +447,14 @@ describe('executeAppReply', () => {
 		await executeAppReply('acme.clock', undefined, { ...target, workspace: ws, message: 'hi' }, new Output(undefined));
 
 		expect(client.replyApp).toHaveBeenCalledWith('acme.clock', 'hi', undefined);
+	});
+});
+
+describe('ignoreClosedStdout', () => {
+	it('keeps a deploy running when the reader of stdout goes away (`| head -1`)', () => {
+		const stream = new PassThrough();
+		ignoreClosedStdout(stream as unknown as NodeJS.WriteStream);
+		const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE', errno: -32, syscall: 'write' });
+		expect(() => stream.emit('error', epipe)).not.toThrow();
 	});
 });

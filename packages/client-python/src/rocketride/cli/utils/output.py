@@ -111,7 +111,11 @@ class Output:
         """
         if self._mode != 'stdout':
             # Flushed, so a caller reading a pipe sees each line as it happens (a long wait, a timeout)
-            print(text, flush=True)
+            try:
+                print(text, flush=True)
+            except BrokenPipeError:
+                # The reader went away (`| head -1`): the command still finishes, its later lines go nowhere
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
     def warn(self, text: str) -> None:
         """

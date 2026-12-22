@@ -63,7 +63,7 @@ import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
-import { Output } from './output';
+import { Output, ignoreClosedStdout } from './output';
 import { SDK_VERSION } from '../client/constants';
 
 // The workspace .env must be in process.env before the command groups
@@ -159,6 +159,7 @@ Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
  */
 export async function main(): Promise<void> {
 	setupSignalHandlers();
+	ignoreClosedStdout();
 	const program = createProgram();
 	try {
 		await program.parseAsync(process.argv);
