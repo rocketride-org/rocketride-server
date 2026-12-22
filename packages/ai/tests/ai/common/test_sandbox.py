@@ -1570,6 +1570,48 @@ def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
     assert out['result'] == []
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        'a = []\na += h.LISTS\nx = a[0]',
+        'a = []\na += h.ULIST\nx = a[0]',
+        'a = []\na += h.ITER\nx = a[0]',
+        'a = {}\na |= h.NESTED_TABLE\nx = a["a"]',
+        'a = {}\na |= h.NESTED_PAIRS\nx = a["a"]',
+        'a = ()\na += h.NESTED\nx = a[0]',
+        'a = h.NESTED\na += (1,)\nx = a[0]',
+    ],
+)
+def test_in_place_operator_keeps_the_right_operands_items_refused(stand_in, body):
+    """``x op= y`` pulls what y holds into x: those items stay refused for change (#4429)."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_in_place_operator_refuses_before_it_takes_a_refused_item(stand_in):
+    """A module the call does not allow never lands in the list, even when the script catches the refusal."""
+    code = f'import {_STAND_IN} as h\na = []\ntry:\n    a += h.MODS\nexcept Exception:\n    pass\nresult = len(a)'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 0
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('a = [1]\nb = a\na += [2]\nresult = b', [1, 2]),
+        ('a = {"a": 1}\nb = a\na |= {"b": 2}\nresult = b', {'a': 1, 'b': 2}),
+        ('a = []\na += "ab"\na *= 2\nresult = a', ['a', 'b', 'a', 'b']),
+    ],
+)
+def test_in_place_operator_on_the_scripts_own_values_still_changes_in_place(code, expected):
+    """A list or dict of the script's own still changes in place."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
 def test_mapping_spread_refuses_a_foreign_non_mapping_the_same_as_the_scripts_own(stand_in):
     """``**`` needs ``.keys()``, native or guarded (CodeRabbit review of #4428): a foreign list of pairs is
     refused the same way the script's own already is, even though ``dict()`` itself would accept one.

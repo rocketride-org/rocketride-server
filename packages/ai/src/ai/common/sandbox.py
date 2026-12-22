@@ -1556,18 +1556,52 @@ def _counter_clone(counter: collections.Counter) -> collections.Counter:
     return clone
 
 
-def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+def _guarded_inplace(
+    op: str,
+    x: Any,
+    y: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
     """``x op= y`` through the write guard.
 
     A type without an in-place form gets a new value as Python gives it. An
     object the script did not create is refused. A list or dict (the values
     the write guard lets a script change) changes in place; anything else gets
     the new value of the plain operation, so it is never changed in place.
+
+    What the operator carries out of an operand the script did not create gets
+    the item check, as with the plain operator (``_guarded_binop``; #4429). A
+    list or dict checks those items before it takes them, so a refused one is
+    never in it.
     """
+    check = functools.partial(_outside_item, granted=granted, foreign=foreign, admitted=admitted)
+    plain = functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted)
     if not hasattr(type(x), _INPLACE_METHODS[op]):
-        return _INPLACE_OPS[op](x, y)
+        return plain(op, x, y)
     if _not_the_scripts(x, foreign):
         raise TypeError(f"In-place '{op}' on {_NOT_THE_SCRIPTS}")
+    if type(x) in (dict, list) and _not_the_scripts(y, foreign):
+        if y is _BUILTINS_DICT:
+            raise SandboxRefusal('The builtins are not available in the sandbox')
+        if type(x) is list and op == '+=':
+            items = list(y)
+            for item in items:
+                check(item)
+            x += items
+            return x
+        if type(x) is dict and op == '|=':
+            merged = dict(x)
+            merged |= y
+            own = {id(entry) for pair in x.items() for entry in pair}
+            for pair in merged.items():
+                for entry in pair:
+                    if id(entry) not in own:
+                        check(entry)
+            x.update(merged)
+            return x
     if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
         return _INPLACE_OPS[op](x, y)
     method = _INPLACE_METHODS[op]
@@ -1578,7 +1612,7 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
         # own copy(): a subclass's constructor may take other arguments, and its copy() may hand back the value
         # itself, which the in-place form would then change
         return _INPLACE_OPS[op](_counter_clone(x), y)
-    return _BINARY_OPS[op](x, y)
+    return plain(op, x, y)
 
 
 def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
@@ -1808,7 +1842,7 @@ def execute_sandboxed(
         # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
         '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
-        '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
+        '_inplacevar_': functools.partial(_guarded_inplace, granted=granted, foreign=foreign, admitted=admitted),
         '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
         '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
         '_print_': PrintCollector,
