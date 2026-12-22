@@ -172,7 +172,7 @@ those is not a separator. Each dialect's own rules apply: MySQL needs
 whitespace after `--` before it is a comment (`SELECT 1--2` is arithmetic),
 and a `$tag$` that continues an identifier opens no PostgreSQL dollar quote.
 The text inside MySQL's `/*! … */` and MariaDB's `/*M! … */` executable
-comments is code, because the server runs it; a connection whose dialect
+comments is code, because the server runs it; a database whose dialect
 could not be probed reads it as code too. PostgreSQL ends a `--` comment at a
 bare carriage return. ClickHouse takes `--`, `//`, `# ` and `#!` line
 comments (any other `#` is code), nests block comments, and reads a
@@ -236,7 +236,7 @@ back.
 
 A `SELECT … INTO` (a new table, a file or variables) returns no rows, so it
 goes out as typed with `no limit applied`. On ClickHouse, and on a
-connection whose dialect could not be probed, a per-group `LIMIT n BY` is not
+database whose dialect could not be probed, a per-group `LIMIT n BY` is not
 the statement's limit: the header's `LIMIT` follows it. There the limit is
 also inserted in front of a trailing `SETTINGS` or `FORMAT` clause, since
 ClickHouse rejects a `LIMIT` after either.
