@@ -1603,7 +1603,11 @@ def _compile_constraints(
                 debug(f'Compiling constraints failed, resolver output: {result.stderr}')
                 if not attempt:
                     error(f'{_COMPILE_FAILED}{tail}')
-                exc_cls = _NetworkError if _is_network_error(result.stderr) else RuntimeError
+                # Only a failure with no answer from the wheel cache is the network's: when the cache-only
+                # compile failed first, its retry with the network failing too says nothing about the conflict,
+                # and the caller's joint resolve (from the cache again) must still be tried
+                network = offline_tail is None and _is_network_error(result.stderr)
+                exc_cls = _NetworkError if network else RuntimeError
                 raise exc_cls(f'{_COMPILE_FAILED}{tail}')
     finally:
         # One that cannot be removed is only left behind (the next compile writes over it): raised here,

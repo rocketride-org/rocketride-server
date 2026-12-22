@@ -2347,6 +2347,43 @@ class TestCacheFirst:
         assert calls == [False, True]
         assert out.read_text(encoding='utf-8') == 'redis==7.2.0\n'
 
+    def test_offline_conflict_then_unreachable_index_is_not_a_network_error(self, exe_dir, monkeypatch):
+        """Offline in a container: the cache says the set conflicts, the retry online cannot reach the index.
+
+        The failure is a plain RuntimeError, so _ensure_constraints still tries its joint resolve from the
+        cache (CI's offline image install of tool_daytona failed when this was raised as _NetworkError).
+        """
+        combined = _write(exe_dir / 'combined.txt', 'daytona==0.140.0\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        calls = []
+
+        def fake_run(args, **kwargs):
+            offline = bool(os.environ.get('UV_OFFLINE'))
+            calls.append(offline)
+            if offline:
+                return SimpleNamespace(
+                    returncode=1, stderr='No solution found when resolving dependencies: websockets conflict', stdout=''
+                )
+            return SimpleNamespace(
+                returncode=1,
+                stderr='Caused by: Failed to fetch: `<url>` Caused by: dns error: failed to lookup address',
+                stdout='',
+            )
+
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(exe_dir / 'empty-site'))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints') as raised:
+            depends._compile_constraints(str(exe_dir / 'out.txt'), str(combined), str(overrides))
+
+        assert not isinstance(raised.value, depends._NetworkError)
+        assert calls == [True, False]
+
     def test_ensure_constraints_skips_joint_compile_on_network_error(self, exe_dir, monkeypatch):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         env = exe_dir / 'run'
