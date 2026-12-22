@@ -8,6 +8,7 @@
 """Exercise AgentKit over a fake httpx transport, including the wire format."""
 
 import json
+import time
 from unittest.mock import Mock
 
 import httpx
@@ -132,6 +133,11 @@ def test_read_verbs(server, verb):
         'fetch:thread',
         'read/file',
         'GET_USER_PROFILE',
+        'list_message',
+        'get_thread',
+        'list_labels',
+        'list_tags',
+        'list_bookmarks',
     ],
 )
 def test_read_verb_boundaries_allow(server, name):
@@ -166,6 +172,15 @@ def test_read_verb_boundaries_allow(server, name):
         'GETAndUpdate',
         'list_and_post',
         'read_and_write',
+        'list_star_message',
+        'list_flag_message',
+        'list_pin_message',
+        'list_snooze_message',
+        'list_complete_task',
+        'list_close_issue',
+        'list_label_message',
+        'list_tag_issue',
+        'list_bookmark_page',
     ],
 )
 def test_read_only_blocks_non_leading_or_substring_matches(server, name):
@@ -177,7 +192,11 @@ def test_read_only_blocks_non_leading_or_substring_matches(server, name):
 
 
 def test_acronym_splitter_linear_on_long_uppercase(server):
-    assert server.client().permitted('get_' + 'A' * 16384)
+    client = server.client()
+    start = time.perf_counter()
+    assert client.permitted('get_' + 'A' * 16384) is True
+    assert client.permitted('get_' + 'A' * 16384 + '_update') is False
+    assert time.perf_counter() - start < 0.5
 
 
 @pytest.mark.parametrize('name', ['send', 'post', 'remove_list', 'DELETE_GET', 'update', ''])
@@ -344,3 +363,59 @@ def test_redact_in_flight_token_after_refresh(server, monkeypatch):
 
     monkeypatch.setattr(server.http, 'request', refresh_during_request)
     assert client.run('connections_list', {})['error'] == 'error [redacted] [redacted]'
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        httpx.ReadTimeout('timed out'),
+        httpx.Response(200, text='not-json'),
+        httpx.Response(502, text='<html>bad gateway</html>'),
+        httpx.Response(200, json={'data': 42}),
+        httpx.Response(200, json={'execution_id': 'x'}),
+        httpx.Response(200, content='{"execution_id":"x","data":NaN}', headers={'content-type': 'application/json'}),
+    ],
+)
+def test_execute_outcome_unknown(server, monkeypatch, reply):
+    client = server.client()
+    orig = server.http.request
+
+    def handle(method, path, **kwargs):
+        if path == '/api/v1/execute_tool' and isinstance(reply, Exception):
+            raise reply
+        return orig(method, path, **kwargs)
+
+    if not isinstance(reply, Exception):
+        server.replies['/api/v1/execute_tool'] = [reply]
+    monkeypatch.setattr(server.http, 'request', handle)
+    result = client.run('execute', ARGS)
+    assert result['success'] is False
+    assert result['outcome_unknown'] is True
+    assert 'reconcile' in result['error']
+    server.sleep.assert_not_called()
+
+
+def test_execute_token_failure_not_outcome_unknown(server, monkeypatch):
+    client = server.client()
+    orig = server.http.request
+
+    def handle(method, path, **kwargs):
+        if path == '/api/v1/connected_accounts':
+            resp = orig(method, path, **kwargs)
+            client.refresh_at = 0
+            return resp
+        if path == '/oauth/token' and server.token_count >= 1:
+            return httpx.Response(200, text='not-json')
+        return orig(method, path, **kwargs)
+
+    monkeypatch.setattr(server.http, 'request', handle)
+    result = client.run('execute', ARGS)
+    assert result['success'] is False
+    assert 'outcome_unknown' not in result
+
+
+def test_execute_http_error_not_outcome_unknown(server):
+    server.replies['/api/v1/execute_tool'] = [httpx.Response(500, json={'message': 'boom token-1'})]
+    result = server.client().run('execute', ARGS)
+    assert result == {'success': False, 'error': 'boom [redacted]'}
+    assert 'outcome_unknown' not in result

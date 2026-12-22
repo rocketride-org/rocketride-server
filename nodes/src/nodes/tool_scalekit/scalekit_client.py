@@ -26,8 +26,11 @@ _WRITE_VERBS = frozenset(
         'approve',
         'archive',
         'assign',
+        'bookmark',
         'cancel',
         'clear',
+        'close',
+        'complete',
         'create',
         'delete',
         'destroy',
@@ -37,15 +40,18 @@ _WRITE_VERBS = frozenset(
         'enable',
         'exec',
         'execute',
+        'flag',
         'forward',
         'grant',
         'insert',
+        'label',
         'mark',
         'merge',
         'modify',
         'move',
         'overwrite',
         'patch',
+        'pin',
         'post',
         'publish',
         'purge',
@@ -59,7 +65,10 @@ _WRITE_VERBS = frozenset(
         'revoke',
         'send',
         'set',
+        'snooze',
+        'star',
         'submit',
+        'tag',
         'toggle',
         'trash',
         'unassign',
@@ -265,14 +274,46 @@ class AgentKit:
             return {'success': True, 'tools': list(self.tools(user, name, args.get('search', '')))}
         if operation != 'execute':
             raise ValueError('Unknown operation')
-        body = self.request(
-            'POST',
-            '/api/v1/execute_tool',
-            json={'identifier': user, 'connector': name, 'tool_name': tool, 'params': params},
-        )
-        data = body['data']
-        raw = encode(data)
+        # Warm the token outside the execute_tool outcome_unknown boundary so auth errors stay ordinary failures.
+        self.access_token()
+        try:
+            body = self.request(
+                'POST',
+                '/api/v1/execute_tool',
+                json={'identifier': user, 'connector': name, 'tool_name': tool, 'params': params},
+            )
+        except httpx.HTTPError:
+            return {
+                'success': False,
+                'error': (
+                    'Scalekit transport failure during execute_tool; outcome is unknown — '
+                    'reconcile the connected app before retrying'
+                ),
+                'outcome_unknown': True,
+            }
+        except ValueError as exc:
+            message = str(exc)
+            if message.startswith(('Invalid Scalekit response (HTTP 2', 'Invalid Scalekit response (HTTP 5')):
+                return {
+                    'success': False,
+                    'error': f'{message}; outcome is unknown — reconcile the connected app before retrying',
+                    'outcome_unknown': True,
+                }
+            raise
+        try:
+            data = body['data']
+            execution_id = body['execution_id']
+            raw = encode(data)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+            return {
+                'success': False,
+                'error': (
+                    'Invalid Scalekit execute_tool response; outcome is unknown — '
+                    'reconcile the connected app before retrying'
+                ),
+                'outcome_unknown': True,
+            }
         truncated = len(raw) > 262144
         if truncated:
             data = raw[:262144].decode('utf-8', 'ignore')
-        return {'success': True, 'data': data, 'execution_id': body['execution_id'], 'truncated': truncated}
+        return {'success': True, 'data': data, 'execution_id': execution_id, 'truncated': truncated}

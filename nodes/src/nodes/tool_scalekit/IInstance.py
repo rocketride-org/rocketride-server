@@ -34,6 +34,7 @@ _RESULT = {
         'tools': {'type': 'array', 'items': {'type': 'object'}},
         'data': {},
         'execution_id': {'type': 'string'},
+        'outcome_unknown': {'type': 'boolean'},
         'truncated': {'type': 'boolean'},
         'link': {'type': 'string'},
         'expires_at': {},
@@ -80,7 +81,8 @@ class IInstance(IInstanceBase):
             '(leading get/list/search/fetch/read token, no send), not a behavior guarantee: '
             'misleadingly named tools can still modify data, and name filters can miss writes '
             'such as mark_as_read if read-only is relaxed or misconfigured. Calls may modify data '
-            'when writes are enabled.'
+            'when writes are enabled. If outcome_unknown is true, the call may already have '
+            'completed; reconcile against the connected app before retrying.'
         ),
     )
     def scalekit_execute(self, args):
@@ -89,7 +91,8 @@ class IInstance(IInstanceBase):
         Read-only mode is a name-based heuristic (leading get/list/search/fetch/read token, no
         send), not a behavior guarantee: misleadingly named tools can still modify data, and name
         filters can miss writes such as mark_as_read if read-only is relaxed or misconfigured.
-        Calls may modify data when writes are enabled.
+        Calls may modify data when writes are enabled. If outcome_unknown is true, the call may
+        already have completed; reconcile against the connected app before retrying.
         """
         return self._call('execute', args)
 
