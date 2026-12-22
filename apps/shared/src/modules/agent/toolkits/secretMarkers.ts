@@ -354,7 +354,7 @@ function hiddenNote(places: string[]): string {
 	const hidden = `${places.length} secret ${one ? 'value' : 'values'} hidden (${places.slice(0, NOTE_MAX_PLACES).join(', ')}${more}).`;
 	const plain = one ? 'The file stores it in plain text; you see a marker in its place.' : 'The file stores them in plain text; you see a marker in place of each.';
 	const keep = one ? 'Keep the marker as it is when you edit this file.' : 'Keep the markers as they are when you edit this file.';
-	const move = one ? 'A key written in a file belongs in Agent Connections: tell the user to add it there as a connection and choose it for the node that needs it.' : 'Keys written in a file belong in Agent Connections: tell the user to add them there as connections and choose each for the node that needs it.';
+	const move = one ? 'A key written in a file belongs in Agent Connections: tell the user to add it there as a connection, which a node uses by naming it in its config.' : 'Keys written in a file belong in Agent Connections: tell the user to add them there as connections, which a node uses by naming one in its config.';
 	return `${hidden} ${plain} ${keep} ${move}`;
 }
 
@@ -544,7 +544,7 @@ export class SecretMarkers {
 			const value = this.values.get(marker);
 			if (value === undefined) throw refuse(`${marker} is not a marker from this run. Read the file again and keep its markers as they are.`);
 			const where = held.get(marker);
-			if (where === undefined) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
+			if (where === undefined) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections, which a node uses by naming it in its config.`);
 			out += text.slice(from, m.index);
 			placed.push({ start: out.length, end: out.length + value.length, marker, where, guarded: guarded.has(marker) });
 			out += value;
@@ -569,7 +569,7 @@ export class SecretMarkers {
 		const hidden = this.ownSpans(path, text);
 		for (const p of checked) {
 			if (hidden.some((span) => span.start <= p.start && p.end <= span.end)) continue;
-			throw refuse(`${p.marker} (${p.where}) would land on ${lineOf(text, p.start)} of ${path} where a read would not hide it, so its key would show. Keep the marker under a secret-named field, as the file holds it now. To keep the key somewhere else, tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
+			throw refuse(`${p.marker} (${p.where}) would land on ${lineOf(text, p.start)} of ${path} where a read would not hide it, so its key would show. Keep the marker under a secret-named field, as the file holds it now. To keep the key somewhere else, tell the user to add it as a connection in Agent Connections, which a node uses by naming it in its config.`);
 		}
 	}
 

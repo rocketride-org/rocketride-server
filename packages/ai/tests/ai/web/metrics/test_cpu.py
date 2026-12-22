@@ -131,6 +131,42 @@ class TestEngineCpuReader:
             reader()
         assert steps == ['walk', 'sample', 'walk', 'sample']
 
+    def test_the_running_threads_are_read_every_time_before_the_busy_counter(self, monkeypatch):
+        """Within the gap the children's walk is reused; the threads working for a request are read on every call.
+
+        A request's running step thus reaches its figures in every snapshot,
+        and before the busy CPU it is split against is read.
+        """
+        steps = []
+        monkeypatch.setattr(cpu, '_CHILDREN', SimpleNamespace(sample=lambda: steps.append('children')))
+        monkeypatch.setattr(cpu, '_THREADS', SimpleNamespace(sample=lambda: steps.append('threads')))
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 0.0)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: steps.append('busy') or 1.0)
+        moments = iter([0.0, 0.5])
+        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments), pipes=cpu.RequestPipes())
+        reader()
+        reader()
+        assert steps == ['children', 'threads', 'busy', 'threads', 'busy']
+
+    def test_a_running_steps_cpu_reaches_its_request_in_every_snapshot(self, monkeypatch):
+        """A real thread table books into a real snapshot while the step keeps running between every read."""
+        manager = MetricsManager()
+        monkeypatch.setattr(process, '_meter', SimpleNamespace(add_time_to=manager._add_time_to))
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 0.0)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
+        clock = {'ms': 0.0}
+        table = process._ThreadTable(lambda: lambda: clock['ms'])
+        monkeypatch.setattr(cpu, '_THREADS', table)
+        manager._set_engine_reader(cpu.EngineCpuReader())
+
+        frame = table.begin(7)  # the step of request 7 starts on this thread
+        seen = []
+        for _ in range(3):
+            clock['ms'] += 4000.0  # it computed on until this snapshot
+            seen.append(manager._take_snapshot()['traces']['7']['timers']['cpu_thread'])
+        table.end(frame)
+        assert seen == [4000.0, 8000.0, 12000.0]
+
     def test_a_running_childs_cpu_reaches_its_request_never_the_shared_remainder(self, monkeypatch):
         """A real child table books into a real snapshot while the child keeps running between every read.
 

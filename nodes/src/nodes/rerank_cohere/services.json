@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A reranking component powered by Cohere's Rerank API that improves ", "search quality by reordering retrieved documents based on their ", "relevance to a given query. Supports the rerank-english-v3.0 and rerank-v3.5 models ", "with configurable top-K selection and minimum score thresholds."],
+	"description": ["A reranking component powered by Cohere's Rerank API that improves ", "search quality by reordering retrieved documents based on their ", "relevance to a given query. Supports the Rerank 5 models (Pro and Fast) ","with configurable top-K selection and minimum score thresholds."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -140,15 +140,35 @@
 			"title": "Model",
 			"description": "Rerank model",
 			"type": "string",
-			"default": "rerank-english-v3.0",
+			"default": "rerank-v5.0-pro",
 			"enum": {
-				"rerank-english-v3.0": {
-					"title": "Rerank v3.0",
-					"properties": [{ "name": "model", "type": "constant", "default": "rerank-english-v3.0" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
+				"rerank-v5.0-pro": {
+					"title": "Rerank 5 Pro",
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v5.0-pro" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
+				},
+				"rerank-v5.0-fast": {
+					"title": "Rerank 5 Fast",
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v5.0-fast" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
+				},
+				"rerank-v4.0-pro": {
+					"title": "Rerank 4 Pro",
+					"deprecated": true,
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v4.0-pro" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
+				},
+				"rerank-v4.0-fast": {
+					"title": "Rerank 4 Fast",
+					"deprecated": true,
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v4.0-fast" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
 				},
 				"rerank-v3.5": {
 					"title": "Rerank v3.5",
+					"deprecated": true,
 					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v3.5" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
+				},
+				"rerank-english-v3.0": {
+					"title": "Rerank v3.0",
+					"deprecated": true,
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-english-v3.0" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
 				},
 				"custom": {
 					"title": "Custom",
@@ -167,7 +187,8 @@
 		"type": "cohere",
 		"label": "Cohere",
 		"description": "The Cohere API, with an API key.",
-		"properties": ["rerank_cohere.apikey"]
+		"properties": ["rerank_cohere.apikey"],
+		"scopes": [{ "field": "profile" }]
 	},
 	//
 	// Optional:
@@ -178,10 +199,10 @@
 	//		environment).
 	//
 	"test": {
-		"profiles": ["rerank-english-v3.0"],
+		"profiles": ["rerank-v5.0-fast"],
 		"outputs": ["documents"],
 		"requires": ["ROCKETRIDE_RERANK_COHERE_KEY"],
-		"connection": { "secretFields": { "apikey": "${ROCKETRIDE_RERANK_COHERE_KEY}" } },
+		"connection": { "secretFields": { "apikey": "${ROCKETRIDE_RERANK_COHERE_KEY}" }, "scopes": { "profile": "*" } },
 		"cases": [
 			{
 				"name": "Rerank returns scored documents",

@@ -22,26 +22,32 @@ Accepts content on any of four lanes, turns the resulting text into speech throu
 ## Profiles
 
 The directory registers three providers and each keeps its own default: the
-OpenAI service defaults to **GPT-4o mini TTS - Fast, steerable, multilingual**
-(`gpt-4o-mini-tts`), the ElevenLabs service to **Multilingual v2 - High
-quality, 29 languages** (`eleven_multilingual_v2`), and the Rime service to
-**Coda - Flagship, best quality** (`coda`). All three are marked below;
-which one applies depends on the service you added to the pipeline.
+OpenAI service defaults to **GPT-4o mini TTS**
+(`gpt-4o-mini-tts`), the ElevenLabs service to **Eleven Multilingual v2**
+(`eleven_multilingual_v2`), and the Rime service to **Coda** (`coda`). All
+three are marked below; which one applies depends on the service you added to
+the pipeline.
 
 | Profile | Vendor model | Default voice |
 | --- | --- | --- |
-| GPT-4o mini TTS - Fast, steerable, multilingual **(default)** | `gpt-4o-mini-tts` | `alloy` |
-| TTS-1 - Low latency, standard quality | `tts-1` | `alloy` |
-| TTS-1 HD - Higher quality, slower | `tts-1-hd` | `alloy` |
-| Multilingual v2 - High quality, 29 languages **(default)** | `eleven_multilingual_v2` | `EXAVITQu4vr4xnSDxMaL` |
-| Turbo v2.5 - Low latency, 32 languages | `eleven_turbo_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
-| Flash v2.5 - Lowest latency | `eleven_flash_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
-| Eleven v3 - Most expressive | `eleven_v3` | `EXAVITQu4vr4xnSDxMaL` |
-| Coda - Flagship, best quality **(default)** | `coda` | `astra` |
-| Arcana - Expressive, multilingual | `arcana` | `astra` |
-| Mist v3 - Lowest latency | `mistv3` | `astra` |
-| Mist v2 - Pronunciation control | `mistv2` | `astra` |
+| GPT-4o mini TTS **(default)** | `gpt-4o-mini-tts` | `alloy` |
+| TTS-1 | `tts-1` | `alloy` |
+| TTS-1 HD | `tts-1-hd` | `alloy` |
+| Eleven v3 | `eleven_v3` | `EXAVITQu4vr4xnSDxMaL` |
+| Eleven Flash v2.5 | `eleven_flash_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
+| Eleven Multilingual v2 **(default)** | `eleven_multilingual_v2` | `EXAVITQu4vr4xnSDxMaL` |
+| Turbo v2.5 | `eleven_turbo_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
+| Coda **(default)** | `coda` | `astra` |
+| Mist v3 | `mistv3` | `astra` |
+| Arcana | `arcana` | `astra` |
+| Mist v2 | `mistv2` | `astra` |
 
+Deprecated models: `tts-1`, `tts-1-hd`, `eleven_turbo_v2_5`, `arcana` and
+`mistv2`. The settings form does not offer them for a new choice. A pipeline
+that already uses one keeps it, and the form shows it marked deprecated. Move
+such pipelines to a current model, for example `gpt-4o-mini-tts` in place of
+`tts-1`, `eleven_flash_v2_5` in place of `eleven_turbo_v2_5`, `coda` in place
+of `arcana`, or `mistv3` in place of `mistv2`.
 
 ## Configuration
 
@@ -61,20 +67,19 @@ The OpenAI registration offers the `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` pr
 
 ### ElevenLabs model and voice
 
-The ElevenLabs registration offers the `eleven_multilingual_v2`, `eleven_turbo_v2_5`, `eleven_flash_v2_5`, and `eleven_v3` profiles, defaulting to `eleven_multilingual_v2` with the `EXAVITQu4vr4xnSDxMaL` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed premade voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
+The ElevenLabs registration offers the `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2` and `eleven_turbo_v2_5` profiles, defaulting to `eleven_multilingual_v2` with the `EXAVITQu4vr4xnSDxMaL` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed premade voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
 
 ### Rime model and Speaker
 
-The Rime registration offers the `coda`, `arcana`, `mistv3`, and `mistv2` profiles, defaulting to `coda` with the `astra` speaker. Rime speakers are model-specific, so each Rime profile carries its own `tts_rime.<model>.voice` enum and all of them merge under `voice` for the shared engine. Select a profile to change the `model` sent to Rime, then pick a speaker from that profile's own list; `astra` is valid across all four shipped models.
+The Rime registration offers the `coda`, `mistv3`, `arcana`, and `mistv2` profiles, defaulting to `coda` with the `astra` speaker. Rime speakers are model-specific, so each Rime profile carries its own `tts_rime.<model>.voice` enum and all of them merge under `voice` for the shared engine. Select a profile to change the `model` sent to Rime, then pick a speaker from that profile's own list; `astra` is valid across all four shipped models.
 
 ## Authentication
 
 The node has no `apikey` field and holds no key. Each registration's service declares
 its vendor's credential (`openai`, `elevenlabs` or `rime`), so the key is the one held by
 an **Agent Connections** connection of that type: add one in Settings → Agent Connections
-with the vendor's API key, then choose it for the node (for yourself, your team or the
-workspace). The node fetches its key when the pipeline starts. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+with the vendor's API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 The built-in live test cases run only when `ROCKETRIDE_TTS_OPENAI_KEY`,
 `ROCKETRIDE_TTS_ELEVENLABS_KEY` or `ROCKETRIDE_TTS_RIME_KEY` is set: each test's
@@ -88,7 +93,7 @@ Whitespace-only input produces no audio request. Documents are converted by join
 
 ### Per-request input caps
 
-Each record is sent to the vendor in a single request, so the vendor's per-request input cap applies to the whole record: OpenAI roughly 4096 characters, ElevenLabs roughly 5000, and Rime 1,000 for `coda`, `mistv2`, and `mistv3` with no cap for `arcana`. Split long inputs upstream with a chunker node before this node; one record over the cap fails that record. The node checks the cap itself and fails the record with the character count, the limit, and what to do about it, because the vendor would otherwise return a bare `400` that never mentions length. Rime's cap is four to five times lower than the others, so a pipeline that worked on OpenAI can hit it simply by switching vendor.
+Each record is sent to the vendor in a single request, so the vendor's per-request input cap applies to the whole record: OpenAI roughly 4096 characters, ElevenLabs roughly 5000, and Rime 1,000 for every model, `arcana` included (Rime serves `arcana` requests with Coda since it retired Arcana). Split long inputs upstream with a chunker node before this node; one record over the cap fails that record. The node checks the cap itself and fails the record with the character count, the limit, and what to do about it, because the vendor would otherwise return a bare `400` that never mentions length. Rime's cap is four to five times lower than the others, so a pipeline that worked on OpenAI can hit it simply by switching vendor.
 
 ### Request failures
 
@@ -123,29 +128,29 @@ On the `audio` lane, for each clip the provider returns:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_elevenlabs.profile` | `string` | **Model**<br/>ElevenLabs model | `"eleven_multilingual_v2"` |
-| `tts_elevenlabs.voice` | `string` | **Voice**<br/>Premade ElevenLabs voice (voice_id). | `"EXAVITQu4vr4xnSDxMaL"` |
+| `model` | `string (selector)` | **Model**<br/>ElevenLabs model<br/>One of: `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_turbo_v2_5` | `"eleven_multilingual_v2"` |
+| `voice` | `string` | **Voice**<br/>Premade ElevenLabs voice (voice_id). | `"EXAVITQu4vr4xnSDxMaL"` |
 
 ### Text To Speech (OpenAI) (`services.tts_openai.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_openai.profile` | `string` | **Model**<br/>OpenAI TTS model | `"gpt-4o-mini-tts"` |
-| `tts_openai.voice` | `string` | **Voice**<br/>OpenAI TTS voice. The newer voices (marin, cedar) require a GPT-4o TTS model. | `"alloy"` |
+| `model` | `string (selector)` | **Model**<br/>OpenAI TTS model<br/>One of: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd` | `"gpt-4o-mini-tts"` |
+| `voice` | `string` | **Voice**<br/>OpenAI TTS voice. The newer voices (marin, cedar) require a GPT-4o TTS model. | `"alloy"` |
 
 ### Text To Speech (Rime) (`services.tts_rime.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tts_rime.arcana.voice` | `string` | **Speaker**<br/>Rime voice for the Arcana model. | `"astra"` |
-| `tts_rime.coda.voice` | `string` | **Speaker**<br/>Rime voice for the Coda model. | `"astra"` |
-| `tts_rime.mistv2.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v2 model. | `"astra"` |
-| `tts_rime.mistv3.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v3 model. | `"astra"` |
-| `tts_rime.profile` | `string` | **Model**<br/>Rime TTS model | `"coda"` |
+| `model` | `string (selector)` | **Model**<br/>Rime TTS model<br/>One of: `coda`, `mistv3`, `arcana`, `mistv2` | `"coda"` |
+| `coda.voice` | `string` | **Speaker**<br/>Rime voice for the Coda model. | `"astra"` |
+| `mistv3.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v3 model. | `"astra"` |
+| `arcana.voice` | `string` | **Speaker**<br/>Rime voice for the Arcana model. | `"astra"` |
+| `mistv2.voice` | `string` | **Speaker**<br/>Rime voice for the Mist v2 model. | `"astra"` |
 
 ## Dependencies
 
-- `requests` `>=2.34.2`
+- `httpx`
 
 ## Source
 

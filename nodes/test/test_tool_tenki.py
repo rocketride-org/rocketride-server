@@ -27,7 +27,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import dataclasses
 import importlib
@@ -90,12 +89,11 @@ class _InstanceBase:
 def _stubs() -> dict:
     # The real base: its ``config`` property resolves self.glb.connConfig against the engine's schema for
     # tool_tenki (rocketlib.filters is never stubbed); the stub module only stands in for the rest.
-    from rocketlib.filters import IGlobalBase, IValidatorBase
+    from rocketlib.filters import IGlobalBase
 
     rocketlib = MagicMock(
         IInstanceBase=_InstanceBase,
         IGlobalBase=IGlobalBase,
-        IValidatorBase=IValidatorBase,
         tool_function=_tool_function,
     )
     rocketlib.engine = importlib.import_module('rocketlib.engine')
@@ -133,7 +131,6 @@ if 'ai.common.utils' not in sys.modules:
     _added.append('ai.common.utils')
 mod = importlib.import_module('nodes.tool_tenki.IGlobal')
 inst_mod = importlib.import_module('nodes.tool_tenki.IInstance')
-validator_mod = importlib.import_module('nodes.tool_tenki.IValidator')
 shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
@@ -583,23 +580,27 @@ class _ControlPlane(SimpleNamespace):
         self.closed = True
 
 
-def _global(monkeypatch, cfg, client=None):
+def _global(monkeypatch, cfg, client=None, connection=None):
     """An IGlobal over ``cfg`` (beginGlobal not yet run), and the kwargs of every Client it builds.
 
-    The control-plane connection handed to the Client is the kwargs it was built with, so no SDK is needed.
+    The node's server serves its Luxor Sandbox connection: the test key, then ``connection``'s fields over it. The
+    control-plane connection handed to the Client is the kwargs it was built with, so no SDK is needed.
     """
+    from rocketlib.testing.credentials import StandInServer
+
     built = []
     monkeypatch.setattr(mod, 'Client', lambda **kwargs: built.append(kwargs) or client or _Client())
-    # Absent from a node that builds no connection of its own, so the other tests still run against it
-    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs), raising=False)
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs))
+    # server is a read-only property on the base: replaced on the class, which monkeypatch restores
+    monkeypatch.setattr(mod.IGlobal, 'server', StandInServer({'tenki': {'apikey': _KEY, **(connection or {})}}))
     glb = mod.IGlobal()
     # The stored config; self.config resolves it through the engine's schema for tool_tenki.
-    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig=dict(cfg))
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'connection': 'Luxor Sandbox', **cfg})
     return glb, built
 
 
-def _started(monkeypatch, cfg=None):
-    glb, built = _global(monkeypatch, {'apikey': _KEY, **(cfg or {})})
+def _started(monkeypatch, cfg=None, connection=None):
+    glb, built = _global(monkeypatch, cfg or {}, connection=connection)
     glb.beginGlobal()
     return glb, built
 
@@ -615,7 +616,7 @@ def _request(glb, state=None):
 
 def _instance(monkeypatch, *sessions, cfg=None, state=None, **client_kwargs):
     client = _Client(*sessions, **client_kwargs)
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, **(cfg or {})}, client)
+    glb, _ = _global(monkeypatch, cfg or {}, client)
     glb.beginGlobal()
     return _request(glb, state), client
 
@@ -721,20 +722,20 @@ _CUT = 'session_terminated:terminate_requested: termination requested'
 # ---------------------------------------------------------------------------
 
 
-def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
-    # A blank key is the connection mode, as the server's "when" reads it: with no connection to be had the start
-    # stops naming the key setting, before the SDK is given an empty key (it would read one from the environment)
+def test_a_missing_connection_stops_startup_before_a_client_exists(monkeypatch, logs):
+    # With no connection to be had the start stops saying so, before the SDK is given an empty key (it would read
+    # one from the environment)
     from rocketlib.testing.credentials import StandInServer
 
+    glb, built = _global(monkeypatch, {})
     monkeypatch.setattr(mod.IGlobal, 'server', StandInServer())
-    glb, built = _global(monkeypatch, {'apikey': '  '})
-    with pytest.raises(ValueError, match='no Luxor Sandbox connection could be had'):
+    with pytest.raises(ValueError, match='works on a Luxor Sandbox connection, but none could be had'):
         glb.beginGlobal()
     assert built == []
 
 
 def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(monkeypatch, logs):
-    _, built = _started(monkeypatch, {'apikey': f'  {_KEY} ', 'exec_timeout_secs': 300})
+    _, built = _started(monkeypatch, {'exec_timeout_secs': 300}, connection={'apikey': f'  {_KEY} '})
     # The gateway is passed too, so the SDK never reads it from the environment; the control-plane connection is
     # the node's, built with the same key, endpoint and deadline
     assert built == [
@@ -746,7 +747,7 @@ def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(mon
             'rpc': SimpleNamespace(auth_token=_KEY, base_url='https://api.luxor.ai', timeout=300),
         }
     ]
-    _, built = _started(monkeypatch, {'base_url': 'https://tenki.example', 'exec_timeout_secs': 5})
+    _, built = _started(monkeypatch, {'exec_timeout_secs': 5}, connection={'base_url': 'https://tenki.example'})
     assert built == [
         {
             'auth_token': _KEY,
@@ -761,7 +762,7 @@ def test_the_client_gets_the_stripped_key_the_public_endpoint_and_a_deadline(mon
 def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connection(monkeypatch, logs):
     """The node's connection is open before the Client resolves its URLs: a refusal there closes it, and is raised."""
     rpcs = []
-    glb, _ = _global(monkeypatch, {'apikey': _KEY})
+    glb, _ = _global(monkeypatch, {})
     monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_ControlPlane(**kwargs)) or rpcs[-1])
 
     def refused(**_kwargs):
@@ -778,7 +779,7 @@ def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connectio
 
 def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(monkeypatch, logs):
     """Closing the connection raises too: the Client's refusal is still the error raised; the close is logged by type."""
-    glb, _ = _global(monkeypatch, {'apikey': _KEY})
+    glb, _ = _global(monkeypatch, {})
 
     class _FailingClose(_ControlPlane):
         """A control-plane connection whose close raises."""
@@ -826,9 +827,9 @@ def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sd
         monkeypatch.setattr(grpc, name, recorder(name))
 
     # The real SDK client in place of the stub this module loads the node with; the node's own code builds the rest
+    glb, _ = _global(monkeypatch, {}, connection={'base_url': base_url})
     monkeypatch.setattr(mod, 'Client', sdk.Client)
-    glb = mod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, 'base_url': base_url})
+    monkeypatch.setattr(mod, 'control_plane_rpc', shims.control_plane_rpc)
     glb.beginGlobal()
 
     assert [name for name, _ in built] == [constructor]  # one channel: the control plane's
@@ -839,8 +840,8 @@ def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sd
 
 def test_an_unparseable_endpoint_stops_startup_naming_the_field_before_a_client_exists(monkeypatch, logs):
     # No retired-name check stands in the way; the gateway's derivation names the field, as the SDK would refuse it
-    with pytest.raises(Exception, match="base_url is not a valid URL: check the node's API URL"):
-        _started(monkeypatch, {'base_url': 'https://[api.tenki.cloud'})
+    with pytest.raises(Exception, match="connection's API URL is not a valid URL: check it"):
+        _started(monkeypatch, connection={'base_url': 'https://[api.tenki.cloud'})
     assert not any('2027-01-01' in line for line in logs)
 
 
@@ -866,25 +867,27 @@ def test_the_gateway_is_the_one_the_sdk_derives_and_never_the_environments(monke
     assert transport.resolve_gateway_url(None, base_url) == gateway
 
 
-def test_a_configured_gateway_is_passed_as_given_stripped(monkeypatch, logs):
-    # The field is where LUXORAI_SANDBOX_GATEWAY_URL / TENKI_SANDBOX_GATEWAY_URL used to point; the node reads neither
+def test_a_connections_gateway_is_passed_as_given_stripped(monkeypatch, logs):
+    # The connection's gateway is where LUXORAI_SANDBOX_GATEWAY_URL / TENKI_SANDBOX_GATEWAY_URL would point; the node
+    # reads neither
     monkeypatch.setenv('LUXORAI_SANDBOX_GATEWAY_URL', 'wss://elsewhere.example')
-    _, built = _started(monkeypatch, {'gateway_url': '  wss://gw.acme.example:8443/edge  '})
+    _, built = _started(monkeypatch, connection={'gateway_url': '  wss://gw.acme.example:8443/edge  '})
     assert built[0]['gateway_url'] == 'wss://gw.acme.example:8443/edge'
-    assert not any('gateway_url' in line for line in logs)
+    assert not any('gateway' in line for line in logs)
 
 
 @pytest.mark.parametrize('blank', [None, '', '   '])
 def test_a_blank_gateway_is_derived_from_the_endpoint(monkeypatch, logs, blank):
-    cfg = {'base_url': 'https://api.luxor.example'} | ({} if blank is None else {'gateway_url': blank})
-    _, built = _started(monkeypatch, cfg)
+    connection = {'base_url': 'https://api.luxor.example'} | ({} if blank is None else {'gateway_url': blank})
+    _, built = _started(monkeypatch, connection=connection)
     assert built[0]['gateway_url'] == 'wss://sandbox-gateway.luxor.example'
-    assert not any('gateway_url' in line for line in logs)
+    assert not any('gateway' in line for line in logs)
 
 
 def test_the_gateway_does_not_change_which_session_a_caller_keeps(monkeypatch, logs):
     # It changes where a session is reached, not which sessions the account holds
-    assert _started(monkeypatch)[0].area == _started(monkeypatch, {'gateway_url': 'wss://gw.acme.example'})[0].area
+    gateway = {'gateway_url': 'wss://gw.acme.example'}
+    assert _started(monkeypatch)[0].area == _started(monkeypatch, connection=gateway)[0].area
 
 
 @pytest.mark.parametrize(
@@ -892,23 +895,23 @@ def test_the_gateway_does_not_change_which_session_a_caller_keeps(monkeypatch, l
     ['https://gw.acme.example', 'gw.acme.example', 'wss://', 'wss://[gw.acme.example', 'wss://gw.acme.example:99999'],
 )
 def test_a_gateway_that_is_not_a_websocket_url_with_a_host_is_warned_about(monkeypatch, logs, gateway):
-    told = _editor_warnings(monkeypatch, {'gateway_url': gateway})
-    assert len(told) == 1 and told[0].startswith('tenki.gateway_url is not a sandbox gateway address'), told
+    # The pipeline still starts, passing the value as given
+    _, built = _started(monkeypatch, connection={'gateway_url': gateway})
+    assert built[0]['gateway_url'] == gateway
     # A URL can carry a credential: the sentence is the fixed one, never repeating the value (a bare "wss://"
     # is in the fixed sentence's own example, so the sentence is compared whole)
-    assert told[0] == (
-        'tenki.gateway_url is not a sandbox gateway address: it needs a wss:// (or ws://) URL with a host, '
-        'such as wss://sandbox-gateway.luxor.ai; leave it blank to derive it from tenki.base_url'
-    )
-    # The pipeline still starts, passing the value as given, and logs the same sentence
-    _, built = _started(monkeypatch, {'gateway_url': gateway})
-    assert built[0]['gateway_url'] == gateway
-    assert any(line == f'tool_tenki: {told[0]}' for line in logs), logs
+    warned = [line for line in logs if 'gateway' in line]
+    assert warned == [
+        "tool_tenki: the Luxor Sandbox connection's sandbox gateway URL is not a sandbox gateway address: it needs a "
+        'wss:// (or ws://) URL with a host, such as wss://sandbox-gateway.luxor.ai; leave it blank to derive it from '
+        "the connection's API URL"
+    ]
 
 
 @pytest.mark.parametrize('gateway', ['wss://gw.acme.example', 'ws://localhost:9000', 'WSS://GW.Acme.Example/edge'])
-def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway):
-    assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
+def test_nothing_is_said_about_a_websocket_gateway(monkeypatch, logs, gateway):
+    _started(monkeypatch, connection={'gateway_url': gateway})
+    assert logs == []
 
 
 def _no_control_plane(monkeypatch):
@@ -919,35 +922,38 @@ def _no_control_plane(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ('cfg', 'retired'),
+    ('connection', 'retired'),
     [
         ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
         ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
         ({'base_url': 'https://tenki.cloud'}, 'points at tenki.cloud,'),
     ],
 )
-def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retires_it(monkeypatch, logs, cfg, retired):
-    _, built = _started(monkeypatch, cfg)
-    assert built and built[0]['auth_token'] == cfg.get('apikey', _KEY)
-    assert built[0]['base_url'] == cfg.get('base_url', 'https://api.luxor.ai')
+def test_a_tenki_key_or_host_still_works_and_is_warned_about_before_luxor_retires_it(
+    monkeypatch, logs, connection, retired
+):
+    _, built = _started(monkeypatch, connection=connection)
+    assert built and built[0]['auth_token'] == connection.get('apikey', _KEY)
+    assert built[0]['base_url'] == connection.get('base_url', 'https://api.luxor.ai')
     assert any(retired in line and 'stops working on 2027-01-01' in line for line in logs), logs
+    assert any("Luxor Sandbox connection's" in line for line in logs), logs
 
 
 @pytest.mark.parametrize('base_url', ['https://api.tenki.cloud', 'API.Tenki.Cloud:443', 'https://api.tenki.cloud/'])
 def test_tenkis_api_host_is_swapped_for_luxors_so_a_deployed_pipeline_survives_the_retirement(
     monkeypatch, logs, base_url
 ):
-    _, built = _started(monkeypatch, {'base_url': base_url})
+    _, built = _started(monkeypatch, connection={'base_url': base_url})
     assert built[0]['base_url'] == 'https://api.luxor.ai'
     assert any('api.tenki.cloud' in line and 'connects to https://api.luxor.ai' in line for line in logs), logs
 
 
-def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs):
-    """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
-    glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
-    with pytest.raises(Exception, match='base_url is required'):
-        glb.beginGlobal()
-    assert built == []
+@pytest.mark.parametrize('blank', ['', '   ', None])
+def test_a_connection_naming_no_api_url_reaches_luxors_public_api(monkeypatch, logs, blank):
+    """Never an empty endpoint: given one, the SDK would read TENKI_API_ENDPOINT from the environment."""
+    _, built = _started(monkeypatch, connection={'base_url': blank})
+    assert built[0]['base_url'] == 'https://api.luxor.ai'
+    assert built[0]['rpc'].base_url == 'https://api.luxor.ai'
 
 
 @pytest.mark.parametrize(
@@ -968,7 +974,7 @@ def test_integer_settings_outside_the_schema_stop_startup(monkeypatch, logs, fie
     """The schema's type and range checks replace the old clamps: the resolver names the leaf."""
     from rocketlib.config import ConfigError
 
-    glb, built = _global(monkeypatch, {'apikey': _KEY, field: configured})
+    glb, built = _global(monkeypatch, {field: configured})
     with pytest.raises(ConfigError, match=f'"{field}"'):
         glb.beginGlobal()
     assert built == []
@@ -980,7 +986,7 @@ def test_sizes_below_the_sdk_floor_stop_startup_unless_left_to_tenki(monkeypatch
     if configured == 0:
         assert getattr(_started(monkeypatch, {field: configured})[0], field) == 0
         return
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, field: configured})
+    glb, _ = _global(monkeypatch, {field: configured})
     with pytest.raises(ValueError, match=f'tenki.{field} must be 0'):
         glb.beginGlobal()
 
@@ -997,49 +1003,14 @@ def test_a_command_allowed_to_outlive_the_session_is_warned_about(monkeypatch, l
 
 
 def test_a_key_without_the_lx_or_tk_prefix_is_used_with_a_warning(monkeypatch, logs):
-    _, built = _started(monkeypatch, {'apikey': 'mock-key'})
+    _, built = _started(monkeypatch, connection={'apikey': 'mock-key'})
     assert built[0]['auth_token'] == 'mock-key'
     assert any('starts with lx_' in line for line in logs)
 
 
-def _editor_warnings(monkeypatch, cfg):
-    """What the editor is told when the node is saved with ``cfg``: CONFIG mode builds the validator alone."""
-    told = []
-    monkeypatch.setattr(validator_mod, 'warning', lambda message, *a, **kw: told.append(str(message)))
-    validator = validator_mod.IValidator()
-    validator.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, **cfg})
-    validator.validateConfig()
-    return told
-
-
-@pytest.mark.parametrize(
-    ('cfg', 'retired'),
-    [
-        ({'apikey': 'tk_mock-tenki-placeholder-for-tests'}, 'Tenki key (tk_)'),
-        ({'base_url': 'https://eu.tenki.cloud'}, 'points at eu.tenki.cloud'),
-        ({'base_url': 'https://api.tenki.cloud'}, 'connects to https://api.luxor.ai'),
-    ],
-)
-def test_the_editor_warns_about_a_tenki_key_or_host_when_the_node_is_saved(monkeypatch, cfg, retired):
-    told = _editor_warnings(monkeypatch, cfg)
-    assert len(told) == 1 and retired in told[0] and 'stops working on 2027-01-01' in told[0]
-
-
-def test_the_editor_says_nothing_about_luxor_names(monkeypatch):
-    assert _editor_warnings(monkeypatch, {}) == []
-    assert _editor_warnings(monkeypatch, {'base_url': 'https://luxor.example'}) == []
-
-
-def test_the_validator_imports_no_sdk():
-    # CONFIG mode loads this module alone: opening the node's settings must not install or import the SDK
-    tree = ast.parse((_NODES_SRC / 'nodes' / 'tool_tenki' / 'IValidator.py').read_text(encoding='utf-8'))
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add(node.module)
-    assert imported == {'__future__', 'urllib.parse', 'rocketlib'}
+def test_luxor_names_are_warned_about_by_none(monkeypatch, logs):
+    _started(monkeypatch, connection={'base_url': 'https://luxor.example'})
+    assert logs == []
 
 
 @pytest.mark.parametrize(
@@ -1060,7 +1031,7 @@ def test_tool_groups_outside_the_schema_stop_startup_instead_of_publishing_every
     """The schema pins every entry to the groups this node implements; a typo or the wrong shape is a hard error."""
     from rocketlib.config import ConfigError
 
-    glb, built = _global(monkeypatch, {'apikey': _KEY, 'toolGroups': configured})
+    glb, built = _global(monkeypatch, {'toolGroups': configured})
     with pytest.raises(ConfigError, match='toolGroups'):
         glb.beginGlobal()
     assert built == []
@@ -1097,7 +1068,7 @@ def test_the_label_names_the_session_and_rides_in_its_metadata(monkeypatch, logs
 def test_a_label_outside_lowercase_letters_digits_and_hyphens_stops_startup(monkeypatch, logs, label):
     # Dylan's review of 67a0b2f6: the rule is what was measured to work in a session name, and it comes before the
     # value, because the engine cuts a startup error at its first asterisk.
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'label': label})
+    glb, _ = _global(monkeypatch, {'label': label})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value).startswith('tenki.label must be 1 to 32 lowercase letters, digits or "-", starting')
@@ -1112,7 +1083,7 @@ def test_allowed_domains_are_sent_as_tenki_normalizes_them(monkeypatch, logs):
     'entry', ['https://pypi.org', 'pypi.org:443', 'under_score.org', '*.*.org', '10.0.0.0/8', 'ｐypi.org']
 )
 def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(monkeypatch, logs, entry):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
+    glb, _ = _global(monkeypatch, {'allow_domains': ['ok.org', entry]})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value).startswith('tenki.allow_domains has an entry Luxor refuses (entry 2). Use bare hostnames')
@@ -1124,7 +1095,7 @@ def test_an_allowlist_entry_tenki_refuses_stops_startup_naming_the_rule_first(mo
 )
 def test_an_ip_address_in_the_allowlist_stops_startup_saying_the_filter_matches_hostnames(monkeypatch, logs, entry):
     # Dylan's review of #2950: hex and short forms are addresses too, and the API takes them, so the node says why.
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', entry]})
+    glb, _ = _global(monkeypatch, {'allow_domains': ['ok.org', entry]})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value) == (
@@ -1135,7 +1106,7 @@ def test_an_ip_address_in_the_allowlist_stops_startup_saying_the_filter_matches_
 
 def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_error(monkeypatch, logs):
     # Joshua's review of #2950: an operator with both kinds fixes the config in one pass.
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['ok.org', '*.10.0.0.1', '*.*.org', '127.1']})
+    glb, _ = _global(monkeypatch, {'allow_domains': ['ok.org', '*.10.0.0.1', '*.*.org', '127.1']})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value) == (
@@ -1149,7 +1120,7 @@ def test_an_allowlist_with_an_address_and_a_refused_entry_names_both_in_one_erro
 
 
 def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['*.*.org', '127.1']})
+    glb, _ = _global(monkeypatch, {'allow_domains': ['*.*.org', '127.1']})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert str(refused.value).endswith(
@@ -1161,7 +1132,7 @@ def test_one_address_beside_a_refused_entry_is_named_in_the_singular(monkeypatch
 def test_a_refused_entry_is_named_by_its_place_in_the_list_as_configured(monkeypatch, logs):
     """A blank or repeated entry before it still counts: the engine cuts the error before the entry's own text."""
     allow = ['ok.org', '', 'ok.org', '*.10.0.0.1', ' ', '*.*.org']
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': allow})
+    glb, _ = _global(monkeypatch, {'allow_domains': allow})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     shown = str(refused.value).split('*', 1)[0]
@@ -1176,7 +1147,7 @@ def test_a_hostname_that_only_looks_numeric_is_allowed(monkeypatch, logs):
 
 
 def test_an_allowlist_entry_that_may_carry_a_credential_is_not_repeated(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': ['https://user:hunter2@host.org']})
+    glb, _ = _global(monkeypatch, {'allow_domains': ['https://user:hunter2@host.org']})
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     assert 'hunter2' not in str(refused.value) and 'may hold a credential' in str(refused.value)
@@ -1186,13 +1157,13 @@ def test_an_allowlist_entry_that_may_carry_a_credential_is_not_repeated(monkeypa
     'value', [{'pypi.org': True}, ['pypi.org', None], [f'h{i}.org' for i in range(257)]], ids=['dict', 'none', '257']
 )
 def test_an_allowlist_in_the_wrong_shape_or_too_long_stops_startup(monkeypatch, logs, value):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'allow_domains': value})
+    glb, _ = _global(monkeypatch, {'allow_domains': value})
     with pytest.raises(ValueError, match='allow_domains'):
         glb.beginGlobal()
 
 
 def test_secret_policies_need_an_allowlist_and_only_their_names_are_sent(monkeypatch, logs):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, 'secret_policies': ['github']})
+    glb, _ = _global(monkeypatch, {'secret_policies': ['github']})
     with pytest.raises(ValueError, match='allow_domains is empty'):
         glb.beginGlobal()
     cfg = {'secret_policies': ['github'], 'allow_domains': ['github.com']}
@@ -1266,7 +1237,7 @@ def test_the_private_prefix_is_kept_in_the_form_git_matches(monkeypatch, logs, u
     ],
 )
 def test_a_private_clone_setting_that_cannot_work_stops_startup(monkeypatch, logs, cfg, refusal):
-    glb, _ = _global(monkeypatch, {'apikey': _KEY, **_PRIVATE, **cfg})
+    glb, _ = _global(monkeypatch, {**_PRIVATE, **cfg})
     with pytest.raises(ValueError, match=refusal) as refused:
         glb.beginGlobal()
     assert 'ghp_' not in str(refused.value) and 'abcdefgh' not in str(refused.value)
@@ -1687,7 +1658,7 @@ def test_end_global_logs_a_failed_client_close(monkeypatch, logs):
 def test_two_callers_on_one_global_get_two_sessions_and_never_each_others(monkeypatch, logs):
     # Step 1: one IGlobal, two callers, each with the state the server keeps for them
     client = _Client(_Session('sb-a'), _Session('sb-b'))
-    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb, _ = _global(monkeypatch, {}, client)
     glb.beginGlobal()
     alice_state, bob_state = _FakeState(), _FakeState()
     alice, bob = _request(glb, alice_state), _request(glb, bob_state)
@@ -2104,7 +2075,7 @@ def test_edits_of_one_file_from_two_requests_of_the_caller_keep_both_changes(mon
 def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch, logs):
     # After two callers' calls, the IGlobal holds only its configuration's client and settings
     client = _Client(_Session('sb-a'), _Session('sb-b'))
-    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb, _ = _global(monkeypatch, {}, client)
     glb.beginGlobal()
     before = dict(vars(glb))
     for _ in range(2):
@@ -2905,7 +2876,7 @@ def test_the_session_field_lists_every_value_the_node_reports():
     assert inst_mod._SESSION_EVENT['enum'] == ['created', 'resumed', 'replaced', 'ended']
 
 
-def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
+def test_every_field_the_editor_offers_is_read_by_the_node_and_none_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
     # The node's own settings; the connection's fields (tenki_connection.*) are checked in test_tool_tenki_connection.py
     fields = {name: field for name, field in _SERVICES['propertyDefinitions'].items() if name.startswith('tenki.')}
@@ -2915,9 +2886,7 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
         if f'cfg.{name.removeprefix("tenki.")}' not in source and f"'{name.removeprefix('tenki.')}'" not in source
     ]
     assert unread == []
-    assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
-    # Optional, so a node can leave it empty and run on its connection; no environment name
-    assert 'required' not in fields['tenki.apikey'] and 'env' not in fields['tenki.apikey']
+    assert [name for name, field in fields.items() if field.get('secret')] == []
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}

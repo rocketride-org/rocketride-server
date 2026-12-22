@@ -710,7 +710,7 @@ def door_target(
         'actor_user_id': actor,
         'door': door,
         'control_id': str(getattr(control, 'control_id', '') or getattr(control, 'key', '') or ''),
-        'rung': f'@{getattr(control, "rung", "") or "spec"}',
+        'rung': f'@{getattr(control, "rung", "") or "me"}',
         'limits': dict(limits),
         'owner_kind': owner_kind,
         'owner_id': str(getattr(control, 'owner_id', '') or '') if owner_kind else '',

@@ -23,6 +23,7 @@ import types
 from unittest.mock import MagicMock, patch
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 from nodes.memory_persistent.IGlobal import IGlobal
 from nodes.memory_persistent.IInstance import REDIS_NAMESPACE_PATH, IInstance
@@ -895,18 +896,18 @@ class TestIGlobalLifecycle:
         assert iglobal.redis is None
 
     def test_the_redis_branch_connects_once_per_control(self, monkeypatch):
-        """The redis branch builds the pool from the control's host, port and password."""
+        """The redis branch builds the pool from the control's Redis connection."""
         monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *_: None))
         built = []
         monkeypatch.setattr(
             'nodes.memory_persistent.IGlobal.RedisBackend', lambda **kwargs: built.append(kwargs) or MagicMock()
         )
-        iglobal = IGlobal()
-        iglobal._config_restricted = control_config(
-            'rocketride.memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
-        )
+        served = StandInServer({'memory_redis': {'host': 'cache', 'port': 6380}})
+        iglobal = type('_Node', (IGlobal,), {'server': served})()
+        iglobal._config_restricted = control_config('rocketride.memory_persistent', {'backend': 'redis'})
         iglobal.beginGlobal()
-        assert built == [{'host': 'cache', 'port': 6380, 'password': None}]
+        assert served.fetches == ['memory_redis']
+        assert built == [{'host': 'cache', 'port': 6380, 'password': None, 'username': None, 'ssl': False}]
         redis = iglobal.redis
         iglobal.endGlobal()
         redis.close.assert_called_once()
