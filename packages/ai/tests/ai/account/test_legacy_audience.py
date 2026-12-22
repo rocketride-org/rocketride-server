@@ -167,14 +167,16 @@ async def test_a_registry_file_in_the_retired_spellings_reads_in_the_grammar_and
     feed = [d['teamId'] async for d in backend.iter_enabled()]
     assert sorted(feed) == new
 
-    # Step 3: the next write stores the new form (migrating legacy inline history to history.jsonl)
+    # Step 3: the next write stores the new form. The legacy inline history stays in meta.json (so a rollback
+    # binary still reads it) restamped in the grammar; only the new row appends to history.jsonl
     await backend.set_state('org-1', '=team/team-a', 'acme.proj-1', 'disabled', ACTOR)
     rewritten = json.loads(await store.read_file(path))
     assert sorted(rewritten['publishes']) == new
-    assert 'history' not in rewritten
+    assert {e['teamId'] for e in rewritten['history'] if e.get('teamId')} == set(new)
+    assert 'pendingHistory' not in rewritten
     logged_raw = await store.read_file(hist_path)
     logged = [json.loads(line) for line in logged_raw.splitlines() if line.strip()]
-    assert {e['teamId'] for e in logged if e.get('teamId')} == set(new)
+    assert [e['teamId'] for e in logged] == ['=team/team-a']
     assert not any(old_key in json.dumps(rewritten) + logged_raw for old_key in ('user~', 'team~', '~public'))
 
 
