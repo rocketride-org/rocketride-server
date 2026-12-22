@@ -35,10 +35,13 @@ alongside the agent's required `memory` node:
 {
   "id": "tool_word_1",
   "provider": "rocketride.tool_word",
-  "config": { "type": "rocketride.tool_word" },
+  "config": { "connection": "Microsoft 365", "wordAccess": "write" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
+
+Word (app) is the provider `rocketride.tool_word_app`, with
+`"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "wordAccess": "write" }`.
 
 The agent discovers the `word_*` tools and calls them per its instructions.
 
@@ -46,24 +49,25 @@ The agent discovers the `word_*` tools and calls them per its instructions.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | for `service` | The Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). |
-| `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
-| `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
-| `word.access` | no | `readonly` or `write` (default). Resolved by the shared `WORD` access spec — scopes are never hand-entered. |
+| `connection` | yes | Word: a Microsoft 365 connection. Word (app): a Microsoft 365 users (app) connection. |
+| `userPrincipalName` | Word (app) | The Acting User's UPN; app-only calls target `/users/{upn}`. The connection must allow it. |
+| `wordAccess` | no | `readonly` or `write` (default). Resolved by the shared `WORD` access spec; scopes are never hand-entered. For Word, the connection must allow the level. |
 
 ## Where to get your credentials
 
-Register an app in the **Entra admin center** (`entra.microsoft.com` → App
-registrations), grant it the Graph permission matching the auth mode —
-delegated `Files.Read` / `Files.ReadWrite` for user OAuth, or application
-`Files.Read.All` / `Files.ReadWrite.All` for the Entra app flow, which
-requires admin consent. See
-`microsoft-oauth.md` for the full setup shared by every Microsoft 365 tool
-service (excel, word, onedrive, outlook mail, outlook calendar).
+**Word:** add a Microsoft 365 connection on the connection screen (Settings >
+Agent Connections), allow the `wordAccess` levels the pipeline needs, and sign
+in with Microsoft. The sign-in asks for delegated `Files.Read` (`readonly`) or
+`Files.ReadWrite` (`write`).
 
-Never commit credentials: the app's secret lives in its Microsoft 365 users
-connection (rotate it there), the user mode's token in the node config (encrypted).
+**Word (app):** register an app in the **Entra admin center**
+(`entra.microsoft.com` > App registrations), grant it the application
+permission `Files.Read.All` (`readonly`) or `Files.ReadWrite.All` (`write`)
+with admin consent, and add a Microsoft 365 users (app) connection with its
+tenant ID, client ID, client secret, and the users it allows.
+
+Never commit credentials: they live in the connection, never in the node's
+config.
 
 ## Concurrency
 

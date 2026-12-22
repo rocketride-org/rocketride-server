@@ -261,27 +261,41 @@ def _connection_engine(records):
     )
 
 
-_ACTIVE = {'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active', 'fields': {}}
+#: The caller's own OpenAI connection under the type's standard name, which their lookup finds.
+_ACTIVE = {
+    'id': 'c1',
+    'name': 'OpenAI',
+    'scope': 'user',
+    'type': 'openai',
+    'status': 'active',
+    'fields': {},
+    'used': True,
+}
 
 
 @pytest.mark.asyncio
-async def test_list_components_lists_a_connected_node_with_its_type_and_no_wiring():
+async def test_list_components_lists_a_connected_node_with_its_type_and_name_and_no_wiring():
     engine = _connection_engine([_ACTIVE])
     registry = ToolRegistry()
     introspection.register(registry)
 
     result = await registry.handler('list_components')(engine, None, {})
 
-    by_name = {c['name']: c for c in result['components']}
-    assert by_name['llm_openai']['connection'] == 'openai'
-    assert 'wiring' not in by_name['llm_openai']
+    listed = {c['name']: c for c in result['components']}.get('llm_openai', {})
+    assert (listed.get('connectionType'), listed.get('connectionName')) == ('openai', 'OpenAI')
+    assert 'connection' not in listed and 'wiring' not in listed
 
 
 @pytest.mark.asyncio
-async def test_list_components_omits_a_connection_node_without_a_connection():
+@pytest.mark.parametrize(
+    'records',
+    [[], [{**_ACTIVE, 'name': 'Mine'}], [{**_ACTIVE, 'used': False}]],
+    ids=['none', 'another name', 'not the one found'],
+)
+async def test_list_components_omits_a_connection_node_its_standard_name_finds_nothing_for(records):
     # Before R276 the node was listed as zero-config, and its start was then
     # refused AUTH_REQUIRED
-    engine = _connection_engine([])
+    engine = _connection_engine(records)
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -306,10 +320,21 @@ async def test_describe_component_of_a_connection_node_has_the_connection_readin
     assert result['ok'] is True
     credentials = result['credentials']
     assert credentials['status'] == 'connected'
-    assert credentials['connection'] == 'openai'
-    assert credentials['setup']['connections'] == [{'id': 'c1', 'name': 'Mine', 'level': 'user'}]
+    assert (credentials.get('connectionType'), credentials.get('connectionName')) == ('openai', 'OpenAI')
+    assert credentials['setup']['connections'] == [{'id': 'c1', 'name': 'OpenAI', 'level': 'user', 'status': 'active'}]
+    assert '"connection": "<name>"' in credentials['setup']['how']
     assert 'wiring' not in credentials
     assert 'auth' not in credentials
+
+
+@pytest.mark.parametrize('tool', ['list_components', 'describe_component', 'validate_pipeline'])
+def test_the_authoring_tools_tell_an_agent_to_name_a_nodes_connection_in_its_config(tool):
+    registry = ToolRegistry()
+    introspection.register(registry)
+
+    description = next(t for t in registry.tools() if t.name == tool).description
+
+    assert '"connection": "<name>"' in description
 
 
 # --- validate_pipeline -----------------------------------------------------
@@ -323,7 +348,7 @@ async def test_validate_pipeline_ok_true_when_no_errors(fake_engine):
 
     result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
-    assert result == {'ok': True, 'errors': [], 'warnings': []}
+    assert result == {'ok': True, 'errors': [], 'warnings': [], 'credentials': []}
     assert fake_engine.validate_calls == [
         {'pipeline': {'pipeline': {'schema': 2, 'source': 'a', 'components': [], 'version': 1}}, 'source': None}
     ]
@@ -379,6 +404,35 @@ async def test_validate_pipeline_ok_false_when_errors(fake_engine):
 
     assert result['ok'] is False
     assert result['errors'] == [{'type': 'x', 'message': 'bad', 'id': '1'}]
+
+
+@pytest.mark.asyncio
+async def test_validate_pipeline_returns_each_nodes_connection_as_the_engine_answers_it(fake_engine):
+    bound = {
+        'node': 'llm_1',
+        'type': 'openai',
+        'label': 'OpenAI',
+        'name': 'OpenAI',
+        'status': 'bound',
+        'level': 'user',
+        'connection': {'id': 'c1', 'name': 'OpenAI'},
+    }
+    unbound = {
+        'node': 'db_1',
+        'type': 'postgres',
+        'label': 'PostgreSQL',
+        'name': None,
+        'status': 'unbound',
+        'reason': 'no_connection_name',
+        'message': 'names no connection',
+    }
+    fake_engine._validate_result = {'errors': [], 'warnings': [], 'credentials': [bound, unbound, 'not an entry']}
+    registry = ToolRegistry()
+    introspection.register(registry)
+
+    result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': {'components': []}})
+
+    assert result.get('credentials') == [bound, unbound]
 
 
 @pytest.mark.asyncio
@@ -664,4 +718,4 @@ async def test_validate_pipeline_reports_an_unknown_provider_once(fake_engine):
 
     result = await registry.handler('validate_pipeline')(fake_engine, None, {'pipeline': pipeline})
 
-    assert result == {'ok': False, 'errors': [error], 'warnings': []}
+    assert result == {'ok': False, 'errors': [error], 'warnings': [], 'credentials': []}

@@ -103,8 +103,8 @@ async def _drain(ts) -> None:
 async def _live_control_on(ts, ring, row_id: str, project_id: str = 'docBrain'):
     """Start one control and resolve its prompt onto ``row_id``, as a start on that connection would.
 
-    The value is built by hand in the shape a start gives it (the node, the control, the type, the scopes and the
-    connection's id), so the case reads nothing a later version added to it.
+    The value is built by hand in the shape a start gives it (the node, the control, the type and the connection's
+    id), so the case reads nothing a later version added to it.
 
     Args:
         ts: The task server.
@@ -121,7 +121,6 @@ async def _live_control_on(ts, ring, row_id: str, project_id: str = 'docBrain'):
         'node': 'prompt_1',
         'control': control.control_id,
         'type': account.provider,
-        'scopes': [],
         'connection': CONNECTION,
     }
     control.credentials = {'prompt_1': NodeCredential(account, NodeScopes(), value)}
@@ -359,6 +358,32 @@ async def test_a_disable_stops_a_listener_whose_engine_is_still_starting(
 
     assert body['status'] == 'disabled'
     assert stopped == [(control.key, 'connection revoked')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['delete', 'disable'])
+async def test_a_revocation_ends_an_idle_live_control_on_the_row(
+    catalog, engines, file_keyring, released, monkeypatch, how
+):
+    """No request is under way: the control still goes, and the reply counts it ended.
+
+    Kept, its next request would build an IGlobal whose fetch is refused, and so would every one after it.
+    """
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    stopped = _recorded_stops(ts, monkeypatch)
+
+    if how == 'delete':
+        body = await _call(conn, 'delete', credentialId=created['id'])
+    else:
+        body = await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert stopped == [(control.key, 'connection revoked')]
+    assert (body['released'], body['stillHeld'], body['ended']) == (1, 0, 1)
 
 
 @pytest.mark.asyncio

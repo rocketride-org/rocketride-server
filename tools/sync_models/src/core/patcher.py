@@ -21,18 +21,19 @@ list; it is never read as a model and never touched.
 Reading
 -------
 Each branch but ``custom`` becomes one profile, keyed by its model id, in the
-shape the merger works on: ``title`` (without the deprecated mark), ``model``
-(the branch key), ``modelTotalTokens`` / ``modelOutputTokens`` when pinned,
+shape the merger works on: ``title``, ``model`` (the branch key),
+``modelTotalTokens`` / ``modelOutputTokens`` when pinned,
 ``capabilities.reasoning`` when a ``reasoning`` constant is pinned, and
-``deprecated`` when the title carries `` (deprecated)``. A branch records
-nothing about where it came from, so every profile reads as
-``modelSource: manual``: the provider's own API has authority over it, a
-fallback source (OpenRouter, LiteLLM) has none.
+``deprecated`` when the branch carries ``"deprecated": true`` beside its
+title. A branch records nothing about where it came from, so every
+profile reads as ``modelSource: manual``: the provider's own API has authority
+over it, a fallback source (OpenRouter, LiteLLM) has none.
 
 Writing
 -------
 ``patch()`` is the only way this tool writes a services file. It edits the
-text in place: a constant's value, a title's deprecated mark, an inserted
+text in place: a constant's value, a branch's ``deprecated`` flag (on its own
+line after the title, or beside the title on a one-line branch), an inserted
 constant, an inserted branch. Every other byte (comments, formatting,
 the other members) is left as it was, and the result is checked to differ
 from the original only inside the selector. A write never deletes a branch
@@ -70,8 +71,8 @@ SELECTOR = 'model'
 #: The branch that takes a model id the catalogue does not list; never read or written
 CUSTOM_BRANCH = 'custom'
 
-#: How a branch title marks a retired model
-DEPRECATED_SUFFIX = ' (deprecated)'
+#: The branch member that marks a retired model
+DEPRECATED_FLAG = 'deprecated'
 
 #: The constants a sync writes into a branch, in the order a branch lists them
 MODEL_CONSTANTS = ('modelTotalTokens', 'modelOutputTokens', 'reasoning')
@@ -159,6 +160,12 @@ def _constant_entries(branch: jsonc.Node) -> Dict[str, jsonc.Node]:
         if name is not None and kind is not None and kind.value == 'constant' and entry.get('default') is not None:
             found[str(name.value)] = entry
     return found
+
+
+def _flagged(branch: jsonc.Node) -> bool:
+    """Tell whether a branch carries ``"deprecated": true``."""
+    flag = branch.get(DEPRECATED_FLAG)
+    return flag is not None and flag.value is True
 
 
 def _constant_text(name: str, value: Any) -> str:
@@ -374,10 +381,8 @@ class ModelSelector:
             if key == CUSTOM_BRANCH:
                 continue
             title_node = node.get('title')
-            title = str(title_node.value) if title_node is not None else key
-            deprecated = title.endswith(DEPRECATED_SUFFIX)
             profile: Dict[str, Any] = {
-                'title': title[: -len(DEPRECATED_SUFFIX)] if deprecated else title,
+                'title': str(title_node.value) if title_node is not None else key,
                 'model': key,
                 'modelSource': 'manual',
             }
@@ -387,7 +392,7 @@ class ModelSelector:
                     profile[name] = constants[name]
             if 'reasoning' in constants:
                 profile['capabilities'] = {'reasoning': bool(constants['reasoning'])}
-            if deprecated:
+            if _flagged(node):
                 profile['deprecated'] = True
             out[key] = profile
         return out
@@ -420,7 +425,7 @@ class ModelSelector:
         Tell whether a change to a profile field is written into the branch.
 
         A branch records its token limits and reasoning (where the node carries
-        them) and the deprecated mark. Nothing else of a profile has a place in it:
+        them) and the deprecated flag. Nothing else of a profile has a place in it:
         ``modelSource``, ``deprecatedBy`` and ``migration`` are not written.
 
         Args:
@@ -445,21 +450,103 @@ class ModelSelector:
             return '\r'
         return '\n'
 
-    def _title_edit(
+    def _deprecation_edits(
         self, key: str, branch: jsonc.Node, profile: Dict[str, Any], protected: bool
-    ) -> Optional[Tuple[int, int, str]]:
-        """The edit that marks a branch deprecated as its profile says, or None; a mark is never lifted."""
+    ) -> List[Tuple[int, int, str]]:
+        """
+        The edits that set a branch's ``deprecated`` flag as its profile says.
+
+        A protected branch keeps what it has.
+
+        Args:
+            key: The branch's model id, for messages
+            branch: The branch object
+            profile: Its profile, in the merger's shape
+            protected: True when the branch's mark is never changed
+
+        Returns:
+            The edits; empty when the branch is as its profile says
+
+        Raises:
+            FormatError: The branch must be flagged and has no title to place the flag after
+        """
         title_node = branch.get('title')
-        title = str(title_node.value) if title_node is not None else None
-        marked = title is not None and title.endswith(DEPRECATED_SUFFIX)
-        # Only a human lifts a mark: a profile without "deprecated" leaves one standing
-        wanted = marked if protected else marked or bool(profile.get('deprecated'))
-        if wanted == marked:
-            return None
-        if title_node is None:
-            raise FormatError(f'sync_models cannot mark branch {key!r} of {self.path}: it has no title')
-        new_title = title + DEPRECATED_SUFFIX if wanted else title[: -len(DEPRECATED_SUFFIX)]
-        return title_node.start, title_node.end, json.dumps(new_title, ensure_ascii=False)
+        flagged = _flagged(branch)
+        wanted = flagged if protected else bool(profile.get('deprecated'))
+        edits: List[Tuple[int, int, str]] = []
+        if wanted and not flagged:
+            flag = branch.get(DEPRECATED_FLAG)
+            if flag is not None:
+                edits.append((flag.start, flag.end, 'true'))
+            elif title_node is None:
+                raise FormatError(f'sync_models cannot flag branch {key!r} of {self.path}: it has no title')
+            else:
+                edits.extend(self._flag_insertion(branch, title_node))
+        elif flagged and not wanted:
+            edits.append(self._flag_removal(branch))
+        return edits
+
+    def _flag_insertion(self, branch: jsonc.Node, title_node: jsonc.Node) -> List[Tuple[int, int, str]]:
+        """
+        The edits that add ``"deprecated": true`` after a branch's title.
+
+        On its own line, at the title's indent, when the title starts its line and
+        ends it (a comment on the title's line stays there); beside the title otherwise.
+
+        Args:
+            branch: The branch object
+            title_node: Its title's value
+
+        Returns:
+            The edits
+        """
+        member = f'"{DEPRECATED_FLAG}": true'
+        indent = jsonc.line_indent(self.text, branch.key_start('title'))
+        if indent is not None:
+            try:
+                line_end, comma = self._line_end_after(title_node.end)
+            except FormatError:
+                line_end, comma = None, False
+            if line_end is not None:
+                line = f'{self._newline()}{indent}{member}'
+                if comma:
+                    return [(line_end, line_end, line + ',')]
+                return [(title_node.end, title_node.end, ','), (line_end, line_end, line)]
+        return [(title_node.end, title_node.end, f', {member}')]
+
+    def _flag_removal(self, branch: jsonc.Node) -> Tuple[int, int, str]:
+        """
+        The edit that removes a branch's ``deprecated`` member.
+
+        A member on a line of its own goes with its line; one beside other members
+        goes with the separator before it (or after it, when it comes first).
+
+        Args:
+            branch: The branch object, which carries the member
+
+        Returns:
+            The edit
+        """
+        index = max(i for i, (name, _start, _value) in enumerate(branch.members) if name == DEPRECATED_FLAG)
+        _name, start, flag = branch.members[index]
+        text = self.text
+        indent = jsonc.line_indent(text, start)
+        if indent is not None:
+            try:
+                line_end, comma = self._line_end_after(flag.end)
+            except FormatError:
+                line_end, comma = None, False
+            if line_end is not None and comma:
+                width = 2 if text.startswith('\r\n', line_end) else 1 if line_end < len(text) else 0
+                return start - len(indent), line_end + width, ''
+        if index > 0:
+            return branch.members[index - 1][2].end, flag.end, ''
+        if index + 1 < len(branch.members):
+            return start, branch.members[index + 1][1], ''
+        end = flag.end
+        while end < len(text) and text[end] in ' \t':
+            end += 1
+        return start, end + 1 if text.startswith(',', end) else flag.end, ''
 
     def _constant_edits(self, branch: jsonc.Node, wanted: Dict[str, Any]) -> List[Tuple[int, int, str]]:
         """The edits that set a branch's constants to ``wanted``: values replaced, missing ones inserted."""
@@ -501,18 +588,18 @@ class ModelSelector:
         return edits
 
     def _render_branch(self, key: str, profile: Dict[str, Any], indent: str, unit: str) -> str:
-        """Render a new branch at ``indent``: its title and the node's constants, nothing else."""
-        title = str(profile.get('title') or key)
-        if profile.get('deprecated') and not title.endswith(DEPRECATED_SUFFIX):
-            title += DEPRECATED_SUFFIX
+        """Render a new branch at ``indent``: its title, its deprecated flag and the node's constants, nothing else."""
+        title = json.dumps(str(profile.get('title') or key), ensure_ascii=False)
+        flag = f'"{DEPRECATED_FLAG}": true' if profile.get('deprecated') else None
         constants = _profile_constants(profile, self.constants)
         head = f'{json.dumps(key, ensure_ascii=False)}: '
         if not constants:
-            return head + f'{{ "title": {json.dumps(title, ensure_ascii=False)} }}'
+            return head + f'{{ "title": {title}{", " + flag if flag else ""} }}'
         newline = self._newline()
         lines = [
             '{',
-            f'{indent}{unit}"title": {json.dumps(title, ensure_ascii=False)},',
+            f'{indent}{unit}"title": {title},',
+            *([f'{indent}{unit}{flag},'] if flag else []),
             f'{indent}{unit}"properties": [',
             f',{newline}'.join(f'{indent}{unit}{unit}{_constant_text(n, v)}' for n, v in constants.items()),
             f'{indent}{unit}]',
@@ -561,9 +648,8 @@ class ModelSelector:
         """
         The edits that add new branches, in the given order.
 
-        They go immediately before ``custom`` when it is present, wherever it sits;
-        otherwise after the last member, past its comma and any comment on its line,
-        so a comment stays with the branch it follows. No existing member moves.
+        They go before the selector's first member: a selector lists current models
+        newest first, and a new model is the newest. No existing member moves.
         """
         if self.held_leaves:
             raise FormatError(
@@ -585,25 +671,12 @@ class ModelSelector:
         else:
             unit = '\t'
 
-        custom = next((start for key, start, _node in members if key == CUSTOM_BRANCH), None)
-        if custom is not None:
-            indent = jsonc.line_indent(self.text, custom)
-            if indent is None:
-                raise self._not_one_per_line()
-            rendered = [self._render_branch(key, profiles[key], indent, unit) for key in keys]
-            return [(custom, custom, ''.join(f'{text},{newline}{indent}' for text in rendered))]
-
-        _key, last_start, last = members[-1]
-        indent = jsonc.line_indent(self.text, last_start)
+        _key, first, _node = members[0]
+        indent = jsonc.line_indent(self.text, first)
         if indent is None:
             raise self._not_one_per_line()
         rendered = [self._render_branch(key, profiles[key], indent, unit) for key in keys]
-        line_end, comma = self._line_end_after(last.end)
-        body = newline + indent + f',{newline}{indent}'.join(rendered)
-        if comma:
-            # A trailing comma stays the file's style
-            return [(line_end, line_end, body + ',')]
-        return [(last.end, last.end, ','), (line_end, line_end, body)]
+        return [(first, first, ''.join(f'{text},{newline}{indent}' for text in rendered))]
 
     def current_constants(self, key: str) -> Dict[str, Any]:
         """
@@ -631,17 +704,17 @@ class ModelSelector:
         """
         Return the file's text with its branches set to ``updated_profiles``.
 
-        A profile whose branch exists sets that branch's constants and deprecated
-        mark; one with no branch becomes a new branch, inserted before ``custom``
-        (or after the last member) in sorted model-id order, so a repeated run writes the same
+        A profile whose branch exists sets that branch's constants and
+        ``deprecated`` flag; one with no branch becomes a new branch, inserted before the
+        selector's first member in sorted model-id order, so a repeated run writes the same
         bytes. A branch absent from ``updated_profiles`` is left as it is: a
-        write never deletes one. ``custom`` is never touched, a protected branch
-        is never marked deprecated, and no mark is ever lifted (only a human
-        lifts one).
+        write never deletes one. ``custom`` is never touched, and a protected
+        branch's flag is never changed. The merger keeps a branch's flag on its
+        profile (a branch records no author for it), so a sync never lifts one.
 
         Args:
             updated_profiles: model id -> profile, in the merger's shape
-            protected_profile_keys: Model ids whose deprecated mark is never changed
+            protected_profile_keys: Model ids whose deprecated flag is never changed
 
         Returns:
             The new text (the original text when nothing changes)
@@ -667,9 +740,7 @@ class ModelSelector:
             if branch is None:
                 new_keys.append(key)
                 continue
-            title_edit = self._title_edit(key, branch, profile, key in protected)
-            if title_edit is not None:
-                edits.append(title_edit)
+            edits.extend(self._deprecation_edits(key, branch, profile, key in protected))
             wanted = _profile_constants(profile, self.constants)
             self._refuse_held_limits(key, self.current_constants(key), wanted)
             edits.extend(self._constant_edits(branch, wanted))
@@ -756,7 +827,7 @@ def patch(
     Args:
         file_path: Path to the services file
         updated_profiles: model id -> profile, in the merger's shape
-        protected_profile_keys: Model ids whose deprecated mark is never changed
+        protected_profile_keys: Model ids whose deprecated flag is never changed
         dry_run: If True, return the new text without writing it
 
     Returns:

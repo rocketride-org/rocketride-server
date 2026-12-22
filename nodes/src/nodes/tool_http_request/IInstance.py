@@ -28,9 +28,10 @@ Exposes a single ``http_request`` tool that can call public HTTP API endpoints.
 Security guardrails (allowed methods, URL whitelist, rate limits and
 public-network-only destinations) are enforced before every request. The
 methods, the whitelist, the credential and the limits are the control's
-configuration (``IGlobal``), so a call's settings cannot widen them. A
-credential configured on the node replaces per-call auth; default headers are
-merged under the call's.
+configuration (``IGlobal``), so a call's settings cannot widen them. The
+node's HTTP API connection's credential replaces per-call auth; default
+headers, with the connection's secret headers over them, are merged under the
+call's, and a call may not set a secret header's name.
 """
 
 from __future__ import annotations
@@ -162,10 +163,10 @@ class IInstance(IInstanceBase):
         enabled_methods = set(guardrails.enabled_methods or ())
         default_headers = dict(guardrails.default_headers or {})
 
-        # A configured credential is the only credential: reject per-call auth
+        # The connection's credential is the only credential: reject per-call auth
         # before shortcuts fold it into the canonical ``auth`` object.
         if config_auth is not None:
-            _reject_per_call_auth(args, config_auth)
+            _reject_per_call_auth(args, config_auth, guardrails.secret_header_names)
 
         # Expand convenience shortcuts into canonical form
         _normalize_shortcuts(args)
@@ -303,20 +304,21 @@ class IInstance(IInstanceBase):
         return resolved_url
 
 
-def _reject_per_call_auth(args, config_auth):
-    """Refuse any caller-supplied credential while the node carries its own.
+def _reject_per_call_auth(args, config_auth, secret_header_names):
+    """Refuse any caller-supplied credential while the node sends its connection's.
 
     Covers the shortcuts, the advanced ``auth`` object (``type: none`` is
-    harmless and allowed), the ``Authorization`` header, and the header the
-    configured API key occupies, so the caller can neither replace nor
-    shadow the configured credential.
+    harmless and allowed), the ``Authorization`` header, the header the
+    connection's API key occupies, and the connection's secret headers
+    (``secret_header_names``, lower-cased), so the caller can neither replace
+    nor shadow the connection's credential.
     """
     supplied = [key for key in ('bearer_token', 'basic_auth') if args.get(key) is not None]
     auth = args.get('auth')
     if auth is not None and not (isinstance(auth, dict) and str(auth.get('type', 'none')).strip().lower() == 'none'):
         supplied.append('auth')
 
-    reserved = set(_CREDENTIAL_HEADERS)
+    reserved = set(_CREDENTIAL_HEADERS) | set(secret_header_names)
     if config_auth.get('type') == 'api_key':
         reserved.add(str(config_auth['api_key']['key']).lower())
     headers = args.get('headers')
