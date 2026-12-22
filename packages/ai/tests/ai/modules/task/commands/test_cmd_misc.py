@@ -2487,7 +2487,7 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
             conn._account_info = _user('user-2')
 
     connections.hook = signed_in_again
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2527,7 +2527,7 @@ async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_ac
             conn._account_info = after
 
     connections.hook = refreshed
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2555,7 +2555,7 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
         return found
 
     monkeypatch.setattr(cmd_misc, 'check_credentials', checked_then_signed_in_again)
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2605,7 +2605,7 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_m
             conn._account_info = session(['team-2', 'team-1'])
 
     connections.hook = refreshed
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2630,7 +2630,7 @@ async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keep
             raise OSError('the keyring file at /secret/path cannot be read')
 
     connections.hook = silent
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2659,7 +2659,7 @@ async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another
         return await checked(*args, **kwargs)
 
     monkeypatch.setattr(cmd_misc, 'check_credentials', replaced_then_checked)
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': [_qdrant('short_1', 'absent')]}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [_qdrant('short_1', 'absent'), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
