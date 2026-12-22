@@ -309,17 +309,16 @@ test('a consent:shown reported while telemetry is off is not held for a later bi
 	});
 });
 
-test('dropTelemetryHold drops pending captures and the mirrored hold without delivering', async () => {
-	const tab = session();
+test('without an opt-in a capture waits in memory only: nothing is stored, what an earlier load stored is removed, and dropTelemetryHold empties the queue', async () => {
+	const tab = session(heldEntry());
 	const { win } = page();
 	await withGlobals({ window: win, document: docHidden, sessionStorage: tab.storage }, () => {
 		resetTelemetryHostForTests();
 		shellReporter()('auth:start', { register: false, auto: false });
 		assert.equal(peekQueuedCaptures().length, 1);
-		assert.ok(tab.data.has(HOLD_STORAGE_KEY));
+		assert.equal(tab.data.has(HOLD_STORAGE_KEY), false);
 		dropTelemetryHold();
 		assert.deepEqual(peekQueuedCaptures(), []);
-		assert.equal(tab.data.has(HOLD_STORAGE_KEY), false);
 	});
 });
 

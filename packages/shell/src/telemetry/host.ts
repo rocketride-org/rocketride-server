@@ -70,6 +70,8 @@ function newQueue(): SdkQueue {
 		// captures must stay in memory and never touch the host's hold (the
 		// retired channel made the same exception, for the same reason).
 		...(isEmbeddedDevShell() ? { storage: null } : {}),
+		// The cookie policy: nothing is stored for analytics without an opt-in.
+		mayStore: () => getConsentState() === 'accepted',
 		init: () => {
 			if (!transport) {
 				// The chunk is not in yet: the hold covers a teardown; the start retries when it lands.

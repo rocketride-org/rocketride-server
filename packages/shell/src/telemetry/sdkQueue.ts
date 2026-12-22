@@ -15,7 +15,8 @@
 // imported posthog-js — pagehide started the SDK synchronously and beaconed
 // the replay. A lazy chunk cannot promise that: an OAuth redirect or tab close
 // that lands before the chunk does would drop the queue. So every pending
-// capture is also MIRRORED to sessionStorage at enqueue time (never at
+// capture of a visitor who opted in is also MIRRORED to sessionStorage at enqueue time (nothing is
+// stored for anyone else: their queue is memory only and a teardown before the chunk loses it; never at
 // pagehide — teardown handlers don't run on crash/kill), with the semantics
 // the retired TelemetryChannel proved: bounded buffer, TTL, per-entry ids, a
 // corrupt mirror reads as empty. The next page load of the tab drains the
@@ -64,6 +65,8 @@ export type SdkQueueDeps = {
 	onFailure(): void;
 	/** Where the hold is mirrored (default: the tab's sessionStorage; null = memory only). */
 	storage?: HoldStorage | null;
+	/** Whether the visitor allows storing on the device; until then the hold is memory only. Default: allowed. */
+	mayStore?: () => boolean;
 	/** The clock (tests inject one). */
 	now?: () => number;
 };
@@ -185,6 +188,7 @@ export class SdkQueue {
 		this.deps = deps;
 		this.storage = 'storage' in deps ? deps.storage || null : defaultStorage();
 		this.now = deps.now ?? (() => Date.now());
+		if (!this.mayStore()) this.clearMirror(); // what an earlier version, or an opt-in since withdrawn, left
 		this.dropLegacyMirrors();
 		const { entries, normalized } = this.readMirror();
 		this.inherited = entries;
@@ -193,6 +197,10 @@ export class SdkQueue {
 			// load after it replay the SAME uuid (and dedupe) instead of minting another one each time.
 			this.persist();
 		}
+	}
+
+	private mayStore(): boolean {
+		return this.deps.mayStore?.() ?? true;
 	}
 
 	/**
@@ -357,7 +365,7 @@ export class SdkQueue {
 
 	/** Mirror the held captures (inherited first, bounded) to storage. Never throws. */
 	private persist(): void {
-		if (!this.storage) return;
+		if (!this.storage || !this.mayStore()) return;
 		try {
 			this.storage.setItem(HOLD_STORAGE_KEY, JSON.stringify([...this.inherited, ...this.held].slice(-HOLD_MAX)));
 		} catch {
