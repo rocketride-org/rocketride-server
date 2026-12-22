@@ -130,18 +130,25 @@ def test_a_pipe_without_its_format_marker_is_not_ready(tmp_path):
     assert '"schema": 2' in note
 
 
-def test_a_marked_pipe_and_a_file_that_is_no_pipe_pass(tmp_path):
-    """The door passes a pipe carrying the marker and a .pipe that is not a runnable pipe at all."""
+@pytest.mark.parametrize(
+    ('raw', 'words'),
+    [
+        ('not json', 'is not valid JSON'),
+        (json.dumps([{'project_id': 'p1', 'schema': 2}]), 'holds no pipeline object'),
+        (json.dumps({'schema': 2, 'components': []}), 'names no "project_id"'),
+    ],
+)
+def test_a_file_that_is_no_runnable_pipe_is_refused_naming_it(tmp_path, raw, words):
+    """The door refuses a .pipe that could never run, as the deploy does, beside a marked pipe that passes."""
     files = {
         'pipes/ingest.pipe': json.dumps({'project_id': 'p1', 'schema': 2, 'components': []}),
-        'pipes/notes.pipe': 'not json',
-        'pipes/draft.pipe': json.dumps({'components': []}),
+        'pipes/notes.pipe': raw,
     }
     _write_app(str(tmp_path), _GOOD, files)
 
-    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    note = _failed(_app_pack.verify_app_source(str(tmp_path), 'apps/clock')).get('pipes', '')
 
-    assert report.ok, _failed(report)
+    assert 'apps/clock/pipes/notes.pipe' in note and words in note
 
 
 def test_a_true_marker_is_no_number(tmp_path):
@@ -202,15 +209,15 @@ def test_a_marker_that_is_no_integer_value_of_at_least_2_is_no_marker(tmp_path, 
 def test_a_marked_pipe_holding_floats_elsewhere_passes(tmp_path):
     """Floats, NaN and infinities outside the marker do not touch the verdict."""
     pipe = '{"pipeline":{"project_id":"p","schema":2,"rate":0.5,"cap":1e3,"gap":NaN,"top":-Infinity,"note":"NaN 2.0"}}'
-    _write_app(str(tmp_path), _GOOD, {'a.pipe': pipe, 'notes.pipe': 'NaN is no number, and 2.5 is no marker'})
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': pipe})
 
     report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
 
     assert report.ok, _failed(report)
 
 
-def test_a_pipe_nested_too_deeply_to_decode_is_passed_over(tmp_path):
-    """A .pipe the JSON decoder gives up on is no runnable pipe, as at the door, and verify still reports.
+def test_a_pipe_nested_too_deeply_to_decode_is_refused(tmp_path):
+    """A .pipe the JSON decoder gives up on could never run, as at the door, and verify still reports.
 
     The decoder raises RecursionError, which is neither OSError nor ValueError, so it must be caught
     by name for ``verify_app_source`` to return a report instead of raising.
@@ -220,7 +227,7 @@ def test_a_pipe_nested_too_deeply_to_decode_is_passed_over(tmp_path):
 
     report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
 
-    assert report.ok, _failed(report)
+    assert 'apps/clock/deep.pipe' in _failed(report).get('pipes', '')
 
 
 def test_a_selection_over_the_size_cap_is_refused_without_reading_its_pipes(tmp_path, monkeypatch):

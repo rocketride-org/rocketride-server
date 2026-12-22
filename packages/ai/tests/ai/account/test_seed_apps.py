@@ -431,9 +431,9 @@ def store(monkeypatch):
 
 
 def _app_with_pipes(static_apps, pipe_bytes=PIPE_BYTES):
-    """A built bundle plus the source folder registerApp.js writes beside it (one runnable pipe, one broken)."""
+    """A built bundle plus the source folder registerApp.js writes beside it (one runnable pipe)."""
     _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
-    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: pipe_bytes, 'notes/broken.pipe': b'{nope'})
+    _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', {PIPE_PATH: pipe_bytes})
 
 
 @pytest.mark.asyncio
@@ -513,7 +513,6 @@ async def test_a_seeded_version_records_what_its_pipes_use_as_a_deploy_of_them_r
     files = {
         PIPE_PATH: _connected_pipe_bytes('home-query', 'Anthropic'),
         'shared/other.pipe': _connected_pipe_bytes('home-other', 'Corp'),
-        'notes/broken.pipe': b'{nope',
     }
     _write(static_apps / APP_ID, {'remoteEntry.js': b'a'})
     _write(static_apps / f'{APP_ID}{seed_apps.SOURCE_SUFFIX}', files)
@@ -543,7 +542,7 @@ async def test_a_pipe_with_a_node_that_takes_a_connection_and_names_none_is_refu
     import io
     import zipfile
 
-    from ai.account.app_deploy import pipes_of_zip, unmarked_pipe
+    from ai.account.app_deploy import unmarked_pipe
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import CredentialDecl, ScopeField
 
@@ -560,7 +559,7 @@ async def test_a_pipe_with_a_node_that_takes_a_connection_and_names_none_is_refu
         for rel in sorted(files):
             archive.writestr(rel, files[rel])
     with zipfile.ZipFile(data) as archive:
-        deployed = unmarked_pipe(archive, pipes_of_zip(archive))
+        deployed = unmarked_pipe(archive)
     assert deployed is not None and deployed.startswith('shared/unnamed.pipe: Node "llm_1" takes a')
     registry = _OrgRegistry()
 

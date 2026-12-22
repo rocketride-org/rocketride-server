@@ -664,27 +664,55 @@ def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(mon
         return real_read(self, name, pwd)
 
     monkeypatch.setattr(zipfile.ZipFile, 'read', counted)
-    assert unmarked_pipe(archive, pipes) is None
+    assert unmarked_pipe(archive) is None
     # Fifty entries, fifty reads, each through its own ZipInfo: not fifty times fifty, and never by name
     assert len(reads) == 50
     assert all(isinstance(name, zipfile.ZipInfo) for name in reads)
 
 
+def test_the_first_pipe_in_zip_order_is_refused_listed_or_not():
+    """A listed unmarked pipe before an unlisted one is the one named, as the clients' verifyApp walk names it."""
+    import zipfile
+
+    from ai.account.app_deploy import unmarked_pipe
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('pipelines/a.pipe', json.dumps({'project_id': 'a', 'components': []}))
+        archive.writestr('pipelines/b.pipe', 'not json')
+    assert unmarked_pipe(zipfile.ZipFile(io.BytesIO(buffer.getvalue()))) == f'pipelines/a.pipe: {FORMAT_MARKER_MISSING}'
+
+
 @pytest.mark.parametrize(
-    'raw',
+    ('raw', 'problem'),
     [
-        pytest.param(json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]), id='a list at the root'),
-        pytest.param('// a comment\n{"schema": 2, "project_id": "commented", "components": []}', id='not strict JSON'),
+        pytest.param(
+            json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]),
+            'This file holds no pipeline object, so it can never run as a pipeline',
+            id='a list at the root',
+        ),
+        pytest.param(
+            '// a comment\n{"schema": 2, "project_id": "commented", "components": []}',
+            'This file is not valid JSON, so it can never run as a pipeline',
+            id='not strict JSON',
+        ),
+        pytest.param(
+            json.dumps({'schema': 2, 'components': []}),
+            'This pipeline names no "project_id", so it can never run',
+            id='no project_id',
+        ),
     ],
 )
 @pytest.mark.asyncio
-async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store, raw):
-    """No pipeline object, no runnable pipe: the deploy leaves the file out of the version's pipes and raises nothing."""
+async def test_add_refuses_a_pipe_it_cannot_list_naming_the_file(registry, content_store, raw, problem):
+    """A .pipe that is no JSON pipe with a project_id could never run: the deploy refuses it, naming the file."""
     data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/odd.pipe': raw})
     result = await handle_app_add(_FakeConn(), _add_request(data=data))
 
-    assert result['success'] is True
-    assert [pipe['path'] for pipe in registry.publish_calls[0]['metadata']['pipes']] == ['pipelines/summarize.pipe']
+    assert result['success'] is False
+    assert result['message'] == f'pipelines/odd.pipe: {problem}'
+    assert registry.publish_calls == [] and _written(content_store) == {}
 
 
 @pytest.mark.asyncio
