@@ -2403,7 +2403,7 @@ class TestRunEnvironment:
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         self._installed(run.site, 'pyjwt', '2.4.0')
-        run.rewrite_base = 'pyjwt==9.9\n'
+        run.rewrite_base = 'pyjwt==2.0.0\n'
         run.fail.add('nodes-under-base')
 
         depends.ensure_constraints()
@@ -2413,7 +2413,7 @@ class TestRunEnvironment:
         assert under_base.base_text == self.BASE_PINS
         own = run.env / 'cache' / 'base-constraints.txt'
         assert own.read_text(encoding='utf-8') == self.BASE_PINS
-        # And so is what compares the run's pins with the base's: pyjwt moved from 2.4.0, not from 9.9
+        # And so is what compares the run's pins with the base's: pyjwt moved from 2.4.0, not from the rewritten 2.0.0
         assert depends._moved_base_pins() == ['pyjwt==2.0.0']
         assert not (run.env / 'cache' / 'base-constraints.txt.tmp').exists()
 
