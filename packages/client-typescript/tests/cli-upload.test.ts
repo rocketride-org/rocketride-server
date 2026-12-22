@@ -283,3 +283,33 @@ describe('rocketride upload: an entry the system cannot stat costs nothing else'
 		expect(sent.sort()).toEqual(['good.txt', 'linked.txt']);
 	});
 });
+
+describe('rocketride upload --pipeline: a signal still stops the run it started', () => {
+	// Failed first: the signal handler only disconnected and exited, so the
+	// terminate in the upload's finally never ran and the upload-<uuid> run stayed live
+	it('terminates the run during the shutdown a signal runs, and only once', async () => {
+		const pipe = write('echo.pipe', JSON.stringify({ components: [] }));
+		const terminate = jest.fn(async (_token: string) => undefined);
+		let terminatedBeforeExit = 0;
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				use: jest.fn(async (options: { token: string }) => ({ token: options.token })),
+				sendFiles: jest.fn(async () => {
+					// What the SIGINT/SIGTERM handler runs before process.exit()
+					await common.shutdown();
+					terminatedBeforeExit = terminate.mock.calls.length;
+					return [];
+				}),
+				terminate,
+			} as unknown as RocketRideClient;
+		});
+
+		const program = new Command();
+		registerTaskCommands(program);
+		await program.parseAsync(['upload', write('a.txt'), '--pipeline', pipe], { from: 'user' });
+
+		expect(terminatedBeforeExit).toBe(1);
+		expect(terminate).toHaveBeenCalledTimes(1);
+		expect(terminate.mock.calls[0][0]).toMatch(/^upload-/);
+	});
+});

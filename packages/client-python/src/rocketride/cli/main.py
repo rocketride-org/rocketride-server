@@ -53,6 +53,7 @@ import argparse
 import asyncio
 import os
 import re
+import signal
 import sys
 from typing import List, Set
 
@@ -887,6 +888,51 @@ def _is_local_only_command(argv: list) -> bool:
     return command in _LOCAL_ONLY_COMMANDS
 
 
+def _run(args) -> int:
+    """
+    Run the command, letting SIGTERM end it the way Ctrl+C does.
+
+    SIGTERM cancels the command instead of killing the process, so its
+    ``finally`` blocks still run (``upload --pipeline`` stops the run it
+    started), then exits 143. A second SIGTERM kills at once.
+
+    Args:
+        args: Parsed argparse namespace.
+
+    Returns:
+        Exit code.
+    """
+    terminated = False
+
+    async def command() -> int:
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+
+        def on_sigterm(signum, frame) -> None:
+            nonlocal terminated
+            terminated = True
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            loop.call_soon_threadsafe(task.cancel)
+
+        try:
+            previous = signal.signal(signal.SIGTERM, on_sigterm)
+        except ValueError:
+            # Not the main thread, where signals cannot be caught
+            return await _dispatch(args)
+        try:
+            return await _dispatch(args)
+        finally:
+            if not terminated:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+    try:
+        exit_code = asyncio.run(command())
+    except asyncio.CancelledError:
+        if not terminated:
+            raise
+    return 128 + signal.SIGTERM if terminated else exit_code
+
+
 def main() -> None:
     """
     Entry point for the CLI application.
@@ -921,8 +967,7 @@ def main() -> None:
         sys.exit(2)
 
     try:
-        exit_code = asyncio.run(_dispatch(args))
-        sys.exit(exit_code)
+        sys.exit(_run(args))
     except KeyboardInterrupt:
         print('\nOperation interrupted by user', file=sys.stderr)
         sys.exit(130)
