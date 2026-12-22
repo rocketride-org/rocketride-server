@@ -77,8 +77,8 @@ function handshakeHeaders(key: string, uri: string): Record<string, string> | un
 		// The transport reports an address it cannot read, naming it
 		return undefined;
 	}
-	// This machine: the parser writes IPv4 as four numbers and IPv6 loopback as [::1]
-	const local = ['localhost', '[::1]'].includes(address.hostname) || /^127\.\d+\.\d+\.\d+$/.test(address.hostname);
+	// This machine: the parser writes IPv4 as four numbers, IPv6 loopback as [::1] and an IPv4-mapped one as [::ffff:7f..:..]
+	const local = ['localhost', '[::1]'].includes(address.hostname) || /^127\.\d+\.\d+\.\d+$/.test(address.hostname) || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(address.hostname);
 	return typeof window === 'undefined' && (address.protocol === 'wss:' || local) && /^[\x21-\x7e]{1,4096}$/.test(trimmed) && !trimmed.startsWith('cd_') ? { Authorization: `Bearer ${trimmed}` } : undefined;
 }
 
@@ -848,6 +848,8 @@ export class RocketRideClient extends DAPClient {
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
+	// A probe (getServerInfo) never signs in, so its socket carries no key, whatever the environment holds
+	private _probe = false;
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -1181,6 +1183,7 @@ export class RocketRideClient extends DAPClient {
 	public static async getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult> {
 		// No key and no environment: a probe never signs in, so it sends no key to the server it probes (as Python's public client)
 		const client = new RocketRideClient({ uri, persist: false, auth: '', env: {} });
+		client._probe = true;
 		try {
 			// Open a public connection (no auth handshake)
 			await client.attach(uri, { timeout });
@@ -1662,7 +1665,7 @@ export class RocketRideClient extends DAPClient {
 		}
 
 		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket
-		const transport = new TransportWebSocket(endpoint, handshakeHeaders(this._resolveCredential(), endpoint));
+		const transport = new TransportWebSocket(endpoint, (this._probe ? undefined : handshakeHeaders(this._resolveCredential(), endpoint)));
 		this._bindTransport(transport);
 		await transport.connect(timeout);
 		if (this._lifecycleGeneration !== generation || this._desiredState === 'detached') {

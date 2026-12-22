@@ -260,6 +260,11 @@ def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket():
         ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
         (None, [GOOD_KEY]),
     ]
+    # This machine however it is spelled, as the TypeScript client's URL parser reads it
+    from rocketride.mixins.connection import _authorization
+
+    for host in ('127.1', '0x7f.0.0.1', '2130706433', '[::ffff:127.0.0.1]'):
+        assert _authorization(GOOD_KEY, f'ws://{host}:5565/task/service') == f'Bearer {GOOD_KEY}', host
 
 
 def test_a_persistent_client_never_sends_a_refused_key_again():

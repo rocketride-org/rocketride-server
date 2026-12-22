@@ -54,6 +54,7 @@ import asyncio
 import ipaddress
 import os
 import re
+import socket
 import urllib.parse
 from contextvars import ContextVar
 from typing import Any, Dict, Optional
@@ -100,9 +101,16 @@ def _authorization(key: Optional[str], uri: str) -> Optional[str]:
     address = urllib.parse.urlsplit(uri or '')
     host = address.hostname or ''
     try:
-        local = ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
+        mapped = getattr(ip, 'ipv4_mapped', None)
+        local = ip.is_loopback or bool(mapped and mapped.is_loopback)
     except ValueError:
-        local = host == 'localhost'
+        # The other spellings of an IPv4 address (127.1, 0x7f.0.0.1, 2130706433), read as the system and
+        # the TypeScript client's URL parser read them
+        try:
+            local = bool(host) and socket.inet_aton(host)[0] == 127
+        except OSError:
+            local = host == 'localhost'
     if '@' in address.netloc or (address.scheme != 'wss' and not local):
         return None
     key = (key or '').strip()
