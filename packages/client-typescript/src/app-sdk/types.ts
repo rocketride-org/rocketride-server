@@ -517,6 +517,23 @@ export interface TelemetryFact {
 	id: string;
 }
 
+/**
+ * The shell's connection status, as `shell:statusChange` carries it: the
+ * fields of the shell's `ConnectionStatus` an app reads. `state` is one of
+ * `disconnected`, `connecting`, `connected`, `failed` or `auth-failed`; the
+ * VS Code host adds its own engine states.
+ */
+export interface ShellConnectionStatus {
+	state: string;
+	connectionMode: 'cloud' | 'local' | 'onprem' | 'docker' | 'service' | 'oss';
+	hasCredentials: boolean;
+	retryAttempt: number;
+	maxRetryAttempts: number;
+	lastError?: string;
+	/** Detailed progress text, e.g. "Reconnecting...". */
+	progressMessage?: string;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
 export interface ShellEventMap {
 	'shell:connected': Record<string, never>;
@@ -548,6 +565,8 @@ export interface ShellEventMap {
 	'shell:accountUpdate': ConnectResult;
 	'shell:sidebarCollapsing': Record<string, never>;
 	'shell:themeChange': { tokens: Record<string, string> };
-	'shell:statusChange': { message: string | null };
+	/** Transient status bar text; `null` clears it. */
+	'shell:statusMessage': { message: string | null };
+	'shell:statusChange': ShellConnectionStatus;
 	'shell:event': { event: unknown };
 }

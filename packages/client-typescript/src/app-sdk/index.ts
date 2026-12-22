@@ -76,6 +76,7 @@ export type {
 
 	// Event map
 	ShellEventMap,
+	ShellConnectionStatus,
 	TelemetryFact,
 } from './types';
 

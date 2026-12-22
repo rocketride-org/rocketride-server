@@ -34,8 +34,9 @@ the same loop runs from a terminal or CI.
   `rocketride app developer register <id>`, which talks to the deployment
   target named by `ROCKETRIDE_DEPLOY_URI` and `ROCKETRIDE_DEPLOY_APIKEY`
   (the pip CLI has no `app developer` verbs). The id is lowercase letters
-  and underscores, starting with a letter; `local`, the prefix of an app
-  scaffolded before registering, is reserved, so pick another id.
+  and underscores, starting with a letter; `local`, the namespace a dev
+  build runs under until the organization registers, is reserved, so pick
+  another id.
   Registering is an org admin's step, and permanent. The organization can
   then deploy only apps inside that namespace. A self-hosted server
   registers nothing: it publishes under the fixed id `rocketride`. The
@@ -249,7 +250,7 @@ Build the pipeline as its own project and deploy it separately:
 
 ```bash
 rocketride deploy add pipelines/nightly-report.pipe --comment "v1"
-rocketride deploy publish <projectId> 1 --team <teamId>
+rocketride deploy publish <projectId> 1 --team @<team>
 ```
 
 The app does not start this pipeline. It imports the `.pipe` for its
