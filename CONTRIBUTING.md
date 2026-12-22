@@ -106,18 +106,28 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
    - Testing performed
    - Breaking changes (if any)
 
-5. **Ensure all CI checks pass** before requesting a review. If you see unexpected failures (compilation errors, test failures unrelated to your changes), your branch is likely out of date with `develop`. Rebase before pushing:
+5. **Wait for the quick checks** before requesting a review. A push to a pull request into `develop` runs lint, a secret scan and the shell API contract check, and reports in a few minutes. It does not build or run the test suites: the merge queue does that (step 7), so run `./builder test` locally first.
+
+   PRs with failing checks will not be reviewed until the checks are green.
+
+   If the run was cancelled with a comment that your branch is behind `develop`, bring `develop` into it and push:
 
    ```bash
    git fetch origin
    git rebase origin/develop
    ```
 
-   PRs with failing checks will not be reviewed until the checks are green.
+   To build and test on the pull request itself, on every platform, a maintainer can add the `ci:full` label; the build runs on the next push.
 
-   If compilation still fails after rebasing and there is no open issue tracking it, and the code compiles cleanly on your machine, you've found a bug in CI or the build itself. Please open an issue and feel free to follow up with a PR to fix it.
+6. Wait for code review and address feedback. Every review conversation must be resolved before the pull request can merge.
 
-6. Wait for code review and address feedback
+7. **Merge through the merge queue.** Once the pull request is approved, someone with write access clicks **Merge when ready**. The queue builds the pull request on top of the current `develop` (and the pull requests queued ahead of it), runs every test suite on Linux, Windows and macOS, and merges it when they pass. This takes about an hour.
+
+   - If the queue's run fails, the pull request is removed from the queue and stays open. Fix it, push, get it approved again and queue it again.
+   - After queueing, look at the [merge queue](https://github.com/rocketride-org/rocketride-server/queue/develop). A pull request marked **Merge conflicts** there will not build: remove it from the queue, bring `develop` into the branch, resolve the conflict and queue it again. The pull request's own page does not show this.
+   - Do not queue two pull requests that edit the same files at the same time. Queue one, wait for it to merge, update the other from `develop`, then queue it.
+
+   If the queue's build fails on code you did not touch, and it compiles cleanly on your machine after a rebase, you've found a bug in CI or the build itself. Please open an issue and feel free to follow up with a PR to fix it.
 
 ## Code Style Guidelines
 
