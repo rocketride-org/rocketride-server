@@ -2547,8 +2547,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND(__getitem__, &IJson::getitem)
         .PYBIND(__setitem__, &IJson::setitem);
 
-    py::implicitly_convertible<py::dict, IJson>();
-    py::implicitly_convertible<py::list, IJson>();
+    // A dict or list given where an IJson is taken (writeJson) converts on the
+    // fly. Not py::implicitly_convertible: it clears the error a conversion
+    // raises (a value nested past the depth limit, or containing itself, is
+    // a RecursionError) and pybind then reports "incompatible function
+    // arguments" with the whole value in the text. Here the conversion's own
+    // error is raised, and the value stays out of it
+    py::detail::get_type_info(typeid(IJson))
+        ->implicit_conversions.push_back(
+            [](PyObject *obj, PyTypeObject *type) -> PyObject * {
+                // Not reentrant, as pybind's: the call below dispatches
+                // IJson's constructors, which may convert again
+                static thread_local bool converting = false;
+                if (converting || (!PyDict_Check(obj) && !PyList_Check(obj)))
+                    return nullptr;
+                converting = true;
+                PyObject *result = PyObject_CallOneArg(
+                    reinterpret_cast<PyObject *>(type), obj);
+                converting = false;
+                if (!result) throw py::error_already_set();
+                return result;
+            });
 
     //-------------------------------------------------------------
     /// @details
