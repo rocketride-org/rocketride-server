@@ -31,6 +31,7 @@ import type { ShellApiV13 } from '../contract/versions/v13';
 import type { ShellApiV14 } from '../contract/versions/v14';
 import type { ShellApiV15 } from '../contract/versions/v15';
 import type { ShellApiV16 } from '../contract/versions/v16';
+import type { ShellApiV17 } from '../contract/versions/v17';
 import type { DAPException as Frozen_DAPException } from '../contract/versions/v0';
 import type { DAPException as Current_DAPException } from './api';
 import type { RocketRideException as Frozen_RocketRideException } from '../contract/versions/v0';
@@ -1167,8 +1168,6 @@ import type { InboxReply as Frozen_InboxReply } from '../contract/versions/v16';
 import type { InboxReply as Current_InboxReply } from './api';
 import type { AppRequestRecord as Frozen_AppRequestRecord } from '../contract/versions/v16';
 import type { AppRequestRecord as Current_AppRequestRecord } from './api';
-import type { FlowCall as Frozen_FlowCall } from '../contract/versions/v16';
-import type { FlowCall as Current_FlowCall } from './api';
 import type { DesktopGroupApp as Frozen_DesktopGroupApp } from '../contract/versions/v16';
 import type { DesktopGroupApp as Current_DesktopGroupApp } from './api';
 import type { DesktopGroup as Frozen_DesktopGroup } from '../contract/versions/v16';
@@ -1205,6 +1204,8 @@ import type { ToastHostProps as Frozen_ToastHostProps } from '../contract/versio
 import type { ToastHostProps as Current_ToastHostProps } from './api';
 import type { BellLine as Frozen_BellLine } from '../contract/versions/v16';
 import type { BellLine as Current_BellLine } from './api';
+import type { FlowCall as Frozen_FlowCall } from '../contract/versions/v17';
+import type { FlowCall as Current_FlowCall } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1241,6 +1242,8 @@ const _floor_v15: ShellApiV15 = {} as ShellApiShape;
 void _floor_v15;
 const _floor_v16: ShellApiV16 = {} as ShellApiShape;
 void _floor_v16;
+const _floor_v17: ShellApiV17 = {} as ShellApiShape;
+void _floor_v17;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):
@@ -2381,8 +2384,6 @@ const _t_InboxReply: Frozen_InboxReply = {} as Current_InboxReply;
 void _t_InboxReply;
 const _t_AppRequestRecord: Frozen_AppRequestRecord = {} as Current_AppRequestRecord;
 void _t_AppRequestRecord;
-const _t_FlowCall: Frozen_FlowCall = {} as Current_FlowCall;
-void _t_FlowCall;
 const _t_DesktopGroupApp: Frozen_DesktopGroupApp = {} as Current_DesktopGroupApp;
 void _t_DesktopGroupApp;
 const _t_DesktopGroup: Frozen_DesktopGroup = {} as Current_DesktopGroup;
@@ -2419,3 +2420,5 @@ const _t_ToastHostProps: Frozen_ToastHostProps = {} as Current_ToastHostProps;
 void _t_ToastHostProps;
 const _t_BellLine: Frozen_BellLine = {} as Current_BellLine;
 void _t_BellLine;
+const _t_FlowCall: Frozen_FlowCall = {} as Current_FlowCall;
+void _t_FlowCall;
