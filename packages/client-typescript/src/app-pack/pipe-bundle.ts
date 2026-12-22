@@ -204,7 +204,11 @@ export function packPipe(pipePath: string): PackedPipe {
 	// the original digits are gone.
 	refuseUnsafeIntegers(pipeText, base);
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${base} must hold a JSON object`);
-	const pipe = parsed as Record<string, unknown>;
+	// A .pipe may wrap its pipeline as { "pipeline": { ... } }, the shape `validate` and
+	// `start` unwrap: the pipeline inside is what is packed, so the file is re-serialized
+	const inner = (parsed as Record<string, unknown>).pipeline;
+	const wrapped = !!inner && typeof inner === 'object' && !Array.isArray(inner);
+	const pipe = (wrapped ? inner : parsed) as Record<string, unknown>;
 	const stem = base.slice(0, -'.pipe'.length);
 
 	// Step 2: the store block — every packed pipe carries one. An authored
@@ -214,7 +218,7 @@ export function packPipe(pipePath: string): PackedPipe {
 	// the server fills the bundle's name before it compares)
 	const authored = pipe.store !== undefined;
 	const packedPipe = authored ? pipe : { ...pipe, store: addedStoreBlock(pipeDir) };
-	const packedBytes = authored ? pipeBytes : Buffer.from(`${JSON.stringify(packedPipe, null, 2)}\n`, 'utf8');
+	const packedBytes = authored && !wrapped ? pipeBytes : Buffer.from(`${JSON.stringify(packedPipe, null, 2)}\n`, 'utf8');
 	const store = validateStoreBlock(packedPipe.store);
 	const pipeline: Record<string, unknown> = { ...packedPipe, name: String(pipe.name || stem) };
 	const warnings: string[] = [];
@@ -286,8 +290,12 @@ export function packPipe(pipePath: string): PackedPipe {
 export function scaffoldPipe(workspaceRoot: string, pipeId: string, options: { name?: string; dir?: string } = {}): CreatedPipe {
 	// step: identity — validate before touching disk
 	if (!PIPE_ID_RE.test(pipeId)) throw new Error(`Pipeline id "${pipeId}" is invalid — one dot-free segment of letters, digits, _ or -.`);
-	const dir = normalizePosixPath(options.dir ?? 'pipelines') || 'pipelines';
-	const folderRel = `${dir}/${pipeId}`;
+	// `dir` is workspace-relative: an absolute spelling is refused by name rather than
+	// re-rooted inside the workspace, and `.` (or anything that folds to it) is the workspace itself
+	const rawDir = options.dir || 'pipelines';
+	if (/^(\/|[A-Za-z]:)/.test(rawDir.replace(/\\/g, '/'))) throw new Error(`dir must be a path relative to the workspace, not "${rawDir}"`);
+	const dir = normalizePosixPath(rawDir);
+	const folderRel = dir ? `${dir}/${pipeId}` : pipeId;
 	const folderAbs = path.join(path.resolve(workspaceRoot), ...folderRel.split('/'));
 	// step: containment — `dir` is workspace-relative by contract; a `..` or
 	// a symlink that leaves the workspace is refused before any write

@@ -90,7 +90,8 @@ export async function probeAppFolder(folder: string): Promise<ScannedApp | null>
 		// Resolve the declared icon against the app folder; drop it when the
 		// file does not actually exist so consumers can trust the path.
 		let icon: string | undefined;
-		if (manifest.icon) {
+		// A non-string icon declares none, as verify reads it
+		if (typeof manifest.icon === 'string' && manifest.icon) {
 			// Dropped unless it is a file inside the app folder, so a consumer that reads this
 			// path is reading something the pack will carry (appAssetFile).
 			icon = appAssetFile(folder, manifest.icon).path;

@@ -1509,6 +1509,10 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
     app_id = args.get('appId', '')
     if not app_id:
         return conn.build_error(request, 'appId is required')
+    # A bare slug is the caller's own app, stored as <developerId>.<slug> by the deploy that made it
+    # (handle_app_add): composed here too, or `app versions qa` could not find what `app deploy qa` made
+    if '.' not in app_id and _developer_id_of(conn):
+        app_id = _namespace_id_of(conn, app_id)
     org_id = _org_of(conn)
     home, developer = await _home_org_of(conn, account, org_id, app_id)
 

@@ -363,6 +363,15 @@ describe('packPipe', () => {
 		expect(packed.store).toEqual({ tagline: 'As written' });
 	});
 
+	it('unwraps a pipe wrapped as validate and start read it, in the zip and in the dict', () => {
+		const inner = { schema: 2, components: [], project_id: 'wrapped', name: 'Wrapped', store: { tagline: 'Inside' } };
+		const folder = folderOf('wrapped', { 'wrapped.pipe': JSON.stringify({ pipeline: inner }) });
+		const packed = packPipe(path.join(folder, 'wrapped.pipe'));
+		expect(JSON.parse(new AdmZip(Buffer.from(packed.data)).readAsText('wrapped.pipe'))).toEqual(inner);
+		expect(packed.pipeline).toEqual(inner);
+		expect(packed.store).toEqual({ tagline: 'Inside' });
+	});
+
 	it('refuses a missing declared file, a missing referenced file and an upward escape by name', () => {
 		const declared = folderOf('d1', { 'd1.pipe': pipeJson({ icon: 'logo.png' }) });
 		expect(() => packPipe(path.join(declared, 'd1.pipe'))).toThrow(/logo\.png does not exist beside the pipe/);
@@ -496,6 +505,11 @@ describe('scaffoldPipe', () => {
 		scaffoldPipe(ws, 'ingest');
 		expect(() => scaffoldPipe(ws, 'ingest')).toThrow(/already exists/);
 		expect(scaffoldPipe(ws, 'ingest', { dir: 'flows' }).pipePath).toBe('flows/ingest/ingest.pipe');
+		// `.` is the workspace itself; an absolute dir is refused, not re-rooted inside the workspace
+		expect(scaffoldPipe(ws, 'ingest', { dir: '.' }).pipePath).toBe('ingest/ingest.pipe');
+		for (const absolute of [path.join(ws, 'abs'), '/tmp/abs', 'C:\\pipes']) {
+			expect(() => scaffoldPipe(ws, 'ingest', { dir: absolute })).toThrow(/relative to the workspace/);
+		}
 	});
 
 	it('never replaces an existing asset and stays inside the workspace', () => {
