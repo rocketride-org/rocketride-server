@@ -106,8 +106,10 @@ def _command(side, argv, tmp):
     # The child pins its own import roots (the engine's embedded interpreter ignores PYTHONPATH). The
     # arguments travel inside the boot code: that interpreter takes its own options (`--pipeline` is
     # one) from its command line, so nothing may follow `-c`.
+    # Its stdio is ASCII whatever PYTHONIOENCODING says, so the boot code sets UTF-8, as a normal Python takes from the env
     boot = (
         f'import sys; sys.path[:0] = {PY_ROOTS!r}; sys.argv = ["rocketride", *{argv!r}]; '
+        '[s.reconfigure(encoding="utf-8") for s in (sys.stdout, sys.stderr)]; '
         'from rocketride.cli.main import main; main()'
     )
     # The engine's interpreter (how the build runs this suite) writes its own log to stdout; cases
