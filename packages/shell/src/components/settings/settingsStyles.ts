@@ -394,6 +394,8 @@ const SETTINGS_CSS = [
 	`.rr-set.is-narrow:not(.is-desk) > .rr-set-split{flex:1 0 auto}`,
 	`.rr-set.is-narrow:not(.is-desk) .rr-set-scroll{overflow:visible}`,
 	`.rr-set.is-narrow:not(.is-desk) > .rr-set-foot{position:sticky;bottom:0}`,
+	// Room for the Save bar, so a field reached with Tab scrolls clear of it
+	`.rr-set.is-narrow:not(.is-desk):has(> .rr-set-foot){scroll-padding-bottom:72px}`,
 	`.rr-set.is-narrow .rr-set-card{padding:4px 16px}`,
 	`.rr-set.is-narrow .rr-set-srow{margin-left:-16px;padding-left:13px}`,
 	`.rr-set.is-narrow .rr-set-row{flex-wrap:wrap}`,
