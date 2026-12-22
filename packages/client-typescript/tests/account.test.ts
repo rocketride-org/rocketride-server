@@ -55,3 +55,12 @@ describe('AccountApi invites', () => {
 		expect(result).toBeUndefined();
 	});
 });
+
+describe('AccountApi organization', () => {
+	it('updateOrgName hands its timeout to the call', async () => {
+		const client = fakeClient();
+		const result = await new AccountApi(client).updateOrgName('org-1', 'Acme', { timeout: 5000 });
+		expect(client.call).toHaveBeenCalledWith('rrext_account_org', { subcommand: 'update', orgId: 'org-1', name: 'Acme' }, { timeout: 5000 });
+		expect(result).toBeUndefined();
+	});
+});

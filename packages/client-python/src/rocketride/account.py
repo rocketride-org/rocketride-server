@@ -53,7 +53,7 @@ from .types.account import (
     TeamDetail,
     TeamRecord,
 )
-from .types.client import DesktopLayout
+from .types.client import DesktopLayoutUpdate
 
 if TYPE_CHECKING:
     from .client import RocketRideClient
@@ -120,7 +120,7 @@ class AccountApi:
         """
         await self._client.call('rrext_account_me', subcommand='set_team_order', teamOrder=list(order))
 
-    async def set_desktop(self, layout: DesktopLayout, rev: int) -> SetDesktopResult:
+    async def set_desktop(self, layout: DesktopLayoutUpdate, rev: int) -> SetDesktopResult:
         """
         Save the person's Desktop groups for the connection's organization.
 
@@ -181,15 +181,16 @@ class AccountApi:
         """
         return await self._client.call('rrext_account_org', subcommand='get', orgId=org_id)
 
-    async def update_org_name(self, org_id: str, name: str) -> None:
+    async def update_org_name(self, org_id: str, name: str, *, timeout: float = None) -> None:
         """
         Update the organization name.
 
         Args:
             org_id: Organisation UUID.
             name: The new organization name.
+            timeout: Optional per-request timeout in ms.
         """
-        await self._client.call('rrext_account_org', subcommand='update', orgId=org_id, name=name)
+        await self._client.call('rrext_account_org', subcommand='update', orgId=org_id, name=name, timeout=timeout)
 
     async def create_org(self, name: str) -> None:
         """

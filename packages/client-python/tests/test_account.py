@@ -96,6 +96,16 @@ async def test_set_default_org_and_resend_invite_send_the_typescript_requests():
     ]
 
 
+@pytest.mark.asyncio
+async def test_update_org_name_forwards_its_timeout_to_the_call():
+    """update_org_name() sends what TypeScript's updateOrgName sends and hands its timeout to call()."""
+    fake = FakeClient({})
+    assert await AccountApi(fake).update_org_name('org-1', 'Acme', timeout=5000) is None
+    assert fake.calls == [
+        ('rrext_account_org', {'subcommand': 'update', 'orgId': 'org-1', 'name': 'Acme', 'timeout': 5000})
+    ]
+
+
 REQUEST = {'id': 'req-1', 'appId': 'pub.paid', 'status': 'open'}
 INBOX = {'lines': [{'key': 'team_joined:team-1', 'kind': 'team_joined', 'at': 100}]}
 LAYOUT = {'version': 1, 'rev': 3, 'groups': [{'id': 'mine', 'name': 'My apps', 'collapsed': False, 'apps': []}]}

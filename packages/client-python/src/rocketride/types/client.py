@@ -494,6 +494,21 @@ class DesktopLayout(TypedDict):
     push: NotRequired[bool]
 
 
+class DesktopLayoutUpdate(TypedDict):
+    """
+    The Desktop groups ``client.account.set_desktop()`` stores.
+
+    A ``DesktopLayout`` from sign-in is one too: its ``rev`` and ``push`` are ignored.
+
+    Attributes:
+        version (int): The document version, always 1.
+        groups (list[DesktopGroup]): The groups, ``'mine'`` first.
+    """
+
+    version: Literal[1]
+    groups: list[DesktopGroup]
+
+
 class ConnectResult(TypedDict, total=False):
     """
     Full identity payload returned by the server after a successful authentication handshake.

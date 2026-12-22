@@ -81,6 +81,7 @@ from .client import (
     DesktopGroupApp,
     DesktopGroup,
     DesktopLayout,
+    DesktopLayoutUpdate,
 )
 
 # Pipeline types: the structures that describe a pipeline's topology — its
@@ -336,6 +337,7 @@ __all__ = [
     'DesktopGroupApp',
     'DesktopGroup',
     'DesktopLayout',
+    'DesktopLayoutUpdate',
     # Pipeline types
     'AppPipeRef',
     'BillingPlan',

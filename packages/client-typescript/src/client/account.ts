@@ -146,9 +146,13 @@ export class AccountApi {
 	 *
 	 * @param orgId - Organisation UUID.
 	 * @param name  - The new organization name.
+	 * @param options - Optional request settings.
+	 * @param options.timeout - Per-request timeout in ms; on expiry the request
+	 *   rejects and is dropped from the pending table (the rename may still land
+	 *   on the server, so callers should re-read the organization).
 	 */
-	async updateOrgName(orgId: string, name: string): Promise<void> {
-		await this.client.call('rrext_account_org', { subcommand: 'update', orgId, name });
+	async updateOrgName(orgId: string, name: string, options?: { timeout?: number }): Promise<void> {
+		await this.client.call('rrext_account_org', { subcommand: 'update', orgId, name }, options);
 	}
 
 	/**
