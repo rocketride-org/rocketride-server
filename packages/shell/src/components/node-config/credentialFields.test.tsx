@@ -22,10 +22,10 @@
 
 /**
  * node:test suite for a node's `credentials` block: reading it, the paths its
- * fields occupy, and that the node form draws none of them; a setting of the
- * node's own with the name of one of them, which is drawn, validated and saved
- * like any other; and a value left under a field the node does not declare,
- * which a save passes over. Run via `./builder shell:test`.
+ * fields occupy, keeping them out of the node's properties and parameters,
+ * out of validation, and out of the rendered node form; and a value left
+ * under one of them, which a save passes over. Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -35,8 +35,7 @@ import type { ServiceProperty } from 'rocketride';
 
 import { credentialFieldPaths, credentialFieldSchema, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
 import type { ICredentialsDecl } from './credentialFields';
-import { hasConfigurableSchema } from './model';
-import type { IConfigTree, INodeSchema } from './model';
+import { flattenLeaves } from './model';
 import NodeConfigForm from './NodeConfigForm';
 import { isStaleCredentialValue, validateConfig, withoutStaleCredentialValues } from './validate';
 
@@ -73,15 +72,14 @@ const GOOGLE_FIELDS: ServiceProperty[] = [
 ];
 
 /**
- * A node that signs in with its own settings or with a connection, and names
- * its settings as the connection's fields are named (as Redis, ClickHouse and
- * FalkorDB do): `url` in a nameless group, `apikey` in both branches of a
- * selector and beside it.
+ * A node schema that still lists the credential's fields (spec §2 rule 2
+ * forbids it; the form keeps them out regardless): `url` in a nameless
+ * group, `apikey` hoisted into both branches of the node's own selector.
  */
 const NODE_PROPERTIES: ServiceProperty[] = [
 	{ name: 'type', type: 'constant', default: 'store_qdrant', path: 'type' },
 	{ name: 'collection', type: 'string', required: true, path: 'collection' },
-	{ title: 'Connection', properties: [{ name: 'url', type: 'string', title: 'Address', required: true, path: 'url' }] } as unknown as ServiceProperty,
+	{ title: 'Connection', properties: [{ name: 'url', type: 'string', required: true, path: 'url' }] } as unknown as ServiceProperty,
 	{
 		name: 'profile',
 		type: 'string',
@@ -91,18 +89,14 @@ const NODE_PROPERTIES: ServiceProperty[] = [
 			cloud: {
 				title: 'Cloud',
 				properties: [
-					{ name: 'apikey', type: 'string', title: 'Cloud key', secret: true, required: true, path: 'cloud.apikey' },
+					{ name: 'apikey', type: 'string', secret: true, required: true, path: 'apikey' },
 					{ name: 'region', type: 'string', path: 'cloud.region' },
 				],
 			},
-			local: { title: 'Local', properties: [{ name: 'apikey', type: 'string', secret: true, path: 'local.apikey' }] },
+			local: { title: 'Local', properties: [{ name: 'apikey', type: 'string', secret: true, required: true, path: 'apikey' }] },
 		},
 	},
-	{ name: 'apikey', type: 'string', title: 'Key', secret: true, path: 'apikey' },
 ];
-
-/** A node that declares none of its connection's fields, as most do. */
-const COLLECTION_ONLY: ServiceProperty[] = [{ name: 'collection', type: 'string', title: 'Collection', required: true, path: 'collection' }];
 
 const QDRANT: ICredentialsDecl = { type: 'qdrant', properties: QDRANT_FIELDS };
 
@@ -131,39 +125,51 @@ test('only fields the engine resolved can be rendered; every field names its pat
 });
 
 // =============================================================================
-// A NODE'S OWN SETTING WITH A CONNECTION FIELD'S NAME
+// SKIPPING THE CREDENTIAL'S FIELDS
 // =============================================================================
 
-test('the frozen withoutCredentialFields leaves every setting a node declares in its schema', () => {
-	// An app built against an earlier shell still calls it before it decides whether the node has a form
-	for (const credentials of [QDRANT, { type: 'qdrant', properties: ['qdrant.url', 'qdrant.apikey'] }, undefined]) {
-		const schema = { properties: NODE_PROPERTIES, params: [{ field: 'url', type: 'string', title: null, description: null, default: null }], credentials };
-		assert.equal(withoutCredentialFields(schema), schema);
-	}
+test("a credential's fields are kept out of the node's properties and parameters", () => {
+	const schema = { properties: NODE_PROPERTIES, params: [{ field: 'collection', type: 'string', title: null, description: null, default: null }, { field: 'url', type: 'string', title: null, description: null, default: null }], credentials: QDRANT };
+	const own = withoutCredentialFields(schema);
+
+	// The group that held only `url` goes; `apikey` leaves both branches; the node's own fields stay
+	assert.deepEqual(
+		flattenLeaves(own.properties).map((leaf) => leaf.path),
+		['type', 'collection', 'profile', 'cloud.region']
+	);
+	const profile = own.properties.find((property) => property.name === 'profile') as ServiceProperty & { enum: Record<string, { properties: ServiceProperty[] }> };
+	assert.deepEqual(profile.enum.local.properties, []);
+	assert.deepEqual(own.params?.map((descriptor) => descriptor.field), ['collection']);
+
+	// The input schema is untouched
+	assert.equal(flattenLeaves(schema.properties).some((leaf) => leaf.path === 'apikey'), true);
 });
 
-test("the validator holds a node's own setting to its rules, whatever its connection's fields are called", () => {
-	// The fields of the block resolved, and as the bare names an engine may send
-	for (const credentials of [QDRANT, { type: 'qdrant', properties: ['qdrant.url', 'qdrant.apikey'] }]) {
-		const service = { title: 'Qdrant', properties: NODE_PROPERTIES, credentials };
+test('bare definition names are skipped by their short name; no block strips nothing', () => {
+	const own = withoutCredentialFields({ properties: NODE_PROPERTIES, credentials: { type: 'qdrant', properties: ['qdrant.url', 'qdrant.apikey'] } });
+	assert.deepEqual(
+		flattenLeaves(own.properties).map((leaf) => leaf.path),
+		['type', 'collection', 'profile', 'cloud.region']
+	);
+	const plain = { properties: NODE_PROPERTIES };
+	assert.equal(withoutCredentialFields(plain), plain);
+});
 
-		// The required ones are missing, as without a block
-		const missing = validateConfig(service, { collection: 'tickets' });
-		assert.deepEqual(missing.map((problem) => [problem.path, problem.unknownKey]), [['url', undefined], ['cloud.apikey', undefined]]);
-		assert.deepEqual(validateConfig({ properties: NODE_PROPERTIES }, { collection: 'tickets' }), missing);
+test("the validator leaves a credential's fields out, for the form and for a raw service alike", () => {
+	// Without a block, the required `url` and `apikey` are the node's to fill
+	const unaware = validateConfig({ properties: NODE_PROPERTIES }, { collection: 'tickets' }).map((problem) => problem.path);
+	assert.deepEqual(unaware.sort(), ['apikey', 'url']);
 
-		// Filled in, they are settings of the node, not unknown keys, and the server is asked about them
-		const filled = { collection: 'tickets', url: 'http://qdrant:6333', apikey: 'k', cloud: { apikey: 'c' } };
-		assert.deepEqual(validateConfig(service, filled), []);
-		assert.equal(withoutStaleCredentialValues(service, filled), filled);
+	// With one, they are the credential's: nothing to report
+	assert.deepEqual(validateConfig({ properties: NODE_PROPERTIES, credentials: QDRANT }, { collection: 'tickets' }), []);
 
-		// A wrong value in one is a mistake like any other: it blocks, and it reaches the server
-		const wrong = { ...filled, url: 7 };
-		const problems = validateConfig(service, wrong);
-		assert.deepEqual(problems.map((problem) => problem.path), ['url']);
-		assert.equal(isStaleCredentialValue(service, problems[0]), false);
-		assert.equal(withoutStaleCredentialValues(service, wrong), wrong);
-	}
+	// A full service definition carrying the block as the engine would send it reads the same
+	const service = { title: 'Qdrant', properties: NODE_PROPERTIES, credentials: { type: 'qdrant', properties: ['qdrant.url', 'qdrant.apikey'], scopes: [{ field: 'collection' }] } };
+	assert.deepEqual(validateConfig(service, { collection: 'tickets' }), []);
+
+	// A value still stored under a credential field is not the node's: an unknown key, as the server sees it
+	const stale = validateConfig({ properties: NODE_PROPERTIES, credentials: QDRANT }, { collection: 'tickets', apikey: 'k' });
+	assert.deepEqual(stale.map((problem) => [problem.path, problem.unknownKey]), [['apikey', true]]);
 });
 
 // =============================================================================
@@ -171,7 +177,7 @@ test("the validator holds a node's own setting to its rules, whatever its connec
 // =============================================================================
 
 test("a value left under a credential's field does not keep the node's own fields from saving", () => {
-	const schema = { properties: COLLECTION_ONLY, credentials: QDRANT };
+	const schema = { properties: NODE_PROPERTIES, credentials: QDRANT };
 	const config = { collection: 'renamed', url: 'http://qdrant:6333' };
 
 	// The form's submit gate: the only problem is the leftover, which it passes over
@@ -207,39 +213,14 @@ test("a value left under a credential's field does not keep the node's own field
 // THE NODE FORM
 // =============================================================================
 
-/**
- * The node form's markup for a schema.
- *
- * @param schema - The node's schema.
- * @param config - Its stored config.
- * @returns The markup.
- */
-function formMarkup(schema: INodeSchema, config: IConfigTree = {}): string {
-	return renderToStaticMarkup(<NodeConfigForm schema={schema} config={config} onChange={() => undefined} onSubmit={() => undefined} nodeId="qdrant_1" />);
-}
-
 test("the node form renders none of the connection's fields, and no picker in their place", () => {
-	const markup = formMarkup({ properties: COLLECTION_ONLY, credentials: QDRANT });
+	const schema = { properties: [{ name: 'collection', type: 'string', title: 'Collection', path: 'collection' }, ...QDRANT_FIELDS], credentials: QDRANT };
+	const markup = renderToStaticMarkup(<NodeConfigForm schema={schema} config={{}} onChange={() => undefined} onSubmit={() => undefined} nodeId="qdrant_1" />);
 	// The node's own field is there; the server and key belong to the connection
 	assert.match(markup, /id="rr-cfg-qdrant_1-collection"/);
 	assert.doesNotMatch(markup, /rr-cfg-qdrant_1-url/);
 	assert.doesNotMatch(markup, /rr-cfg-qdrant_1-apikey/);
 	assert.doesNotMatch(markup, />Credential</);
-});
-
-test("the node form renders a node's own settings that share a name with its connection's fields", () => {
-	const markup = formMarkup({ properties: NODE_PROPERTIES, credentials: QDRANT }, { url: 'http://qdrant:6333' });
-	// In a group, in the chosen branch and at the root, with the node's own titles, not the connection's
-	assert.match(markup, /id="rr-cfg-qdrant_1-url"[^>]*value="http:\/\/qdrant:6333"/);
-	assert.match(markup, /id="rr-cfg-qdrant_1-cloud-apikey"/);
-	assert.match(markup, /id="rr-cfg-qdrant_1-apikey"/);
-	assert.match(markup, />Address</);
-	assert.doesNotMatch(markup, />Server</);
-
-	// A node whose only setting is one of them (Oura's token) has a form to open
-	const only: INodeSchema = { properties: [NODE_PROPERTIES[4]], credentials: QDRANT };
-	assert.equal(hasConfigurableSchema(only), true);
-	assert.match(formMarkup(only), /id="rr-cfg-qdrant_1-apikey"/);
 });
 
 test('a node without a credentials block renders every field as its own', () => {

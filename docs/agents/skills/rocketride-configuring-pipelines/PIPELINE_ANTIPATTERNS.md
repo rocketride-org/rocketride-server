@@ -22,21 +22,24 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
    a converter sits between them.
 8. **Acyclic, no orphans** — no loops; every node reachable from the source.
 9. **No keys in the pipeline** — never literal API keys, and no `${ROCKETRIDE_...}` placeholder of
-   any kind (nothing fills one). A node's key is a connection, chosen for it in
-   Settings > Agent Connections; its own secret setting stays empty. The exception is a node with
-   no connection (no `credentials` block, such as `llm_bedrock`): its key is
-   written in its own setting. Any other value is written in the node's setting, or passed per
-   call as a pipeline parameter where the node marks the field `"param": true`.
+   any kind (nothing fills one). A node's key is a field of its connection: the node's config
+   names the connection, `"connection": "<name>"` (first key; by default the type's standard
+   name), and a node that takes none names none. Any other value is written in the node's
+   setting, or passed per call as a pipeline parameter where the node marks the field
+   `"param": true` (never `connection`).
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
   `{ "hideForm": true, "mode": "Source", "type": "<provider>" }` (use the
   provider's full name as `type`: `"rocketride.webhook"`, `"rocketride.chat"`, `"rocketride.dropper"`, …). `memory_internal` takes an
   empty config, `{}`: it declares no `type`, so write none there.
-- **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
-  (omitted, the schema's default model runs). Their key is not config but a
-  connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).
-  Read the schema's `model` field for the models it offers.
+- **Missing LLM model.** LLM nodes select their model with `model`:
+  `{ "connection": "OpenAI", "model": "gpt-5" }` (omitted, the schema's default model runs, when
+  the connection allows it). Their key is not config but a field of the connection the config
+  names (`list_integrations` over MCP). Read the schema's `model` field for the models it offers.
+- **No connection name.** A node that takes a connection and names none is refused at validate
+  (`no_connection_name`), at start and at publish. Write `"connection": "<name>"` first in its
+  config; validate's `credentials[]` must say `bound` for each such node.
 - **Guessing field names.** Fetch the schema; e.g. LLM token limit is `modelTotalTokens`, not
   `max_tokens`. Selector keys and their values are provider-specific.
 - **Ignoring conditional constraints.** Schema prose like "if `batch_size` set, `max_batch_wait_ms`

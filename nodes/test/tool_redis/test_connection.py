@@ -1,15 +1,13 @@
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 
-"""Redis signing in with a Redis connection: ``authMode`` "connection" runs on the host and login the server holds.
+"""Redis on its Redis connection: the host and login are always the connection's, never the node's.
 
-Such a node asks the server for its ``redis`` connection when the control starts, holds the connection's fields on
-the IGlobal instance until it ends, and builds its pool from the connection's host, port, username, password and TLS
-switch, through the same checks and hosted-engine host policy as its own host; the key prefix, database, write gate,
-timeouts and limits stay the node's. A stored configuration with no ``authMode`` (or "settings"), an empty password
-included (a server with no authentication), asks for no connection and runs exactly as before. The config resolves
-through the engine's schema; the server is rocketlib's ``StandInServer`` and the pool is recorded rather than built
-(or built without connecting), so nothing reaches a network.
+The node asks the server for its ``redis`` connection when the control starts, holds the connection's fields on the
+IGlobal instance until it ends, and builds its pool from the connection's host, port, username, password and TLS
+switch, through the same checks and hosted-engine host policy; the key prefix, database, write gate, timeouts and
+limits stay the node's. The config resolves through the engine's schema; the server is rocketlib's ``StandInServer``
+and the pool is recorded rather than built (or built without connecting), so nothing reaches a network.
 """
 
 import importlib
@@ -20,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from redis.exceptions import AuthenticationError
+from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.IValidator import IValidator
@@ -32,14 +31,8 @@ SERVICE = Path(__file__).parents[2] / 'src' / 'nodes' / 'tool_redis' / 'services
 #: The password every connection in these tests holds: no error may name it
 SECRET = 'redis-connection-password-not-for-the-message'
 
-#: The node's own password, where a test sets one: no error may name it either
-OWN_SECRET = 'redis-own-password-not-for-the-message'
-
 #: A Redis connection elsewhere, over TLS, with an ACL user and a password
 CONNECTION = {'host': 'redis.example.com', 'port': 6380, 'username': 'app', 'password': SECRET, 'use_tls': True}
-
-#: Signing in with the connection
-ON_CONNECTION = {'authMode': 'connection'}
 
 
 def _services() -> dict:
@@ -81,8 +74,7 @@ def _refusal(stored: dict, kind=ValueError) -> Exception:
     node = _node(stored)
     with pytest.raises(kind) as caught:
         node.beginGlobal()
-    for secret in (SECRET, OWN_SECRET):
-        assert secret not in str(caught.value) and secret not in repr(caught.value)
+    assert SECRET not in str(caught.value) and SECRET not in repr(caught.value)
     assert node.client is None and node.pool is None and node.connection is None
     return caught.value
 
@@ -90,11 +82,11 @@ def _refusal(stored: dict, kind=ValueError) -> Exception:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_redis_connection_for_the_connection_mode_only():
+def test_the_node_always_takes_its_redis_connection_and_holds_no_host_or_login_of_its_own():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'redis' and block['label'] == 'Redis' and block['description']
-    assert block['when'] == {'authMode': ['connection']}
+    assert 'when' not in block
     assert block['properties'] == [
         'tool_redis_connection.host',
         'tool_redis_connection.port',
@@ -108,23 +100,47 @@ def test_the_service_declares_a_redis_connection_for_the_connection_mode_only():
     assert password['secret'] is True and password['trim'] is False and 'required' not in password
     for name in ('host', 'port', 'username', 'use_tls'):
         assert 'secret' not in definitions[f'tool_redis_connection.{name}'], name
-    # The mode is a root setting, the node's own settings by default; the node keeps every setting of its own
-    mode = definitions['tool_redis.authMode']
-    assert mode['default'] == 'settings' and [value for value, _title in mode['enum']] == ['settings', 'connection']
-    assert services['properties'][0] == 'tool_redis.authMode'
-    for own in ('host', 'port', 'username', 'password', 'use_tls', 'db', 'key_prefix', 'allow_writes'):
-        assert f'tool_redis.{own}' in services['properties'], own
+    # No selector, and no host or login of the node's own: the node keeps its database, namespace, gate and limits
+    for gone in ('authMode', 'host', 'port', 'username', 'password', 'use_tls'):
+        assert f'tool_redis.{gone}' not in definitions, gone
+    assert services['properties'] == [
+        'tool_redis.db',
+        'tool_redis.key_prefix',
+        'tool_redis.allow_writes',
+        'tool_redis.default_ttl_seconds',
+        'tool_redis.socket_connect_timeout',
+        'tool_redis.socket_timeout',
+        'tool_redis.max_connections',
+        'tool_redis.max_value_bytes',
+    ]
 
 
-# ==== The connection mode ===============================================================
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'authMode': 'settings'},
+        {'host': 'own.example.com'},
+        {'port': 7000},
+        {'username': 'me'},
+        {'password': 'own-password'},
+        {'use_tls': True},
+    ],
+    ids=['authMode', 'host', 'port', 'username', 'password', 'use_tls'],
+)
+def test_a_stored_host_or_login_of_the_nodes_own_is_refused_by_name(stored):
+    (name,) = stored
+    with pytest.raises(ConfigError, match=f'unknown config key "{name}"'):
+        _node(stored).config
 
 
-def test_a_node_signing_in_with_a_connection_asks_once_and_its_pool_gets_the_connections_values(monkeypatch, built):
-    """Fails before the connection mode existed: no authMode setting, so the config does not resolve."""
+# ==== The connection ===================================================================
+
+
+def test_the_node_asks_once_and_its_pool_gets_the_connections_values(monkeypatch, built):
     served = _serve(monkeypatch)
-    node = _node({**ON_CONNECTION, 'db': 2, 'socket_timeout': 9, 'key_prefix': 'app:'})
+    node = _node({'db': 2, 'socket_timeout': 9, 'key_prefix': 'app:'})
     node.beginGlobal()
-    assert served.fetches == [('redis', ())]
+    assert served.fetches == ['redis']
     settings = built[-1]
     assert (settings.host, settings.port, settings.username, settings.password, settings.use_tls) == (
         'redis.example.com',
@@ -141,15 +157,14 @@ def test_a_node_signing_in_with_a_connection_asks_once_and_its_pool_gets_the_con
     assert node.connection is None and node.client is None
 
 
-def test_the_nodes_own_host_and_login_are_not_read_beside_a_connection(monkeypatch, built):
-    served = _serve(monkeypatch, {'redis': {'host': 'redis.example.com'}})
-    stored = {**ON_CONNECTION, 'host': 'own.example.com', 'port': 7000, 'username': 'me', 'use_tls': True}
-    _node(stored).beginGlobal()
-    assert served.fetches == [('redis', ())]
+def test_a_node_with_no_settings_of_its_own_asks_for_its_connection(monkeypatch, built):
+    served = _serve(monkeypatch, {'redis': {'host': 'localhost'}})
+    _node({}).beginGlobal()
+    assert served.fetches == ['redis']
     settings = built[-1]
-    # A field the connection leaves out keeps the node's default, never the node's own value
+    # A field the connection leaves out keeps the default: a server with no authentication
     assert (settings.host, settings.port, settings.username, settings.password, settings.use_tls) == (
-        'redis.example.com',
+        'localhost',
         6379,
         None,
         None,
@@ -159,7 +174,7 @@ def test_the_nodes_own_host_and_login_are_not_read_beside_a_connection(monkeypat
 
 def test_a_rediss_host_on_the_connection_uses_tls_and_its_own_port(monkeypatch, built):
     _serve(monkeypatch, {'redis': {'host': 'rediss://redis.example.com:6390', 'password': SECRET}})
-    _node(ON_CONNECTION).beginGlobal()
+    _node({}).beginGlobal()
     settings = built[-1]
     assert (settings.host, settings.port, settings.use_tls, settings.password) == (
         'redis.example.com',
@@ -173,9 +188,8 @@ def test_a_rediss_host_on_the_connection_uses_tls_and_its_own_port(monkeypatch, 
     ('tls', 'expected'), [('true', True), (1, True), ('1', True), ('false', False), (0, False), ('off', False)]
 )
 def test_a_connections_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(monkeypatch, built, tls, expected):
-    """Failing first: a row an API or CLI client saved with "true" or 1 was refused as not a boolean."""
     _serve(monkeypatch, {'redis': {'host': 'redis.example.com', 'use_tls': tls}})
-    _node(ON_CONNECTION).beginGlobal()
+    _node({}).beginGlobal()
     assert built[-1].use_tls is expected
 
 
@@ -183,40 +197,8 @@ def test_a_connections_tls_flag_that_reads_as_neither_is_still_refused(monkeypat
     """An unreadable flag is never taken for off: the start is refused, and nothing is built."""
     _serve(monkeypatch, {'redis': {'host': 'redis.example.com', 'use_tls': 'maybe'}})
     with pytest.raises(ValueError, match='use_tls must be a boolean'):
-        _node(ON_CONNECTION).beginGlobal()
+        _node({}).beginGlobal()
     assert built == []
-
-
-# ==== The node's own settings run as before ===============================================
-
-
-@pytest.mark.parametrize('stored', [{}, {'authMode': 'settings'}], ids=['no-mode', 'settings'])
-def test_a_server_with_no_password_asks_for_no_connection_and_runs_on_the_own_host(monkeypatch, built, stored):
-    served = _serve(monkeypatch)
-    node = _node(stored)
-    node.beginGlobal()
-    assert served.fetches == []
-    settings = built[-1]
-    assert (settings.host, settings.port, settings.password, settings.use_tls) == ('localhost', 6379, None, False)
-    assert node.connection is None
-    node.endGlobal()
-
-
-@pytest.mark.parametrize('mode', [{}, {'authMode': 'settings'}], ids=['no-mode', 'settings'])
-def test_a_node_with_its_own_password_asks_for_no_connection_and_uses_its_own_values(monkeypatch, built, mode):
-    served = _serve(monkeypatch)
-    stored = {**mode, 'host': 'own.example.com', 'port': 7000, 'username': 'me', 'password': OWN_SECRET}
-    stored['use_tls'] = True
-    _node(stored).beginGlobal()
-    assert served.fetches == []
-    settings = built[-1]
-    assert (settings.host, settings.port, settings.username, settings.password, settings.use_tls) == (
-        'own.example.com',
-        7000,
-        'me',
-        OWN_SECRET,
-        True,
-    )
 
 
 # ==== Refusals ==========================================================================
@@ -224,10 +206,10 @@ def test_a_node_with_its_own_password_asks_for_no_connection_and_uses_its_own_va
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_is_built(monkeypatch, built):
     served = _serve(monkeypatch)
-    served.refuse('redis', 'unavailable', 'no Redis connection is chosen for this node')
-    refused = _refusal(ON_CONNECTION)
+    served.refuse('redis', 'unavailable', 'no Redis connection is named for this node')
+    refused = _refusal({})
     message = str(refused)
-    assert 'no Redis connection is chosen for this node' in message
+    assert 'no Redis connection is named for this node' in message
     assert 'Settings > Agent Connections' in message
     assert not isinstance(refused, CredentialRefused)
     assert built == []
@@ -235,7 +217,7 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_i
 
 def test_no_connection_of_the_type_is_refused_in_the_servers_words(monkeypatch, built):
     _serve(monkeypatch, {})
-    assert 'no connection of this type' in str(_refusal(ON_CONNECTION))
+    assert 'no connection of this type' in str(_refusal({}))
     assert built == []
 
 
@@ -243,15 +225,22 @@ def test_no_connection_of_the_type_is_refused_in_the_servers_words(monkeypatch, 
 def test_a_connection_with_no_host_is_refused_rather_than_sent_to_localhost(monkeypatch, built, host):
     fields = {'password': SECRET} if host is None else {'host': host, 'password': SECRET}
     _serve(monkeypatch, {'redis': fields})
-    assert "the Redis connection's host is empty" in str(_refusal(ON_CONNECTION))
+    assert "the Redis connection's host is empty" in str(_refusal({}))
     assert built == []
 
 
-def test_an_own_password_beside_a_connection_is_refused_before_any_fetch(monkeypatch, built):
-    served = _serve(monkeypatch)
-    message = str(_refusal({**ON_CONNECTION, 'password': OWN_SECRET}))
-    assert 'its own password must be empty' in message
-    assert served.fetches == [] and built == []
+@pytest.mark.parametrize(
+    'host',
+    [f'app:{SECRET}@redis.example.com', 'app@redis.example.com'],
+    ids=['user-and-password', 'user-only'],
+)
+def test_a_login_in_the_connections_host_is_refused_at_start(monkeypatch, built, host):
+    """Red on the code that took the host as it was: a password in a plain field, and in the client's own errors."""
+    _serve(monkeypatch, {'redis': {'host': host, 'password': 'another'}})
+    refused = str(_refusal({}))
+    assert "tool_redis: the Redis connection's host holds a login" in refused
+    assert 'redis.example.com' not in refused
+    assert built == []
 
 
 # ==== The host policy on the connection's host ===========================================
@@ -260,7 +249,7 @@ def test_an_own_password_beside_a_connection_is_refused_before_any_fetch(monkeyp
 @pytest.mark.parametrize('host', ['localhost', '127.0.0.1', 'redis.example.com'])
 def test_a_password_goes_to_the_connections_host(monkeypatch, built, host):
     _serve(monkeypatch, {'redis': {'host': host, 'password': SECRET}})
-    _node(ON_CONNECTION).beginGlobal()
+    _node({}).beginGlobal()
     assert (built[-1].host, built[-1].password) == (host, SECRET)
 
 
@@ -285,28 +274,17 @@ def hosted(monkeypatch):
     return SimpleNamespace(lookups=lookups, pools=pools)
 
 
-def _own_or_connection(monkeypatch, source, values):
-    """The stored config that puts ``values`` on the node's own settings, or on its Redis connection."""
-    if source == 'connection':
-        _serve(monkeypatch, {'redis': values})
-        return dict(ON_CONNECTION)
-    _serve(monkeypatch, {})
-    return dict(values)
-
-
-@pytest.mark.parametrize('source', ['own', 'connection'])
-def test_the_host_policy_holds_for_the_connections_host_as_for_the_nodes_own(monkeypatch, hosted, source):
+def test_the_host_policy_holds_for_the_connections_host(monkeypatch, hosted):
     import redis
 
     # A public host over TLS: the pool is built with the guarded connection class, after a lookup of that host
-    stored = _own_or_connection(monkeypatch, source, {'host': 'redis.example.com', 'use_tls': True})
-    _node(stored).beginGlobal()
+    _serve(monkeypatch, {'redis': {'host': 'redis.example.com', 'use_tls': True}})
+    _node({}).beginGlobal()
     assert hosted.lookups == ['redis.example.com']
     connection_class = hosted.pools[-1]['connection_class']
     assert issubclass(connection_class, redis.SSLConnection) and connection_class is not redis.SSLConnection
 
 
-@pytest.mark.parametrize('source', ['own', 'connection'])
 @pytest.mark.parametrize(
     ('values', 'words'),
     [
@@ -315,9 +293,9 @@ def test_the_host_policy_holds_for_the_connections_host_as_for_the_nodes_own(mon
     ],
     ids=['private-address', 'no-tls'],
 )
-def test_the_host_policy_refuses_the_connections_host_as_the_nodes_own(monkeypatch, hosted, source, values, words):
-    stored = _own_or_connection(monkeypatch, source, values)
-    refused = _refusal(stored, RedisNodeError)
+def test_the_host_policy_refuses_the_connections_host(monkeypatch, hosted, values, words):
+    _serve(monkeypatch, {'redis': values})
+    refused = _refusal({}, RedisNodeError)
     assert words in str(refused) and refused.code == 'invalid_host'
     assert hosted.pools == []
 
@@ -338,7 +316,7 @@ def test_the_host_policy_refuses_the_connections_host_as_the_nodes_own(monkeypat
 )
 def test_no_refusal_names_a_secret_value(monkeypatch, built, fields):
     _serve(monkeypatch, {'redis': fields})
-    _refusal(ON_CONNECTION, Exception)
+    _refusal({}, Exception)
     assert built == []
 
 
@@ -347,7 +325,7 @@ def test_a_failed_sign_in_on_the_connection_names_no_secret_and_releases_it(monk
     client, pool = MagicMock(), MagicMock()
     client.ping.side_effect = AuthenticationError(f'WRONGPASS {SECRET}')
     monkeypatch.setattr(global_module, 'create_client', lambda settings: (client, pool))
-    refused = _refusal(ON_CONNECTION, RedisNodeError)
+    refused = _refusal({}, RedisNodeError)
     assert refused.code == 'authentication_error'
     pool.disconnect.assert_called_once()
 
@@ -355,15 +333,14 @@ def test_a_failed_sign_in_on_the_connection_names_no_secret_and_releases_it(monk
 # ==== The save-time check ================================================================
 
 
-def test_the_save_time_check_leaves_the_connections_host_and_tls_to_the_start(monkeypatch):
-    """On a connection the node's own host and TLS are not judged: the connection's are, when the control starts."""
+@pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host'])
+def test_the_save_time_check_leaves_the_connections_host_and_tls_to_the_start(monkeypatch, host_mode):
+    """The host and TLS are the connection's, which only a start fetches: saving on a hosted engine warns of nothing."""
     warnings: list = []
     monkeypatch.setattr(validator_module, 'warning', warnings.append)
-    monkeypatch.setattr(validator_module, 'is_hosted', lambda: True)
+    monkeypatch.setattr(validator_module, 'is_hosted', lambda: host_mode == 'is_hosted', raising=False)
+    monkeypatch.setattr(validator_module, 'is_shared_host', lambda: host_mode == 'is_shared_host', raising=False)
     validator = IValidator()
-    validator.glb = SimpleNamespace(
-        connConfig={**ON_CONNECTION, 'host': 'rediss://user:secret@redis.example', 'use_tls': False},
-        logicalType='rocketride.tool_redis',
-    )
+    validator.glb = SimpleNamespace(connConfig={}, logicalType='rocketride.tool_redis')
     validator.validateConfig()
     assert warnings == []

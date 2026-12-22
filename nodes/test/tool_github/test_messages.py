@@ -12,8 +12,8 @@ Two scans:
 - every string literal the node's source passes to an exception, a failure result, a
   warning or a walk stop, or assigns to a result's ``message``, and every module-level
   message constant;
-- every message the credential, configuration and new-tool paths actually produce, for
-  inputs full of asterisks (wildcard map keys, ``tools: ["*"]``, ``authType: "*"``).
+- every message the connection, configuration and new-tool paths actually produce, for
+  inputs full of asterisks (``tools: ["*"]``, a connection's fields holding one).
 
 GitHub's own error text is passed on as GitHub sent it and is not the node's to change.
 Neither is the caller's input that two legacy messages repeat (``file_get`` and
@@ -25,8 +25,8 @@ from pathlib import Path
 
 import pytest
 
-from ._fake_github import FakeGitHub, app, app_config, dispatch, install, real_node
-from ._stubs import flat_config, scoped_stubs
+from ._fake_github import FakeGitHub, app_config, dispatch, install, real_node, response
+from ._stubs import flat_config, scoped_stubs, to_conn_config, to_connection
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
 MESSAGE_CALLS = {
@@ -95,18 +95,18 @@ def test_no_message_literal_in_the_node_contains_an_asterisk():
 
 
 def _start_error(cfg):
-    """The start error and the validator's warnings for ``cfg``, on the flat config (see _stubs.FlatConfig)."""
+    """The start error and the validator's warnings for ``cfg``: the node's options on the flat config, the connection's fields."""
     with scoped_stubs(cfg):
         from rocketlib import warning
         from tool_github import node_config
         from tool_github.IValidator import IValidator
 
-        view = flat_config(cfg)
+        view = flat_config(to_conn_config(cfg))
         with pytest.raises(ValueError) as error:
             node_config.read_options(view)
-            node_config.read_auth(view)
+            node_config.read_connection(to_connection(cfg))
         validator = IValidator()
-        # The restricted view for the auth, the full one for the options (params)
+        # The restricted view for the gates, the full one for the options (params)
         validator._config_restricted = view
         validator._config_view = view
         validator.validateConfig()
@@ -114,26 +114,13 @@ def _start_error(cfg):
 
 
 START_CONFIGS = [
-    {'authType': '*', 'token': 'x'},
-    {'credentialMap': ['*']},
-    {'credentialMap': '["*"]'},
-    {'credentialMap': {'*/x': 'tok'}},
-    {'credentialMap': {'Acme/*': 'tok-1', 'acme/*': 'tok-2'}},
-    {'credentialMap': {'*': 'tok'}, 'token': 'node'},
-    {'credentialMap': {'*': 'tok'}, 'authType': 'app', 'appId': '1'},
-    {'credentialMap': {'acme/*': ''}},
-    {'credentialMap': {'acme/*': 'a b'}},
-    {'credentialMap': {'acme/*': 5}},
-    {'credentialMap': {'*': {'appId': '1'}}},
-    {'credentialMap': {'*': {'appId': True, 'privateKey': 'x'}}},
-    {'credentialMap': {'*': {'appId': '1', 'privateKey': 'not a pem'}}},
-    {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', '*': 1}}},
-    {'credentialMap': {'*': {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'}}},
-    {'credentialMap': {'acme/*': '<REDACTED>'}},
-    {'credentialMap': '${ROCKETRIDE_MAP}'},
-    {'credentialMap': '{"acme/*": '},
-    # The node's token is read beside a map only
-    {'token': 'a*b c', 'credentialMap': {'acme/api': 'tok'}},
+    {'pat': 'a*b c'},
+    {'pat': '*', 'appId': '*'},
+    {'pat': '', 'installationId': ''},
+    {'appId': '*'},
+    {'appId': '1', 'privateKey': 'not a pem*'},
+    {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'},
+    {'pat': 'tok', 'defaultRepo': 'acme/*'},
 ]
 
 
@@ -143,9 +130,19 @@ def test_no_start_error_or_warning_contains_an_asterisk(cfg):
         assert '*' not in message, message
 
 
+class _PlainNotFound(dict):
+    """Routes that answer a request no test set up with GitHub's own 404, which names no path."""
+
+    def get(self, key, default=None):
+        return super().get(key, response({'message': 'Not Found'}, 404))
+
+
 @pytest.fixture
 def github(monkeypatch):
+    # A token call is sent, so GitHub answers it; the fake's own miss text repeats the path,
+    # which is the caller's input and not the node's message
     fake = FakeGitHub()
+    fake.routes = _PlainNotFound()
     install(monkeypatch, fake)
     return fake
 
@@ -184,9 +181,8 @@ CALLS = [
 @pytest.mark.parametrize(('tool', 'args'), CALLS, ids=[f'{t}-{i}' for i, (t, _) in enumerate(CALLS)])
 def test_no_credential_or_input_error_contains_an_asterisk(github, rsa_private_key_pem, tool, args):
     configs = [
-        {'credentialMap': {'acme/*': 'tok-acme'}},
+        {'pat': 'tok-acme'},
         app_config(rsa_private_key_pem),
-        {'credentialMap': {'acme/*': app(rsa_private_key_pem, '1')}},
     ]
     for cfg in configs:
         with real_node(cfg) as inst:

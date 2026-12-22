@@ -21,28 +21,25 @@
 // SOFTWARE.
 
 // =============================================================================
-// NODE-CONFIG — a node's `credentials` block and its connection's fields
+// NODE-CONFIG — a node's `credentials` block and the fields it keeps out
 // =============================================================================
 //
 // A node that reaches an outside service with a key declares it in its
 // services.json, in a top-level `credentials` block beside `properties`:
 // `{"type": "qdrant", "properties": ["qdrant.url", "qdrant.apikey"], ...}`.
 // The block's "properties" are ordinary property definitions: the
-// connection's own fields, typed only in Settings › Agent Connections and
-// stored in the keyring. The node's form never draws the block, and the
-// `.pipe` holds no connection name: which connection a node uses is chosen
-// per person, team and workspace in Settings.
+// connection's own fields, typed only on the connection screen and stored in
+// the keyring. They never render among the node's properties and they are
+// never validated as the node's. The node's config names its connection at
+// its root (`"connection": "Sales DB"`), and the name is looked up for
+// whoever runs the pipeline.
 //
-// A node may declare a setting of its own with the same name as one of those
-// fields (Redis: the `host` in its settings, or a connection's). What is in
-// `properties` is the node's: drawn, validated and saved like any other.
-//
-// This module reads the block and names the paths of its fields.
+// This module reads the block and strips its fields from the node's schema.
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
 
-import { INodeSchema, flattenLeaves } from './model';
+import { INodeSchema, flattenLeaves, isGroup, isSelector, selectorBranches } from './model';
 
 // =============================================================================
 // TYPES
@@ -125,17 +122,48 @@ export function credentialFieldPaths(decl: ICredentialsDecl): Set<string> {
 }
 
 /**
- * The schema the node's own form renders: the node's schema as it is. What a
- * node declares in its `properties` is its own setting, also when its
- * connection has a field of the same name (Redis signs in with the `host` in
- * its settings or with a connection's). The connection's fields are in the
- * `credentials` block, which no form of the node draws.
+ * The node's schema without the credential's fields. They belong to the
+ * credential, typed only in the Add form and kept in the keyring, so they
+ * neither render nor validate among the node's own properties. A group left
+ * with nothing is dropped; a kept selector loses the fields in its branches.
  *
- * @deprecated Nothing is left out any more. It stays because the frozen shell
- *   API has it, and an app built earlier still calls it.
  * @param schema - The node's resolved schema, with its `credentials` block.
- * @returns The same schema.
+ * @returns The schema the node's own form renders (the same object when nothing is stripped).
  */
 export function withoutCredentialFields(schema: INodeSchema): INodeSchema {
-	return schema;
+	// Step 1: nothing to strip without a block or its fields
+	if (!schema.credentials) return schema;
+	const paths = credentialFieldPaths(schema.credentials);
+	if (paths.size === 0) return schema;
+
+	// Step 2: one recursive filter over groups, leaves and selector branches
+	const strip = (list: ServiceProperty[] | undefined): ServiceProperty[] => {
+		const kept: ServiceProperty[] = [];
+		for (const property of list ?? []) {
+			// Malformed entries pass through: the renderer already skips them
+			if (!property || typeof property !== 'object') {
+				kept.push(property);
+				continue;
+			}
+			// A group keeps its other members, and goes when none is left
+			if (isGroup(property)) {
+				const children = strip(property.properties as ServiceProperty[]);
+				if (children.length > 0) kept.push({ ...property, properties: children });
+				continue;
+			}
+			// A credential field goes, and a selector that is one takes its branches with it
+			if (typeof property.path === 'string' && paths.has(property.path)) continue;
+			// A selector of the node's own keeps its branches minus any credential field
+			if (isSelector(property)) {
+				const branches = Object.fromEntries(selectorBranches(property).map(([value, branch]) => [value, { ...branch, properties: strip(branch?.properties) }]));
+				kept.push({ ...property, enum: branches });
+				continue;
+			}
+			kept.push(property);
+		}
+		return kept;
+	};
+
+	// Step 3: a credential field is never a parameter either
+	return { ...schema, properties: strip(schema.properties), params: schema.params?.filter((descriptor) => !paths.has(descriptor.field)) };
 }
