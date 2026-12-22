@@ -78,6 +78,9 @@ from .client import (
     PublicationUses,
     UnavailableReason,
     UnavailableUse,
+    DesktopGroupApp,
+    DesktopGroup,
+    DesktopLayout,
 )
 
 # Pipeline types: the structures that describe a pipeline's topology — its
@@ -168,6 +171,12 @@ from .account import (
     InvitedMember,
     TeamAssignment,
     TeamMemberParams,
+    SetDesktopResult,
+    AppRequestRecord,
+    InboxApp,
+    InboxTeam,
+    InboxLine,
+    InboxReply,
 )
 
 # Credential types: the keyring's connections a node names, and the one each node of a run uses (no secret in any).
@@ -324,6 +333,9 @@ __all__ = [
     'PublicationUses',
     'UnavailableReason',
     'UnavailableUse',
+    'DesktopGroupApp',
+    'DesktopGroup',
+    'DesktopLayout',
     # Pipeline types
     'AppPipeRef',
     'BillingPlan',
@@ -409,6 +421,12 @@ __all__ = [
     'InvitedMember',
     'TeamAssignment',
     'TeamMemberParams',
+    'SetDesktopResult',
+    'AppRequestRecord',
+    'InboxApp',
+    'InboxTeam',
+    'InboxLine',
+    'InboxReply',
     # Credential types
     'ConnectionsContext',
     'ConnectionsTeam',
