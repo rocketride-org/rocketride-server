@@ -33,6 +33,7 @@ exact parity with the TypeScript CLI's ``src/cli/commands/app.ts``.
 
 import json
 import os
+import re
 import sys
 from typing import Optional
 
@@ -69,12 +70,20 @@ def normalize_publish_target(target: str) -> str:
 
 
 def _manifest_id_at(app_dir: str) -> Optional[str]:
-    """The ``appManifest.id`` of the app folder's package.json, or None when it has none."""
+    """
+    The ``appManifest.id`` of the app folder's package.json, or None when it has none.
+
+    Raises:
+        ValueError: When the package.json is there but cannot be parsed, naming why.
+    """
     try:
         with open(os.path.join(app_dir, 'package.json'), 'r', encoding='utf-8') as f:
-            manifest = (json.load(f) or {}).get('appManifest') or {}
-    except (OSError, ValueError, AttributeError):
+            pkg = json.load(f)
+    except OSError:
         return None
+    except ValueError as err:
+        raise ValueError(f"Could not read the app's package.json: {err}") from err
+    manifest = (pkg.get('appManifest') if isinstance(pkg, dict) else None) or {}
     app_id = manifest.get('id') if isinstance(manifest, dict) else None
     return app_id if isinstance(app_id, str) and app_id else None
 
@@ -105,9 +114,15 @@ async def run_app(args) -> int:
             if not os.path.isdir(app_dir):
                 return out.fail(f'{args.folder} has no working copy here to deploy', 'pass the app folder')
             # The slug, as the TypeScript CLI's findApp reads it: an old manifest's prefix is ignored
-            app_id = app_slug_of(_manifest_id_at(app_dir))
+            try:
+                app_id = app_slug_of(_manifest_id_at(app_dir))
+            except ValueError as err:
+                return out.fail(str(err))
             if not app_id:
-                return out.fail(f'"{args.folder}" is not an app folder (its package.json has no appManifest.id).')
+                return out.fail(
+                    f'"{args.folder}" has no package.json with an appManifest.id',
+                    'create an app folder with: rocketride app create <slug>',
+                )
             client = await connect_client(args.uri, args.apikey)
             # The server files the app as <developerId>.<slug>: read the id first, so an
             # organization without one stops before anything is packed or uploaded
@@ -152,6 +167,12 @@ async def run_app(args) -> int:
                 try:
                     await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
                 except RuntimeError as err:
+                    # A wait that timed out or lost the version says what state it left
+                    if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
+                        return out.fail(
+                            str(err),
+                            f'{full_id} v{registry_version} is deployed but not published; run this deploy again with --publish {target}',
+                        )
                     # The SDK raises this for a failed build status or a failed version state alike
                     if 'failed its server build' not in str(err):
                         raise

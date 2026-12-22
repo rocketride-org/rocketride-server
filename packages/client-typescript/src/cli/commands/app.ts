@@ -259,7 +259,13 @@ export async function executeAppDeploy(ref: string | undefined, options: AppDepl
 	if (target) {
 		if (entry?.registryVersion == null) return out.fail('The deploy reply carries no registry version, so nothing was published', 'deploy again');
 		const version = parseRegistryVersion(registryVersion);
-		await waitForBuild(client, fullId, version, out);
+		try {
+			await waitForBuild(client, fullId, version, out);
+		} catch (err) {
+			// A failed build carries its own step; a wait that timed out or lost the version says what state it left
+			if (!(err instanceof Error) || (err as { hint?: unknown }).hint || !/^(Timed out waiting for version |Version \d+ of .* not found$)/.test(err.message)) throw err;
+			return out.fail(err.message, `${fullId} v${version} is deployed but not published; run this deploy again with --publish ${target}`);
+		}
 		try {
 			({ publish } = await client.publishApp(fullId, version, target));
 		} catch (err) {

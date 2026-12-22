@@ -271,3 +271,27 @@ def test_app_deploy_prints_its_link_after_publishing(tmp_path, capsys):
     result = json.loads((tmp_path / 'out.json').read_text())
     assert result['url'] == 'https://deploy.test/?appid=acme.clock'
     assert result['registryVersion'] == 5
+
+
+def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    app_dir = tmp_path / 'clock-ui'
+    app_dir.mkdir()
+    (app_dir / 'package.json').write_text('\ufeff{"appManifest": {"id": "clock"}}', encoding='utf-8')
+    args = SimpleNamespace(
+        app_subcommand='deploy',
+        uri='https://deploy.test',
+        apikey='k',
+        folder='clock-ui',
+        workspace=str(tmp_path),
+        comment=None,
+        verbose=False,
+        publish=None,
+        json=None,
+    )
+    connect = mock.AsyncMock()
+    with mock.patch.object(app, 'connect_client', new=connect):
+        assert asyncio.run(app.run_app(args)) == 1
+    assert "Could not read the app's package.json: Unexpected UTF-8 BOM" in capsys.readouterr().err
+    connect.assert_not_called()

@@ -134,6 +134,7 @@ def test_case(case, side, fake, tmp_path):
     cwd.mkdir()
     home.mkdir()
     for name, text in case.get('files', {}).items():
+        (cwd / name).parent.mkdir(parents=True, exist_ok=True)
         (cwd / name).write_text(sub(text), encoding='utf-8', newline='\n')
 
     env = {k: os.environ[k] for k in PASS_THROUGH if k in os.environ}

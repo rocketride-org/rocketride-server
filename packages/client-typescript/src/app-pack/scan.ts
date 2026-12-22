@@ -225,7 +225,18 @@ export async function findApp(workspaceRoot: string, ref?: string, cwd: string =
 	if (!ref || (fs.existsSync(asFolder) && fs.statSync(asFolder).isDirectory())) {
 		const app = await probeAppFolder(asFolder);
 		if (app) return { appId: app.id, app };
-		if (ref) throw new Error(`"${ref}" is not an app folder (its package.json has no appManifest.id).`);
+		if (ref) {
+			// A package.json that is there but cannot be parsed says why, not that it is missing
+			const pkgPath = path.join(asFolder, 'package.json');
+			if (fs.existsSync(pkgPath)) {
+				try {
+					JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+				} catch (err) {
+					throw new Error(`Could not read the app's package.json: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			}
+			throw Object.assign(new Error(`"${ref}" has no package.json with an appManifest.id`), { hint: 'create an app folder with: rocketride app create <slug>' });
+		}
 	}
 
 	// step: match ids, name parts, and folder names across working copies

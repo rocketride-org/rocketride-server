@@ -103,5 +103,24 @@
 			"stderr": "Error: nope has no working copy here to deploy — pass the app folder\n",
 			"sent": []
 		}
+	},
+	{
+		"name": "app-deploy-not-an-app-folder",
+		"why": "A folder with no app manifest says what it lacks and how to make an app folder, on both sides, before anything is sent.",
+		"argv": ["app", "deploy", "plain", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "plain/index.html": "<p>hi</p>\n" },
+		"expect": { "exit": 1, "stderr": "Error: \"plain\" has no package.json with an appManifest.id — create an app folder with: rocketride app create <slug>\n", "sent": [] }
+	},
+	{
+		"name": "app-deploy-version-not-found",
+		"why": "A build wait that loses the version says it is deployed but not published, and how to publish, on both sides.",
+		"argv": ["app", "deploy", ".", "--publish", "@me", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "package.json": "{\"name\": \"clock-ui\", \"appManifest\": {\"id\": \"clock\", \"name\": \"Clock\"}}" },
+		"server": {
+			"rrext_deploy_app:developer_status": { "developerId": "acme" },
+			"rrext_deploy:add": { "artifact": { "registryVersion": 5, "appVersion": "0.1.0", "buildStatus": "queued" } },
+			"rrext_deploy_app:versions": { "versions": [] }
+		},
+		"expect": { "exit": 1, "stderr": "Error: Version 5 of acme.clock not found — acme.clock v5 is deployed but not published; run this deploy again with --publish @me\n" }
 	}
 ]
