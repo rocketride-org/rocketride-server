@@ -105,6 +105,35 @@ class _MonitorRetry:
         self.task: Optional['asyncio.Task[None]'] = None
 
 
+class _SetEventsJournal:
+    """
+    What changed one key while a set_events replacement of it was in flight.
+
+    A refused replacement replays these onto the subscription it found, so
+    that subscription stands again with the changes made since.
+    """
+
+    def __init__(self) -> None:
+        """Start an empty journal."""
+        # (type, the add call whose reference the remove gave up or None, whether that add had landed)
+        self.removals: List[tuple] = []
+        # add_monitor calls refused, and calls answered with success, since the replacement began
+        self.refused: set = set()
+        self.landed: set = set()
+        # A clear_all_monitors ran: the found subscription is gone for good
+        self.cleared = False
+
+
+class _SetEventsTurn:
+    """One key's set_events lock, the replacements running or waiting on it, and the running one's journal."""
+
+    def __init__(self) -> None:
+        """Make an unused turn."""
+        self.lock = asyncio.Lock()
+        self.users = 0
+        self.journal: Optional[_SetEventsJournal] = None
+
+
 class EventMixin(DAPClient):
     """
     Provides real-time event handling for the RocketRide client.
@@ -186,8 +215,9 @@ class EventMixin(DAPClient):
         self._monitor_adds_landed: set = set()
         # One set_events replacement at a time per key: a replacement starts
         # from what the one before it left, so a refused one puts back the
-        # subscription that was accepted before it
-        self._set_events_locks: Dict[str, asyncio.Lock] = {}
+        # subscription that was accepted before it. An entry goes once no
+        # replacement for its key is running or waiting
+        self._set_events_locks: Dict[str, _SetEventsTurn] = {}
         # The resync tasks _monitor_drained started, held until they finish
         self._monitor_resyncs: set = set()
         # The last add_monitor call id (F77)
@@ -622,40 +652,57 @@ class EventMixin(DAPClient):
         key: Dict[str, Any] = {'token': token}
         key_str = self._monitor_key_to_string(key)
         types = list(dict.fromkeys(t.lower() if isinstance(t, str) else t for t in event_types))
-        lock = self._set_events_locks.setdefault(key_str, asyncio.Lock())
-        async with lock:
-            # The key's entry as this replacement found it, put back if the server refuses the replacement
-            prev_keys = self._monitor_keys.get(key_str)
-            prev_adds = self._monitor_adds.get(key_str)
-            prev_landed = {c for held in (prev_adds or {}).values() for c in held} & self._monitor_adds_landed
-            self._drop_monitor_adds(key_str)
-            call: Optional[int] = None
-            ours_keys: Optional[Dict[str, int]] = None
-            ours_adds: Optional[Dict[str, List[int]]] = None
-            if types:
-                self._monitor_add_id += 1
-                call = self._monitor_add_id
-                ours_keys = self._monitor_keys[key_str] = {t: 1 for t in types}
-                ours_adds = self._monitor_adds[key_str] = {t: [call] for t in types}
-            else:
-                self._monitor_keys.pop(key_str, None)
-            session = self._monitor_session
-            try:
-                landed = await self._send_monitor(key_str, key, types)
-                if call is not None:
-                    self._mark_monitor_add_landed(key_str, call)
-                if landed or not types:
-                    self._cancel_monitor_retry(key_str)
-            except Exception:
-                if self._set_events_entry_untouched(key_str, types, call, ours_keys, ours_adds):
-                    # Nothing changed the key since: the subscription accepted before this one stands again
-                    self._restore_set_events_entry(key_str, prev_keys, prev_adds, prev_landed)
-                elif call is not None:
-                    # An add, a remove or a clear changed the key since: only this call's references go
-                    self._take_back_monitor_add(key_str, types, call)
-                raise
-            finally:
-                self._monitor_drained(key_str, key, session)
+        turn = self._set_events_locks.get(key_str)
+        if turn is None:
+            turn = self._set_events_locks[key_str] = _SetEventsTurn()
+        turn.users += 1
+        try:
+            async with turn.lock:
+                # The key's entry as this replacement found it, put back if the server refuses the replacement
+                prev_keys = self._monitor_keys.get(key_str)
+                prev_adds = self._monitor_adds.get(key_str)
+                prev_landed = {c for held in (prev_adds or {}).values() for c in held} & self._monitor_adds_landed
+                self._drop_monitor_adds(key_str)
+                call: Optional[int] = None
+                ours_keys: Optional[Dict[str, int]] = None
+                ours_adds: Optional[Dict[str, List[int]]] = None
+                if types:
+                    self._monitor_add_id += 1
+                    call = self._monitor_add_id
+                    ours_keys = self._monitor_keys[key_str] = {t: 1 for t in types}
+                    ours_adds = self._monitor_adds[key_str] = {t: [call] for t in types}
+                else:
+                    self._monitor_keys.pop(key_str, None)
+                session = self._monitor_session
+                journal = turn.journal = _SetEventsJournal()
+                try:
+                    landed = await self._send_monitor(key_str, key, types)
+                    if call is not None:
+                        self._mark_monitor_add_landed(key_str, call)
+                    if landed or not types:
+                        self._cancel_monitor_retry(key_str)
+                except Exception:
+                    if self._set_events_entry_untouched(key_str, types, call, ours_keys, ours_adds):
+                        # Nothing changed the key since: the subscription accepted before this one stands again
+                        self._restore_set_events_entry(key_str, prev_keys, prev_adds, prev_landed)
+                    elif journal.cleared:
+                        # A clear dropped the found subscription: only this call's references go
+                        if call is not None:
+                            self._take_back_monitor_add(key_str, types, call)
+                    else:
+                        # An add or a remove changed the key since: the found subscription stands again with them
+                        self._replay_set_events_refusal(
+                            key_str, types, call, prev_keys, prev_adds, prev_landed, journal
+                        )
+                    raise
+                finally:
+                    turn.journal = None
+                    self._monitor_drained(key_str, key, session)
+        finally:
+            # The key's lock goes once no replacement for it is running or waiting
+            turn.users -= 1
+            if not turn.users and self._set_events_locks.get(key_str) is turn:
+                del self._set_events_locks[key_str]
 
     def _set_events_entry_untouched(
         self,
@@ -701,6 +748,77 @@ class EventMixin(DAPClient):
                 self._monitor_adds_landed |= prev_landed
         else:
             self._monitor_keys.pop(key_str, None)
+
+    def _set_events_journal(self, key_str: str) -> Optional[_SetEventsJournal]:
+        """The journal of the set_events replacement of a key in flight, if one is."""
+        turn = self._set_events_locks.get(key_str)
+        return turn.journal if turn is not None else None
+
+    def _replay_set_events_refusal(
+        self,
+        key_str: str,
+        types: List[str],
+        call: Optional[int],
+        prev_keys: Optional[Dict[str, int]],
+        prev_adds: Optional[Dict[str, List[int]]],
+        prev_landed: set,
+        journal: _SetEventsJournal,
+    ) -> None:
+        """
+        Put back the subscription a refused set_events replacement found, with the adds and removes made since.
+
+        The replacement's own references go. Each remove made while it was in
+        flight is replayed as if the found subscription had stood: a remove
+        gives up the oldest landed reference, so where the found subscription
+        held a landed one of that type, the remove takes it, and the
+        reference the remove gave up comes back (unless its add was refused).
+        A remove that gave up the replacement's own reference, or a refused
+        add's, takes the found subscription's oldest one of that type instead.
+        """
+        if call is not None:
+            self._take_back_monitor_add(key_str, types, call)
+        found_keys = dict(prev_keys or {})
+        found_adds = {t: list(held) for t, held in (prev_adds or {}).items()}
+        put_back: List[tuple] = []
+        for t, given, given_landed in journal.removals:
+            if given is not None and (given == call or given in journal.refused):
+                given = None
+            if found_keys.get(t, 0) <= 0:
+                continue
+            held = found_adds.get(t) or []
+            at = next((i for i, c in enumerate(held) if c in prev_landed), None)
+            if at is None and not held:
+                at = -1  # A count with no owner list: an older reference, taken as landed
+            if at is None and given is not None:
+                continue  # The found subscription has only unanswered ones, and the remove's choice stands
+            if at is not None and at >= 0:
+                held.pop(at)
+            elif held:
+                held.pop(0)
+            found_keys[t] -= 1
+            if not found_keys[t]:
+                del found_keys[t]
+            if given is not None:
+                put_back.append((t, given, given_landed or given in journal.landed))
+
+        found_keys = {t: n for t, n in found_keys.items() if n > 0}
+        if not found_keys and not put_back:
+            return
+        ref_counts = self._monitor_keys.setdefault(key_str, {})
+        owners = self._monitor_adds.setdefault(key_str, {})
+        for t, given, given_landed in put_back:
+            ref_counts[t] = ref_counts.get(t, 0) + 1
+            owners[t] = sorted(owners.get(t, []) + [given])
+            if given_landed:
+                self._monitor_adds_landed.add(given)
+        for t, n in found_keys.items():
+            ref_counts[t] = ref_counts.get(t, 0) + n
+            held = found_adds.get(t)
+            if held:
+                owners[t] = sorted(owners.get(t, []) + held)
+                self._monitor_adds_landed.update(c for c in held if c in prev_landed)
+        if not owners:
+            self._monitor_adds.pop(key_str, None)
 
     # =========================================================================
     # MONITOR SUBSCRIPTION MANAGEMENT
@@ -749,6 +867,9 @@ class EventMixin(DAPClient):
         try:
             landed = await self._send_monitor(key_str, key, list(ref_counts.keys()))
             self._mark_monitor_add_landed(key_str, call)
+            journal = self._set_events_journal(key_str)
+            if journal is not None:
+                journal.landed.add(call)
             # Landed in this session: the server holds this key's subscription
             # now, so a pending restore retry has nothing left to do
             if landed:
@@ -760,6 +881,9 @@ class EventMixin(DAPClient):
             # registry's set if it holds another (a request that carried these
             # types may land)
             self._take_back_monitor_add(key_str, normalized, call)
+            journal = self._set_events_journal(key_str)
+            if journal is not None:
+                journal.refused.add(call)
             self._monitor_drained(key_str, key, session)
             raise
 
@@ -799,7 +923,11 @@ class EventMixin(DAPClient):
         """
         key_str = self._monitor_key_to_string(key)
         ref_counts = self._monitor_keys.get(key_str)
+        # A set_events replacement of the key in flight replays this remove if it is refused
+        journal = self._set_events_journal(key_str)
         if ref_counts is None:
+            if journal is not None:
+                journal.removals.extend((t.lower() if isinstance(t, str) else t, None, False) for t in types)
             return
 
         # Decrement reference counts; each gives up the oldest reference whose
@@ -813,12 +941,17 @@ class EventMixin(DAPClient):
             else:
                 ref_counts[t] = current - 1
             held = owners.get(t)
+            given: Optional[int] = None
+            given_landed = False
             if held:
                 at = next((i for i, call in enumerate(held) if call in self._monitor_adds_landed), 0)
                 given = held.pop(at)
+                given_landed = given in self._monitor_adds_landed
                 self._forget_monitor_add_if_unheld(owners, given)
                 if not held:
                     owners.pop(t, None)
+            if journal is not None:
+                journal.removals.append((t, given, given_landed))
 
         session = self._monitor_session
         try:
@@ -894,6 +1027,10 @@ class EventMixin(DAPClient):
         gone, and gets ``[]``.
         """
         self._cancel_monitor_retries()
+        # A set_events replacement in flight no longer puts back what it found
+        for turn in self._set_events_locks.values():
+            if turn.journal is not None:
+                turn.journal.cleared = True
         keys = list(self._monitor_keys.keys())
         self._monitor_keys.clear()
         self._monitor_adds.clear()

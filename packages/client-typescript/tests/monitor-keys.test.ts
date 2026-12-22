@@ -59,6 +59,7 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 	(client as unknown as { _monitorAddId: number })._monitorAddId = 0;
 	(client as unknown as { _monitorAddsLanded: Set<number> })._monitorAddsLanded = new Set();
 	(client as unknown as { _setEventsTails: Map<string, Promise<void>> })._setEventsTails = new Map();
+	(client as unknown as { _setEventsJournals: Map<string, unknown> })._setEventsJournals = new Map();
 	(client as unknown as { _monitorReplaceEpoch: Map<string, number> })._monitorReplaceEpoch = new Map();
 	(client as unknown as { _monitorClearEpoch: number })._monitorClearEpoch = 0;
 	(client as unknown as { _monitorReplaceSnapshots: Set<unknown> })._monitorReplaceSnapshots = new Set();
@@ -480,6 +481,121 @@ describe('monitor key scope', () => {
 
 		expect(internals._monitorKeys.get(`t:${tok}`)?.has('summary') ?? false).toBe(false);
 		expect((calls[calls.length - 1].args as { types: string[] }).types).not.toContain('summary');
+	});
+
+	it('a remove of an accepted add made during a refused setEvents keeps the found subscription', async () => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		await client.addMonitor({ token: tok }, ['summary']); // A, accepted
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				settle.push({ resolve, reject });
+			});
+
+		const r = client.setEvents(tok, ['flow']); // R, pending
+		const c = client.addMonitor({ token: tok }, ['summary']); // C
+		settle[1].resolve();
+		await c; // C accepted
+		const rm = client.removeMonitor({ token: tok }, ['summary']); // gives up C's reference
+		settle[2].resolve();
+		await rm;
+		settle[0].reject(new Error('flow refused'));
+		await expect(r).rejects.toThrow('flow refused');
+		for (let i = 0; i < 20; i++) {
+			for (const s of settle.splice(0)) s.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		// One of A and C stands: the remove took one, and R took nothing of either
+		expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		expect((calls[calls.length - 1].args as { types: string[] }).types).toEqual(['summary']);
+	});
+
+	it.each([true, false])('a remove of a pending add follows that add once a setEvents is refused (accepted: %s)', async (cAccepted) => {
+		const { client, calls } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		await client.addMonitor({ token: tok }, ['summary']); // A, accepted
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = (args, token) =>
+			new Promise<void>((resolve, reject) => {
+				calls.push({ args, opts: token === undefined ? undefined : { token } });
+				settle.push({ resolve, reject });
+			});
+
+		const r = client.setEvents(tok, ['flow']); // R, pending
+		const c = client.addMonitor({ token: tok }, ['summary']); // C, pending
+		const rm = client.removeMonitor({ token: tok }, ['summary']); // gives up C's reference
+		settle[2].resolve();
+		await rm;
+		settle[0].reject(new Error('flow refused'));
+		await expect(r).rejects.toThrow('flow refused');
+		if (cAccepted) {
+			settle[1].resolve();
+			await c;
+		} else {
+			settle[1].reject(new Error('summary refused'));
+			await expect(c).rejects.toThrow('summary refused');
+		}
+		for (let i = 0; i < 20; i++) {
+			for (const s of settle.splice(0)) s.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+
+		if (cAccepted) expect(Array.from(internals._monitorKeys.get(`t:${tok}`)?.entries() ?? [])).toEqual([['summary', 1]]);
+		else expect(internals._monitorKeys.has(`t:${tok}`)).toBe(false);
+	});
+
+	it('setEvents drops its key turn and journal once no replacement runs or waits', async () => {
+		const { client } = makeClientShell();
+		const tok = '=control/0123456789abcdef0123456789abcdef';
+		const internals = client as unknown as {
+			_setEventsTails: Map<string, Promise<void>>;
+			_setEventsJournals: Map<string, unknown>;
+			_callMonitor: (args: unknown, token?: string) => Promise<void>;
+		};
+		const origCallMonitor = internals._callMonitor;
+		await client.setEvents(tok, ['summary']);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(internals._setEventsTails.size).toBe(0);
+		expect(internals._setEventsJournals.size).toBe(0);
+
+		const settle: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+		internals._callMonitor = () =>
+			new Promise<void>((resolve, reject) => {
+				settle.push({ resolve, reject });
+			});
+		const r1 = client.setEvents(tok, ['flow']);
+		const r2 = client.setEvents(tok, ['ops']);
+		settle[0].reject(new Error('flow refused'));
+		await expect(r1).rejects.toThrow('flow refused');
+		// The second still waits its turn, so the key's tail stays
+		expect(internals._setEventsTails.size).toBe(1);
+		await new Promise((r) => setTimeout(r, 0));
+		settle[1].resolve();
+		await r2;
+		for (let i = 0; i < 20; i++) {
+			for (const s of settle.splice(0)) s.resolve();
+			await new Promise((r) => setTimeout(r, 0));
+		}
+		expect(internals._setEventsTails.size).toBe(0);
+		expect(internals._setEventsJournals.size).toBe(0);
+
+		// Many tokens leave nothing behind
+		internals._callMonitor = origCallMonitor;
+		for (let n = 0; n < 50; n++) await client.setEvents(`=control/${n.toString(16).padStart(32, '0')}`, ['summary']);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(internals._setEventsTails.size).toBe(0);
+		expect(internals._setEventsJournals.size).toBe(0);
 	});
 
 	it('setEvents leaves registry for replay when monitor requests cannot go out yet', async () => {

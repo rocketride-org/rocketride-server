@@ -102,6 +102,17 @@ const MONITOR_KEY_HINTS: Record<string, string> = {
 	run_kind: 'runKind',
 };
 
+/** What changed one key while a setEvents replacement of it was in flight; a refused replacement replays it. */
+interface SetEventsJournal {
+	/** Each remove's type, the add call whose reference it gave up (or undefined), and whether that add had landed. */
+	removals: Array<{ type: string; given: number | undefined; landed: boolean }>;
+	/** addMonitor calls refused, and calls answered with success, since the replacement began. */
+	refused: Set<number>;
+	landed: Set<number>;
+	/** A clearAllMonitors ran: the found subscription is gone for good. */
+	cleared: boolean;
+}
+
 /** One key's pending restore retry (R403): its timer while it waits, which retry it is (1 to MONITOR_RESTORE_RETRY_ATTEMPTS), and the restore generation it belongs to. */
 interface MonitorRetry {
 	timer?: ReturnType<typeof setTimeout>;
@@ -933,6 +944,9 @@ export class RocketRideClient extends DAPClient {
 	 * before it left, so a refused one puts back the subscription accepted before it.
 	 */
 	private _setEventsTails = new Map<string, Promise<void>>();
+
+	/** The journal of the setEvents replacement of each key in flight (`SetEventsJournal`). */
+	private _setEventsJournals = new Map<string, SetEventsJournal>();
 
 	/**
 	 * The monitor keys whose restore the server refused after a login, each
@@ -3505,6 +3519,8 @@ export class RocketRideClient extends DAPClient {
 			this._monitorKeys.delete(keyStr);
 		}
 		const session = this._monitorSession;
+		const journal: SetEventsJournal = { removals: [], refused: new Set(), landed: new Set(), cleared: false };
+		this._setEventsJournals.set(keyStr, journal);
 		try {
 			const landed = await this._sendMonitor(keyStr, key, types);
 			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
@@ -3522,14 +3538,77 @@ export class RocketRideClient extends DAPClient {
 				} else {
 					this._monitorKeys.delete(keyStr);
 				}
-			} else if (id !== undefined) {
-				// An add, a remove or a clear changed the key since: only this call's references go
-				this._takeBackMonitorAdd(keyStr, types, id);
+			} else if (journal.cleared) {
+				// A clear dropped the found subscription: only this call's references go
+				if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			} else {
+				// An add or a remove changed the key since: the found subscription stands again with them
+				this._replaySetEventsRefusal(keyStr, types, id, prevKeys, prevAdds, prevLanded, journal);
 			}
 			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 		} finally {
+			if (this._setEventsJournals.get(keyStr) === journal) this._setEventsJournals.delete(keyStr);
 			this._monitorDrained(keyStr, key, session);
 		}
+	}
+
+	/**
+	 * Puts back the subscription a refused setEvents replacement found, with the adds and removes made since.
+	 * The replacement's own references go. Each remove made while it was in flight is replayed as if the found
+	 * subscription had stood: a remove gives up the oldest landed reference, so where the found subscription
+	 * held a landed one of that type, the remove takes it, and the reference the remove gave up comes back
+	 * (unless its add was refused). A remove that gave up the replacement's own reference, or a refused add's,
+	 * takes the found subscription's oldest one of that type instead.
+	 */
+	private _replaySetEventsRefusal(keyStr: string, types: string[], id: number | undefined, prevKeys: Map<string, number> | undefined, prevAdds: Map<string, number[]> | undefined, prevLanded: Set<number>, journal: SetEventsJournal): void {
+		if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+		const foundKeys = new Map(prevKeys ?? []);
+		const foundAdds = new Map(Array.from(prevAdds ?? [], ([t, held]) => [t, [...held]] as [string, number[]]));
+		const putBack: Array<{ type: string; given: number; landed: boolean }> = [];
+		for (const removal of journal.removals) {
+			const t = removal.type;
+			let given = removal.given;
+			if (given !== undefined && (given === id || journal.refused.has(given))) given = undefined;
+			if ((foundKeys.get(t) ?? 0) <= 0) continue;
+			const held = foundAdds.get(t) ?? [];
+			const at = held.findIndex((c) => prevLanded.has(c));
+			// A count with no owner list is an older reference, taken as landed
+			const foundLanded = at >= 0 || held.length === 0;
+			// The found subscription has only unanswered ones, and the remove's choice stands
+			if (!foundLanded && given !== undefined) continue;
+			if (at >= 0) held.splice(at, 1);
+			else if (held.length > 0) held.shift();
+			const left = (foundKeys.get(t) ?? 0) - 1;
+			if (left > 0) foundKeys.set(t, left);
+			else foundKeys.delete(t);
+			if (given !== undefined) putBack.push({ type: t, given, landed: removal.landed || journal.landed.has(given) });
+		}
+
+		if (foundKeys.size === 0 && putBack.length === 0) return;
+		let refCounts = this._monitorKeys.get(keyStr);
+		if (!refCounts) {
+			refCounts = new Map();
+			this._monitorKeys.set(keyStr, refCounts);
+		}
+		let owners = this._monitorAdds.get(keyStr);
+		if (!owners) {
+			owners = new Map();
+			this._monitorAdds.set(keyStr, owners);
+		}
+		for (const { type: t, given, landed } of putBack) {
+			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
+			owners.set(t, [...(owners.get(t) ?? []), given].sort((a, b) => a - b));
+			if (landed) this._monitorAddsLanded.add(given);
+		}
+		for (const [t, n] of foundKeys) {
+			refCounts.set(t, (refCounts.get(t) ?? 0) + n);
+			const held = foundAdds.get(t);
+			if (held && held.length > 0) {
+				owners.set(t, [...(owners.get(t) ?? []), ...held].sort((a, b) => a - b));
+				for (const c of held) if (prevLanded.has(c)) this._monitorAddsLanded.add(c);
+			}
+		}
+		if (owners.size === 0) this._monitorAdds.delete(keyStr);
 	}
 
 	/**
@@ -3601,6 +3680,7 @@ export class RocketRideClient extends DAPClient {
 		try {
 			const landed = await this._sendMonitor(keyStr, key, sending);
 			this._markMonitorAddLanded(keyStr, id);
+			this._setEventsJournals.get(keyStr)?.landed.add(id);
 			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
 			if (landed) this._cancelMonitorRetry(keyStr);
 			this._monitorDrained(keyStr, key, session);
@@ -3608,6 +3688,7 @@ export class RocketRideClient extends DAPClient {
 			// Refused: the registry gives back only this call's references, and once the key's requests drain the
 			// server is brought to the registry's set if it holds another (a request that carried these types may land)
 			this._takeBackMonitorAdd(keyStr, normalized, id);
+			this._setEventsJournals.get(keyStr)?.refused.add(id);
 			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
@@ -3635,7 +3716,12 @@ export class RocketRideClient extends DAPClient {
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
 		const refCounts = this._monitorKeys.get(keyStr);
-		if (!refCounts) return;
+		// A setEvents replacement of the key in flight replays this remove if it is refused
+		const journal = this._setEventsJournals.get(keyStr);
+		if (!refCounts) {
+			for (const raw of types) journal?.removals.push({ type: typeof raw === 'string' ? raw.toLowerCase() : raw, given: undefined, landed: false });
+			return;
+		}
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
@@ -3648,12 +3734,16 @@ export class RocketRideClient extends DAPClient {
 				refCounts.set(t, current - 1);
 			}
 			const held = owners?.get(t);
+			let given: number | undefined;
+			let givenLanded = false;
 			if (held && held.length > 0) {
 				const at = Math.max(0, held.findIndex((id) => this._monitorAddsLanded.has(id)));
-				const [given] = held.splice(at, 1);
+				[given] = held.splice(at, 1);
+				givenLanded = this._monitorAddsLanded.has(given);
 				this._forgetMonitorAddIfUnheld(owners!, given);
 				if (held.length === 0) owners!.delete(t);
 			}
+			journal?.removals.push({ type: t, given, landed: givenLanded });
 		}
 
 		const session = this._monitorSession;
@@ -3750,6 +3840,8 @@ export class RocketRideClient extends DAPClient {
 		// the registry, the add (or a remove after it) sent its own request with the key's set, so the clear
 		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
 		// reaches it is gone, and gets []
+		// A setEvents replacement in flight no longer puts back what it found
+		for (const journal of this._setEventsJournals.values()) journal.cleared = true;
 		const keys = Array.from(this._monitorKeys.keys());
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
