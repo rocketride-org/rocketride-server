@@ -260,15 +260,18 @@ export function nodeConnectionProblem(service: IConnectionService, config: IConf
 }
 
 /**
- * How a node's gear draws: red when its settings are not valid or its
- * connection cannot serve it; the connection's sentence as its title.
+ * How a node's gear draws: red when its settings are not valid, its
+ * connection cannot serve it, or the pipeline's validation has errors for it;
+ * the connection's sentence, else those errors, as its title.
  *
  * @param formDataValid - The settings form's verdict (false when not valid).
  * @param problem - The node's connection problem ({@link nodeConnectionProblem}).
+ * @param errors - The node's errors from the whole pipeline's validation, if any.
  * @returns The gear.
  */
-export function gearOf(formDataValid: boolean | undefined, problem: IConnectionProblem | null): IGear {
+export function gearOf(formDataValid: boolean | undefined, problem: IConnectionProblem | null, errors?: readonly string[]): IGear {
 	if (problem) return { red: true, title: sentenceOf(problem.text) };
+	if (errors && errors.length > 0) return { red: true, title: errors.join('\n') };
 	return { red: formDataValid === false };
 }
 
@@ -388,7 +391,7 @@ export function standingRefusal<T>(saved: { refusal?: T; seen?: readonly IConnec
  * @param response - The validate reply (any value).
  * @returns The reply, its errors filtered (root or under `data`).
  */
-function withoutConnectionErrors(response: unknown): unknown {
+export function withoutConnectionErrors(response: unknown): unknown {
 	if (response === null || typeof response !== 'object') return response;
 	const reply = response as { credentials?: unknown; errors?: unknown; data?: { credentials?: unknown; errors?: unknown } };
 	const list = Array.isArray(reply.credentials) ? reply.credentials : Array.isArray(reply.data?.credentials) ? reply.data!.credentials : [];

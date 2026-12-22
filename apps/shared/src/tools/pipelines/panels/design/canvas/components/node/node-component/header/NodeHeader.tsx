@@ -95,6 +95,8 @@ interface INodeHeaderProps {
 	formDataValid?: boolean;
 	/** What stops the node's connection from serving it: the gear turns red and says why. */
 	connectionProblem?: IConnectionProblem | null;
+	/** The node's errors from the whole pipeline's validation: the gear turns red and says them. */
+	serverErrors?: readonly string[];
 	/** If set, the node belongs to a group and an "ungroup" option is added. */
 	parentId?: string;
 	/** Optional click handler for the header row. */
@@ -125,7 +127,7 @@ interface INodeHeaderProps {
  * @param props - Node identity, metadata, and an optional click handler.
  * @returns The fully rendered header bar element.
  */
-export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, connectionProblem = null, parentId: _parentId, handleClick, classType, errorCount, warningCount, warningTitle, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
+export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, connectionProblem = null, serverErrors, parentId: _parentId, handleClick, classType, errorCount, warningCount, warningTitle, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
 	// ========================================================================
 	// FlowContext state and actions
 	// ========================================================================
@@ -196,9 +198,10 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 	// Hide the edit gear when hideEdit is set or nodeType is missing
 	const showEdit = !(hideEdit || !nodeType);
 
-	// The gear: red for settings that are not valid or a connection that
-	// cannot serve the node, the connection's sentence as its tooltip
-	const gear = gearOf(formDataValid, connectionProblem);
+	// The gear: red for settings that are not valid, a connection that cannot
+	// serve the node, or the pipeline validation's errors for it, the
+	// connection's sentence (else those errors) as its tooltip
+	const gear = gearOf(formDataValid, connectionProblem, serverErrors);
 
 	// Build the subtitle from class type tags (e.g. "AGENT · TOOL")
 	const subtitleText = classType?.length ? classType.join(' · ') : undefined;

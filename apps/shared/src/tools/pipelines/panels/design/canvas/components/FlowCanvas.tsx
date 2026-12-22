@@ -71,7 +71,8 @@ import TidyIcon from 'shared/assets/icons/TidyIcon';
 
 import { INodeType } from '../types';
 import { useFlowProject } from '../context/FlowProjectContext';
-import { useAppState } from 'shell';
+import { useFlowConnections } from '../context/FlowConnectionsContext';
+import { Banner, useAppState } from 'shell';
 import { isInVSCode } from 'shell';
 import { useAutoLayout } from '../hooks/useAutoLayout';
 import { useTemplateInstantiator } from '../hooks/useTemplateInstantiator';
@@ -228,6 +229,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 	);
 
 	const { onUndo, onRedo, onViewportChange, isDirty, isNew, onSave, onExport, initialViewport, isConnected, cloudConnectionConfigured, onOpenCloudSetup } = useFlowProject();
+	const { pipelineErrors } = useFlowConnections();
 	const { fitView, zoomIn, zoomOut, setViewport } = useReactFlow();
 
 	const shouldShowCloudPrompt = getShouldShowCloudPrompt({
@@ -492,6 +494,17 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 
 			{/* Empty canvas prompt — shown when no nodes and create panel is closed */}
 			{nodes.length === 0 && !showCreatePanel && isFlowReady && <EmptyCanvasPrompt instantiateTemplate={instantiateTemplate} onNodeAdded={onNodeAdded} />}
+
+			{/* The pipeline's own validation errors (a refusal's sentence among them); each node's are on its gear */}
+			{pipelineErrors.pipeline.length > 0 && (
+				<div style={{ position: 'absolute', bottom: 16, left: '50%', transform: 'translateX(-50%)', maxWidth: '70%', zIndex: 5, backgroundColor: 'var(--rr-bg-default)', borderRadius: 8 }}>
+					<Banner variant="error">
+						{pipelineErrors.pipeline.map((message, index) => (
+							<div key={index}>{message}</div>
+						))}
+					</Banner>
+				</div>
+			)}
 
 			{shouldShowCloudPrompt && <CloudCanvasPrompt onOpenCloudSetup={onOpenCloudSetup!} onDismiss={onDismissCloudPrompt!} onDismissForever={onDismissCloudPromptForever!} />}
 

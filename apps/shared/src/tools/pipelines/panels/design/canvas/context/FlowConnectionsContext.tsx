@@ -17,15 +17,24 @@
  * about it (its `credentials` entry). It is kept per node and held by the one
  * check (`nodeConnectionProblem`) only while the node names what it named
  * then and the connections of its type are unchanged.
+ *
+ * The provider also validates the whole pipeline when it loads and after each
+ * change settles. Each node's `credentials` entry in that reply is the
+ * server's word on it, kept as the Save's is; the pipeline's own errors (a
+ * refusal's sentence among them) show over the canvas, and each node's other
+ * errors on its gear.
  */
 
-import { createContext, ReactElement, ReactNode, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, ReactElement, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useConnections } from 'shell';
 import type { IConfigTree, IConnection, IConnectionProblem, IConnectionType } from 'shell';
 import type { CredentialBinding } from 'rocketride';
 
-import { credentialsOf, nodeConnectionProblem, serverWordOf } from '../../../../connectionCheck';
+import { credentialEntryOf, credentialsOf, nodeConnectionProblem, serverWordOf, withoutConnectionErrors } from '../../../../connectionCheck';
 import type { IServerWord } from '../../../../connectionCheck';
+import { NO_PIPELINE_ERRORS, pipelineErrorsOf, validatedOrRefusal } from '../../../../validationRefusal';
+import type { IPipelineErrors } from '../../../../validationRefusal';
+import { useFlowProject } from './FlowProjectContext';
 
 // =============================================================================
 // Context shape
@@ -63,6 +72,9 @@ export interface IFlowConnectionsContext {
 	 * @param nodeIds - The nodes, or none for all.
 	 */
 	forgetValidations: (nodeIds?: readonly string[]) => void;
+
+	/** The whole pipeline's last validation: its own errors (over the canvas) and each node's (on its gear), its connection errors left to {@link problemOf}. */
+	pipelineErrors: IPipelineErrors;
 }
 
 const FlowConnectionsContext = createContext<IFlowConnectionsContext | null>(null);
@@ -114,9 +126,38 @@ export function FlowConnectionsProvider({ children }: IFlowConnectionsProviderPr
 		});
 	}, []);
 
+	// --- The whole pipeline's validation ----------------------------------------
+	// Asked when the pipeline loads, after each change settles and when the
+	// connections change (the server's word is kept against them). The node
+	// panel's Save checks only its one component.
+	const { currentProject, handleValidatePipeline, isConnected } = useFlowProject();
+	const [pipelineErrors, setPipelineErrors] = useState<IPipelineErrors>(NO_PIPELINE_ERRORS);
+	const validatePipelineRef = useRef(handleValidatePipeline);
+	validatePipelineRef.current = handleValidatePipeline;
+	useEffect(() => {
+		const validate = validatePipelineRef.current;
+		const components = currentProject?.components ?? [];
+		if (!validate || isConnected === false || components.length === 0) {
+			setPipelineErrors(NO_PIPELINE_ERRORS);
+			return;
+		}
+		let current = true;
+		const timer = setTimeout(() => {
+			void validatedOrRefusal(() => validate(currentProject)).then((reply) => {
+				if (!current) return;
+				for (const component of components) noteValidation(component.id, credentialEntryOf(reply, component.id));
+				setPipelineErrors(pipelineErrorsOf(withoutConnectionErrors(reply)));
+			});
+		}, 500);
+		return () => {
+			current = false;
+			clearTimeout(timer);
+		};
+	}, [currentProject, isConnected, noteValidation]);
+
 	const problemOf = useCallback((nodeId: string, service: unknown, config: IConfigTree | undefined) => nodeConnectionProblem(credentialsOf(service), config, connections, words[nodeId]), [connections, words]);
 
-	const value = useMemo<IFlowConnectionsContext>(() => ({ connections, types, problemOf, noteValidation, forgetValidations }), [connections, types, problemOf, noteValidation, forgetValidations]);
+	const value = useMemo<IFlowConnectionsContext>(() => ({ connections, types, problemOf, noteValidation, forgetValidations, pipelineErrors }), [connections, types, problemOf, noteValidation, forgetValidations, pipelineErrors]);
 
 	return <FlowConnectionsContext.Provider value={value}>{children}</FlowConnectionsContext.Provider>;
 }

@@ -154,7 +154,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	// What stops this node's connection from serving it, by the one check the
 	// node panel's Save and the "Connections required" dialog also use; it is
 	// recomputed whenever the node's config or the connections change
-	const { problemOf } = useFlowConnections();
+	const { problemOf, pipelineErrors } = useFlowConnections();
 	const connectionProblem = problemOf(id, service, data.config);
 
 	// What the endpoint modal and a source's opened links are called: the
@@ -283,7 +283,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 			<NodeTop id={id} edges={edges} isInvocable={isInvocable} setQuickAddState={isLocked ? undefined : setQuickAddState} />
 
 			{/* Header — icon, title, class type, gear, overflow menu, error badge */}
-			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} connectionProblem={connectionProblem} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={warningBadge.count} warningTitle={warningBadge.title} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} paramCount={paramCount} />
+			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} connectionProblem={connectionProblem} serverErrors={pipelineErrors.nodes[id]} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={warningBadge.count} warningTitle={warningBadge.title} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} paramCount={paramCount} />
 			{children}
 
 			{/* Data lanes — input/output handles */}

@@ -19,7 +19,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Banner, validationProblemFromResponse } from 'shell';
 
-import { validateOnClient, validatedOrRefusal, validationRefusal } from './validationRefusal';
+import { NO_PIPELINE_ERRORS, pipelineErrorsOf, validateOnClient, validatedOrRefusal, validationRefusal } from './validationRefusal';
+import { withoutConnectionErrors } from './connectionCheck';
 
 /** A refusal sentence, carrying markup that must stay text. */
 const SENTENCE = 'This pipeline has no "schema": 2 marker; open it in a current editor <b>and save it</b>.';
@@ -120,4 +121,13 @@ test('a refusal with no text adds no error; a string rejection is its own senten
 	assert.deepEqual(validationRefusal({ message: 'not an Error' }), { errors: [], warnings: [] });
 	assert.deepEqual(validationRefusal(SENTENCE), { errors: [{ message: SENTENCE }], warnings: [] });
 	assert.equal(shown(validationRefusal(undefined)).problem, null);
+});
+
+test("the canvas's whole-pipeline validate: a refusal is the pipeline's error, and each node's errors are its own", async () => {
+	const refused = await validatedOrRefusal(() => Promise.reject(new Error(SENTENCE)));
+	assert.deepEqual(pipelineErrorsOf(refused), { pipeline: [SENTENCE], nodes: {} });
+	const reply = { errors: [{ id: 'chat_1', message: 'chat: unknown config key "parameters"' }, { id: 'llm_1', message: 'a' }, { id: 'llm_1', message: 'b' }], warnings: [] };
+	assert.deepEqual(pipelineErrorsOf(reply), { pipeline: [], nodes: { chat_1: ['chat: unknown config key "parameters"'], llm_1: ['a', 'b'] } });
+	assert.equal(pipelineErrorsOf({ errors: [], warnings: [] }), NO_PIPELINE_ERRORS);
+	assert.deepEqual(pipelineErrorsOf(withoutConnectionErrors({ ...reply, credentials: [{ node: 'llm_1', type: 'openai', status: 'unbound', reason: 'name_not_found', message: 'a' }] })), { pipeline: [], nodes: { chat_1: ['chat: unknown config key "parameters"'] } });
 });

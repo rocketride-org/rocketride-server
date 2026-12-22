@@ -125,3 +125,36 @@ export function validateOnClient(client: IValidateClient | null | undefined, pip
 	if (!client) return Promise.resolve({ errors: [], warnings: [] });
 	return validatedOrRefusal(() => client.validate({ pipeline }));
 }
+
+/** A whole-pipeline validation, as the canvas draws it. */
+export interface IPipelineErrors {
+	/** The errors about the pipeline itself (a refusal's sentence among them): shown over the canvas. */
+	pipeline: string[];
+	/** Each node's errors, by node id: shown on its gear. */
+	nodes: Record<string, string[]>;
+}
+
+/** No errors: one value, so a clean result does not redraw the canvas. */
+export const NO_PIPELINE_ERRORS: IPipelineErrors = { pipeline: [], nodes: {} };
+
+/**
+ * A whole-pipeline validate reply (or a refusal's result), split into the
+ * pipeline's errors and each node's.
+ *
+ * @param reply - The reply, its errors at the top or under `data`, or an `error`.
+ * @returns The errors; {@link NO_PIPELINE_ERRORS} when there are none.
+ */
+export function pipelineErrorsOf(reply: unknown): IPipelineErrors {
+	const response = (reply ?? {}) as { error?: { message?: unknown }; errors?: unknown; data?: { errors?: unknown } };
+	const list = Array.isArray(response.errors) ? response.errors : Array.isArray(response.data?.errors) ? response.data!.errors : [];
+	const pipeline: string[] = [];
+	const nodes: Record<string, string[]> = {};
+	if (typeof response.error?.message === 'string' && response.error.message.trim()) pipeline.push(response.error.message);
+	for (const entry of list as Array<{ id?: unknown; message?: unknown } | null>) {
+		const message = typeof entry?.message === 'string' ? entry.message : '';
+		if (!message.trim()) continue;
+		if (typeof entry?.id === 'string' && entry.id) (nodes[entry.id] ??= []).push(message);
+		else pipeline.push(message);
+	}
+	return pipeline.length === 0 && Object.keys(nodes).length === 0 ? NO_PIPELINE_ERRORS : { pipeline, nodes };
+}
