@@ -23,7 +23,9 @@
 			"id": "llm_gemini_1",
 			"name": "Gemini",
 			"provider": "rocketride.llm_gemini",
-			"config": {},
+			"config": {
+				"connection": "Google Gemini"
+			},
 			"input": [
 				{
 					"lane": "questions",

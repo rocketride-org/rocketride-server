@@ -12,11 +12,12 @@
 	"description": [
 		"Exposes Gmail operations as agent tools.\n",
 		"Read, search, label, draft, send, and organize mail; permanent delete available with full access.\n",
-		"Authenticates via a Google service account or user OAuth."
+		"Signs in with a Google connection: a person's Google sign-in. For runs with no one signing in (schedules, ",
+		"webhooks), use Gmail (app)."
 	],
 	"lanes": {},
 	"propertyDefinitions": {
-		"access": {
+		"gmailAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": [
@@ -24,8 +25,6 @@
 				"modify + filters/IMAP/POP/vacation/forwarding. settings_sharing: settings + sendAs/delegation/S⁠MIME. full: ",
 				"complete mailbox access, required for permanent delete."
 			],
-			"param": true,
-			"tool": false,
 			"default": "modify",
 			"enum": [
 				["readonly", "Read-only"],
@@ -48,5 +47,21 @@
 			"default": false
 		}
 	},
-	"properties": ["type", "google.authType", "access", "allowHardDelete"]
+	"properties": ["type", "gmailAccess", "allowHardDelete"],
+	//
+	// Required:
+	//		The node's Google sign-in connection: the grant the person signed in
+	//		with and the accesses it allows (core/services.common.google.json).
+	//		beginGlobal reads its token with self.server.credentials('google').
+	//		What the connection allows of gmailAccess (the Google accesses this
+	//		service may use) is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["google.grant"],
+		"scopes": [{ "field": "gmailAccess", "title": "Gmail access" }]
+	}
 }

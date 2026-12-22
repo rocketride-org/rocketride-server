@@ -54,7 +54,7 @@ import time
 from typing import Callable, Dict, Optional
 
 import psutil
-from rocketlib.process import _CHILDREN, subtree_cpu_ms
+from rocketlib.process import _CHILDREN, _THREADS, subtree_cpu_ms
 
 
 # ============================================================================
@@ -205,11 +205,14 @@ class EngineCpuReader:
     reuses the previous children's figure. It is a running total, so a reused
     read is only late, never wrong. Each walk books the linked children's CPU
     to their requests right after it (``_CHILDREN.sample``), so a child's CPU
-    never reaches the total ahead of its request's figures. The busy CPU is
-    one clock read and is read every time: a request's thread CPU and the
-    busy CPU it is split against then arrive in the same snapshot, and a
-    request's weight is never spent in a report that cannot see the CPU it
-    measured.
+    never reaches the total ahead of its request's figures. The threads
+    working for a request are read every time (``_THREADS.sample``, a clock
+    read per thread): the CPU a running step used so far reaches its
+    request's figures in each snapshot, not only in the one after the step
+    ends. The busy CPU is one clock read and is read every time, after the
+    threads: a request's thread CPU and the busy CPU it is split against
+    then arrive in the same snapshot, and a request's weight is never spent
+    in a report that cannot see the CPU it measured.
     """
 
     def __init__(
@@ -253,6 +256,8 @@ class EngineCpuReader:
                 self._children = children_cpu_ms()
                 _CHILDREN.sample()
                 self._last_read = now
+            # The CPU each running step used so far, booked to its request
+            _THREADS.sample()
             block: Dict[str, float] = {'children_cpu_ms': self._children}
             busy = busy_cpu_ms()
             if busy is not None:

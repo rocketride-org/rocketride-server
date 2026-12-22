@@ -55,10 +55,14 @@ neither. A self-managed cluster is reached at the node's own host and port.
 """
 
 OPENSEARCH_CONNECTION_TYPE = 'opensearch'
-"""The credential type an OpenSearch node whose authentication is "connection" asks the server for.
+"""The credential type an OpenSearch node on basic authentication asks the server for."""
 
-The ``credentials`` block of services.opensearch.json declares it, with ``when``
-``{"auth": ["connection"]}``: basic and none ask for no connection.
+OPENSEARCH_CONNECTION_AUTH = 'basic'
+"""The OpenSearch authentication that signs in with the node's OpenSearch connection.
+
+The ``credentials.when`` of services.opensearch.json names the same one: the
+server's URL, user and password are the connection's, and the node holds none.
+No authentication (``none``) asks for no connection.
 """
 
 # -----------------------------------------------------------------------------

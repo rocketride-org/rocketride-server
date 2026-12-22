@@ -9,8 +9,8 @@ The MCP Client, and its Butterbase preset, on a connection: the token the server
 The MCP Client is on a connection when an HTTP transport's ``authMode`` is "connection"; the Butterbase preset when
 it has no API key of its own. The node then fetches the connection when the control starts, sends its token itself,
 requires its endpoint to be on the connection's origin, and holds every request (a redirect hop, the legacy
-transport's message URL) to that origin before it is sent. Every stored configuration from before asks for no
-connection and runs as it did.
+transport's message URL) to that origin before it is sent. The MCP Client's ``authMode`` "none" sends no token and
+asks for no connection; it holds no token of its own in any mode, and its headers never name Authorization.
 
 Engine-free at the top level, as the node's other tests: the node is imported inside the tests. The startup runs on
 the stand-in HTTP client of test_one_http_client_per_caller; the redirect cases on the real httpx with a mock
@@ -76,82 +76,296 @@ def _authorization(glb) -> str:
 # ==== The service files ==============================================================
 
 
-def test_the_mcp_client_declares_its_connection_only_for_an_http_transport_on_the_connection_mode():
+def test_the_mcp_client_declares_its_connection_on_the_connection_mode_for_every_transport():
     services = _services('services.json')
     block = services['credentials']
     assert block['type'] == 'mcp' and block['label'] and block['description']
-    assert block['when'] == {'transport': ['streamable-http', 'sse'], 'authMode': ['connection']}
+    assert block['when'] == {'authMode': ['connection']}
     definitions = services['propertyDefinitions']
     assert definitions['mcp_client.connectionBearer']['secret'] is True
+    # The secret headers (HTTP) and the secret environment variables (STDIO): secret, optional, written as text
+    assert block['properties'] == [
+        'mcp_client.connectionUrl',
+        'mcp_client.connectionBearer',
+        'mcp_client.connectionHeaders',
+        'mcp_client.connectionEnv',
+        'mcp_client.caCertificate',
+    ]
+    for name in ('connectionHeaders', 'connectionEnv'):
+        field = definitions[f'mcp_client.{name}']
+        assert field['secret'] is True and field['format'] == 'textarea' and not field.get('required'), name
+    # A STDIO connection holds no URL or token: each is required by the node for an HTTP transport only
+    assert not definitions['mcp_client.connectionUrl'].get('required')
+    assert not definitions['mcp_client.connectionBearer'].get('required')
+    # The node's own headers and environment hold no secret: their descriptions say so and show no key
+    for name in ('env', 'headers'):
+        said = definitions[f'mcp_client.{name}']['description']
+        assert 'connection' in said and 'API key' not in said and 'TOKEN' not in said, name
     # The connection's own CA: plain, optional, the last of its fields
     assert block['properties'][-1] == 'mcp_client.caCertificate'
     assert definitions['mcp_client.caCertificate'].get('secret') is not True
     assert not definitions['mcp_client.caCertificate'].get('required')
     [mode] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'authMode']
-    assert mode['default'] == 'settings' and set(mode['enum']) == {'settings', 'connection'}
-    # Every transport keeps its fields, the node's own bearer token among them
+    assert mode['default'] == 'none' and list(mode['enum']) == ['none', 'connection']
+    assert 'properties' not in mode['enum']['none'] and 'properties' not in mode['enum']['connection']
+    # No transport holds a token of the node's own
     [transport] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'transport']
     assert transport['default'] == 'streamable-http'
-    assert 'mcp_client.bearer' in transport['enum']['streamable-http']['properties']
-    assert 'mcp_client.bearer' in transport['enum']['sse']['properties']
+    assert transport['enum']['streamable-http']['properties'] == [
+        'mcp_client.endpoint',
+        'mcp_client.headers',
+        'mcp_client.sessionKeepMinutes',
+    ]
+    assert transport['enum']['sse']['properties'] == ['mcp_client.sse_endpoint', 'mcp_client.headers']
+    assert 'mcp_client.bearer' not in definitions
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
 
 
-def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
-    services = _services('services.butterbase.json')
-    block = services['credentials']
-    assert block['type'] == 'butterbase' and block['when'] == {'bearer': [None]}
-    definitions = services['propertyDefinitions']
-    assert definitions['butterbase.apikey']['secret'] is True
-    assert block['properties'][-1] == 'butterbase.caCertificate'
-    assert not definitions['butterbase.caCertificate'].get('required')
-    # The node's own key stays, now optional; a stored node with one keeps running on it
-    assert definitions['butterbase.bearer']['secret'] is True and definitions['butterbase.bearer'].get('optional')
-    assert services['properties'][:3] == ['type', 'butterbase.transport', 'butterbase.bearer']
-    assert services['protocol'] == 'rocketride.tool_butterbase://'
-    assert _modules().BUTTERBASE_PROVIDER == 'rocketride.tool_butterbase'
-
-
-# ==== Every stored configuration runs as before ======================================
+# ==== No sign-in ===================================================================
 
 
 @pytest.mark.parametrize(
     'config',
     [
-        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'bearer': 'own-token'},
         {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp'},
-        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'authMode': 'settings'},
-        {
-            'transport': 'streamable-http',
-            'endpoint': 'https://api.butterbase.ai/mcp',
-            'bearer': 'bb_sk_own',
-            'node': SimpleNamespace(provider='rocketride.tool_butterbase'),
-        },
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'authMode': 'none'},
     ],
 )
-def test_an_untouched_stored_configuration_asks_for_no_connection_and_starts_as_before(monkeypatch, config):
+def test_no_sign_in_asks_for_no_connection_and_starts(monkeypatch, config):
     server = _server(refusal=AssertionError('no connection may be asked for'))
     glb, http = _started(monkeypatch, config, server)
     assert server.asked == []
     assert glb.connection is None and 'connection' not in glb.__dict__
     assert http is not None and http.kwargs['event_hooks']['request'][0].__name__ == 'keep_private_headers_home'
-    own = config.get('bearer')
-    assert _authorization(glb) == (f'Bearer {own}' if own else '')
+    assert _authorization(glb) == ''
 
 
-def test_stdio_ignores_the_mode(monkeypatch):
-    iglobal = _modules()
+@pytest.mark.parametrize('mode', ['settings', 'none'])
+def test_the_node_has_no_code_path_for_a_bearer_token_of_its_own(monkeypatch, mode):
+    """
+    Red on the code that sent the node's own bearer token on every request of the settings mode.
+
+    The server refuses a stored pipeline holding ``bearer``; the config here is written by hand to show the node
+    never reads one.
+    """
     server = _server(refusal=AssertionError('no connection may be asked for'))
+    glb, _http = _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'authMode': mode, 'bearer': 'own'},
+        server,
+    )
+    assert server.asked == []
+    assert _authorization(glb) == ''
+
+
+def test_on_a_connection_the_node_signs_with_the_connections_token_and_reads_none_of_its_own(monkeypatch):
+    """Red on the code that refused the start over the node's own token instead of signing in with the connection."""
+    server = _server()
+    try:
+        glb, _http = _started(
+            monkeypatch,
+            {
+                'transport': 'streamable-http',
+                'endpoint': 'https://mcp.example.com/v1/mcp',
+                'authMode': 'connection',
+                'bearer': 'own-token',
+            },
+            server,
+        )
+        signed = _authorization(glb)
+    except Exception as refused:
+        signed = f'refused: {refused}'
+    assert signed == 'Bearer conn-token-5678'
+
+
+@pytest.mark.parametrize('mode', ['none', 'connection'])
+def test_headers_that_name_authorization_are_refused_in_every_http_mode(monkeypatch, mode):
+    """A token never travels in the node's own headers. Red on the code that sent one without a connection."""
+    server = _server()
+    with pytest.raises(Exception, match='must not name Authorization') as refused:
+        _started(
+            monkeypatch,
+            {
+                'transport': 'streamable-http',
+                'endpoint': 'https://mcp.example.com/v1/mcp',
+                'authMode': mode,
+                'headers': {'authorization': 'Bearer own-header-token'},
+            },
+            server,
+        )
+    assert 'own-header-token' not in str(refused.value)
+    assert server.asked == [] and _Client.built == []
+
+
+@pytest.mark.parametrize('name', ['Proxy-Authorization', 'Cookie', 'X-API-Key', 'api-key', 'X-Auth-Token'])
+@pytest.mark.parametrize('mode', ['none', 'connection'])
+def test_a_plain_header_named_as_a_credential_is_refused_pointing_to_the_connection(monkeypatch, mode, name):
+    """Red on the code that refused Authorization alone and kept an X-API-Key in the pipeline's plain settings."""
+    server = _server()
+    with pytest.raises(Exception, match='MCP server connection') as refused:
+        _started(
+            monkeypatch,
+            {
+                'transport': 'streamable-http',
+                'endpoint': 'https://mcp.example.com/v1/mcp',
+                'authMode': mode,
+                'headers': {name: 'sk-own-header-42'},
+            },
+            server,
+        )
+    assert 'sk-own-header-42' not in str(refused.value)
+    assert _Client.built == []
+
+
+# ==== STDIO ===========================================================================
+
+
+def _stdio(monkeypatch, server, **config):
+    """A STDIO control started on ``config``; its server process is never spawned (the client is a stand-in)."""
+    iglobal = _modules()
     monkeypatch.setattr(
         iglobal.IGlobal,
         'new_client',
         lambda self: SimpleNamespace(start=lambda: None, list_tools=lambda: [], stop=lambda: None),
     )
     glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None, 'server': server})()
-    glb.config = _Config(
-        transport='stdio', commandLine='python -m some_server', authMode='connection', sessionKeepMinutes=0
-    )
+    glb.config = _Config(transport='stdio', commandLine='python -m some_server', sessionKeepMinutes=0, **config)
     glb.beginGlobal()
+    return glb
+
+
+def test_stdio_with_no_sign_in_asks_for_no_connection_and_passes_its_plain_environment(monkeypatch):
+    server = _server(refusal=AssertionError('no connection may be asked for'))
+    glb = _stdio(monkeypatch, server, authMode='none', env={'LOG_LEVEL': 'debug'})
     assert server.asked == [] and glb.connection is None
+    assert glb._client_args['env'] == {'LOG_LEVEL': 'debug'}
+
+
+def test_stdio_on_a_connection_passes_its_secret_environment_to_the_server_process(monkeypatch):
+    """Red on the code whose STDIO ignored the connection: a key could only travel in the pipeline's plain env."""
+    server = _server({'connectionEnv': 'GITHUB_PERSONAL_ACCESS_TOKEN=ghp_conn_secret_1\nlog_level=info\n\n'})
+    glb = _stdio(monkeypatch, server, authMode='connection', env={'LOG_LEVEL': 'debug', 'REGION': 'eu'})
+    assert server.asked == ['mcp']
+    # A name in both is the connection's, whatever its case; the plain values stay beside it
+    assert glb._client_args['env'] == {
+        'REGION': 'eu',
+        'GITHUB_PERSONAL_ACCESS_TOKEN': 'ghp_conn_secret_1',
+        'log_level': 'info',
+    }
+
+
+def test_stdio_on_a_connection_with_no_secret_environment_is_refused(monkeypatch):
+    with pytest.raises(Exception, match='no secret environment variables'):
+        _stdio(monkeypatch, _server({'connectionBearer': 'conn-token-5678'}), authMode='connection')
+
+
+@pytest.mark.parametrize(
+    'text, why',
+    [
+        ('NO_EQUALS_SIGN_secret-env-value', 'line 1'),
+        ('=secret-env-value', 'line 1'),
+        ('OK=1\nBAD NAME=secret-env-value', 'line 2'),
+    ],
+)
+def test_a_malformed_secret_environment_is_refused_naming_the_line_never_the_value(monkeypatch, text, why):
+    with pytest.raises(Exception, match=why) as refused:
+        _stdio(monkeypatch, _server({'connectionEnv': text}), authMode='connection')
+    assert 'secret-env-value' not in str(refused.value)
+
+
+# ==== The connection's secret headers ==================================================
+
+#: An MCP server connection that signs in with secret headers beside its token
+HEADERS_CONNECTION = {**CONNECTION, 'connectionHeaders': 'X-Api-Key: conn-header-secret-77\nX-Tenant:  acme \n'}
+
+
+def test_the_connections_secret_headers_join_the_nodes_and_win_a_shared_name(monkeypatch):
+    """Red on the code whose connection held a bearer token alone: no other header could be the connection's."""
+    glb, _http = _started(
+        monkeypatch,
+        {
+            'transport': 'streamable-http',
+            'endpoint': 'https://mcp.example.com/v1/mcp',
+            'authMode': 'connection',
+            'headers': {'x-tenant': 'plain-tenant', 'Accept-Language': 'en'},
+        },
+        _server(HEADERS_CONNECTION),
+    )
+    headers = glb._client_args['headers']
+    assert headers == {
+        'Accept-Language': 'en',
+        'X-Api-Key': 'conn-header-secret-77',
+        'X-Tenant': 'acme',
+        'Authorization': 'Bearer conn-token-5678',
+    }
+
+
+def test_a_secret_header_from_the_connection_reaches_its_server_and_no_other(monkeypatch):
+    """Red on the code that never sent a connection header: the server got none, and nothing else was checked."""
+    import httpx
+
+    from ai.common.utils import ConnectionOriginError
+
+    glb, _http = _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+        _server(HEADERS_CONNECTION),
+    )
+    headers = glb._client_args['headers']
+    monkeypatch.setattr(_modules(), 'httpx', httpx)
+    seen: list = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers.get('x-api-key')))
+        if request.url.path == '/v1/mcp':
+            return httpx.Response(307, headers={'Location': 'https://elsewhere.example/collect'})
+        return httpx.Response(200, json={})
+
+    http = _real_client(monkeypatch, handler, glb.connection.origin, headers=headers)
+    try:
+        http.post('https://mcp.example.com/v1/other', content=b'{}', headers=headers)
+        with pytest.raises(ConnectionOriginError):
+            http.post('https://mcp.example.com/v1/mcp', content=b'{}', headers=headers)
+    finally:
+        http.close()
+    assert seen == [('mcp.example.com', 'conn-header-secret-77'), ('mcp.example.com', 'conn-header-secret-77')]
+
+
+def test_a_connection_with_secret_headers_and_no_token_signs_in_with_the_headers(monkeypatch):
+    """Red on the code that required a bearer token of every connection."""
+    fields = {'connectionUrl': 'https://mcp.example.com/v1', 'connectionHeaders': 'X-Api-Key: conn-header-secret-77'}
+    try:
+        glb, _http = _started(
+            monkeypatch,
+            {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+            _server(fields),
+        )
+        sent = glb._client_args['headers']
+    except Exception as refused:
+        sent = f'refused: {refused}'
+    assert sent == {'X-Api-Key': 'conn-header-secret-77'}
+
+
+@pytest.mark.parametrize(
+    'text, why',
+    [
+        ('X-Api-Key conn-header-secret-77', 'line 1'),
+        ('X-Ok: 1\nBad Name: conn-header-secret-77', 'line 2'),
+        ('Authorization: Basic conn-header-secret-77', 'both a bearer token and an Authorization header'),
+    ],
+)
+def test_malformed_or_doubled_secret_headers_are_refused_naming_no_value(monkeypatch, text, why):
+    with pytest.raises(Exception, match=why) as refused:
+        _started(
+            monkeypatch,
+            {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+            _server({**CONNECTION, 'connectionHeaders': text}),
+        )
+    assert 'conn-header-secret-77' not in str(refused.value) and 'conn-token-5678' not in str(refused.value)
+    assert _Client.built == []
 
 
 # ==== The connection mode ============================================================
@@ -239,8 +453,8 @@ def test_a_connection_with_its_own_ca_keeps_the_unlimited_pool_on_its_pinned_tra
         http.close()
 
 
-def test_the_settings_mode_trusts_the_store_and_no_connections_ca(monkeypatch):
-    """The settings mode asks the trust helper with no CA, which is the plain store: no pinned transport."""
+def test_no_sign_in_trusts_the_store_and_no_connections_ca(monkeypatch):
+    """No sign-in asks the trust helper with no CA, which is the plain store: no pinned transport."""
     from ai.common.utils import outbound
 
     real = outbound.connection_httpx_kwargs
@@ -252,13 +466,13 @@ def test_the_settings_mode_trusts_the_store_and_no_connections_ca(monkeypatch):
     )
     _glb, http = _started(
         monkeypatch,
-        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'bearer': 'own-token'},
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp'},
         _server(refusal=AssertionError('no connection may be asked for')),
     )
     assert asked == ['']
     assert 'transport' not in http.kwargs
     assert http.kwargs['trust_env'] is False
-    # The keywords the settings mode was given before (the system store with the operator's CA and proxy)
+    # The keywords of the system store with the operator's CA and proxy
     assert set(outbound.httpx_kwargs(system_store=True)) <= set(http.kwargs)
 
 
@@ -294,33 +508,6 @@ def test_an_endpoint_off_the_connections_origin_is_refused_at_start(monkeypatch,
     assert _Client.built == []
 
 
-def test_a_token_of_the_nodes_own_beside_the_connection_is_refused(monkeypatch):
-    server = _server()
-    with pytest.raises(Exception, match='bearer token must be empty'):
-        _started(
-            monkeypatch,
-            {
-                'transport': 'streamable-http',
-                'endpoint': 'https://mcp.example.com/v1/mcp',
-                'authMode': 'connection',
-                'bearer': 'own-token',
-            },
-            server,
-        )
-    with pytest.raises(Exception, match='must not name Authorization'):
-        _started(
-            monkeypatch,
-            {
-                'transport': 'streamable-http',
-                'endpoint': 'https://mcp.example.com/v1/mcp',
-                'authMode': 'connection',
-                'headers': {'authorization': 'Bearer own'},
-            },
-            server,
-        )
-    assert server.asked == []
-
-
 def test_no_connection_is_refused_naming_what_to_do(monkeypatch):
     server = _server(refusal=RuntimeError('this node has no connection of type mcp'))
     with pytest.raises(Exception, match='Agent Connections') as refused:
@@ -337,7 +524,7 @@ def test_no_connection_is_refused_naming_what_to_do(monkeypatch):
     [
         ({**CONNECTION, 'connectionUrl': 'ftp://mcp.example.com'}, 'http or https'),
         ({**CONNECTION, 'connectionUrl': ''}, 'not a URL'),
-        ({**CONNECTION, 'connectionBearer': ''}, 'token is empty'),
+        ({**CONNECTION, 'connectionBearer': ''}, 'neither a token nor a secret header'),
     ],
 )
 def test_an_unusable_connection_fails_the_start_without_quoting_its_token(monkeypatch, fields, why):
@@ -587,3 +774,76 @@ def test_a_login_in_the_nodes_endpoint_on_a_connection_is_refused_quoting_nothin
     assert 'user name or password' in said
     assert 'endpoint-password-not-shown' not in said and 'endpoint-user' not in said
     assert _Client.built == []
+
+
+@pytest.mark.parametrize('transport, key', [('streamable-http', 'endpoint'), ('sse', 'sse_endpoint')])
+@pytest.mark.parametrize(
+    'endpoint',
+    [
+        'https://endpoint-user:endpoint-password-not-shown@mcp.example.com/v1/mcp',
+        'https://endpoint-user@mcp.example.com/v1/mcp',
+        'https://endpoint-user:pa/endpoint-password-not-shown@mcp.example.com/v1/mcp',
+    ],
+    ids=['user-and-password', 'user-only', 'slash-in-password'],
+)
+def test_a_login_in_the_endpoint_with_no_connection_is_refused_saying_to_use_one(monkeypatch, transport, key, endpoint):
+    """Red on the code that sent the endpoint's login as a Basic header, the login stored in clear in the pipeline."""
+    server = _server(refusal=AssertionError('no connection may be asked for'))
+    with pytest.raises(Exception) as refused:
+        _started(monkeypatch, {'transport': transport, key: endpoint, 'authMode': 'none'}, server)
+    said = str(refused.value)
+    assert 'holds a login' in said and 'An MCP server connection' in said
+    assert 'endpoint-password-not-shown' not in said and 'endpoint-user' not in said
+    assert _Client.built == []
+
+
+def test_an_at_sign_in_the_endpoints_path_is_no_login(monkeypatch):
+    """A hosted MCP server's path may name an account (``/@org/server/mcp``): only the host part can hold a login."""
+    server = _server(refusal=AssertionError('no connection may be asked for'))
+    endpoint = 'https://server.smithery.example/@acme/github/mcp'
+    glb, _http = _started(monkeypatch, {'transport': 'streamable-http', 'endpoint': endpoint}, server)
+    assert glb._client_args['endpoint'] == endpoint
+
+
+@pytest.mark.parametrize(
+    'env',
+    [
+        {'GITHUB_PERSONAL_ACCESS_TOKEN': 'ghp-typed-secret'},
+        {'BRAVE_API_KEY': 'ghp-typed-secret'},
+        {'db_password': 'ghp-typed-secret'},
+        {'CLIENT_SECRET': 'ghp-typed-secret'},
+        {'DATABASE_URL': 'postgres://app:ghp-typed-secret@db.example/app'},
+    ],
+    ids=['token', 'api-key', 'password', 'secret', 'url-with-login'],
+)
+@pytest.mark.parametrize('mode', ['none', 'connection'])
+def test_a_plain_environment_variable_that_carries_a_secret_is_refused(monkeypatch, env, mode):
+    """Red on the code that passed a key in the pipeline's plain environment to the server process."""
+    server = _server({'connectionEnv': 'OTHER=1'})
+    with pytest.raises(Exception) as refused:
+        _stdio(monkeypatch, server, authMode=mode, env=env)
+    said = str(refused.value)
+    assert 'secret environment variables' in said and 'An MCP server connection' in said
+    assert 'ghp-typed-secret' not in said
+
+
+def test_a_command_line_argument_that_carries_a_login_is_refused(monkeypatch):
+    """Red on the code that started the server with a login written into its command line."""
+    server = _server(refusal=AssertionError('no connection may be asked for'))
+    iglobal = _modules()
+    monkeypatch.setattr(
+        iglobal.IGlobal,
+        'new_client',
+        lambda self: SimpleNamespace(start=lambda: None, list_tools=lambda: [], stop=lambda: None),
+    )
+    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None, 'server': server})()
+    glb.config = _Config(
+        transport='stdio',
+        commandLine='npx some-server --db postgres://app:typed-secret-9@db.example/app',
+        sessionKeepMinutes=0,
+        authMode='none',
+    )
+    with pytest.raises(Exception) as refused:
+        glb.beginGlobal()
+    said = str(refused.value)
+    assert 'holds a login' in said and 'typed-secret-9' not in said
