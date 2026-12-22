@@ -64,6 +64,7 @@ from ..core import (
 )
 from ..core.constants import WIRE_PROTOCOL
 from ..core.transport import transport_is_draining, wait_for_drain
+from ..core.transport_websocket import _without_userinfo
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -814,7 +815,7 @@ class ConnectionMixin(DAPClient):
         if parsed.port is None and 'rocketride.ai' not in (parsed.hostname or ''):
             hostname = parsed.hostname
             if not hostname:
-                raise ValueError(f"Invalid URI '{uri}': missing hostname")
+                raise ValueError(f"Invalid URI '{_without_userinfo(uri)}': missing hostname")
             parsed = parsed._replace(netloc=f'{hostname}:{CONST_DEFAULT_WEB_PORT}')
 
         return parsed.geturl()

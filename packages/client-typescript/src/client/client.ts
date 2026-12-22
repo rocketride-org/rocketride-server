@@ -1228,8 +1228,9 @@ export class RocketRideClient extends DAPClient {
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
 			// Refused here, so nothing is dialled: no host can be picked out of an address URL cannot read. The
-			// message leaves out everything up to the last @ after the scheme, so a password holding a space or an @ goes too
-			const start = uri.includes('://') ? uri.indexOf('://') + 3 : 0;
+			// message leaves out everything up to the last @ after the scheme, so a password holding a space or an @ goes too.
+			// Only a scheme that opens the address counts: a '://' later on, as in a query, does not move start past the @
+			const start = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.exec(uri)?.[0].length ?? 0;
 			const at = uri.lastIndexOf('@');
 			if (at < start) throw new Error(`Invalid URI '${uri}'`);
 			throw new Error(`Invalid URI '${uri.slice(0, start)}${uri.slice(at + 1)}' (user name and password left out; percent-encode a / ? # or @ in them)`);

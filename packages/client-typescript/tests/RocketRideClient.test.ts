@@ -2260,6 +2260,7 @@ describe('RocketRideClient URI normalization', () => {
 		['http://user:s3 cr@t@:1', "Invalid URI 'http://:1' (user name and password left out; percent-encode a / ? # or @ in them)"],
 		['http://bad host/path@127.0.0.1:9', "Invalid URI 'http://127.0.0.1:9' (user name and password left out; percent-encode a / ? # or @ in them)"],
 		['http://bad host:5565', "Invalid URI 'http://bad host:5565'"],
+		['user:s3 cr@t@bad host:5565/?next=http://x', "Invalid URI 'bad host:5565/?next=http://x' (user name and password left out; percent-encode a / ? # or @ in them)"],
 	])('refuses %s, which URL cannot read, without its user:password@', (inputUri, message) => {
 		expect(() => new RocketRideClient({ auth: 'test-key', uri: inputUri })).toThrow(new Error(message));
 	});

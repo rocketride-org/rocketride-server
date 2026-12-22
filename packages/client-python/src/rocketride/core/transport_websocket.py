@@ -195,8 +195,10 @@ def _without_userinfo(uri: str, text: Optional[str] = None) -> str:
     Returns:
         The text without the URI's user name and password, nor any other ``user:password@`` in an address.
     """
-    scheme, sep, rest = uri.partition('://')
-    userinfo = rest[: rest.rfind('@') + 1] if sep else ''
+    # Only a scheme that opens the address counts, as in TypeScript: a '://' later on, as in a query, is not one
+    scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri)
+    start = scheme.end() if scheme else 0
+    userinfo = uri[start : uri.rfind('@') + 1]
     text = uri if text is None else text
     if userinfo:
         text = text.replace(userinfo, '')

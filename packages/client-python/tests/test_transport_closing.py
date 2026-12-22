@@ -11,6 +11,7 @@ import traceback
 
 import pytest
 
+from rocketride import RocketRideClient
 from rocketride.core.transport_websocket import TransportWebSocket
 
 
@@ -115,3 +116,18 @@ async def test_a_failed_connect_names_the_address(dial, expected):
     assert str(raised.value).startswith(expected.format(uri=uri))
     printed = ''.join(traceback.format_exception(raised.value))  # what an uncaught error or logging.exception shows
     assert 's3' not in printed and 'cr@t' not in printed
+
+
+@pytest.mark.parametrize(
+    'uri, address',
+    [
+        ('http://user:s3 cr@t@', 'http://'),
+        ('user:s3 cr@t@bad host:5565/?next=http://x', 'bad host:5565/?next=http://x'),
+    ],
+)
+def test_a_uri_without_a_host_is_refused_without_its_password(uri, address):
+    """The client refuses a URI without a host, quoting it without its user:password@, as TypeScript does."""
+    with pytest.raises(ValueError) as raised:
+        RocketRideClient(uri, auth='rr_KEY', env={})
+
+    assert str(raised.value) == f"Invalid URI '{address}': missing hostname"
