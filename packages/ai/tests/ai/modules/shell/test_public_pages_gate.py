@@ -30,6 +30,7 @@ actionable message; storage failures fail closed.
 from __future__ import annotations
 
 import copy
+import errno
 import json
 from types import SimpleNamespace
 
@@ -37,7 +38,7 @@ import pytest
 
 import ai.modules.shell.public_pages as pp
 
-from ai.account.store import IStore, StorageNotFoundError, Store
+from ai.account.store import IStore, StorageError, StorageNotFoundError, Store
 from ai.account.store_providers.memory import MemoryStore
 from ai.modules.shell.contract import MAX_SNAPSHOT_BYTES
 
@@ -184,6 +185,23 @@ async def test_a_relative_image_must_exist_in_the_build_output():
     FILES[f'{DIST}/og/home.png'] = b'png'
     FILES[f'{DIST}/og/site.png'] = b'png'
     assert await gate_errors('rocketride.home', manifest, DIST, hostile_account()) == []
+
+
+async def test_a_name_too_long_for_the_store_is_refused_as_not_built(monkeypatch):
+    # The filesystem store wraps ENAMETOOLONG in a StorageError naming the host path; it must not leak.
+    async def too_long(path):
+        raise StorageError(f'Failed to stat file {path}: /host/store/{path}') from OSError(errno.ENAMETOOLONG, 'long')
+
+    monkeypatch.setattr(pp, 'artifact_file_info', too_long)
+    image, snapshot = 'og/' + 'b' * 300 + '.png', 'pages/' + 'c' * 300 + '.html'
+    manifest = {'publicPages': [{'path': '/long', 'title': 'L', 'image': image, 'snapshot': snapshot}]}
+    errors = await gate_errors('rocketride.other', manifest, DIST, hostile_account())
+    assert errors == [
+        f"publicPages path '/long': snapshot {snapshot!r} is not in the built version; "
+        'emit it into the build output or drop the field',
+        f"publicPages path '/long': image {image!r} is not in the built version; "
+        'emit it into the build output or drop the field',
+    ]
 
 
 async def test_https_and_root_path_images_are_not_checked_against_the_build():

@@ -39,10 +39,11 @@ rows never pass the gate.
 """
 
 import asyncio
+import errno
 import json
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import debug, warning
 
@@ -251,7 +252,7 @@ def legacy_aggregate(live_conflict: Optional[Callable[[str], Optional[str]]] = N
 
 
 def _skip_unreadable(
-    app_id: str, reason: str, strict: bool, unreadable: Optional[Set[str]], cause: Optional[Exception] = None
+    app_id: str, reason: str, strict: bool, unreadable: Optional[Dict[str, str]], cause: Optional[Exception] = None
 ) -> None:
     """Leave one root claimant the loader cannot read out of this build; under ``strict``, refuse instead.
 
@@ -262,11 +263,11 @@ def _skip_unreadable(
         raise RuntimeError(f'cannot read the published manifest of {app_id}: {reason}') from cause
     debug(f'[public_pages] {app_id}: skipped this build: {reason}')
     if unreadable is not None:
-        unreadable.add(app_id)
+        unreadable[app_id] = reason
 
 
 async def load_published(
-    acct: Any = None, strict: bool = False, exclude: str = '', unreadable: Optional[Set[str]] = None
+    acct: Any = None, strict: bool = False, exclude: str = '', unreadable: Optional[Dict[str, str]] = None
 ) -> List[Published]:
     """The production-rung manifests of every published platform app.
 
@@ -285,7 +286,7 @@ async def load_published(
     or whose artifact or build output cannot be read or parsed (a
     ``StorageError`` or ``ValueError``) is skipped (logged) so it cannot
     freeze the map, and its
-    id goes into ``unreadable`` when one is given: it is still published,
+    id (with the reason) goes into ``unreadable`` when one is given: it is still published,
     unlike an app missing from the result for any other reason. With
     ``strict`` (the publish gate) an unreadable root claimant raises instead,
     since its claims cannot be checked. ``exclude`` names an
@@ -297,7 +298,7 @@ async def load_published(
         acct: The account layer (the singleton when None).
         strict: Refuse (raise) instead of skipping an unreadable root claimant.
         exclude: An app id left out unread.
-        unreadable: When given, receives the ids of the apps skipped as unreadable.
+        unreadable: When given, receives the ids of the apps skipped as unreadable, each with its reason.
 
     Returns:
         The published root claimants' manifests that declare pages or a site block.
@@ -462,10 +463,10 @@ async def gate_errors(app_id: str, manifest: Mapping[str, Any], dist_dir: str, a
     ``site.notFound``) missing from the built version or over
     ``MAX_SNAPSHOT_BYTES`` (sized by a stat, never read).
 
-    The collision check sees only what is already published: two platform
-    apps publishing the same path at the same moment can both pass. The
-    aggregate then keeps the first claim and drops the other with a warning
-    naming both apps.
+    The collision check sees only what is already published, so the caller
+    holds ``claim_lock()`` from this check until its binding is written: two
+    platform apps publishing the same path at the same moment on one engine
+    are checked one after the other, and the second is refused.
 
     The sections come from the version's build-emitted ``app-manifest.json``
     when present, else ``manifest`` (``metadata.manifest``): the same
@@ -489,8 +490,6 @@ async def gate_errors(app_id: str, manifest: Mapping[str, Any], dist_dir: str, a
             storage failure while reading it or deriving claims; the caller
             refuses the publish (fail closed).
     """
-    from ai.account.store import StorageNotFoundError
-
     if is_privileged(app_id):
         if not dist_dir:
             raise ValueError('the version has no artifact path, so its build output cannot be read')
@@ -571,13 +570,35 @@ async def gate_errors(app_id: str, manifest: Mapping[str, Any], dist_dir: str, a
     for label, image in images:
         if not image or image.startswith(('https://', '/')):
             continue
-        try:
-            await artifact_file_info(f'{dist_dir}/{image}')
-        except StorageNotFoundError:
-            errors.append(
-                f'{label} {image!r} is not in the built version; emit it into the build output or drop the field'
-            )
+        if await _built_file_info(f'{dist_dir}/{image}') is None:
+            errors.append(f'{label} {image!r} {_NOT_BUILT}')
     return errors
+
+
+_NOT_BUILT = 'is not in the built version; emit it into the build output or drop the field'
+
+
+async def _built_file_info(path: str) -> Optional[Dict[str, Any]]:
+    """The stat of a declared file in the version's build output, or None when it is not there.
+
+    A name the store cannot hold (``ENAMETOOLONG``: a segment or the whole path
+    over the host's limit) cannot be in the build either, so it reads as
+    missing: the field-named refusal, never the store's error and host path.
+
+    Raises:
+        StorageError: any other storage failure; the caller refuses the
+            publish (fail closed).
+    """
+    from ai.account.store import StorageError, StorageNotFoundError
+
+    try:
+        return await artifact_file_info(path)
+    except StorageNotFoundError:
+        return None
+    except StorageError as exc:
+        if isinstance(exc.__cause__, OSError) and exc.__cause__.errno == errno.ENAMETOOLONG:
+            return None
+        raise
 
 
 async def _stored_snapshot_error(path: str) -> Optional[str]:
@@ -596,12 +617,9 @@ async def _stored_snapshot_error(path: str) -> Optional[str]:
         StorageError: any storage failure but a missing file; the caller
             refuses the publish (fail closed).
     """
-    from ai.account.store import StorageNotFoundError
-
-    try:
-        info = await artifact_file_info(path)
-    except StorageNotFoundError:
-        return 'is not in the built version; emit it into the build output or drop the field'
+    info = await _built_file_info(path)
+    if info is None:
+        return _NOT_BUILT
     if info['size'] > MAX_SNAPSHOT_BYTES:
         return (
             f'is {info["size"]} bytes, over the {MAX_SNAPSHOT_BYTES}-byte limit; move images, styles and scripts '
@@ -631,6 +649,10 @@ BUILD_SECONDS = 60.0
 # not handle a publish learns of it from the first request after this age.
 REFRESH_SECONDS = 300.0
 
+# A published app left out of the map because its storage could not be read
+# (with no current pages to keep) is retried this soon instead.
+RETRY_SECONDS = 30.0
+
 
 class PageMap:
     """The page map in effect: the current aggregate, its swap listeners and the one-at-a-time rebuild.
@@ -649,6 +671,8 @@ class PageMap:
         self._built_at = 0.0
         # One per instance: a lock binds to the event loop that first waits on it.
         self._rebuild_lock = asyncio.Lock()
+        # Held by a public publish from its claim check to its binding write (``claim_lock``).
+        self.claim_lock = asyncio.Lock()
         self._rebuild_task: Optional[asyncio.Task] = None
         self._rebuild_pending = False
 
@@ -724,13 +748,21 @@ class PageMap:
         """
         async with self._rebuild_lock:
             try:
-                unreadable: Set[str] = set()
+                unreadable: Dict[str, str] = {}
                 published = list(await asyncio.wait_for(load_published(acct, unreadable=unreadable), BUILD_SECONDS))
+                left_out = False
                 for app_id in sorted(unreadable):
                     kept = self.current().published.get(app_id)
                     if kept is not None:
                         warning(f'[public_pages] {app_id}: unreadable this build, keeping its current pages')
                         published.append(kept)
+                    else:
+                        # No pages to keep (the first build, or a new publish): its pages are missing until it reads.
+                        warning(
+                            f'[public_pages] {app_id}: unreadable this build, its pages are left out until it reads '
+                            f'again (retry in {RETRY_SECONDS:g}s): {unreadable[app_id]}'
+                        )
+                        left_out = True
                 aggregate = build_aggregate(published, self.live_conflict)
             except asyncio.TimeoutError:
                 warning(f'[public_pages] rebuild timed out after {BUILD_SECONDS:g}s, keeping the previous aggregate')
@@ -740,6 +772,9 @@ class PageMap:
                 return False
             if aggregate != self.current():
                 self.swap(aggregate)
+            if left_out:
+                # The next public request after RETRY_SECONDS rebuilds, not the REFRESH_SECONDS backstop.
+                self._built_at = time.monotonic() - REFRESH_SECONDS + RETRY_SECONDS
             return True
 
     def swap(self, aggregate: Aggregate) -> None:
@@ -829,6 +864,19 @@ async def rebuild(acct: Any = None) -> bool:
         when the build failed and the previous aggregate stays.
     """
     return await page_map.rebuild(acct)
+
+
+def claim_lock() -> asyncio.Lock:
+    """The lock a public publish holds from ``gate_errors`` until its binding is written.
+
+    Without it, two publishes of the same path both pass the claim check
+    before either binding exists; the aggregate then serves one and the
+    other's OK was false.
+
+    Returns:
+        ``page_map.claim_lock``.
+    """
+    return page_map.claim_lock
 
 
 def schedule_rebuild() -> None:

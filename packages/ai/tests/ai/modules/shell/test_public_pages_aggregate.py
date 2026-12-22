@@ -29,6 +29,7 @@ hooks that keep it current (startup build, deploy-change rebuild).
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -385,7 +386,9 @@ async def test_one_unreadable_app_is_skipped_and_never_freezes_the_map(monkeypat
     del acct.artifacts[('00000000-platform', 'rocketride.home', 1)]  # home unreadable
     assert await pp.rebuild(acct)
     assert _paths(pp.current()) == ['/other']
-    assert warnings == []  # a first build has no pages of home's to keep
+    # A first build has no pages of home's to keep: the operator is told, and it is retried soon.
+    assert len(warnings) == 1 and 'rocketride.home: unreadable this build, its pages are left out' in warnings[0]
+    assert pp.page_map._built_at < time.monotonic() - pp.REFRESH_SECONDS + pp.RETRY_SECONDS + 1
     # A later unpublish elsewhere still applies (the broken app cannot freeze the map).
     for row in acct.rows:
         if row['appId'] == 'rocketride.other':
@@ -451,8 +454,8 @@ async def test_kept_pages_claim_against_the_fresh_ones(monkeypatch, warnings):
     # home's kept claims lose to the earlier binding, as fresh ones would.
     assert pp.current().exact['/pricing'].app_id == 'rocketride.other'
     assert pp.current().exact['/'].app_id == 'rocketride.home'
-    assert len(warnings) == 2 and 'unreadable this build' in warnings[0]
-    assert '/pricing already claimed by rocketride.other' in warnings[1]
+    assert len(warnings) == 3 and 'unreadable this build' in warnings[1]
+    assert '/pricing already claimed by rocketride.other' in warnings[2]
 
 
 async def test_malformed_rows_are_skipped():
