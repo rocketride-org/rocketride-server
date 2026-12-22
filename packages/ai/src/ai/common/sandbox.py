@@ -77,6 +77,7 @@ import enum
 import functools
 import importlib
 import inspect
+import itertools
 import re
 import string
 import subprocess
@@ -93,11 +94,11 @@ from RestrictedPython import RestrictingNodeTransformer, compile_restricted, saf
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
-    guarded_iter_unpack_sequence,
-    guarded_unpack_sequence,
     safer_getattr,
     safer_getattr_raise,
 )
+
+from RestrictedPython.transformer import copy_locations
 
 from hosting import is_shared_host
 
@@ -1589,6 +1590,25 @@ def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
     return new_node
 
 
+def _unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> list:
+    """RestrictedPython's ``guarded_unpack_sequence``, taking no more items than Python itself would: it lists the
+    whole iterable first, so ``a, b = itertools.count()`` never reached the ``ValueError`` Python raises after the
+    third item. Only a starred target takes everything.
+    """
+    items = _getiter_(it)
+    ret = list(items if spec['starred'] else itertools.islice(items, spec['min_len'] + 1))
+    if len(ret) >= spec['min_len']:
+        for index, child_spec in spec['childs']:
+            ret[index] = _unpack_sequence(ret[index], child_spec, _getiter_)
+    return ret
+
+
+def _iter_unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> Any:
+    """:func:`_unpack_sequence` for each item of a ``for`` loop or comprehension with a tuple target."""
+    for item in _getiter_(it):
+        yield _unpack_sequence(item, spec, _getiter_)
+
+
 class _SandboxTransformer(RestrictingNodeTransformer):
     """RestrictingNodeTransformer, plus the AST shapes it leaves untouched that still reach a value from outside
     the script without going through any of its guards (#4304): a binary operator (CPython's BINARY_OP opcode
@@ -1607,6 +1627,47 @@ class _SandboxTransformer(RestrictingNodeTransformer):
         target = ast.Tuple(elts=node.elts, ctx=node.ctx)
         ast.copy_location(target, node)
         return target
+
+    def gen_unpack_spec(self, tpl: ast.Tuple) -> ast.Dict:
+        """RestrictedPython's spec, plus whether the target is starred (see :func:`_unpack_sequence`)."""
+        spec = super().gen_unpack_spec(tpl)
+        spec.keys.append(ast.Constant('starred'))
+        spec.values.append(ast.Constant(any(isinstance(element, ast.Starred) for element in tpl.elts)))
+        return spec
+
+    def visit_Assign(self, node: ast.Assign) -> Any:
+        """RestrictedPython copies the right side's expression into each target of ``a = b, c = x``, which runs it
+        once per target and unpacks the last target first. Python runs it once and assigns left to right.
+        """
+        if len(node.targets) == 1 or not any(isinstance(target, (ast.Tuple, ast.List)) for target in node.targets):
+            return super().visit_Assign(node)
+        node = self.node_contents_visit(node)
+        # A name the script cannot spell (leading underscore), deleted again so a class body does not keep it.
+        name = self.gen_tmp_name()
+        assigns: list = []
+        for target in node.targets:
+            value: ast.expr = ast.Name(name, ast.Load())
+            if isinstance(target, ast.Tuple):
+                value = self.protect_unpack_sequence(target, value)
+            assigns.append(ast.Assign(targets=[target], value=value))
+        store = ast.Assign(targets=[ast.Name(name, ast.Store())], value=node.value)
+        cleanup = ast.Try(body=assigns, handlers=[], orelse=[], finalbody=[self.gen_del_stmt(name)])
+        for new_node in (store, cleanup):
+            copy_locations(new_node, node)
+        return [store, cleanup]
+
+    def visit_With(self, node: ast.With) -> Any:
+        """RestrictedPython moves a tuple target's unpacking into the body, after *every* context expression. So
+        that ``with a() as [x], b(x):`` still binds ``x`` first, such a statement is nested, which means the same.
+        """
+        for index, item in enumerate(node.items[:-1]):
+            if isinstance(item.optional_vars, (ast.Tuple, ast.List)):
+                inner = ast.With(items=node.items[index + 1 :], body=node.body)
+                ast.copy_location(inner, node)
+                node.items = node.items[: index + 1]
+                node.body = [inner]
+                break
+        return super().visit_With(node)
 
     def visit_YieldFrom(self, node: ast.YieldFrom) -> Any:
         node = super().visit_YieldFrom(node)
@@ -1822,14 +1883,14 @@ def execute_sandboxed(
         '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
         '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
         # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
-        '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
+        '_iter_unpack_sequence_': _iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
         '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
         '_print_': PrintCollector,
         '_apply_': _apply,
-        '_unpack_sequence_': guarded_unpack_sequence,
+        '_unpack_sequence_': _unpack_sequence,
         '__metaclass__': type,
         '__name__': '<agent_script>',
     }

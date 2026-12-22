@@ -2452,3 +2452,46 @@ def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
         if name not in importable:
             reached.append(entry)
     assert reached == [], f'{module_name}: {reached}'
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['[a, b] = count()', 'a, b = count()', '((a, b),) = [count()]', 'for [a, b] in [count()]:\n    pass'],
+)
+def test_fixed_length_unpacking_stops_at_the_first_extra_item(target):
+    """Python takes one item too many and raises; the guard must not try to list an endless iterator first."""
+    code = f'def count():\n    n = 0\n    while True:\n        assert n < 3\n        n += 1\n        yield n\n{target}'
+    out = execute_sandboxed(code)
+    assert 'too many values to unpack' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('whole = [part] = [[1]]\nresult = whole[0] is part', True),
+        ('whole = (part,) = [[1]]\nresult = whole[0] is part', True),
+        (
+            'calls = []\ndef f():\n    calls.append(1)\n    return [1]\nx = [a] = (b,) = f()\nresult = len(calls)',
+            1,
+        ),
+        ('class C:\n    whole = [part] = [1]\nresult = [C.whole, C.part]', [[1], 1]),
+    ],
+)
+def test_chained_unpacking_evaluates_the_right_side_once(code, expected):
+    """``a = [b] = x`` binds every target from the same object."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+@pytest.mark.parametrize('target', ['[first]', '(first,)'])
+def test_with_target_is_bound_before_the_next_context(target):
+    """A later context expression can use the names an earlier one unpacked."""
+    code = (
+        'from contextlib import nullcontext\n'
+        f'with nullcontext([1]) as {target}, nullcontext(first + 1) as second:\n'
+        '    result = second'
+    )
+    out = execute_sandboxed(code, allowed_modules={'contextlib'})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 2
