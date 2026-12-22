@@ -296,7 +296,8 @@ required.
   `@public`; the retired `@team/<name>` and `@user` are refused
   (`@public` needs an approved version on a reviewing server). Without a
   version, the newest version that has not failed; it waits for that
-  version's build first.
+  version's build first, and prints the same `Open:` link as `app deploy
+  --publish` (`url` in `--json`).
 - `rocketride app unpublish [app] --from <target>` / `app disable [app]
   --from <target>` — stop serving to an audience (unpublish hides the
   binding; disable keeps it listed, switched off — publishing again

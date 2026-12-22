@@ -29,8 +29,8 @@
  *
  * App files carry the SLUG only (`clock`): the server files a deploy as
  * `<developerId>.<slug>` for the deploying organization. `app deploy` reads
- * the developer id first and names that full id when it waits and publishes;
- * the other verbs send the slug. A qualified id typed with no working copy
+ * the developer id first; publishing (deploy --publish and app publish) names
+ * that full id, which the Open link needs; the other verbs send the slug. A qualified id typed with no working copy
  * passes through as written for the server door to check.
  */
 
@@ -232,15 +232,16 @@ describe('executeAppPublish', () => {
 		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 2, expect.any(Object));
 		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 2, '@me');
 		expect(logs.join('\n')).toContain('Published acme.clock v2 to @me.');
+		expect(logs.join('\n')).toContain('Open: https://deploy.test/?appid=acme.clock');
 	});
 
-	it('sends the slug when the app is a local working copy', async () => {
+	it('composes the full id for a local working copy, as deploy does', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
 		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws }, new Output(undefined));
 
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 1, '@me');
+		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 1, '@me');
 	});
 
 	it('takes an explicit version and target', async () => {

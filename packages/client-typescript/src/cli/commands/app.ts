@@ -193,22 +193,52 @@ async function waitForBuild(client: RocketRideClient, appId: string, registryVer
 	}
 }
 
+/** Which verb is publishing, so a hint names the step that verb takes again. */
+export type PublishVia = 'deploy' | 'publish';
+
 /**
  * Waits for a version's server build, then binds it to the target — the
- * App Builder's Publish button. Build progress narrates on `out`.
+ * App Builder's Publish button, shared by `app deploy --publish` and
+ * `app publish`. Build progress narrates on `out`, and it ends with the
+ * link that opens the app. A wait that timed out or lost the version, and
+ * a refused publish, throw with a hint that names the state left behind.
+ *
+ * The link needs the full `<developerId>.<slug>` id (the deploy reply does
+ * not carry it), so a bare slug is composed here, once, for every verb that
+ * publishes. The server accepts a bare slug on its own verbs.
  *
  * @param client - Connected deploy client.
- * @param appId - App id.
+ * @param appId - App slug or full id.
  * @param registryVersion - The version to publish.
  * @param target - Wire target ('@me', '@<team>', '=team/<tid>', '@org', '@public').
  * @param out - Command output.
- * @returns The binding row.
+ * @param step - The deploy target's address (for the link) and the verb publishing.
+ * @returns The binding row and the link that opens the app.
  */
-export async function publishWhenBuilt(client: RocketRideClient, appId: string, registryVersion: number, target: string, out: Output): Promise<Record<string, unknown>> {
-	await waitForBuild(client, appId, registryVersion, out);
-	const { publish } = await client.publishApp(appId, registryVersion, target);
-	out.line(`Published ${appId} v${registryVersion} to ${target}.`);
-	return publish;
+export async function publishWhenBuilt(client: RocketRideClient, appId: string, registryVersion: number, target: string, out: Output, step: { uri?: string; via: PublishVia }): Promise<{ publish: Record<string, unknown>; url: string }> {
+	const fullId = appId.includes('.') ? appId : registryIdOf(appId, (await client.developerStatus()).developerId) || appId;
+	const flag = step.via === 'deploy' ? '--publish' : '--to';
+	try {
+		await waitForBuild(client, fullId, registryVersion, out);
+	} catch (err) {
+		// A failed build carries its own step; a wait that timed out or lost the version says what state it left
+		if (!(err instanceof Error) || (err as { hint?: unknown }).hint || !/^(Timed out waiting for version |Version \d+ of .* not found$)/.test(err.message)) throw err;
+		throw Object.assign(new Error(err.message), { hint: `${fullId} v${registryVersion} is deployed but not published; ${step.via === 'deploy' ? `run this deploy again with --publish ${target}` : `publish it with: rocketride app publish ${fullId} ${registryVersion} --to ${target}`}` });
+	}
+	let publish: Record<string, unknown>;
+	try {
+		({ publish } = await client.publishApp(fullId, registryVersion, target));
+	} catch (err) {
+		// A refused @public has its cause in the server's sentence (store review, public pages);
+		// trying again would be refused the same way, so no step is offered for it
+		const state = `${fullId} v${registryVersion} is deployed and built but not published`;
+		throw Object.assign(new Error(err instanceof Error ? err.message : String(err)), { hint: target === '@public' ? state : `${state}; ${step.via} again with ${flag} @me, @<team>, =team/<tid> or @org` });
+	}
+	out.line(`Published ${fullId} v${registryVersion} to ${target}.`);
+	const url = `${webAppUrlFor(toHttpBase(String(step.uri)))}?appid=${fullId}`;
+	out.line(`Open: ${url}`);
+	if (target === '@me') out.line(`Only you can open it. To share it with a team, ${step.via} with ${flag} @<team>.`);
+	return { publish, url };
 }
 
 // =============================================================================
@@ -258,26 +288,7 @@ export async function executeAppDeploy(ref: string | undefined, options: AppDepl
 	let url: string | undefined;
 	if (target) {
 		if (entry?.registryVersion == null) return out.fail('The deploy reply carries no registry version, so nothing was published', 'deploy again');
-		const version = parseRegistryVersion(registryVersion);
-		try {
-			await waitForBuild(client, fullId, version, out);
-		} catch (err) {
-			// A failed build carries its own step; a wait that timed out or lost the version says what state it left
-			if (!(err instanceof Error) || (err as { hint?: unknown }).hint || !/^(Timed out waiting for version |Version \d+ of .* not found$)/.test(err.message)) throw err;
-			return out.fail(err.message, `${fullId} v${version} is deployed but not published; run this deploy again with --publish ${target}`);
-		}
-		try {
-			({ publish } = await client.publishApp(fullId, version, target));
-		} catch (err) {
-			// A refused @public has its cause in the server's sentence (store review, public pages);
-			// deploying again would be refused the same way, so no step is offered for it
-			const state = `${fullId} v${version} is deployed and built but not published`;
-			return out.fail(err instanceof Error ? err.message : String(err), target === '@public' ? state : `${state}; deploy again with --publish @me, @<team>, =team/<tid> or @org`);
-		}
-		out.line(`Published ${fullId} v${version} to ${target}.`);
-		url = `${webAppUrlFor(toHttpBase(String(options.uri)))}?appid=${fullId}`;
-		out.line(`Open: ${url}`);
-		if (target === '@me') out.line('Only you can open it. To share it with a team, deploy with --publish @<team>.');
+		({ publish, url } = await publishWhenBuilt(client, fullId, parseRegistryVersion(registryVersion), target, out, { uri: options.uri, via: 'deploy' }));
 	} else {
 		out.line('Deploying activates nothing — to publish, run this deploy again with --publish @me');
 	}
@@ -307,8 +318,8 @@ export async function executeAppPublish(appArg: string | undefined, versionArg: 
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
 	const registryVersion = await resolveVersion(client, appId, version);
-	const publish = await publishWhenBuilt(client, appId, registryVersion, target, out);
-	out.result({ appId, registryVersion, target, publish });
+	const { publish, url } = await publishWhenBuilt(client, appId, registryVersion, target, out, { uri: options.uri, via: 'publish' });
+	out.result({ appId, registryVersion, target, publish, url });
 	return 0;
 }
 

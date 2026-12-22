@@ -88,6 +88,86 @@ def _manifest_id_at(app_dir: str) -> Optional[str]:
     return app_id if isinstance(app_id, str) and app_id else None
 
 
+async def _publish_when_built(
+    client, app_id: str, registry_version: int, target: str, out: Output, *, uri: str, via: str
+) -> dict:
+    """
+    Wait for a version's server build, then bind it to the target, ending with the link that opens it.
+
+    The twin of the TypeScript CLI's publishWhenBuilt, shared by every verb that publishes. The link
+    needs the full ``<developerId>.<slug>`` id (the deploy reply does not carry it), so a bare slug is
+    composed here, once. A wait that timed out or lost the version, a failed build, and a refused
+    publish raise with a ``hint`` naming the state left behind.
+
+    Args:
+        client: Connected deploy client.
+        app_id: App slug or full id.
+        registry_version: The version to publish.
+        target: Wire target ('@me', '@<team>', '=team/<tid>', '@org', '@public').
+        out: Command output.
+        uri: The deploy target's address, for the link.
+        via: The verb publishing ('deploy' or 'publish'), so a hint names its step.
+
+    Returns:
+        ``{'publish': <binding row>, 'url': <link>}``.
+    """
+    full_id = app_id
+    if '.' not in app_id:
+        full_id = registry_id_of(app_id, (await client.developer_status()).get('developerId')) or app_id
+    flag = '--publish' if via == 'deploy' else '--to'
+
+    def fail(message: str, hint: str) -> RuntimeError:
+        err = RuntimeError(message)
+        err.hint = hint
+        return err
+
+    def on_status(status: str) -> None:
+        if status != 'ok':
+            out.line(f'  build v{registry_version}: {status or "pending"}...')
+
+    try:
+        await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
+    except RuntimeError as err:
+        # A wait that timed out or lost the version says what state it left
+        if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
+            step = (
+                f'run this deploy again with --publish {target}'
+                if via == 'deploy'
+                else f'publish it with: rocketride app publish {full_id} {registry_version} --to {target}'
+            )
+            raise fail(str(err), f'{full_id} v{registry_version} is deployed but not published; {step}') from err
+        # The SDK raises this for a failed build status or a failed version state alike
+        if 'failed its server build' not in str(err):
+            raise
+        # The SDK's message names an SDK call: print the log here and name the CLI step
+        # (the log is a courtesy; when it cannot be read, the failed build is still what is reported).
+        # It goes to stderr, beside the error, so a --json caller reads it too
+        try:
+            log = (await client.build_log(full_id, registry_version)).get('log') or ''
+        except Exception:
+            log = ''
+        if log:
+            print(log, file=sys.stderr)
+        raise fail(
+            f'Version {registry_version} of {full_id} failed its server build', 'fix the app and deploy it again'
+        ) from err
+    try:
+        publish = (await client.publish_app(full_id, registry_version, target)).get('publish')
+    except Exception as err:
+        # A refused @public has its cause in the server's sentence (store review, public pages);
+        # trying again would be refused the same way, so no step is offered for it
+        state = f'{full_id} v{registry_version} is deployed and built but not published'
+        if target != '@public':
+            state += f'; {via} again with {flag} @me, @<team>, =team/<tid> or @org'
+        raise fail(str(err), state) from err
+    out.line(f'Published {full_id} v{registry_version} to {target}.')
+    url = f'{web_app_url_for(to_http_base(uri))}?appid={full_id}'
+    out.line(f'Open: {url}')
+    if target == '@me':
+        out.line(f'Only you can open it. To share it with a team, {via} with {flag} @<team>.')
+    return {'publish': publish, 'url': url}
+
+
 async def run_app(args) -> int:
     """
     Execute one ``app`` subcommand.
@@ -158,51 +238,11 @@ async def run_app(args) -> int:
                     return out.fail(
                         'The deploy reply carries no registry version, so nothing was published', 'deploy again'
                     )
-                registry_version = parse_registry_version(version)
-
-                def on_status(status: str) -> None:
-                    if status != 'ok':
-                        out.line(f'  build v{registry_version}: {status or "pending"}...')
-
-                try:
-                    await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
-                except RuntimeError as err:
-                    # A wait that timed out or lost the version says what state it left
-                    if re.match(r'(Timed out waiting for version |Version \d+ of .* not found$)', str(err)):
-                        return out.fail(
-                            str(err),
-                            f'{full_id} v{registry_version} is deployed but not published; run this deploy again with --publish {target}',
-                        )
-                    # The SDK raises this for a failed build status or a failed version state alike
-                    if 'failed its server build' not in str(err):
-                        raise
-                    # The SDK's message names an SDK call: print the log here and name the CLI step
-                    # (the log is a courtesy; when it cannot be read, the failed build is still what is reported).
-                    # It goes to stderr, beside the error, so a --json caller reads it too
-                    try:
-                        log = (await client.build_log(full_id, registry_version)).get('log') or ''
-                    except Exception:
-                        log = ''
-                    if log:
-                        print(log, file=sys.stderr)
-                    return out.fail(
-                        f'Version {registry_version} of {full_id} failed its server build',
-                        'fix the app and deploy it again',
+                payload.update(
+                    await _publish_when_built(
+                        client, full_id, parse_registry_version(version), target, out, uri=args.uri, via='deploy'
                     )
-                try:
-                    payload['publish'] = (await client.publish_app(full_id, registry_version, target)).get('publish')
-                except Exception as err:
-                    # A refused @public has its cause in the server's sentence (store review, public pages);
-                    # deploying again would be refused the same way, so no step is offered for it
-                    state = f'{full_id} v{registry_version} is deployed and built but not published'
-                    if target != '@public':
-                        state += '; deploy again with --publish @me, @<team>, =team/<tid> or @org'
-                    return out.fail(str(err), state)
-                out.line(f'Published {full_id} v{registry_version} to {target}.')
-                payload['url'] = f'{web_app_url_for(to_http_base(args.uri))}?appid={full_id}'
-                out.line(f'Open: {payload["url"]}')
-                if target == '@me':
-                    out.line('Only you can open it. To share it with a team, deploy with --publish @<team>.')
+                )
             else:
                 out.line('Deploying activates nothing — to publish, run this deploy again with --publish @me')
             out.result({key: value for key, value in payload.items() if value is not None})
