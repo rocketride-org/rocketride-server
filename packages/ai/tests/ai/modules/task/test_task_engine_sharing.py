@@ -62,7 +62,7 @@ from ai.account.audience import audience_fields
 from ai.account.models import AccountInfo
 from ai.common import node_config
 from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
-from ai.modules.task import deploy_events, task_control, task_engine, task_server
+from ai.modules.task import deploy_events, run_log, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
@@ -207,6 +207,9 @@ def engines(monkeypatch):
     monkeypatch.setattr(TaskEngine, 'start_task', start)
     monkeypatch.setattr(TaskEngine, 'stop_task', stop)
     monkeypatch.setattr(TaskEngine, 'wait_terminated', terminated)
+    # The engines never end, so a run log one opens (an object error's output line) is never closed: each test
+    # gets a registry of its own, or that writer is found as the live one of its stream by the next test's run
+    monkeypatch.setattr(run_log, 'WRITERS', {})
     return stopped
 
 
@@ -3816,7 +3819,8 @@ async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_o
     ts.broadcast_task_event = capture_task_event
     ts.broadcast_server_event = capture_server_event
 
-    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    # A private engine: the owner's status and output notices are a private engine's (#4551 shares by default)
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
 
     # First 5 crashes schedule automatic restarts; status stays 'Stopped unexpectedly' and output notes the delay
     pending_status = None
@@ -3895,7 +3899,7 @@ async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engi
     ts.broadcast_server_event = capture_server_event
 
     # Case 1: listener crashes once, then every ensure_engine attempt raises until the hourly cap is reached
-    listener = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
     monkeypatch.setattr(ts, 'ensure_engine', AsyncMock(side_effect=RuntimeError('boom')))
     listener.task._crash = 'SIGKILL (code 9)'
     await _crash(listener.task)
@@ -3923,7 +3927,7 @@ async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engi
     ts2 = _server()
     ts2.broadcast_task_event = capture_task_event
     ts2.broadcast_server_event = capture_server_event
-    listener2 = await _start(ts2, _pipeline(), user='user-a', ttl=0)
+    listener2 = await _start(ts2, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
 
     async def stop_during_restart(control):
         await ts2.stop_task(control.key)

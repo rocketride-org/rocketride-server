@@ -2171,7 +2171,8 @@ async def test_a_failed_close_records_the_error_in_status_and_output_without_lea
     ts.broadcast_task_event = capture_task_event
     ts.broadcast_server_event = capture_server_event
 
-    control = await _start(ts, _pipeline())
+    # A private engine: engines are shared unless the run asks for its own (#4551)
+    control = await _start(ts, _pipeline(), args=['--isolated'])
     conn = _conn_as(ts, control, _caller('user-a'), 1)
 
     mode = {'kind': 'close_err'}
