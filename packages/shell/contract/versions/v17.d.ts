@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV17 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T12:01:25.104Z
-// Source commit: 452c22db0c38468cf38d8025436368a5d4b2dbe2
+// Generated:     2026-12-22T14:53:07.060Z
+// Source commit: 6d898667c588f0db27f8edad4e74d107b62db7dd
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
