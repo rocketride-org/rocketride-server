@@ -111,12 +111,12 @@ describe('profile timed run and standalone stop session identity', () => {
 		process.exitCode = 0;
 	});
 
-	it('passes started session to cprofileStop on timed detached run and omits it on standalone stop', async () => {
-		const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+	it('passes started session to cprofileStop on timed run and omits it on standalone stop', async () => {
+		const calls: Array<{ target?: string | null; session?: string }> = [];
 		const stops: Array<{ target?: string | null; session?: string | null }> = [];
 		const client = {
-			call: async (cmd: string, args: Record<string, unknown>) => {
-				calls.push({ cmd, args });
+			cprofileStart: async (target?: string | null, session?: string) => {
+				calls.push({ target, session });
 				return { status: 'started', session: 'timed-A', owner: 'data:1' };
 			},
 			cprofileStop: async (target?: string | null, session?: string | null) => {
@@ -134,7 +134,8 @@ describe('profile timed run and standalone stop session identity', () => {
 		await jest.advanceTimersByTimeAsync(25);
 		await runPromise;
 		expect(process.exitCode).toBe(0);
-		expect(calls).toEqual([{ cmd: 'rrext_cprofile_start', args: { target: 'TOK-1', detached: true } }]);
+		// A plain start: the server strips any engine-side owner key a client sends
+		expect(calls).toEqual([{ target: 'TOK-1', session: undefined }]);
 		expect(stops[0]).toEqual({ target: 'TOK-1', session: 'timed-A' });
 
 		const stopProgram = new Command();

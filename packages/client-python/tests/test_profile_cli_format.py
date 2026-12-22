@@ -307,7 +307,7 @@ class TestNoData:
 
 
 class TestTimedRunSessionIdentity:
-    """Timed detached runs pass their started session to stop; standalone stop omits session."""
+    """Timed runs pass their started session to stop; standalone stop omits session."""
 
     @pytest.mark.asyncio
     async def test_run_passes_started_session_and_stop_omits_it(self, monkeypatch, capsys):
@@ -315,8 +315,8 @@ class TestTimedRunSessionIdentity:
         stops = []
 
         class _Client:
-            async def call(self, cmd, **kwargs):
-                calls.append((cmd, kwargs))
+            async def cprofile_start(self, target=None, session=None):
+                calls.append((target, session))
                 return {'status': 'started', 'session': 'timed-A', 'owner': 'data:1'}
 
             async def cprofile_stop(self, target=None, session=None):
@@ -332,7 +332,8 @@ class TestTimedRunSessionIdentity:
             ['profile', 'run', '--token', 'TOK-1', '--duration', '0.02', '--uri', 'http://127.0.0.1:9']
         )
         assert await run_profile(run_args) == 0
-        assert calls == [('rrext_cprofile_start', {'target': 'TOK-1', 'detached': True})]
+        # A plain start: the server strips any engine-side owner key a client sends
+        assert calls == [('TOK-1', None)]
         assert stops[0] == ('TOK-1', 'timed-A')
 
         stop_args = setup_parser().parse_args(['profile', 'stop', '--token', 'TOK-1', '--uri', 'http://127.0.0.1:9'])

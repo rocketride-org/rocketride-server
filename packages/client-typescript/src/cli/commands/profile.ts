@@ -341,9 +341,7 @@ export function registerProfileCommands(program: Command): void {
 					return failWithoutToken(out, 'start');
 				}
 				const client = await connectClient(options);
-				const startArgs: Record<string, unknown> = { target: options.token, detached: true };
-				if (options.session) startArgs.session = options.session;
-				const started = await client.call<CProfileStatusResponse>('rrext_cprofile_start', startArgs);
+				const started = await client.cprofileStart(options.token, options.session);
 				if (started.status === 'error') {
 					return out.fail(started.message || 'Profiling did not start');
 				}
@@ -400,14 +398,7 @@ export function registerProfileCommands(program: Command): void {
 				const interrupt = armInterrupt();
 				let startedSession: string | null | undefined;
 				try {
-					let started: CProfileStatusResponse;
-					if (options.token) {
-						const startArgs: Record<string, unknown> = { target: options.token, detached: true };
-						if (options.session) startArgs.session = options.session;
-						started = await client.call<CProfileStatusResponse>('rrext_cprofile_start', startArgs);
-					} else {
-						started = await client.cprofileStart(options.token, options.session);
-					}
+					const started = await client.cprofileStart(options.token, options.session);
 					if (started.status === 'error') {
 						return out.fail(started.message || 'Profiling did not start');
 					}

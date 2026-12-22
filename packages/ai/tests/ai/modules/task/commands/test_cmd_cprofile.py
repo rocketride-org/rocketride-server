@@ -475,39 +475,8 @@ async def test_proxy_status_reports_owned_flag_per_connection():
     assert status_b['owned'] is False
 
 
-@pytest.mark.asyncio
-async def test_data_conn_enforces_forwarded_owner_on_start_and_stop(monkeypatch):
-    """Engine subprocess DataConn attributes sessions to _owner so a second client cannot stop them."""
-    from ai.common.cprofile_manager import CProfileManager
-    from ai.modules.data import data_conn as data_conn_mod
-
-    local_profiler = CProfileManager()
-    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
-
-    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
-    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
-
-    try:
-        start_a = (
-            await data_conn_mod.DataConn.on_rrext_cprofile_start(
-                dc, {'arguments': {'session': 'held-by-A', '_owner': 'task:11'}}
-            )
-        )['body']
-        assert start_a['status'] == 'started'
-        assert start_a['owner'] == 'task:11'
-
-        stop_b = (await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:12'}}))['body']
-        assert stop_b['status'] == 'error'
-        assert 'task:11' in stop_b['message'] and 'task:12' in stop_b['message']
-
-        stop_a = (await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:11'}}))['body']
-        assert stop_a['status'] == 'completed'
-    finally:
-        local_profiler.release('task:11')
-
-
 # ---------------------------------------------------------------------------
-# Engine sessions belong to the data link: stops, releases and detached CLI use
+# Engine sessions belong to the data link: stops and later CLI invocations
 # ---------------------------------------------------------------------------
 
 
@@ -533,40 +502,7 @@ async def test_a_stop_strips_a_client_release_flag_and_a_later_close_tells_no_en
 
 
 @pytest.mark.asyncio
-async def test_data_conn_release_stops_only_matching_owner(monkeypatch):
-    """DataConn _release=True releases the owning session without generating a report, ignoring other owners."""
-    from ai.common.cprofile_manager import CProfileManager
-    from ai.modules.data import data_conn as data_conn_mod
-
-    local_profiler = CProfileManager()
-    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
-
-    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
-    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
-
-    try:
-        await data_conn_mod.DataConn.on_rrext_cprofile_start(
-            dc, {'arguments': {'session': 'abandoned', '_owner': 'task:31'}}
-        )
-        # Wrong owner is a no-op
-        await data_conn_mod.DataConn.on_rrext_cprofile_stop(dc, {'arguments': {'_owner': 'task:32', '_release': True}})
-        assert local_profiler.status()['active'] is True
-
-        # Matching owner releases cleanly without producing a report
-        res = (
-            await data_conn_mod.DataConn.on_rrext_cprofile_stop(
-                dc, {'arguments': {'_owner': 'task:31', '_release': True}}
-            )
-        )['body']
-        assert res == {'status': 'released'}
-        st = local_profiler.status()
-        assert st['active'] is False and st['has_report'] is False
-    finally:
-        local_profiler.release('task:31')
-
-
-@pytest.mark.asyncio
-async def test_detached_proxied_session_outlives_disconnect_and_can_be_stopped_by_another_conn(monkeypatch):
+async def test_a_proxied_session_outlives_disconnect_and_can_be_stopped_by_another_conn(monkeypatch):
     """A session on an engine outlives the connection that opened it: separate CLI invocations inspect and stop it."""
     from ai.common.cprofile_manager import CProfileManager
     from ai.modules.data import data_conn as data_conn_mod
@@ -588,14 +524,14 @@ async def test_detached_proxied_session_outlives_disconnect_and_can_be_stopped_b
     server._in_background = MagicMock()
 
     try:
-        # Invocation 1: profile start --token (detached=True), then disconnects
+        # Invocation 1: profile start --token, then disconnects
         conn_start = _make_conn(account_info=_account_info(), server=server, connection_id=101)
         started = (
             await CProfileCommands.on_rrext_cprofile_start(
                 conn_start,
                 {
                     'command': 'rrext_cprofile_start',
-                    'arguments': {'target': TARGET, 'session': 'ts-cli', 'detached': True},
+                    'arguments': {'target': TARGET, 'session': 'ts-cli'},
                 },
             )
         )['body']
@@ -633,71 +569,6 @@ async def test_detached_proxied_session_outlives_disconnect_and_can_be_stopped_b
 
 
 @pytest.mark.asyncio
-async def test_replacement_data_link_does_not_claim_detached_ownership_of_old_link(monkeypatch):
-    """Status on a replacement DataConn link reports owned=False for a detached session owned by an older link."""
-    from ai.common.cprofile_manager import CProfileManager
-    from ai.modules.data import data_conn as data_conn_mod
-
-    local_profiler = CProfileManager()
-    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
-
-    old_dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
-    old_dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
-    new_dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
-    new_dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
-
-    active_dc = {'dc': old_dc}
-
-    async def route_to_active_dc(req):
-        handler = getattr(data_conn_mod.DataConn, f'on_{req["command"]}')
-        return await handler(active_dc['dc'], req)
-
-    control = _running_control()
-    control.task._send_data = AsyncMock(side_effect=route_to_active_dc)
-    server = _server_for(control)
-    conn = _make_conn(account_info=_account_info(), server=server, connection_id=91)
-
-    try:
-        started = (
-            await CProfileCommands.on_rrext_cprofile_start(
-                conn,
-                {
-                    'command': 'rrext_cprofile_start',
-                    'arguments': {'target': TARGET, 'detached': True, 'session': 'old-link'},
-                },
-            )
-        )['body']
-        assert started['status'] == 'started'
-
-        # Owning link reports owned=True
-        st_old = (
-            await CProfileCommands.on_rrext_cprofile_status(
-                conn, {'command': 'rrext_cprofile_status', 'arguments': {'target': TARGET}}
-            )
-        )['body']
-        assert st_old['owned'] is True
-
-        # Replacement link cannot stop the old link's session and must report owned=False
-        active_dc['dc'] = new_dc
-        st_new = (
-            await CProfileCommands.on_rrext_cprofile_status(
-                conn, {'command': 'rrext_cprofile_status', 'arguments': {'target': TARGET}}
-            )
-        )['body']
-        assert st_new['active'] is True
-        assert st_new['owned'] is False
-
-        stop_new = (
-            await CProfileCommands.on_rrext_cprofile_stop(
-                conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}}
-            )
-        )['body']
-        assert stop_new['status'] == 'error'
-    finally:
-        local_profiler.release(f'data:{id(old_dc)}')
-
-
-@pytest.mark.asyncio
 async def test_stop_with_session_rejects_mismatched_active_session(monkeypatch):
     """Timed stops carrying expected session must not stop a newer replacement session."""
     from ai.common.cprofile_manager import CProfileManager
@@ -724,7 +595,7 @@ async def test_stop_with_session_rejects_mismatched_active_session(monkeypatch):
                 conn,
                 {
                     'command': 'rrext_cprofile_start',
-                    'arguments': {'target': TARGET, 'detached': True, 'session': 'sess-B'},
+                    'arguments': {'target': TARGET, 'session': 'sess-B'},
                 },
             )
         )['body']
@@ -739,6 +610,8 @@ async def test_stop_with_session_rejects_mismatched_active_session(monkeypatch):
         assert refused['status'] == 'error'
         assert local_profiler.status()['active'] is True
         assert local_profiler.status()['session'] == 'sess-B'
+        # sess-B runs on, so the engine still records who profiles it
+        assert control.task.profiling == 'user-1'
 
         # Matching session stops cleanly
         stopped = (
@@ -748,5 +621,6 @@ async def test_stop_with_session_rejects_mismatched_active_session(monkeypatch):
         )['body']
         assert stopped['status'] == 'completed'
         assert stopped['session'] == 'sess-B'
+        assert control.task.profiling is None
     finally:
         local_profiler.release(f'data:{id(dc)}')

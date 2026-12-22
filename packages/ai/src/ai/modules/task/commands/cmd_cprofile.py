@@ -81,6 +81,23 @@ PROFILE_REQUIRED = 'private engine or sys.admin'
 # =============================================================================
 
 
+def _refused_on_session(response: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the engine refused a stop because another session is active.
+
+    The engine names the session that runs on (``session``) only when the stop
+    asked for a different one; a stop with nothing to end names none.
+
+    Args:
+        response: The engine's answer, or None when the stop failed on the way.
+
+    Returns:
+        True when the engine's session keeps running after the stop.
+    """
+    body = response.get('body') if isinstance(response, dict) else None
+    return isinstance(body, dict) and body.get('status') == 'error' and bool(body.get('session'))
+
+
 class CProfileCommands(DAPConn):
     """
     DAP command handler for cProfile process profiling.
@@ -173,8 +190,9 @@ class CProfileCommands(DAPConn):
         The engine records who profiles it (``TaskEngine.profiling``): a start
         the engine answered ``started`` records the requesting user, and a
         stop through any connection, answered or not, clears the record, since
-        the engine holds one session and any stop ends it. The connection's
-        close leaves the session open.
+        the engine holds one session and any stop ends it; except a stop the
+        engine refused because it named a session other than the active one,
+        which keeps running. The connection's close leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
@@ -212,6 +230,7 @@ class CProfileCommands(DAPConn):
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control.begin_request()
+        subprocess_response: Optional[Dict[str, Any]] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
@@ -230,8 +249,10 @@ class CProfileCommands(DAPConn):
 
             # A stop ends the engine's one session, whoever opened it (the
             # engine's profiler belongs to its data channel): nobody profiles
-            # it any more, also when the stop failed on the way
-            if stops:
+            # it any more, also when the stop failed on the way. Not when the
+            # engine refused it for naming another session: that one runs on,
+            # and the engine must not stop on its inactivity timer mid-profile
+            if stops and not _refused_on_session(subprocess_response):
                 task.profiling = None
 
         # A session the engine opened is its user's until a stop, from any connection

@@ -3375,32 +3375,30 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
+        # The session belongs to this data link: the server strips any owner
+        # a client names, so any stop the link carries ends it
         args = request.get('arguments') or {}
         session = args.get('session', None)
-        owner = args.get('_owner') or f'data:{id(self)}'
-        result = profiler.start(owner, session)
+        result = profiler.start(f'data:{id(self)}', session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Stop the active cProfile session on this engine subprocess.
 
-        Only the connection that started the session can stop it.
+        Only the data link that started the session can stop it.
 
         Args:
-            request (Dict[str, Any]): DAP request (no arguments required)
+            request (Dict[str, Any]): DAP request containing:
+                - arguments.session (str, optional): The session the stop
+                  must end; a different active session is refused
 
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
         """
         args = request.get('arguments') or {}
-        link_owner = f'data:{id(self)}'
-        owner = args.get('_owner') or link_owner
-        if args.get('_release'):
-            profiler.release(owner)
-            return self.build_response(request, body={'status': 'released'})
         expected_session = args.get('session') or None
-        result = profiler.stop(owner, detached_owner=link_owner, expected_session=expected_session)
+        result = profiler.stop(f'data:{id(self)}', expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
