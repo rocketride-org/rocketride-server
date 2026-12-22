@@ -45,14 +45,9 @@ exported in your shell takes precedence over the same one in `.env`, even when
 empty, except that a connection setting (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`
 and the `ROCKETRIDE_DEPLOY_*` pair) exported empty (or as whitespace alone)
 counts as unset, and `.env` fills it. Whitespace around a key is never sent.
-The key goes both in the sign-in message and, on an `https://` address or one
-on this machine, as an `Authorization: Bearer` header on the connection. When
-the key in the message is refused, as a placeholder is, the server signs in
-with the header's key. In a sandbox or proxy that injects the
-real key as that header, set `ROCKETRIDE_APIKEY` to a placeholder with no
-spaces, such as `placeholder` (one that starts with `cd_` is never sent as a
-header). If sign-in is then refused, the key to renew is the one the sandbox
-or proxy injects, not the placeholder.
+On an `https://` address or this machine the key also rides the connection as
+an `Authorization: Bearer` header. Behind a proxy that injects the real key as
+that header, set `ROCKETRIDE_APIKEY` to a placeholder such as `placeholder`.
 Flags are never abbreviated: write `--uri`, not `--ur`.
 
 ## The loop, as commands

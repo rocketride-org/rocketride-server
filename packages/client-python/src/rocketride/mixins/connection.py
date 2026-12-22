@@ -83,13 +83,8 @@ def _authorization(key: Optional[str], uri: str) -> Optional[str]:
     """
     The key as the WebSocket handshake's ``Authorization`` header value, or None.
 
-    None for no key, for a browser sign-in's one-time code (``cd_``), for a key no header can
-    carry (a space or a character outside printable ASCII), and for one over 4096 characters,
-    longer than a server takes in a header: those travel only in the ``auth`` message, as they
-    always have. None too on a plain ``ws://`` address other than this machine, where the first
-    request goes out before any TLS (a listener that only redirects to https would read the key),
-    and for an address with a user name and password, which the WebSocket library already sends
-    as its own ``Authorization`` header.
+    Only on ``wss://`` or this machine (plain ``ws://`` elsewhere goes out before any TLS), never for
+    a ``cd_`` code, a key no header can carry, or an address whose user info is its own header.
 
     Args:
         key: The credential the next login sends.
@@ -677,13 +672,13 @@ class ConnectionMixin(DAPClient):
         # handshake: the key the client holds is unchanged, so a set_env() before that login still decides.
         # A key the client holds was given for the address it was on: no socket to another address carries
         # it (this one, a reconnect, a later attach()) until a login there adopts a key. Only a key given
-        # for this connect() or by set_env() rides; the login that follows sends its key in the auth message
+        # for this connect() rides; the login that follows sends its key in the auth message
         if moved:
             self._key_elsewhere = True
         if self._authenticated:
             self._attach_key = None
         elif getattr(self, '_key_elsewhere', False):
-            given = getattr(self, '_connect_credential', None) or getattr(self, '_env_apikey', None) or ''
+            given = getattr(self, '_connect_credential', None) or ''
             self._attach_key = given.strip()
         else:
             self._attach_key = self._login_key(getattr(self, '_connect_credential', None))
@@ -744,6 +739,9 @@ class ConnectionMixin(DAPClient):
         persistent client reconnects without sending the refused credential
         again. The server allows a connection five logins
         (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is refused.
+
+        A login with another key than the open socket was opened with opens a
+        new socket; requests still pending on the old one fail.
         """
         resolved = self._login_key(credential)
 
@@ -756,7 +754,7 @@ class ConnectionMixin(DAPClient):
         # The socket this login opens carries this call's key, never one held from another address
         self._attach_key = resolved or ''
         try:
-            # URI change → detach + re-attach
+            # URI change → detach; the ensure-attached step below opens the new address
             if uri:
                 normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
                 if normalised != self._uri:
@@ -764,7 +762,6 @@ class ConnectionMixin(DAPClient):
                     self._set_uri(normalised)
                     # Until this login adopts its key here, the one held belongs to the old address
                     self._key_elsewhere = True
-                    await self._internal_attach(timeout)
 
             # Ensure attached
             if not self.is_attached():

@@ -183,7 +183,7 @@ Close the connection to the RocketRide server and stop automatic reconnection. I
 
 Every login also names the wire protocol the SDK speaks: the auth arguments carry `protocol: 2`, and `get_server_info()` reports the server's own value as `protocol`. That one number decides compatibility; package versions are never compared. A server refuses a login whose `protocol` it does not speak with the error code `TASK_VERSION_MISMATCH` and closes the connection, so `login()`/`connect()` raise `AuthenticationException`. A 1.x SDK sends no `protocol`: the server serves it as protocol 1 and translates the renamed wire fields (`pipe_id` beside `pipeId`) at the connection, until that support is retired.
 
-The key also rides the WebSocket handshake as an `Authorization: Bearer` header when the address is `wss://` or on this machine and the key is not a browser sign-in's one-time `cd_` code; when the key in the sign-in message is refused (a placeholder), the server signs in with the header's key. In a sandbox or proxy that injects the real key as that header, set `ROCKETRIDE_APIKEY` to a placeholder with no spaces, such as `placeholder`; if sign-in is then refused, the key to renew is the one the sandbox or proxy injects.
+On a `wss://` address or this machine the key also rides the WebSocket handshake as an `Authorization: Bearer` header. Behind a proxy that injects the real key as that header, set `ROCKETRIDE_APIKEY` to a placeholder such as `placeholder`.
 
 #### `async attach(uri: Optional[str] = None, *, timeout: Optional[float] = None) -> None`
 

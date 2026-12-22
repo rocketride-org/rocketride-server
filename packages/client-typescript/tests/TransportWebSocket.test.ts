@@ -884,7 +884,7 @@ test('the node socket accepts an answer as large as the server may send', async 
 	await harness.cleanup();
 });
 
-test("a login sends its key on the handshake, an attach sends the client's key, a login with another key after a logout opens a new socket (the userToken the socket's key earned keeps it), and a plain ws:// address elsewhere gets no key", async () => {
+test("the handshake carries the login's key, only where it belongs", async () => {
 	FakeNodeWebSocket.instances = [];
 	const client = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
 

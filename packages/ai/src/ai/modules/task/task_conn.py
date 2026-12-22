@@ -675,19 +675,9 @@ class TaskConn(
         async with self._session_lock:
             credential = args.get('auth') or ''
 
-            # A key on the handshake's Authorization header signs in when this message's key
-            # is refused, or is valid but not its account's own userToken (with the OSS
-            # account every valid key is its own): a sandbox or proxy that holds the real
-            # key can only put it there, and the client then sends a placeholder here.
-            # An empty credential still
-            # fails, and a header the server refuses is reported like any refused
-            # credential, then the message's key decides. A header that is the message's
-            # own key is not checked twice. The message decides when it carries a browser
-            # sign-in code (cd_), which the header cannot carry, or its account's own
-            # userToken: the server hands that out only to a login the message decided
-            # (a header login answers with none), so a client sending it, on a reconnect or
-            # the CLI's next command, continues that sign-in, and a proxy's key must not
-            # move the session to another account
+            # A refused key, or a valid one that is not its account's own userToken, yields to the
+            # handshake's Bearer key (a proxy-injected key). A cd_ code or the account's own userToken
+            # in the message decides
             result = await self._server._server.authenticate_credential(credential)
             sent = credential.removeprefix('Bearer ').strip() if isinstance(credential, str) else ''
             own = bool(sent) and not isinstance(result, tuple) and getattr(result, 'userToken', None) == sent

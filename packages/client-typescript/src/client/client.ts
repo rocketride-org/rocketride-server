@@ -56,13 +56,8 @@ let clientId = 0;
 /**
  * The key as the WebSocket handshake's `Authorization` header, or none.
  *
- * None in a browser, whose WebSocket takes no headers; for no key; for a
- * browser sign-in's one-time code (`cd_`); for a key no header can carry (a
- * space or a character outside printable ASCII); and for one over 4096
- * characters, longer than a server takes in a header: those travel only in
- * the `auth` message, as they always have. None too on a plain `ws://`
- * address other than this machine, where the first request goes out before
- * any TLS (a listener that only redirects to https would read the key).
+ * Node only, on `wss://` or this machine (plain `ws://` elsewhere goes out
+ * before any TLS), never for a `cd_` code or a key no header can carry.
  *
  * @param key - The credential the login sends
  * @param uri - The WebSocket address the socket opens
@@ -1185,8 +1180,7 @@ export class RocketRideClient extends DAPClient {
 	 * ```
 	 */
 	public static async getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult> {
-		// No key and no environment: a probe never signs in, so it sends no key to the server it probes (as Python's public client)
-		const client = new RocketRideClient({ uri, persist: false, auth: '', env: {} });
+		const client = new RocketRideClient({ uri, persist: false });
 		client._probe = true;
 		try {
 			// Open a public connection (no auth handshake)
@@ -1846,6 +1840,8 @@ export class RocketRideClient extends DAPClient {
 	 * updated after authentication), then the configured environment. The server ends a connection
 	 * whose login it refused, so the client closes it too and the next login opens a new one. The
 	 * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
+	 * A login with another key than the open socket was opened with opens a new socket; requests still
+	 * pending on the old one fail.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);

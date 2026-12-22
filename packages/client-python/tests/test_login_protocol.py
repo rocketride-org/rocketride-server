@@ -217,16 +217,7 @@ def test_a_login_right_after_a_refused_one_succeeds(persist):
 
 
 def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket(monkeypatch):
-    """
-    The key is also the handshake's Authorization header, where a sandbox or proxy that holds the real key can put it.
-
-    The server lets that header win over the auth message, so a login with another key than the socket was opened
-    with opens a new socket, whose header is that key. connect(key) opens one socket, with that key, as TypeScript does.
-    attach() opens its socket with the key the next login sends, set_env()'s first, so that login uses it. It changes
-    only the handshake: a set_env() that drops the key before that login leaves the client's own key to sign in.
-    A plain ws:// address other than this machine gets no Bearer header: the request goes out before any TLS.
-    A socket opened with no key is opened again for a login whose key can ride the header.
-    """
+    """Each socket's handshake carries the key its login sends; another key, or none, opens a new socket."""
     from unittest.mock import patch
 
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
@@ -304,13 +295,7 @@ class _AccountSocket(_ServerSocket):
 
 
 def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
-    """
-    A signed-in client's key (or the userToken it earned) belongs to the address it was given for.
-
-    login(key, uri=other) opens one socket, with that login's key. attach(other) opens one with no key, and so do
-    the reconnect after the server drops it and a later attach(); the login that follows sends its key in the auth
-    message (and on the header of a socket opened again for it).
-    """
+    """A key (or the userToken it earned) never rides a socket to another address until a login there."""
     from unittest.mock import patch
 
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
@@ -321,6 +306,7 @@ def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
         with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
             await client.login('rr_one')
             await client.login('rr_two', uri='http://127.0.0.1:5566')
+            client.set_env({'ROCKETRIDE_APIKEY': 'rr_two_env'})
             await client.attach('http://127.0.0.1:5567')
             # The server drops the socket; past the 250 ms delay the client has reconnected
             await _ServerSocket.instances[-1].disconnect()
