@@ -92,6 +92,15 @@ class TestPointingAtAFailedVersion:
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': target})
         rail.deployments_deploy.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_no_rung_is_pointed_at_a_version_saved_without_its_format_marker(self, rail):
+        # A version published before the marker was required: no start reads it, so every call on the rung fails
+        rail.deployments_artifact.return_value = {'project_id': 'proj-1', 'components': [{'id': 's1'}]}
+        conn = _make_conn(_admin())
+        with pytest.raises(ValueError, match='saved without its format marker'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 1, 'teamId': '@me'})
+        rail.deployments_deploy.assert_not_awaited()
+
 
 class TestRunningAFailedVersionNow:
     @pytest.mark.asyncio

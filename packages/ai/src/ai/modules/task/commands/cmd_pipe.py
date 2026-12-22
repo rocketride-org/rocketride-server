@@ -79,6 +79,7 @@ from ai.common.list_rows import paginate_rows
 
 from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
 from .. import connection_uses
+from ..pipeline import FORMAT_MARKER_MISSING_VERSION, is_format_marker
 from ..task_control import DeploymentRef, unattended_attribution
 from ..types import session_standing
 
@@ -377,6 +378,13 @@ class DeployPipeCommands(_DeployBase):
             )
             if refusal:
                 raise ValueError(refusal)
+
+        # A pipe version saved without its format marker (published before the marker was required) is one no start
+        # reads, so every call on the rung would be refused: the move onto it is refused, in the start's words
+        if entry and str(entry.get('kind') or 'pipe') == 'pipe':
+            artifact = await account.deployments_artifact(org_id, project_id, version)
+            if not is_format_marker(artifact.get('schema') if isinstance(artifact, dict) else None):
+                raise ValueError(FORMAT_MARKER_MISSING_VERSION)
 
         self._require_same_session(standing)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
