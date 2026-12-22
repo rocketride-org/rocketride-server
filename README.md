@@ -14,6 +14,10 @@
 </p>
 
 <p>
+  <a href="https://nipunaranasinghe.github.io/awesome-ai-agents/#core-frameworks?q=RocketRide"><img src="https://img.shields.io/badge/Featured_in-Awesome_AI_Agents-2ea44f" alt="Featured in Awesome AI Agents" /></a>
+</p>
+
+<p>
 <img src="docs/public/assets/icon-cpp.png" alt="C++" />&nbsp;&nbsp;
 <img src="docs/public/assets/icon-python.png" alt="Python" />&nbsp;&nbsp;
 <img src="docs/public/assets/icon-typescript.png" alt="TypeScript" />
