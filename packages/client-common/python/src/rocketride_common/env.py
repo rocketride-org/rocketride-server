@@ -34,8 +34,11 @@ here must be mirrored there.
 """
 
 import os
+import stat
 import subprocess
 from typing import Dict, Mapping, Optional, Tuple
+
+from .atomic_write import write_file_atomic
 
 # The two connection pairs the clients read and write
 ENV_DEV_URI = 'ROCKETRIDE_URI'
@@ -309,10 +312,19 @@ def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
     """
     Update keys in ``<cwd>/.env``, preserving every other line verbatim.
 
-    Existing assignments to the given keys are rewritten in place; keys
-    with no existing assignment are appended at the end. Creates the file
-    when absent, readable by its owner only (0600) where the platform has
-    POSIX permissions; an existing file keeps its own.
+    Existing assignments to the given keys are rewritten in place, keeping
+    an ``export `` prefix; keys with no existing assignment are appended at
+    the end. The file keeps its line ending (CRLF when it has one).
+
+    A key or value holding a line break (or NUL) is refused, since it would
+    add a line, and so a variable, to the file. A ``.env`` that is a symbolic
+    link is refused too: writing through it would put the key into whatever
+    file it points at, outside the workspace or into a tracked file.
+
+    The file is written atomically (``write_file_atomic``): a temporary file
+    beside it, flushed to disk and renamed over it, so a reader never sees it
+    half written and a failed write or a crash leaves the old file whole. A new file is readable by its owner only (0600) where the
+    platform has POSIX permissions; an existing file keeps its mode.
 
     Args:
         updates: Key/value pairs to persist.
@@ -320,20 +332,44 @@ def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
 
     Returns:
         The path of the file written.
-    """
-    env_path = os.path.join(cwd or os.getcwd(), '.env')
-    pending = dict(updates)
-    lines = []
-    if os.path.isfile(env_path):
-        with open(env_path, 'r', encoding='utf-8') as f:
-            lines = f.read().splitlines()
 
-    # step: rewrite lines that assign one of the updated keys
+    Raises:
+        ValueError: A key or value holds a line break, or ``.env`` is a symbolic link.
+    """
+    folder = cwd or os.getcwd()
+    env_path = os.path.join(folder, '.env')
+
+    # step: a line break in a key or value would write a second assignment, so it is refused, never escaped
+    for key, value in updates.items():
+        if any(c in key or c in value for c in ('\r', '\n', '\0')):
+            raise ValueError(f'The key or value for {key!r} holds a line break, so nothing was written to {env_path}.')
+
+    # step: a symbolic link is never written through (lstat does not follow it)
+    try:
+        existing = os.lstat(env_path)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and stat.S_ISLNK(existing.st_mode):
+        raise ValueError(
+            f'{env_path} is a symbolic link, so nothing was written to it (the key would go into the file it '
+            'points at). Replace it with a regular file, then try again.'
+        )
+
+    pending = dict(updates)
+    content = ''
+    if existing is not None:
+        with open(env_path, 'r', encoding='utf-8', newline='') as f:
+            content = f.read()
+    eol = '\r\n' if '\r\n' in content else '\n'
+    lines = content.splitlines()
+
+    # step: rewrite lines that assign one of the updated keys, keeping an ``export `` prefix
     output = []
     for line in lines:
         pair = parse_env_line(line)
         if pair and pair[0] in pending:
-            output.append(f'{pair[0]}={pending.pop(pair[0])}')
+            prefix = 'export ' if line.strip().startswith('export ') else ''
+            output.append(f'{prefix}{pair[0]}={pending.pop(pair[0])}')
         else:
             output.append(line)
 
@@ -344,9 +380,14 @@ def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
         for key, value in pending.items():
             output.append(f'{key}={value}')
 
-    # step: write the file; the mode applies only when this creates it, since it holds credentials.
-    # Windows takes only the read-only bit from a mode, which 0600 leaves clear, so its ACLs stay as they are
-    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(fd, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(output) + '\n')
+    # step: write it whole beside the .env and rename it over it. The temporary file is created 0600 (it holds
+    # credentials) and takes an existing file's mode; its name (``.env.<pid>-<hex>.tmp``) is one
+    # GITIGNORE_ENTRIES ignores. Windows takes only the read-only bit from a mode, which 0600 leaves clear
+    write_file_atomic(
+        env_path,
+        (eol.join(output) + eol).encode('utf-8'),
+        temp_suffix='.tmp',
+        mode=0o600,
+        chmod=stat.S_IMODE(existing.st_mode) if existing is not None else None,
+    )
     return env_path

@@ -42,7 +42,7 @@ import { Command } from 'commander';
 import * as common from '../src/cli/common';
 import { registerAuthCommands } from '../src/cli/commands/auth';
 import { loadDotEnv } from '../src/cli/env';
-import { dotEnvStageableByGit } from '../../client-common/typescript/src/env';
+import { dotEnvStageableByGit, writeDotEnv } from '../../client-common/typescript/src/env';
 import { GITIGNORE_ENTRIES } from '../../client-common/typescript/src/provision';
 import { RocketRideClient } from '../src/client/client';
 
@@ -410,5 +410,33 @@ describe('rocketride init .env', () => {
 		const lines = envLines();
 		expect(lines.slice(0, 2)).toEqual(['# mine', 'OTHER=1']);
 		expect(lines).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+	});
+
+	it('refuses a value with a line break, so it cannot add a variable', () => {
+		expect(() => writeDotEnv({ ROCKETRIDE_URI: `${URI}\nNODE_OPTIONS=--require=/tmp/x.js` }, workDir)).toThrow('line break');
+
+		expect(fs.existsSync(path.join(workDir, '.env'))).toBe(false);
+	});
+
+	(process.platform === 'win32' ? it.skip : it)('writes nothing through a .env that is a symbolic link', () => {
+		const target = path.join(workDir, 'notes.txt');
+		fs.writeFileSync(target, 'notes\n');
+		fs.symlinkSync(target, path.join(workDir, '.env'));
+
+		expect(() => writeDotEnv({ ROCKETRIDE_APIKEY: KEY }, workDir)).toThrow('symbolic link');
+
+		expect(fs.readFileSync(target, 'utf8')).toBe('notes\n');
+	});
+
+	it('keeps the export prefix and CRLF line ends, and replaces the file rather than rewriting it', () => {
+		const envPath = path.join(workDir, '.env');
+		fs.writeFileSync(envPath, 'export ROCKETRIDE_APIKEY=old\r\nexport OTHER=1\r\n');
+		const inode = fs.statSync(envPath).ino;
+
+		writeDotEnv({ ROCKETRIDE_APIKEY: KEY }, workDir);
+
+		expect(fs.readFileSync(envPath, 'utf8')).toBe(`export ROCKETRIDE_APIKEY=${KEY}\r\nexport OTHER=1\r\n`);
+		expect(fs.statSync(envPath).ino).not.toBe(inode);
+		expect(fs.readdirSync(workDir)).toEqual(['.env']);
 	});
 });
