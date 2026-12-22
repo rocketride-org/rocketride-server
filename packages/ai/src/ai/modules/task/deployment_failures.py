@@ -58,6 +58,9 @@ KIND_SCHEDULE_REFUSED = 'schedule_refused'
 #: The fixed sentence for a schedule that was refused; an engine's end uses the engine's own sentences
 SCHEDULE_REFUSED_SENTENCE = 'The scheduled run was refused'
 
+#: The fixed sentence for a call or a run-now the server refused to start before any engine ran the version
+START_REFUSED_SENTENCE = 'The start was refused before any engine ran the version'
+
 #: At most one row of one version and kind in this many seconds: a crash loop, or a schedule refused at every tick,
 #: writes one row, not one per end
 REPEAT_WINDOW_S = 600
@@ -209,6 +212,36 @@ async def record(
     except Exception as e:
         error(f'deployment_failures: {project_id} v{version} {kind}: not recorded: {e}')
         return False
+
+
+async def record_start_refusal(account: Any, deployment: Any, version: Optional[int], text: str) -> bool:
+    """
+    Record a start of a published version the server refused before any engine ran it: its format marker, its source.
+
+    The text is the server's own refusal of the version as published, so nothing of the caller's is in it, as with a
+    schedule's refusal. A start with no deployment (a development run) records nothing.
+
+    Args:
+        account: The account module.
+        deployment: The deployment the start served (``DeploymentRef``), or None.
+        version: The version it would have run.
+        text: The refusal.
+
+    Returns:
+        True when a row was written.
+    """
+    if deployment is None:
+        return False
+    return await record(
+        account,
+        deployment.org_id,
+        deployment.project_id,
+        version,
+        KIND_FAILED_TO_START,
+        START_REFUSED_SENTENCE,
+        text=clip_text(text),
+        audience=deployment.team_id,
+    )
 
 
 async def record_engine_end(

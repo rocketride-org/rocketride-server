@@ -156,7 +156,7 @@ from ai.account.server_bus import (
 )
 from .task_conn import TaskConn
 from .trace_owner import TraceOwners
-from . import credential_scrub, node_store, store_gate
+from . import credential_scrub, deployment_failures, node_store, store_gate
 from .run_log import end_live_runs
 from .task_control import (
     OWNER_KINDS,
@@ -6944,23 +6944,36 @@ class TaskServer(DAPBase):
         if token_override is not None:
             control.pipeline = {**control.pipeline, 'project_id': token_override}
 
-        # If a source was not specified, in the args, get it from the pipeline
-        if not control.source:
-            control.source = control.pipeline.get('source', None)
+        try:
+            # The format marker first, as validate checks it: an unmarked pipeline is refused for that, never first
+            # for a source its sources leave open (_admit_spec checks it again, for a restart)
+            _require_format(control.pipeline, version=_runs_a_version(control))
 
-        # If the pipeline doesn't have a source, find the implied source
-        if not control.source:
-            control.source = resolve_implied_source(control.pipeline)
-            if control.source is None:
-                raise ValueError(
-                    'Pipeline has no source. Select a source component or add a node configured as a source.'
-                )
+            # If a source was not specified, in the args, get it from the pipeline
+            if not control.source:
+                control.source = control.pipeline.get('source', None)
 
-        # The checks every spec passes, a restart's included: the source
-        # stamped, the project id required, the address grammar and the
-        # format marker; the address and the source's provider come from the
-        # pipeline that passed (the parameters map is checked with its nodes)
-        self._admit_spec(control)
+            # If the pipeline doesn't have a source, find the implied source
+            if not control.source:
+                control.source = resolve_implied_source(control.pipeline)
+                if control.source is None:
+                    raise ValueError(
+                        'Pipeline has no source. Select a source component or add a node configured as a source.'
+                    )
+
+            # The checks every spec passes, a restart's included: the source
+            # stamped, the project id required, the address grammar and the
+            # format marker; the address and the source's provider come from the
+            # pipeline that passed (the parameters map is checked with its nodes)
+            self._admit_spec(control)
+        except (TaskError, ValueError) as refused:
+            # A published version refused as published: its team reads why (deployment_failures). A schedule's
+            # refusal is recorded by the scheduler, as a schedule_refused row
+            if deployment is not None and trigger != 'schedule':
+                from ai.account import account
+
+                await deployment_failures.record_start_refusal(account, deployment, version, str(refused))
+            raise
 
         # The rung and the handle. A pipeline the caller sent is on @me, its
         # caller's own; a publication's rung is STAMPED from the audience that
@@ -7616,7 +7629,7 @@ class TaskServer(DAPBase):
         # (nosaas nodes, the stdio MCP transport)
         refusal = hosted_refusal(control.pipeline)
         if refusal:
-            raise ValueError(refusal)
+            raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='pipeline')
 
         # Step 6a: the arguments the engine is launched with (``_engine_shape``: an isolated run's own, the
         # server's for a deployment's run) by the policy its launch applies (TaskEngine.start_task asks
@@ -7629,7 +7642,7 @@ class TaskServer(DAPBase):
         else:
             refusal = pipeline_args_macro_refusal(pipeline_args)
         if refusal:
-            raise ValueError(refusal)
+            raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='args')
 
         # Step 7: the engine it runs on. A bare key is a SHARED engine (plan
         # 7.2): nobody's, every value riding each control's open. Whether its
@@ -8447,7 +8460,7 @@ class TaskServer(DAPBase):
         node_store.use({**control.platform_nodes, **control.nodes})
         refusal = hosted_refusal(control.pipeline)
         if refusal:
-            raise ValueError(refusal)
+            raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='pipeline')
 
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
