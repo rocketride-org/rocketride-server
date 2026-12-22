@@ -57,7 +57,7 @@ import asyncio
 import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from ..core import DAPClient, PipeException
+from ..core import ConnectionException, DAPClient, DAPException, PipeException
 from ..core import constants
 from ..core.constants import FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_EVENT, SUBMIT_INLINE_MAX
 from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
@@ -78,6 +78,35 @@ from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 # cycles plus one short backoff, roughly 3.2s, before `open()` raises.
 _PIPE_OPEN_RETRY_ATTEMPTS = 2
 _PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0.25
+
+
+def _upload_error_fields(error: BaseException, close_sent: bool) -> Dict[str, Any]:
+    """
+    The fields of a failed upload's result beside its ``error`` text.
+
+    The server's own (``code``, ``hint``, ``missing``, ``authUrl``, ``reason``,
+    ``consent``), and ``mayHaveRun`` when the file may have been processed: the
+    server says so, or the file's close went out and no answer came (a dropped
+    connection, a timeout), so the server may have finished it and resending it is
+    the caller's decision.
+    """
+    fields: Dict[str, Any] = {}
+    if isinstance(error, DAPException):
+        # The exception's own accessors, which check each field as the PipeException's caller sees it
+        for key in ('code', 'hint', 'authUrl', 'reason'):
+            value = getattr(error, key)
+            if value:
+                fields[key] = value
+        if error.missing:
+            fields['missing'] = list(error.missing)
+        if error.consent:
+            fields['consent'] = error.consent
+    answered = isinstance(error, DAPException) and not isinstance(error, ConnectionException)
+    # No accessor carries mayHaveRun yet (#4597), so it is read from the packet
+    said_so = isinstance(error, DAPException) and error.dap_result.get('mayHaveRun') is True
+    if said_so or (close_sent and not answered):
+        fields['mayHaveRun'] = True
+    return fields
 
 
 def _is_transient_pipe_open_error(message: str) -> bool:
@@ -1186,6 +1215,7 @@ class DataMixin(DAPClient):
             bytes_sent = 0
             pipe = None
             file_exception = None
+            close_sent = False
             close_result = None
 
             try:
@@ -1237,6 +1267,7 @@ class DataMixin(DAPClient):
                     }
                 )
 
+                close_sent = True
                 close_result = await pipe.close()
                 self.debug_message(f'Pipe {pipe.pipe_id} closed for {filepath}')
 
@@ -1259,6 +1290,7 @@ class DataMixin(DAPClient):
 
             if file_exception is not None:
                 event_body['error'] = str(file_exception)
+                event_body.update(_upload_error_fields(file_exception, close_sent))
 
             try:
                 await send_upload_event(event_body)

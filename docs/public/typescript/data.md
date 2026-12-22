@@ -41,7 +41,13 @@ const uploadResults = await client.sendFiles(
 console.log('Uploaded:', uploadResults.filter((r) => r.action === 'complete').length);
 ```
 
-Each entry is `{ file, objinfo?, mimetype? }`. Watch progress by subscribing to
+Each entry is `{ file, objinfo?, mimetype? }`; a malformed entry throws a plain
+`Error` before any file is sent. A failed file's result has `action: 'error'`, the
+`error` text and the server's `code` (with `missing`, `consent`, `authUrl`, `hint` or
+`reason` when it sent them; answer a `consent` question with `client.consent.answer`).
+`mayHaveRun: true` marks a file whose close went out with no answer (a dropped
+connection, a timeout): the server may have processed it, so resending it is your
+decision. Watch progress by subscribing to
 `apaevt_status_upload` events ([Events](/clients/typescript/pipelines#events))
 — bodies carry `filepath`, `bytes_sent`, `file_size`.
 

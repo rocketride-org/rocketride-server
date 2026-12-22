@@ -68,7 +68,9 @@ Usage:
             # Process the result...
 """
 
-from typing import TypedDict, Literal, Dict, Optional
+from typing import Any, TypedDict, Literal, Dict, List, Optional
+
+from .consent import ConsentQuestion
 
 
 class PIPELINE_RESULT(TypedDict, total=False):
@@ -170,3 +172,17 @@ class UPLOAD_RESULT(TypedDict, total=False):
 
     result: Optional[PIPELINE_RESULT]  # Processing result after successful upload (present when action='complete')
     error: Optional[str]  # Error message if upload or processing failed (present when action='error')
+
+    # On action='error', the server's error code (TASK_AUTH_REQUIRED, TASK_NOT_REGISTERED, ...) and
+    # the fields it sent with it, as on the PipeException the upload raised
+    code: str
+    hint: str
+    missing: List[Dict[str, Any]]
+    authUrl: str
+    reason: str
+    consent: ConsentQuestion  # a TASK_AUTH_REQUIRED refusal's question, answered with client.consent.answer
+
+    # True on action='error' when the file may have been processed anyway: its close went out and no
+    # answer came (the connection dropped, or the request timed out), or the server said so. The SDK
+    # never resends it; whether to is the caller's decision. Absent on a file the server never had.
+    mayHaveRun: bool
