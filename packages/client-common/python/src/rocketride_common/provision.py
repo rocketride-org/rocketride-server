@@ -93,9 +93,12 @@ def to_http_base(uri: str) -> str:
         uri: The DAP connect URI (ws/wss/http/https).
 
     Returns:
-        The http(s) origin with path noise stripped.
+        The http(s) origin with path noise and any ``user:password@`` stripped.
     """
-    base = re.sub(r'^ws:', 'http:', uri, flags=re.IGNORECASE)
+    # The /client/* routes are public, and a URL with a user:password@ is refused by fetch and read as
+    # a host name by urllib, which then quote or look up the password: the base carries none
+    base = re.sub(r'^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/?#\\]*@', r'\1', uri)
+    base = re.sub(r'^ws:', 'http:', base, flags=re.IGNORECASE)
     base = re.sub(r'^wss:', 'https:', base, flags=re.IGNORECASE)
     base = re.sub(r'/task/service/?$', '', base, flags=re.IGNORECASE)
     return base.rstrip('/')

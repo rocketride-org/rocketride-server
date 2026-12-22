@@ -51,7 +51,7 @@ import { RocketRideClient } from '../../client/client';
 import type { ConnectResult, ServerInfoResult } from '../../client/types';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, checkUri, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
+import { addConnectionOptions, checkUri, connectClient, disconnectAll, displayUri, hintFor, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -568,11 +568,13 @@ const STATUS_TIMEOUT_MS = 15000;
 
 /**
  * A value the server sent, as one printable line: a string without its control characters
- * (newlines and escape codes included), anything else ''. The Python CLI's `_server_text` does the same.
+ * (newlines and escape codes included) or the format characters that reorder or break a line
+ * (bidi marks and overrides, line and paragraph separators), anything else ''. The Python CLI's
+ * `_server_text` does the same.
  */
 function serverText(value: unknown): string {
 	// eslint-disable-next-line no-control-regex
-	return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '') : '';
+	return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g, '') : '';
 }
 
 /** A JSON object (not an array or null), as the Python CLI's `isinstance(value, dict)`. */
@@ -613,7 +615,8 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		const message = err instanceof Error ? err.message : String(err);
 		// The socket's timeout and the probe request's timeout read alike, as Python's TimeoutError does for both
 		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : safeErrorText(message, uri);
-		return out.fail(`Cannot reach the server at ${shown}: ${reason}`, hint);
+		// The reason may be the server's own text: one line, as the probe's fields are
+		return out.fail(`Cannot reach the server at ${shown}: ${serverText(reason)}`, hint);
 	}
 	// Only the shapes the probe is documented to send are read: anything else counts as not sent
 	const mode = Array.isArray(info.capabilities) && info.capabilities.includes('saas') ? 'cloud' : 'self-hosted';
@@ -635,7 +638,13 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	// A refused key is the SDK's own error and hint, printed as every other command prints it
 	// The sign-in is bounded too: a server that answers the probe but never the sign-in would hold the command
 	let timer: NodeJS.Timeout | undefined;
-	const client = await Promise.race([connectClient(options), new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+	let client: RocketRideClient | null;
+	try {
+		client = await Promise.race([connectClient(options), new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+	} catch (err) {
+		// As every other command prints it, but on one line: the refusal quotes the server's own words
+		return out.fail(serverText(safeErrorText(err instanceof Error ? err.message : String(err), uri)), hintFor(err, uri));
+	}
 	if (!client) return out.fail(`The server answered the probe but not the sign-in within ${STATUS_TIMEOUT_MS / 1000} seconds`, "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages");
 	out.line('API key: accepted');
 

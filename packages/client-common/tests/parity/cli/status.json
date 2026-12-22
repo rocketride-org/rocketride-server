@@ -62,12 +62,53 @@
 	},
 	{
 		"name": "status-server-text",
-		"why": "status prints the probe's version on one line, without control characters, and reads capabilities only as a list.",
+		"why": "status prints the probe's version on one line, without control characters or bidi and line-separator characters, and reads capabilities only as a list.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
-		"server": { "rrext_public_probe": { "version": "1.0\nAPI key: accepted\u001b[31m", "capabilities": { "saas": true } } },
+		"server": { "rrext_public_probe": { "version": "1.0\nAPI key: accepted\u001b[31m\u202e\u2028", "capabilities": { "saas": true } } },
 		"expect": {
 			"exit": 0,
 			"stdout": "Server: {URI} (self-hosted, version 1.0API key: accepted[31m)\nAPI key: accepted\n"
+		}
+	},
+	{
+		"name": "status-probe-refusal-text",
+		"why": "A probe the server refuses is reported with the server's words on one line, without control or bidi characters, so they cannot forge more status lines.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_public_probe": { "$error": "no\nServer: http://x (cloud)\u001b[2K\u202e" } },
+		"expect": {
+			"exit": 1,
+			"stdout": "",
+			"stderr": "Error: Cannot reach the server at {URI}: noServer: http://x (cloud)[2K — check the server address (ROCKETRIDE_URI in .env, or --uri)\n"
+		}
+	},
+	{
+		"name": "status-key-refused-text",
+		"why": "A refused key quotes the server's words on one line too.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "bad", "--json"],
+		"server": { "auth": { "$error": "bad\nAPI key: accepted\u001b[1A\u2028" } },
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "API key rejected (expired, revoked or for another host). Server said: badAPI key: accepted[1A", "hint": "Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead." } }
+		}
+	},
+	{
+		"name": "status-schemeless-address-with-a-scheme-mark-in-its-password",
+		"why": "An address without a scheme whose password holds :// is read as one without a scheme, so its @ after a / is refused before connecting, without quoting it.",
+		"argv": ["status", "--uri", "admin:pa://ss@127.0.0.1:9", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password", "hint": "percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)" } }
+		}
+	},
+	{
+		"name": "list-schemeless-address-with-a-scheme-mark-after-its-host",
+		"why": "An address without a scheme and with :// after its @ still has its user name and password left out of the error that quotes it.",
+		"argv": ["list", "--uri", "user:s3cret@bad host:5565/?next=http://x", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out" } }
 		}
 	},
 	{

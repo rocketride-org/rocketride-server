@@ -82,6 +82,7 @@ from ..utils.common import (
     connect_client,
     disconnect_all,
     display_uri,
+    hint_for,
     prompt_hidden,
     prompt_line,
     run_cli_command,
@@ -920,9 +921,15 @@ def _unreachable_reason(err: BaseException, uri: str) -> str:
 def _server_text(value: Any) -> str:
     """
     A value the server sent, as one printable line: a string without its control characters
-    (newlines and escape codes included), anything else ''. The TypeScript CLI's ``serverText`` does the same.
+    (newlines and escape codes included) or the format characters that reorder or break a line
+    (bidi marks and overrides, line and paragraph separators), anything else ''. The TypeScript
+    CLI's ``serverText`` does the same.
     """
-    return re.sub(r'[\x00-\x1f\x7f-\x9f]', '', value) if isinstance(value, str) else ''
+    return _SERVER_TEXT_DROPPED.sub('', value) if isinstance(value, str) else ''
+
+
+#: What ``_server_text`` takes out of a server's text
+_SERVER_TEXT_DROPPED = re.compile('[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]')
 
 
 async def run_status(args) -> int:
@@ -959,7 +966,8 @@ async def run_status(args) -> int:
                 hint = f'this is the local default address; start the local server, or point {ENV_DEV_URI} in .env (or --uri) at your server: `rocketride init --uri <server>` sets it'
             else:
                 hint = f'check the server address ({ENV_DEV_URI} in .env, or --uri)'
-            return out.fail(f'Cannot reach the server at {shown}: {_unreachable_reason(err, uri)}', hint)
+            # The reason may be the server's own text: one line, as the probe's fields are
+            return out.fail(f'Cannot reach the server at {shown}: {_server_text(_unreachable_reason(err, uri))}', hint)
         # Only the shapes the probe is documented to send are read: anything else counts as not sent
         capabilities = info.get('capabilities')
         mode = 'cloud' if isinstance(capabilities, list) and 'saas' in capabilities else 'self-hosted'
@@ -992,6 +1000,9 @@ async def run_status(args) -> int:
                 f'The server answered the probe but not the sign-in within {STATUS_TIMEOUT_MS // 1000} seconds',
                 "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages",
             )
+        except Exception as err:
+            # As every other command prints it, but on one line: the refusal quotes the server's own words
+            return out.fail(_server_text(safe_error_text(str(err), uri)), hint_for(err, uri))
         out.line('API key: accepted')
 
         # step: who the key signs in as, from the sign-in's own answer
