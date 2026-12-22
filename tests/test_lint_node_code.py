@@ -3129,6 +3129,37 @@ def test_a_function_alias_rebound_to_a_value_that_may_be_the_container_still_rea
     ]
 
 
+def test_a_function_alias_rebound_through_a_module_level_shadow_of_a_constructor_still_reaches_it(tmp_path):
+    # ``dict`` / ``list`` rebound at module scope (a def, or ``global`` plus an assignment) is no longer the
+    # builtin: it can hand the container back, so the alias stays
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': (
+                '_SHARED = {}\n'
+                '_OTHER = []\n'
+                'def dict():\n'
+                '    return _SHARED\n'
+                'def write():\n'
+                '    tmp = _SHARED\n'
+                '    tmp = dict()\n'
+                "    tmp['x'] = 1\n"
+                'def install():\n'
+                '    global list\n'
+                '    list = lambda: _OTHER\n'
+                'def append():\n'
+                '    tmp = _OTHER\n'
+                '    tmp = list()\n'
+                '    tmp.append(1)\n'
+            )
+        },
+    )
+    assert sorted(findings(node)) == [
+        'IInstance.py:15 [module-cache]',
+        'IInstance.py:8 [module-cache]',
+    ]
+
+
 def test_a_parameter_or_local_named_like_a_module_container_is_not_the_module(tmp_path):
     node = write_node(
         tmp_path,

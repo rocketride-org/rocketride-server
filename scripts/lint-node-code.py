@@ -3394,6 +3394,14 @@ class FileLint:
                 for name in assigned_names(stmt.target):
                     containers[name] = stmt
 
+        # The names the module rebinds itself (``def dict(): ...`` at top level, or ``global list`` in a function
+        # that assigns it): a call to one of those is no longer the builtin, so it may hand back a container
+        module_bound: Set[str] = set()
+        for stmt in self.tree.body:
+            module_bound |= module_bindings(stmt)
+        for func, _ in function_scopes(self.tree):
+            module_bound |= global_names(func)
+
         # Class attributes bound to a module-level container (e.g. ``tally = _SHARED``) and each function's class.
         class_aliases: Dict[Tuple[str, str], Tuple[str, bool]] = {}
         enclosing_class: Dict[int, str] = {}
@@ -3528,8 +3536,8 @@ class FileLint:
                     top_level.setdefault(id(node), index)
 
             def _fresh_value(expr: ast.AST, bound: Set[str]) -> bool:
-                # A literal, a comprehension, a constant, or a builtin constructor the function does not
-                # rebind: each makes a new object, never the module's container
+                # A literal, a comprehension, a constant, or a builtin constructor neither the function nor
+                # the module rebinds: each makes a new object, never the module's container
                 if isinstance(
                     expr,
                     (
@@ -3551,6 +3559,7 @@ class FileLint:
                     and isinstance(expr.func, ast.Name)
                     and expr.func.id in _FRESH_CONSTRUCTORS
                     and expr.func.id not in bound
+                    and expr.func.id not in module_bound
                 )
 
             def _alias_rebound_before(name: str, write: ast.AST) -> bool:
