@@ -271,6 +271,24 @@ deprecated, because the default must be visible while those profiles must be
 collapsed; correct inconsistent metadata rather than changing the documented
 default.
 
+**Generated tables.** A node in the one-table layout may have its default
+sentence and table written by `scripts/gen-node-profiles.py` from `services.json`.
+Put the markers where they go and the script fills what is between them; prose
+around the markers stays hand-written:
+
+```markdown
+## Profiles
+
+<!-- ROCKETRIDE:GENERATED:PROFILES START -->
+<!-- ROCKETRIDE:GENERATED:PROFILES END -->
+```
+
+The model sync workflow runs the script after every sync, so a sync PR keeps
+its table in step with the model list. After editing a node's profiles by hand,
+run `python scripts/gen-node-profiles.py` (or `--check` to only report). The
+script does not generate the two-table layout of an `llm` node with more than
+six profiles, because choosing the newest release groups is a judgement.
+
 Profile counts and row parity in a multi-service directory use the combined
 profiles from all protocol-bearing `services*.json` entries. `###` service
 labels may be added when useful, but the combined profile set is validated
