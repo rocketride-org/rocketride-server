@@ -159,11 +159,18 @@ MODE_SUBSCRIPTION = 'subscription'
 
 #: The manifest category of the dev tools (explorer, monitor, playground,
 #: profiler, sql). One of the platform's own dev tools is served only with a
-#: subscription, whatever its mode: the account layer answers whether the
+#: subscription, whatever its mode, unless it also carries
+#: ``CATEGORY_FREE_ON_EVERY_PLAN``: the account layer answers whether the
 #: org's plan includes the dev tools (``AccountBase.has_subscription`` with
 #: the dev tool's name). Another publisher's app may carry the category too:
 #: it follows its own mode like any app.
 CATEGORY_DEV_TOOL = 'devTool'
+
+#: The category that keeps one of the platform's dev tools open on every plan
+#: (Playground). Matched exactly, case included. It counts only on the
+#: platform's own apps: ``needs_subscription`` reads it only when the
+#: publisher is the platform org.
+CATEGORY_FREE_ON_EVERY_PLAN = 'freeOnEveryPlan'
 
 
 def is_dev_tool(categories: Any) -> bool:
@@ -180,6 +187,20 @@ def is_dev_tool(categories: Any) -> bool:
     return isinstance(categories, list) and CATEGORY_DEV_TOOL in categories
 
 
+def needs_platform_plan(categories: Any) -> bool:
+    """
+    Whether a manifest's categories make a dev tool one that needs the platform plan.
+
+    Args:
+        categories: The manifest's ``categories`` as stored.
+
+    Returns:
+        True for a dev tool (``is_dev_tool``) that does not carry
+        ``CATEGORY_FREE_ON_EVERY_PLAN``.
+    """
+    return is_dev_tool(categories) and CATEGORY_FREE_ON_EVERY_PLAN not in categories
+
+
 def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str = '') -> bool:
     """
     Whether a publish row serves its app to ``caller_org`` only with a subscription.
@@ -189,8 +210,9 @@ def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str =
     ``unsubscribed`` until the account layer finds the subscription) and the
     bundle serving gate (``app_deploy.entitled_serving`` withholds the
     version's bytes). An app needs a subscription when its listing mode is
-    ``subscription``, or it is one of the platform's own dev tools
-    (``is_dev_tool``, published by ``platform_org``), and the caller's org is
+    ``subscription``, or it is one of the platform's own dev tools that needs
+    the plan (``needs_platform_plan``: a ``devTool`` without
+    ``freeOnEveryPlan``, published by ``platform_org``), and the caller's org is
     not the org that published it: nobody subscribes to their own app. Any
     other ``free`` or ``paywall`` app never does; what a paywall app charges
     for is checked by the app itself.
@@ -198,7 +220,8 @@ def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str =
     The dev-tool rule is the platform's alone. Another publisher may tag an
     app ``devTool`` to list it among the tools; that app needs no platform
     plan and follows its own mode. The publisher is the row's org, which the
-    registry records; it is not read from the app's name.
+    registry records; it is not read from the app's name. For the same
+    reason another publisher's ``freeOnEveryPlan`` tag changes nothing.
 
     Args:
         row: One publish row (its ``snapshot.mode``, ``snapshot.categories``
@@ -213,8 +236,10 @@ def needs_subscription(row: Dict[str, Any], caller_org: str, platform_org: str =
     """
     snapshot = row.get('snapshot') or {}
     publisher = str(row.get('orgId') or '')
-    own_dev_tool = bool(platform_org) and publisher == str(platform_org) and is_dev_tool(snapshot.get('categories'))
-    gated = (snapshot.get('mode') or 'free') == MODE_SUBSCRIPTION or own_dev_tool
+    plan_tool = (
+        bool(platform_org) and publisher == str(platform_org) and needs_platform_plan(snapshot.get('categories'))
+    )
+    gated = (snapshot.get('mode') or 'free') == MODE_SUBSCRIPTION or plan_tool
     return gated and publisher != str(caller_org or '')
 
 

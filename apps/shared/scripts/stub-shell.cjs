@@ -19,13 +19,15 @@
  * inline as its title, body and footer, since an open dialog draws them;
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
- * closed; PopupRow as its content; InputField as a native input; ToggleGroup
+ * closed; PopupRow as its content; InputField as a native input; Disclosure
+ * as its summary line, and what is under it while open; ToggleGroup
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
  * region; MiniContainer, MiniCard, Section and LabelValue as their text;
  * useAuthUser as the identity a test installs, none by default; TabControl as
- * nothing and TabPanel as its active panel; SidebarMenu as its labels),
+ * nothing and TabPanel as its active panel; SidebarMenu as its labels;
+ * Explorer as its rows' paths, or its config's empty words with no row),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -86,7 +88,11 @@ const NODE_CONFIG_NAMED = {
 		'flattenLeaves',
 		'hasConfigurableSchema',
 		'constantMarkers',
+		'effectiveValue',
+		'isFlagged',
+		'isReachable',
 	],
+	'scopes.ts': ['only'],
 	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
 	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
 	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
@@ -127,6 +133,14 @@ const stub = {
 	PopupRow: ({ children }) => React.createElement('div', null, children),
 	// The shell's input is a styled native input: every prop passes through.
 	InputField: (props) => React.createElement('input', props),
+	// The open-and-close line: its summary as a button saying whether it is open, what is under it only while open.
+	Disclosure: ({ summary, open, children }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('button', { type: 'button', 'aria-expanded': open }, summary),
+			open ? children : null
+		),
 	// The segmented control: one pressed-state button per option.
 	ToggleGroup: ({ options, value, disabled }) =>
 		React.createElement(
@@ -142,16 +156,20 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere, and
-	// the realm has no connected client (the explorer bridge reads that).
+	// The bus: a test's emits (file-change notices and the like) go nowhere;
+	// not connected, the realm has no client (the explorer bridge reads that),
+	// and retained topics never publish.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
 			on: () => () => {},
 			getClient: () => null,
 			isConnected: () => false,
+			subscribe: () => () => {},
 		}),
 	},
+	// The retained system topic hosts publish the connection level on.
+	HOST_CONNECTION_TOPIC: 'host:connection',
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -212,6 +230,8 @@ const stub = {
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	BxTrash: () => React.createElement('span', { 'data-icon': 'trash' }),
+	BxNote: () => React.createElement('span', { 'data-icon': 'note' }),
+	BxPlus: () => React.createElement('span', { 'data-icon': 'plus' }),
 	// The shell's signed-in identity: the one a test installs on globalThis.__shellTestAuthUser,
 	// none by default (a host outside the shell's identity context, as the VS Code sidebar is).
 	useAuthUser: () => globalThis.__shellTestAuthUser ?? null,
@@ -225,6 +245,13 @@ const stub = {
 			null,
 			(menu?.entries ?? []).map((e) => React.createElement('div', { key: e.id }, e.label)),
 		),
+	// The file tree: one row per entry's path, or its config's empty words when it has none (the real one's rule).
+	Explorer: ({ entries, config }) =>
+		(entries ?? []).length > 0
+			? React.createElement('div', null, entries.map((e) => React.createElement('div', { key: e.path }, e.path)))
+			: React.createElement('div', null, config?.emptyMessage ?? 'No files'),
+	// The tree's no-op file system: only passed through.
+	NOOP_VFS: {},
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
@@ -267,7 +294,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  * test (the sidebar's dev-tool lock asks it), the app serving rule and its checkout
  * (the lock and the catalog's action read them), the Agent tab's turn controller, the
  * workspace's cached view, its sidebar module list, its staged file system's
- * write conflict and glob matcher, and its partition names are among them: this
+ * write conflict and glob matcher, its partition names, and how a connection is
+ * named by name and type and listed by the Connection field are among them: this
  * package's modules take each through the barrel, and a value left undefined
  * (a base class above all) fails the module that uses it as it loads.
  */
@@ -276,6 +304,7 @@ const SHELL_PURE = {
 	'components/workspace/toolOps.ts': ['createToolOpServer', 'createToolOpClient'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
+	'modules/desktop/teamShare.ts': ['shareTargets'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
@@ -290,6 +319,7 @@ const SHELL_PURE = {
 	],
 	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
 	'workspace/workspaceStore.ts': ['appPartition'],
+	'modules/agent-connections/connections.ts': ['connectionWithType', 'availableOfType', 'connectionLabel'],
 };
 
 /**

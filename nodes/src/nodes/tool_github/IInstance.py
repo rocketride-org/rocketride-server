@@ -73,8 +73,8 @@ if TYPE_CHECKING:
 _REPO_DESC = 'Repository in "owner/repo" format (e.g. "acme/myapp"). Omit to use the configured default.'
 # For tools whose request names no repository: the repository only picks the credential.
 _CREDENTIAL_REPO_DESC = (
-    'Repository (owner/repo) whose credential to use: picks the credentialMap entry or the GitHub App '
-    'installation. Omit to use the configured default repository, else the default credential.'
+    'Repository (owner/repo) whose GitHub App installation to use, when the connection is a GitHub App that '
+    'finds it per repository. Omit to use the configured default repository.'
 )
 # user_get_repos filters for GET /user/repos.
 _AFFILIATIONS = ('owner', 'collaborator', 'organization_member')
@@ -303,8 +303,8 @@ class IInstance(IInstanceBase):
 
         Every tool the engine runs goes through this map, so the legacy tools, which
         raise GitHub's error text, are covered with the envelope tools. The secrets are
-        the node's: every configured token and private key, credentialMap ones included,
-        and every installation token minted so far.
+        the node's: its connection's token or private key, and every installation token
+        minted so far.
 
         When GitHub answers 401 (a result with status 401, or a raised 401) and the call
         used a cached installation token, that token is dropped and the tool runs once
@@ -398,14 +398,14 @@ class IInstance(IInstanceBase):
         return github_client.call(token, method, path, session=self.IGlobal.session, **kwargs)
 
     def _token(self, repo: str | None, ctx: _ToolCall | None) -> str:
-        """The token for a call on ``repo``, chosen by the credentialMap or the node credential."""
+        """The connection's token for a call on ``repo``: its PAT, or its GitHub App's installation token."""
         token = self.IGlobal.get_token(repo)
         if ctx is not None:
             ctx.used(repo, None, token)
         return token
 
     def _org_token(self, org: str, ctx: _ToolCall | None) -> str:
-        """The token for an organization call: the owner entry for ``org``, else the default."""
+        """The connection's token for an organization call on ``org``."""
         token = self.IGlobal.get_token(owner=org)
         if ctx is not None:
             ctx.used(None, org, token)
@@ -518,8 +518,8 @@ class IInstance(IInstanceBase):
         try:
             first = mint()
         except github_client.CredentialError as exc:
-            # No map entry, or no App installation, for this repository: the message names
-            # the repository and never a credential or the map.
+            # No App installation for this repository: the message names the repository
+            # and never a credential.
             return github_client.failure_result(str(exc))
         except Exception as exc:
             # Auth errors can carry the token endpoint's response or PEM parser details;
@@ -1924,9 +1924,9 @@ class IInstance(IInstanceBase):
                 'repo': {
                     'type': 'string',
                     'description': (
-                        'Repository (owner/repo) whose GitHub App installation to list: picks the credentialMap '
-                        'entry and, without an installation ID, the installation. Omit to use the configured '
-                        'default repository, else the configured installation.'
+                        'Repository (owner/repo) whose GitHub App installation to list, when the connection '
+                        'has no installation ID. Omit to use the configured default repository, else the '
+                        'configured installation.'
                     ),
                 },
                 'page': {'type': 'integer', 'minimum': 1, 'description': _PAGE_DESC},

@@ -6,9 +6,9 @@
 """
 The server's own internal keyring rows (an org's run-log key) are never a caller's or a node's.
 
-They are never listed, so never shown, changed, allowed, tested or deleted through ``rrext_credentials``; ``create``
-refuses the type and ``choose`` refuses the row even by its id; a node's fetch of the type is refused before any row
-is read, and a node whose services file declares the type reads as one that declares nothing.
+They are never listed, so never shown, changed, tested or deleted through ``rrext_credentials``; ``create``
+refuses the type; a node's fetch of the type is refused before any row is read, and a node whose services file
+declares the type reads as one that declares nothing.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from ai.credentials.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyrin
 from ai.modules.task import node_credentials, task_credentials
 from ai.modules.task.types import TaskError
 
-from .test_cmd_credentials import ORG, ORG_ADMIN, USER, _AdminKeyring, _call, _choose, _conn, _ids, _info
+from .test_cmd_credentials import ORG, ORG_ADMIN, USER, _AdminKeyring, _call, _conn, _ids, _info
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,19 +57,12 @@ async def test_creating_a_row_of_the_internal_type_is_refused(keyring):
     assert keyring.created == []
 
 
-async def test_choosing_an_internal_row_by_its_id_is_refused(keyring):
-    _with_internal_row(keyring)
-    keyring.need('qdrant_1', RUN_LOG_KEY_TYPE)
-    with pytest.raises(PermissionError):
-        await _choose(_conn(_info(**ORG_ADMIN)), org='run-log-key')
-    assert keyring.chosen() == {}
-
-
-@pytest.mark.parametrize('subcommand', ['update', 'delete', 'allow', 'test'])
+@pytest.mark.parametrize('subcommand', ['update', 'delete', 'test', 'get'])
 async def test_an_internal_row_named_by_its_id_is_no_callers_to_change(keyring, subcommand):
     _with_internal_row(keyring)
-    with pytest.raises((PermissionError, TaskError)):
-        await _call(_conn(_info(**ORG_ADMIN)), subcommand, credentialId='run-log-key', scopes=['x'], fields={})
+    change = {'status': 'disabled'} if subcommand == 'update' else {}
+    with pytest.raises(PermissionError):
+        await _call(_conn(_info(**ORG_ADMIN)), subcommand, credentialId='run-log-key', **change)
     assert keyring.deleted == [] and keyring.updated == []
 
 

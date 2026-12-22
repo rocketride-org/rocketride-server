@@ -161,7 +161,7 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     """
     Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.
 
-    Only a control on the team rung: a person's own run (``@me``, a dev run)
+    Only a control on the team rung: a person's own run (``@me``, a sent pipeline included)
     keeps its billing team in ``teamId``, and its owner wakes it on the
     request's own permission, as before.
 

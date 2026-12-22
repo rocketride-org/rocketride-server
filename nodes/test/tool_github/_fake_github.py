@@ -9,11 +9,13 @@ A fake GitHub API for the credential, write and installation tests.
 ``FakeGitHub`` stands in for ``requests.request``: it answers the App's installation
 lookups and token mints itself and every other call from ``routes``, recording each
 request with the bearer it carried. ``real_node`` builds the node's real IGlobal and
-IInstance from a config, so map parsing, installation lookups, token caches and the
-redaction wrapper all run as in the engine. Every credential here is a fake.
+IInstance from a config, so installation lookups, token caches and the redaction
+wrapper all run as in the engine. Every credential here is a fake.
 
-A PAT node with no credentialMap takes its token from its GitHub connection: ``real_node``
-gives it a stand-in server whose credential call serves ``CONNECTION_TOKEN``.
+The node takes its credential from its GitHub connection: ``real_node`` gives it a
+stand-in server whose credential call serves the connection fields the flat config
+names (``pat``, ``appId``, ``privateKey``, ``installationId``), or ``CONNECTION_TOKEN``
+when it names none.
 """
 
 from __future__ import annotations
@@ -32,9 +34,9 @@ import requests
 
 from rocketlib.testing.credentials import StandInServer
 
-from ._stubs import conn_config, scoped_stubs
+from ._stubs import conn_config, connection_fields, scoped_stubs
 
-#: The personal access token a PAT node's GitHub connection holds in these tests
+#: The personal access token the GitHub connection holds when a test names no connection fields
 CONNECTION_TOKEN = 'ghp_fake_connection_token'
 
 RATE_HEADERS = {
@@ -136,9 +138,16 @@ class FakeGitHub:
         return [call for call in self.calls if call.path == path][-1].bearer
 
 
-def connection_server():
-    """``self.server`` as the engine gives a PAT node its GitHub connection: the credential call serves its token."""
-    return StandInServer({'github': {'pat': CONNECTION_TOKEN}})
+def connection_server(fields: dict | None = None):
+    """``self.server`` as the engine gives the node its GitHub connection.
+
+    Args:
+        fields: The connection's fields; by default the ones the enclosing ``scoped_stubs``
+            bound, or ``CONNECTION_TOKEN`` as its personal access token when it bound none.
+    """
+    if fields is None:
+        fields = connection_fields() or {'pat': CONNECTION_TOKEN}
+    return StandInServer({'github': fields})
 
 
 @contextmanager
@@ -155,23 +164,18 @@ def connected(iglobal_class):
 def real_node(cfg: dict):
     """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance.
 
-    A PAT node with no credentialMap gets its connection (``CONNECTION_TOKEN``); every
-    other node asks for none (``self.server`` refuses then).
+    The connection fields ``cfg`` names are its GitHub connection's (``CONNECTION_TOKEN``
+    when it names none); the rest are the node's own settings.
     """
     with scoped_stubs(cfg):
         from tool_github.IGlobal import IGlobal
         from tool_github.IInstance import IInstance
 
-        def no_connection(*args, **kwargs):
-            raise AssertionError('the node asked for a connection its configuration does not use')
-
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
         glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
-        on_connection = glb.config.authType == 'pat' and not glb.config.get('credentialMap')
-        server = connection_server() if on_connection else SimpleNamespace(credentials=no_connection)
         # ``server`` is a property of the engine's base class: the node's own class shadows it
-        with patch.object(IGlobal, 'server', server, create=True):
+        with patch.object(IGlobal, 'server', connection_server(), create=True):
             glb.beginGlobal()
             inst = IInstance()
             inst.IGlobal = glb
@@ -183,17 +187,9 @@ def dispatch(inst, tool: str, args: dict):
     return inst._collect_tool_methods()[tool](args)
 
 
-def app(pem: str, app_id: str = '111', installation_id: str | None = None) -> dict:
-    """A GitHub App credential object for a credentialMap value."""
-    entry = {'appId': app_id, 'privateKey': pem}
-    if installation_id is not None:
-        entry['installationId'] = installation_id
-    return entry
-
-
 def app_config(pem: str, **overrides) -> dict:
-    """Node config for GitHub App auth without an installation ID."""
-    return {'authType': 'app', 'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
+    """A flat config whose GitHub connection is a GitHub App without an installation ID; ``overrides`` may set either."""
+    return {'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
 
 
 def claims(bearer: str, pem: str) -> dict:

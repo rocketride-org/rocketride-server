@@ -49,10 +49,12 @@
 """Edition-neutral seeding of the fixed platform apps from apps.json."""
 
 import hashlib
+import io
 import json
 import os
 import sys
 import time
+import zipfile
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import debug, warning
@@ -287,6 +289,90 @@ def seed_pipes(source_files: List[Tuple[str, bytes]]) -> List[Dict[str, Any]]:
     return pipes
 
 
+def seed_uses(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    A seeded version's ``metadata.uses``: what an app deploy records for a bundle holding the same files.
+
+    The source folder is zipped as a packer zips one and read by the deploy's own function
+    (``app_deploy.uses_of_zip``), so a seeded version records exactly what a deployed one would.
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+        pipes: ``seed_pipes(source_files)``.
+
+    Returns:
+        The entries of every listed pipe, each with ``pipe``, its path; ``[]`` for an app that ships no pipe.
+    """
+    # No listed pipe uses nothing, as the deploy's reading of such a bundle answers: no bundle is built for it
+    if not pipes:
+        return []
+    from ai.account.app_deploy import uses_of_zip
+
+    with _source_zip(source_files) as archive:
+        return uses_of_zip(archive, pipes)
+
+
+async def seed_nodes(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The nodes the rail serves for a seeded app's pipes, as an app deploy resolves a bundle holding the same files.
+
+    Read with no person (the server's own seed), through the deploy's own function (``app_deploy.pipes_nodes``).
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+        pipes: ``seed_pipes(source_files)``.
+
+    Returns:
+        provider -> the node; empty for an app that ships no pipe.
+    """
+    if not pipes:
+        return {}
+    from ai.account.app_deploy import pipes_nodes
+
+    with _source_zip(source_files) as archive:
+        return await pipes_nodes(None, archive, pipes)
+
+
+def seed_refusal(source_files: List[Tuple[str, bytes]], pipes: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Why an app deploy would refuse a bundle holding the same files, or None.
+
+    The source folder is zipped as a packer zips one and checked by the deploy's own function
+    (``app_deploy.unmarked_pipe``): a listed pipe without its format marker, with a source whose type is not its
+    node's full name, or with a node that takes a connection and names none.
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+        pipes: ``seed_pipes(source_files)``.
+
+    Returns:
+        The deploy's refusal, ``"<path>: <the refusal>"``; None when it would take the bundle.
+    """
+    if not pipes:
+        return None
+    from ai.account.app_deploy import unmarked_pipe
+
+    with _source_zip(source_files) as archive:
+        return unmarked_pipe(archive, pipes)
+
+
+def _source_zip(source_files: List[Tuple[str, bytes]]) -> zipfile.ZipFile:
+    """
+    An app's source folder as a zip a packer would make of it, open for reading.
+
+    Args:
+        source_files: ``local_source_files``'s ``[(app-relative path, bytes)]``.
+
+    Returns:
+        The zip, in memory; the caller closes it.
+    """
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as archive:
+        for rel, raw in source_files:
+            archive.writestr(rel, raw)
+    return zipfile.ZipFile(data)
+
+
 def bundle_digest(app_id: str) -> Optional[str]:
     """sha256 of an app's built bundle in the local static tree, or None when there is none.
 
@@ -517,7 +603,8 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     folder (``seed/apps/<app_id>.source/``) is read once, listed as
     ``metadata.pipes`` through ``app_deploy.pipe_record`` and written into
     the version's ``source/`` tree, so ``resolve_app_pipe`` loads a seeded
-    app's pipe by reference. Whoever the public binding serves the app to
+    app's pipe by reference. What those pipes use is recorded as
+    ``metadata.uses`` (``seed_uses``). Whoever the public binding serves the app to
     may run that app's ``rocketride.*`` pipes by reference, charged to the
     caller (no gate beyond the serving verdict).
 
@@ -536,6 +623,10 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     Returns:
         The new registry entry (version, sha256, artifactPath, ...) with
         ``metadata.build`` reflecting the copy outcome.
+
+    Raises:
+        ValueError: A pipe of the app's source folder that an app deploy
+            refuses (``seed_refusal``), in the deploy's words; no row is minted.
     """
     app_id = str(entry['id'])
     # The stored manifest carries NO entry URL: serving URLs are constructed
@@ -556,6 +647,16 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     # folder raises here, before any row is minted: a version must not record
     # a pipe list that misses a pipe the app ships.
     source_files = local_source_files(app_id)
+    pipes = seed_pipes(source_files)
+    # A pipe an app deploy would refuse is refused here too, in its words, before any row is minted; both readings
+    # see the nodes the rail serves the pipes, as a deploy's do (``seed_nodes``)
+    from ai.modules.task import node_store
+
+    with node_store.using(await seed_nodes(source_files, pipes)):
+        refusal = seed_refusal(source_files, pipes)
+        uses = seed_uses(source_files, pipes)
+    if refusal is not None:
+        raise ValueError(refusal)
     registered = await account.deployments_publish(
         org_id,
         app_id,
@@ -565,7 +666,8 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
         # build.status 'ok': the seed's dist/ is populated by the copy below
         # from an already-built static tree, so seeded versions pass the SAME
         # built gate server builds do (no special-casing anywhere downstream).
-        metadata={'manifest': manifest, 'build': build, 'pipes': seed_pipes(source_files)},
+        # What the pipes use is recorded as a deploy records it.
+        metadata={'manifest': manifest, 'build': build, 'pipes': pipes, 'uses': uses},
         state='ready',
     )
     artifact_path = str(registered.get('artifactPath') or '')
