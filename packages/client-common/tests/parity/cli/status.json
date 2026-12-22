@@ -32,32 +32,42 @@
 	},
 	{
 		"name": "status-password-in-a-bad-address",
-		"why": "A raw / in the address's password makes the address unreadable, and the parser's error quotes the password: neither CLI prints it.",
+		"why": "A raw / in the address's password would make the URL parser read part of it as the host: both CLIs refuse the address before connecting, without quoting it.",
 		"argv": ["status", "--uri", "http://ci:s3cr/et@127.0.0.1:9", "--apikey", "k", "--json"],
 		"no_connect": true,
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "Cannot reach the server at {DEAD}: the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)", "hint": "check the server address (ROCKETRIDE_URI in .env, or --uri)" } }
+			"json": { "error": { "message": "The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password", "hint": "percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)" } }
 		}
 	},
 	{
-		"name": "list-password-in-a-bad-address",
-		"why": "Any command's failure message leaves out the password a bad address's parser error quotes, not only status.",
-		"argv": ["list", "--uri", "http://ci:s3cr/et@127.0.0.1:9", "--apikey", "k", "--json"],
+		"name": "list-token-in-a-bad-address",
+		"why": "Any command refuses such an address, here a token with a raw / and no colon, which the TypeScript parser read as a host name and looked up.",
+		"argv": ["list", "--uri", "https://dXNlcjpwYXNz/d29yZA==@127.0.0.1:9", "--apikey", "k", "--json"],
 		"no_connect": true,
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)" } }
+			"json": { "error": { "message": "The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password", "hint": "percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)" } }
 		}
 	},
 	{
-		"name": "list-short-password-in-a-bad-address",
-		"why": "A password made only of short pieces is still left out when the error quotes the whole address unquoted.",
-		"argv": ["list", "--uri", "http://ci:a/b@127.0.0.1:9", "--apikey", "k", "--json"],
-		"no_connect": true,
+		"name": "list-server-error-holding-the-user-name",
+		"why": "A server's own error is printed as sent, even when it holds the address's user name.",
+		"argv": ["list", "--uri", "http://app:pw12345@127.0.0.1:{PORT}", "--apikey", "k", "--json"],
+		"server": { "rrext_get_tasks": { "$error": "Pipeline app-1 was not found" } },
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)" } }
+			"json": { "error": { "message": "Pipeline app-1 was not found" } }
+		}
+	},
+	{
+		"name": "status-server-text",
+		"why": "status prints the probe's version on one line, without control characters, and reads capabilities only as a list.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_public_probe": { "version": "1.0\nAPI key: accepted\u001b[31m", "capabilities": { "saas": true } } },
+		"expect": {
+			"exit": 0,
+			"stdout": "Server: {URI} (self-hosted, version 1.0API key: accepted[31m)\nAPI key: accepted\n"
 		}
 	},
 	{

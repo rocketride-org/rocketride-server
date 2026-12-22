@@ -343,12 +343,12 @@ class TestValidateCli:
         assert 'connection refused' in err
 
     async def test_connection_failure_leaves_out_a_quoted_password(self, monkeypatch, capsys, pipe_file):
-        fake = FakeClient(connect_error=ValueError("Port could not be cast to integer value as 'ab'"))
+        fake = FakeClient(connect_error=ValueError("Invalid URI 'http://ci:ab@': missing hostname"))
 
-        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', 'http://ci:ab/cdefgh@127.0.0.1:9'])
+        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--uri', 'http://ci:ab@'])
 
         assert exit_code == 2
-        assert "'ab'" not in capsys.readouterr().err
+        assert 'ci:ab' not in capsys.readouterr().err
 
     async def test_server_error_marks_file_invalid(self, monkeypatch, capsys, tmp_path):
         good = tmp_path / 'good.pipe'

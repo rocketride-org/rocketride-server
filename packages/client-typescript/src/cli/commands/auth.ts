@@ -51,7 +51,7 @@ import { RocketRideClient } from '../../client/client';
 import type { ConnectResult, ServerInfoResult } from '../../client/types';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
+import { addConnectionOptions, checkUri, connectClient, disconnectAll, displayUri, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
@@ -412,7 +412,8 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	}
 
 	// step: probe — unauthenticated; decides OSS vs saas sign-in
-	out.line(`Probing ${uri}...`);
+	checkUri(uri);
+	out.line(`Probing ${displayUri(uri)}...`);
 	const info = await RocketRideClient.getServerInfo(uri);
 	const isSaas = (info.capabilities || []).includes('saas');
 	// `version` is the string it is declared to be: getServerInfo takes it out of the engine's
@@ -566,6 +567,20 @@ function repointClientDependency(workspaceRoot: string, out: Output): boolean {
 const STATUS_TIMEOUT_MS = 15000;
 
 /**
+ * A value the server sent, as one printable line: a string without its control characters
+ * (newlines and escape codes included), anything else ''. The Python CLI's `_server_text` does the same.
+ */
+function serverText(value: unknown): string {
+	// eslint-disable-next-line no-control-regex
+	return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '') : '';
+}
+
+/** A JSON object (not an array or null), as the Python CLI's `isinstance(value, dict)`. */
+function isPlainObject<T>(value: T): value is T & Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
  * Report the server, the API key and the signed-in account, changing nothing.
  *
  * The server is probed without the key first, so a server that cannot be
@@ -581,6 +596,8 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	const uri = options.uri ?? '';
 	// The address as printed: a user:password@ in it is a credential, and status output gets pasted
 	const shown = displayUri(uri);
+	// An address whose host cannot be read is refused before it is dialled (see checkUri)
+	checkUri(uri);
 
 	// step: the server, probed without the key: reachable, its kind, its version. A host that never
 	// answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
@@ -588,6 +605,8 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	let info: ServerInfoResult & { protocol?: number };
 	try {
 		info = await RocketRideClient.getServerInfo(uri, STATUS_TIMEOUT_MS);
+		// An array passes the SDK's reading, where the Python SDK's refuses it: refused here too, as an unreadable answer
+		if (!isPlainObject(info)) throw new Error('the probe answer is not an object');
 	} catch (err) {
 		const hint = uri === CONST_DEFAULT_WEB_LOCAL ? `this is the local default address; start the local server, or point ${ENV_DEV_URI} in .env (or --uri) at your server: \`rocketride init --uri <server>\` sets it` : `check the server address (${ENV_DEV_URI} in .env, or --uri)`;
 		// A refused connection and a timeout are named, in the Python CLI's words: the socket's own text differs by language and system
@@ -596,8 +615,9 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : safeErrorText(message, uri);
 		return out.fail(`Cannot reach the server at ${shown}: ${reason}`, hint);
 	}
-	const mode = (info.capabilities || []).includes('saas') ? 'cloud' : 'self-hosted';
-	const version = info.version || '';
+	// Only the shapes the probe is documented to send are read: anything else counts as not sent
+	const mode = Array.isArray(info.capabilities) && info.capabilities.includes('saas') ? 'cloud' : 'self-hosted';
+	const version = serverText(info.version);
 	out.line(`Server: ${shown} (${mode}${version ? `, version ${version}` : ''})`);
 	const server = { uri: shown, mode, ...(version ? { version } : {}) };
 
@@ -620,14 +640,18 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	out.line('API key: accepted');
 
 	// step: who the key signs in as, from the sign-in's own answer
-	const me: Partial<ConnectResult> = client.getAccountInfo() ?? {};
-	const org = me.organization;
-	const teamId = me.devTeam || '';
-	const team = (org?.teams ?? []).find((t) => t.id === teamId)?.name || teamId;
+	// Read as the probe is: strings, an organization object and a list of team objects, else not sent
+	const signedIn = client.getAccountInfo();
+	const me: Partial<ConnectResult> = isPlainObject(signedIn) ? signedIn : {};
+	const org: Partial<NonNullable<ConnectResult['organization']>> = isPlainObject(me.organization) ? me.organization : {};
+	const teams = Array.isArray(org.teams) ? org.teams.filter(isPlainObject) : [];
+	const teamId = serverText(me.devTeam);
+	const team = serverText(teams.find((t) => t.id === teamId)?.name) || teamId;
+	const email = serverText(me.email);
 	const fields: Record<string, string> = {
-		name: me.displayName || me.email || me.userId || '',
-		email: me.email || '',
-		organization: org?.name || '',
+		name: serverText(me.displayName) || email || serverText(me.userId),
+		email,
+		organization: serverText(org.name),
 		team,
 	};
 	const account = Object.fromEntries(Object.entries(fields).filter(([, value]) => value));
@@ -637,7 +661,7 @@ async function runStatus(options: ConnectionOptions, out: Output): Promise<numbe
 	}
 	if (account.organization) out.line(`Organization: ${account.organization}`);
 	if (account.team) out.line(`Team: ${account.team}`);
-	if (me.waitlisted) return out.fail('The account is waitlisted: its access is not active yet', 'you will be emailed when it is activated; nothing needs changing in this workspace');
+	if (me.waitlisted === true) return out.fail('The account is waitlisted: its access is not active yet', 'you will be emailed when it is activated; nothing needs changing in this workspace');
 	out.result({ server, account });
 	return 0;
 }
@@ -673,7 +697,7 @@ pair unless --no-deploy.`,
 				const result = await runLogin(options, out, options.deploy === true);
 				if (!result) return 1;
 				// A pair the tracked .env refused is valid but not saved: saving is this command's job, so it fails
-				out.result({ uri: result.uri, saved: result.saved });
+				out.result({ uri: displayUri(result.uri), saved: result.saved });
 				return result.saved ? 0 : 1;
 			});
 		});
@@ -712,9 +736,9 @@ pair unless --no-deploy.`,
 						const probeClient = await connectClient({ uri, apikey });
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
-						out.line(`Using existing credentials for ${uri}.`);
+						out.line(`Using existing credentials for ${displayUri(uri)}.`);
 					} catch {
-						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+						out.line(`Stored credentials for ${displayUri(uri)} were rejected — signing in again.`);
 					}
 				}
 				// step: a reused pair given as flags or exported in the shell is saved only into a
@@ -767,7 +791,7 @@ pair unless --no-deploy.`,
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
 					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
 					await disconnectAll();
-					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog: { refused: err.message } });
 					return 1;
 				}
 				await disconnectAll();
@@ -777,7 +801,7 @@ pair unless --no-deploy.`,
 					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
 				} catch (err) {
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
-					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog: { refused: err.message } });
 					return 1;
 				}
 
@@ -825,7 +849,7 @@ pair unless --no-deploy.`,
 						// client — that is not an initialized workspace; only
 						// --no-install defers the link intentionally
 						out.line('pnpm install failed — run it manually to link the vendored client.');
-						out.result({ uri, workspaceRoot, initialized: false, installFailed: true, catalog });
+						out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, installFailed: true, catalog });
 						return 1;
 					}
 				}
@@ -833,14 +857,14 @@ pair unless --no-deploy.`,
 				out.line('');
 				if (catalogDegraded) {
 					// Everything else is on disk; the catalog said above what it could not do
-					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line(`Workspace set up against ${displayUri(uri)}, but its service catalog is not complete.`);
 					out.line('Run `rocketride init` again once the warning above is resolved.');
-					out.result({ uri, workspaceRoot, initialized: false, catalog });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog });
 					return 1;
 				}
-				out.line(`Workspace initialized against ${uri}.`);
+				out.line(`Workspace initialized against ${displayUri(uri)}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
-				out.result({ uri, workspaceRoot, initialized: true, catalog });
+				out.result({ uri: displayUri(uri), workspaceRoot, initialized: true, catalog });
 				return 0;
 			});
 		});

@@ -89,6 +89,7 @@ async def connect_client(uri: str, apikey: str = '', on_event: Optional[Callable
     """
     from rocketride import RocketRideClient
 
+    check_uri(uri)
     client = RocketRideClient(uri, auth=apikey or '', on_event=on_event)
     _active_clients.append(client)
     await client.connect()
@@ -112,10 +113,9 @@ def uri_userinfo(uri: Optional[str]) -> str:
     """
     The ``user:password`` part of a server address, without its ``@``.
 
-    It runs from after the scheme to the last ``@``, so a password holding a
-    raw ``/``, ``?``, ``#`` or ``@`` is all of it. An ``@`` in a path or query
-    is read as one too: the two cannot be told apart, and reading too much
-    only hides more.
+    It runs from after the scheme to the last ``@``, so a raw ``@`` in the
+    password is all of it. :func:`check_uri` refuses an address where that
+    ``@`` follows a ``/ ? #`` or ``\\``, so the two never disagree on the host.
 
     Args:
         uri: The address as given, possibly empty.
@@ -146,21 +146,53 @@ def display_uri(uri: Optional[str]) -> str:
     return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
 
 
-#: Said instead of an error that quotes part of the address's user:password
-QUOTED_CREDENTIAL = (
-    'the error quoted the user name or password in the address, so it is left out (percent-encode a / ? # or @ in them)'
+#: Said instead of connecting to an address whose user name or password holds a raw / ? # or \
+BAD_ADDRESS = (
+    'The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password'
 )
+#: How to write such an address so it can be read
+BAD_ADDRESS_HINT = (
+    'percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)'
+)
+
+
+def check_uri(uri: Optional[str]) -> None:
+    """
+    Refuse, before anything connects, an address whose host the CLI and the URL parser read differently.
+
+    The URL parser ends the host at the first ``/ ? #`` (or ``\\``) and the
+    CLI's printed address at the last ``@``. When the ``@`` comes later, a
+    raw one of those in a password makes the parser dial (and look up) part
+    of the user name or password as the host, or quote it in its error.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Raises:
+        ValueError: With a ``hint``, when the address has an ``@`` after a ``/ ? #`` or ``\\``.
+    """
+    _, sep, rest = (uri or '').partition('://')
+    if not sep:
+        rest = uri or ''
+    end = min((i for i in (rest.find(c) for c in '/?#\\') if i >= 0), default=len(rest))
+    if rest.rfind('@') > end:
+        err = ValueError(BAD_ADDRESS)
+        err.hint = BAD_ADDRESS_HINT
+        raise err
+
+
+#: Said instead of an error that quotes the address's user:password
+QUOTED_CREDENTIAL = 'the error quoted the user name or password in the address, so it is left out'
 
 
 def safe_error_text(text: str, uri: Optional[str]) -> str:
     """
     An error message safe to print for a command that talked to ``uri``.
 
-    An address the URL parser cannot read (a raw ``/ ? #`` or ``@`` in its
-    password) comes back quoted in the error, so a message holding any piece
-    of the userinfo (split on ``: / ? # @``; a piece under 3 characters
-    counts only when quoted), or the whole ``userinfo@`` as the address holds
-    it, is replaced by a fixed sentence.
+    A backstop: an error that quotes the whole ``user:password@``, or the
+    password in quotes, is replaced by a fixed sentence. The user name and
+    a bare piece of the password are not looked for, so a server's own
+    message that happens to hold them is printed as sent.
 
     Args:
         text: The error's message.
@@ -170,9 +202,9 @@ def safe_error_text(text: str, uri: Optional[str]) -> str:
         ``text``, or the fixed sentence.
     """
     userinfo = uri_userinfo(uri)
-    pieces = [piece for piece in re.split(r'[:/?#@]', userinfo) if piece]
-    quoted = (bool(userinfo) and f'{userinfo}@' in text) or any(
-        (piece if len(piece) >= 3 else f"'{piece}'") in text or f'"{piece}"' in text for piece in pieces
+    password = userinfo.partition(':')[2]
+    quoted = bool(userinfo) and (
+        f'{userinfo}@' in text or (bool(password) and (f"'{password}'" in text or f'"{password}"' in text))
     )
     return QUOTED_CREDENTIAL if quoted else text
 
