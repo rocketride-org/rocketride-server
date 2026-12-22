@@ -23,7 +23,12 @@
 # SOFTWARE.
 # =============================================================================
 
-import base64
+"""
+Google Cloud credentials for a node: a service account key its connection holds, or Application Default Credentials.
+
+The key is never a node setting: the node fetches its connection and hands the key's text here.
+"""
+
 import importlib.util
 import json
 from typing import Any, Optional, Tuple
@@ -33,7 +38,8 @@ from rocketlib import args as engine_args
 
 #: Why a service-account key that is not a JSON object is refused. Fixed, it names no value.
 SERVICE_ACCOUNT_KEY_NOT_AN_OBJECT = (
-    'The Service Account JSON key is not a JSON object: upload the key file Google Cloud gave for the service account.'
+    "The connection's service account key is not a JSON object: paste the key file Google Cloud gave for the "
+    'service account, its whole text.'
 )
 
 #: The hosted engine's own startup flag, on its server process's arguments.
@@ -43,7 +49,8 @@ SAAS_FLAG = '--saas'
 #: host's identity, which no pipe may use there. Fixed, it names no value.
 ADC_REFUSED_ON_A_SHARED_HOST = (
     "Application Default Credentials are the engine host's own Google Cloud identity, which a pipe never uses "
-    "on RocketRide Cloud: set the node's Authentication Type to Service Account JSON and upload the key."
+    "on RocketRide Cloud: set the node's Authentication Type to Service account connection and choose a "
+    'connection holding the key.'
 )
 
 # Default scope when callers omit one. Service-account credentials require an
@@ -62,40 +69,27 @@ def _missing_google_auth() -> GCPAuthError:
     return GCPAuthError("google-auth library is not installed. Ensure node requirements include 'google-auth'.")
 
 
-def _parse_auth_config(config: Any) -> Optional[dict]:
+def parse_service_account_key(key: Any) -> dict:
     """
-    The dependency-independent half of credential resolution.
+    A connection's service account key text as the JSON object it holds.
 
-    Validates ``authType`` and, for a service account, decodes the uploaded
-    key. Needs no google-auth, so the save-time check can run it even before
-    the node's requirements are installed.
+    Needs no google-auth.
+
+    Args:
+        key: The key file's whole text, as the connection holds it.
 
     Returns:
-        dict | None: The parsed service-account key info, or None for ADC.
+        dict: The parsed key info.
 
     Raises:
-        GCPAuthError: An unknown authType, or a missing or unparseable key.
+        GCPAuthError: An empty key, one that is not JSON, or one that is not a JSON object.
     """
-    auth_type = config.get('authType', 'adc')
-    if auth_type == 'adc':
-        return None
-    if auth_type != 'service_account':
-        raise GCPAuthError(f'Unknown authType: {auth_type}')
-
-    key_data = config.get('serviceAccountKey')
-    if not key_data:
-        raise GCPAuthError("Service Account JSON key is required when authType is 'service_account', but missing.")
-
-    # RocketRide UI usually uploads files as base64 data-url: data:application/json;base64,...
+    if not isinstance(key, str) or not key.strip():
+        raise GCPAuthError("The connection holds no service account key: paste the key file's whole text.")
     try:
-        if key_data.startswith('data:'):
-            _, b64_data = key_data.split(',', 1)
-            key_info = json.loads(base64.b64decode(b64_data).decode('utf-8'))
-        else:
-            # Fallback if raw JSON string is passed directly
-            key_info = json.loads(key_data)
-    except Exception as e:
-        raise GCPAuthError(f'Failed to parse Service Account JSON key: {e}')
+        key_info = json.loads(key)
+    except ValueError as e:
+        raise GCPAuthError(f'Failed to parse the service account key: {e}')
 
     # A key that parses to anything but an object (JSON null among them) is no key: it must never read as
     # "no key" and fall through to the host's Application Default Credentials
@@ -117,24 +111,30 @@ def _on_a_platform_host() -> bool:
     return is_hosted() or is_shared_host() or SAAS_FLAG in engine_args()
 
 
-def get_gcp_credentials(config: dict, scopes: Optional[list[str]] = None) -> Tuple[Any, Optional[str]]:
+def get_gcp_credentials(
+    project_id: Optional[str], key: Optional[str], scopes: Optional[list[str]] = None
+) -> Tuple[Any, Optional[str]]:
     """
-    Resolves GCP credentials from the given node configuration.
+    Google Cloud credentials: from a service account key, or the host's Application Default Credentials.
+
+    Args:
+        project_id: The node's project id; blank takes the key's (or ADC's) project.
+        key: The service account key text the node's connection holds, or None for ADC. A key that is given is
+            always used: an empty or unreadable one is refused, never read as ADC.
+        scopes: The OAuth scopes; cloud-platform when none.
 
     Returns:
         tuple[google.auth.credentials.Credentials, str]: The credentials and the resolved project ID.
 
     Raises:
-        GCPAuthError: If configuration is invalid or missing.
+        GCPAuthError: The key is unreadable, google-auth is missing, or ADC is refused or unavailable.
     """
     resolved_scopes = list(scopes) if scopes else list(_DEFAULT_SCOPES)
-    project_id = config.get('projectId')
+    project_id = project_id or None
 
-    # Step 1: the config errors that need no google-auth
-    key_info = _parse_auth_config(config)
-
-    # Step 2: a service account builds scoped credentials from its key
-    if key_info is not None:
+    # Step 1: a service account builds scoped credentials from its key
+    if key is not None:
+        key_info = parse_service_account_key(key)
         try:
             from google.oauth2 import service_account
         except ImportError:
@@ -151,7 +151,7 @@ def get_gcp_credentials(config: dict, scopes: Optional[list[str]] = None) -> Tup
 
         return creds, project_id
 
-    # Step 3: otherwise Application Default Credentials, the host's own Google Cloud identity. On a hosted
+    # Step 2: otherwise Application Default Credentials, the host's own Google Cloud identity. On a hosted
     # engine, or in a task on the engine's host, that identity is the platform's, never a pipe's: refused
     # there (flags, never an environment variable)
     if _on_a_platform_host():

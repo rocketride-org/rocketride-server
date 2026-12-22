@@ -28,27 +28,30 @@ Each service subpackage subclasses :class:`MicrosoftToolValidatorBase` in its
 own ``IValidator.py``, sets ``SERVICE`` and ``SPEC_NAME``, and inherits the
 whole check. The engine imports only this module in CONFIG mode, so it stays
 import-light: the schema check is the resolver (``self.config``), the semantic
-check decodes the user token and compares its scopes with the selected access
-tier, or confirms the app mode names its acting user (the app registration is
-the Microsoft 365 users connection's, checked when the connection is saved).
+check resolves the access tier and the gate flags, and confirms an (app)
+service names its acting user. The node holds no credential: its connection
+is checked by the server, when a pipeline is validated and when it starts.
 """
 
 from __future__ import annotations
 
 from rocketlib import IValidatorBase, warning
 
-from .graph_client import GraphService, token_scope_report
+from .graph_client import GraphService
+
+#: The end of an (app) service's provider name (``tool_word_app``)
+APP_PROVIDER = '_app'
 
 
 class MicrosoftToolValidatorBase(IValidatorBase):
-    """Scope coverage / credential presence check for one Microsoft 365 service."""
+    """Access tier, gate flag and acting user check for one Microsoft 365 service."""
 
     SERVICE: GraphService  # set by each service subclass
     SPEC_NAME: str = ''  # AccessSpec attribute name in nodes.core.microsoft_access
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, its credential.
+        Validate the stored config and, unless ``syntaxOnly``, its access tier and acting user.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
@@ -68,26 +71,10 @@ class MicrosoftToolValidatorBase(IValidatorBase):
             # Resolved as the start resolves it (a blank tier is read-only, a tier that is not a string or
             # names none the service offers is refused), so the save and the start never disagree; the
             # refusal is a fixed sentence that never repeats the value
-            resolved = microsoft_access.resolve_control_access(cfg, getattr(microsoft_access, self.SPEC_NAME))
-            if cfg['authType'] == 'user':
-                token_str = str(cfg.get('userAuth') or '').strip()
-                if not token_str:
-                    warning(f'{product}: sign in with Microsoft to provide an access token')
-                else:
-                    try:
-                        _granted, covered, missing = token_scope_report(self.SERVICE, cfg, resolved.scopes)
-                        if not covered:
-                            warning(
-                                f'{product}: your Microsoft account authorization is missing scopes '
-                                'for the selected access tier. Please disconnect and reconnect '
-                                f'your Microsoft account. Missing: {", ".join(missing)}'
-                            )
-                    except Exception as exc:
-                        # A corrupt token must warn at config time, not surface later
-                        # as a cryptic run-time failure.
-                        warning(f'{product}: invalid user token data ({exc})')
-            elif not str(cfg.get('userPrincipalName') or '').strip():
-                # The app itself is the connection's (checked when it is saved and chosen)
+            microsoft_access.resolve_control_access(cfg, getattr(microsoft_access, self.SPEC_NAME))
+            provider = str(getattr(getattr(cfg, 'node', None), 'provider', '') or '')
+            if provider.endswith(APP_PROVIDER) and not str(cfg.get('userPrincipalName') or '').strip():
+                # The app itself is the connection's (checked when it is saved and named)
                 warning(f'{product}: Acting User (userPrincipalName) is required for App authentication')
         except Exception as e:
             warning(str(e))

@@ -138,6 +138,18 @@ def test_a_listed_version_is_a_catalog_row_with_versioned_urls():
     }
 
 
+def test_a_catalog_row_carries_what_its_version_uses_and_nothing_where_none_was_recorded():
+    """The README's "What this agent uses" reads the version's record; a version without one says nothing."""
+    from ai.account.pipe_deploy import pipe_catalog_entry
+
+    use = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'settings': {}, 'platformNode': True}
+    entry = {**LISTED_ENTRY, 'metadata': {**LISTED_ENTRY['metadata'], 'uses': [use]}}
+
+    assert pipe_catalog_row('acme.docBrain', entry)['uses'] == [use]
+    assert pipe_catalog_entry('acme.docBrain', entry, 'public')['uses'] == [use]
+    assert 'uses' not in pipe_catalog_row('acme.docBrain', LISTED_ENTRY)
+
+
 def test_an_undeclared_icon_and_readme_are_omitted_from_the_row():
     manifest = {**LISTED_ENTRY['metadata']['manifest'], 'icon': '', 'readme': ''}
     row = pipe_catalog_row('acme.docBrain', {'version': 3, 'metadata': {'manifest': manifest}})
@@ -745,3 +757,94 @@ async def test_an_empty_desktop_or_a_caller_without_an_org_has_no_tiles_and_no_l
     no_org = SimpleNamespace(userId='u-1', endpoints=None, teamOrder=[], organization=None)
     assert await pipe_deploy_mod.desktop_pipe_tiles(account, no_org, ['acme.a']) == []
     account.deployments_kinds.assert_not_awaited()
+
+
+# ==== Who published it, by name ==================================================
+
+#: How each publishing organization is named on record; org-7 has no name.
+ORG_NAMES = {'org-1': 'Acme Inc', 'org-9': 'Zeta Labs'}
+
+
+def _named(account):
+    """``account`` answering each organization's display name from :data:`ORG_NAMES`, recording what was asked."""
+    asked = []
+
+    async def org_names(org_ids):
+        asked.append(sorted(org_ids))
+        return {org: ORG_NAMES[org] for org in org_ids if org in ORG_NAMES}
+
+    account.org_names = AsyncMock(side_effect=org_names)
+    return asked
+
+
+def _publishers(entries):
+    """Each entry's ``(id, publisher, publisherName)``; the name None when the entry carries none."""
+    return [(e['id'], e['publisher'], e.get('publisherName')) for e in entries]
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_names_each_agents_publisher_by_its_organizations_name():
+    """The Catalog shows who published an agent by name, beside its developer id; its entries' names in one read."""
+    account = _catalog_account(
+        own_rows=[_pub('acme.mine', ME, version=3)],
+        public_rows=[
+            _pub('zeta.storePipe', PUBLIC, org='org-9', version=5, artifact_state='ready'),
+            _pub('omega.unnamed', PUBLIC, org='org-7', version=1, artifact_state='ready'),
+        ],
+        versions={
+            ('org-1', 'acme.mine'): [_listed(3, name='Mine')],
+            ('org-9', 'zeta.storePipe'): [_listed(5, name='Store pipe')],
+            ('org-7', 'omega.unnamed'): [_listed(1, name='Unnamed')],
+        },
+    )
+    asked = _named(account)
+
+    entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
+
+    assert _publishers(entries) == [
+        ('acme.mine', 'acme', 'Acme Inc'),
+        ('omega.unnamed', 'omega', None),
+        ('zeta.storePipe', 'zeta', 'Zeta Labs'),
+    ]
+    assert 'publisherName' not in entries[1]
+    # The own rungs' walk names its own picks first; the Catalog's entries are named in one read
+    assert asked[-1] == ['org-1', 'org-7', 'org-9']
+
+
+@pytest.mark.asyncio
+async def test_the_pickers_and_an_agents_detail_name_its_publisher_by_its_organizations_name(monkeypatch):
+    """The picker of own publications, the store search, and one agent's entry (its detail and desktop tile)."""
+    account = AsyncMock()
+    account.publish_list = AsyncMock(
+        return_value=[
+            _pub('acme.mine', ME, version=7),
+            _pub('zeta.docBrain', PUBLIC, org='org-9', artifact_state='ready', snapshot={'name': 'Doc Brain'}),
+        ]
+    )
+    _named(account)
+
+    own = await pipe_deploy_mod.own_pipe_publications(account, _caller())
+    found = await pipe_deploy_mod.search_public_pipes(account, _caller(), 'doc')
+
+    assert _publishers(own) == [('acme.mine', 'acme', 'Acme Inc')]
+    assert _publishers(found) == [('zeta.docBrain', 'zeta', 'Zeta Labs')]
+
+    monkeypatch.setattr(
+        pipe_deploy_mod,
+        'resolve_pins',
+        AsyncMock(return_value=SimpleNamespace(first=_pin(org='org-9', name='zeta.supportBot', version=6))),
+    )
+    account.deployments_versions = AsyncMock(return_value=[_listed(6, name='Six')])
+    entry = await pipe_deploy_mod.reachable_pipe_entry(account, _caller(), 'zeta.supportBot')
+    assert (entry['publisher'], entry.get('publisherName')) == ('zeta', 'Zeta Labs')
+
+
+@pytest.mark.asyncio
+async def test_a_publishers_name_that_cannot_be_read_leaves_the_entries_listed_by_their_developer_id():
+    account = AsyncMock()
+    account.publish_list = AsyncMock(return_value=[_pub('acme.mine', ME, version=7)])
+    account.org_names = AsyncMock(side_effect=RuntimeError('the organizations table is down'))
+
+    entries = await pipe_deploy_mod.own_pipe_publications(account, _caller())
+
+    assert _publishers(entries) == [('acme.mine', 'acme', None)]

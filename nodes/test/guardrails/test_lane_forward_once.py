@@ -60,8 +60,11 @@ import json
 import uuid
 from typing import Any, Dict, List, Tuple
 
+import pytest
+
 from test.framework import NodeTestRunner
 from test.framework.discovery import get_node_test_config
+from test.framework.runner import connection_group
 
 # `basic` keeps policy_mode at `warn`, so nothing is ever blocked and every
 # payload reaches the sink. A blocking profile would make a missing delivery
@@ -69,14 +72,19 @@ from test.framework.discovery import get_node_test_config
 GUARDRAILS = {'id': 'guard_1', 'provider': 'rocketride.guardrails', 'config': {'profile': 'basic'}}
 
 # The mock OpenAI SDK under RR_MOCK answers without a network call. The node
-# is converted (an `openai_compatible` connection), so its config holds no
-# key: its server and key are the keyring connection `_deliveries` adds from
-# the node's own `test.connection` and chooses for it.
+# takes an `openai_compatible` connection, so its config holds no key: its
+# server and key are the keyring connection `_deliveries` adds from the node's
+# own `test.connection`, which its config names.
 LLM = {
     'id': 'llm_1',
     'provider': 'rocketride.llm_openai_api',
     'config': {'model': 'mock-model'},
 }
+
+# The framework's runner adds the LLM's connection under its type's standard
+# name, the name every test of that type adds for the same person: this module
+# runs in that type's xdist group, so it never runs beside them
+pytestmark = pytest.mark.xdist_group(connection_group(get_node_test_config(LLM['provider'])))
 
 QUESTION_PAYLOAD = json.dumps({'questions': [{'text': 'What is the weather today?'}]}).encode('utf-8')
 DOCUMENT_PAYLOAD = json.dumps([{'page_content': 'RocketRide moves data through pipelines.'}]).encode('utf-8')
@@ -142,10 +150,9 @@ async def _deliveries(client, pipeline: Dict[str, Any], lane: str, mime_type: st
 
     A node whose service declares a credential (the LLM) runs on a keyring
     connection, as in every framework-run test: the framework's runner adds
-    one from the node's `test.connection` and chooses it at the person's own
-    level under the key this run reads (`dev:<project_id>`; no `token`
-    override is passed), then deletes it after the run, also when the run
-    fails. It prints the connection's name and type, never its key.
+    one under its type's standard name from the node's `test.connection`,
+    names it in the node's config, and deletes it after the run, also when the
+    run fails. It prints the connection's name and type, never its key.
 
     Args:
         client: Connected RocketRide client (fixture).

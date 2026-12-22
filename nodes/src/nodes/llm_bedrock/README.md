@@ -9,17 +9,26 @@ agents and other nodes that need an LLM, and can also be wired directly via lane
 text arriving on the `questions` lane is answered on the `answers` lane.
 
 Uses **langchain-aws (`ChatBedrock`, and `ChatBedrockConverse` for Nova and for a non-Anthropic ARN)** on top of **boto3 / botocore**. The chat client is
-created once per pipeline run with a fixed `temperature` of `0`; the output token cap is
-taken from the model's configured output-token limit. Token counts are estimated at
+created once per pipeline run with a fixed `temperature` of `0`, except for the Claude
+models from 4.7 on, which refuse any temperature but their own and are sent none (their
+entries pin `fixedTemperature`); the output token cap is taken from the model's
+configured output-token limit. Token counts are estimated at
 about four characters a token, so no tokenizer package is needed. The estimate feeds
 the size warnings and nodes that cut documents to fit the model (such as
 `summarization` and `preprocessor_llm`); text that packs more tokens into fewer
 characters, such as code, may count low.
 
-The node prepends a cross-region inference prefix to the model ID based on the
-configured AWS region: `eu.` for `eu*` regions, `apac.` for `ap*` regions, and `us.`
-otherwise (for example, `meta.llama3-3-70b-instruct-v1:0` becomes
-`us.meta.llama3-3-70b-instruct-v1:0` in `us-east-1`). A model ID that is an ARN, or
+The node prepends a cross-region inference prefix to the model ID. Each current listed
+model names the profiles AWS offers it through (`inferenceProfiles` in `services.json`),
+and the node picks the one of the configured region's geography: `us.` for `us-*` and
+`ca-*` regions, `eu.` for `eu-*`, `jp.` (else `apac.`) for Tokyo and Osaka, `au.` (else
+`apac.`) for Sydney and Melbourne, and `apac.` for the other `ap-*` regions (for example,
+`amazon.nova-2-lite-v1:0` becomes `jp.amazon.nova-2-lite-v1:0` in `ap-northeast-1`). A
+model with no profile there is refused before anything is sent, in a sentence naming the
+profiles it does have; the node never chooses `global.`, which routes a request anywhere
+in the world: enter `global.<model id>` as a Custom model to use it. A retired model and a
+Custom model keep the region's first letters' prefix: `eu.` for `eu*` regions, `apac.` for
+`ap*` regions, and `us.` otherwise. A model ID that is an ARN, or
 already names an inference profile (`us.`, `us-gov.`, `eu.`, `apac.`, `jp.`, `au.`,
 `ca.` or `global.`), is called as given, never prefixed a second time.
 
@@ -38,7 +47,7 @@ first call to the model.
 Choose a model from the **Model** selector and the AWS region where that model is
 available (the region defaults to `us-east-1`). Each listed model pins its model ID
 and context limit; most pipelines do not need to edit those values. The default is
-**Llama 3.3 70B Instruct** (`meta.llama3-3-70b-instruct-v1:0`).
+**Nova 2 Lite** (`amazon.nova-2-lite-v1:0`).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key, secret and region and keeps one model object per model and output limit a call asks for. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -46,31 +55,54 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Llama 3.3 70B Instruct **(default)** | `meta.llama3-3-70b-instruct-v1:0` | 128,000 | — |
+| Claude Fable 5.2 | `anthropic.claude-fable-5-2` | 1,000,000 | 128,000 |
+| Claude Haiku 5.5 | `anthropic.claude-haiku-5-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5.5 | `anthropic.claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Opus 5.5 | `anthropic.claude-opus-5-5` | 1,000,000 | 128,000 |
+| Claude Fable 5.1 | `anthropic.claude-fable-5-1` | 1,000,000 | 128,000 |
+| Claude Opus 5 | `anthropic.claude-opus-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5 | `anthropic.claude-sonnet-5` | 1,000,000 | 128,000 |
+| Nova 2 Lite **(default)** | `amazon.nova-2-lite-v1:0` | 1,000,000 | — |
+| Nova Pro | `amazon.nova-pro-v1:0` | 300,000 | — |
+| Nova Micro | `amazon.nova-micro-v1:0` | 128,000 | — |
+| Claude Opus 4.5 | `anthropic.claude-opus-4-5-20251101-v1:0` | 200,000 | — |
+| Claude Haiku 4.5 | `anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | — |
+| Claude Sonnet 4.5 | `anthropic.claude-sonnet-4-5-20250929-v1:0` | 200,000 | — |
+| Llama 4 Scout 17B Instruct | `meta.llama4-scout-17b-instruct-v1:0` | 3,500,000 | — |
+| Llama 4 Maverick 17B Instruct | `meta.llama4-maverick-17b-instruct-v1:0` | 1,000,000 | — |
+| Claude Sonnet 3.7 | `anthropic.claude-3-7-sonnet-20250219-v1:0` | 200,000 | — |
+| Llama 3.3 70B Instruct | `meta.llama3-3-70b-instruct-v1:0` | 128,000 | — |
+| Llama 3.2 1B Instruct | `meta.llama3-2-1b-instruct-v1:0` | 128,000 | — |
+| Llama 3.2 3B Instruct | `meta.llama3-2-3b-instruct-v1:0` | 128,000 | — |
+| Llama 3.2 11B Instruct | `meta.llama3-2-11b-instruct-v1:0` | 128,000 | — |
+| Llama 3.2 90B Instruct | `meta.llama3-2-90b-instruct-v1:0` | 128,000 | — |
 | Jamba 1.5 Large | `ai21.jamba-1-5-large-v1:0` | 256,000 | — |
 | Jamba 1.5 Mini | `ai21.jamba-1-5-mini-v1:0` | 256,000 | — |
-| Titan Text Express | `amazon.titan-text-express-v1` | 8,192 | — |
-| Nova 2 Lite | `amazon.nova-2-lite-v1:0` | 1,000,000 | — |
-| Claude Sonnet 3.7 | `anthropic.claude-3-7-sonnet-20250219-v1:0` | 200,000 | — |
-| Claude Sonnet 4.5 | `anthropic.claude-sonnet-4-5-20250929-v1:0` | 200,000 | — |
-| Claude Haiku 3.5 | `anthropic.claude-3-5-haiku-20241022-v1:0` | 200,000 | — |
-| Claude Haiku 4.5 | `anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | — |
-| Claude Opus 4 | `anthropic.claude-opus-4-20250514-v1:0` | 200,000 | — |
-| Claude Opus 4.5 | `anthropic.claude-opus-4-5-20251101-v1:0` | 200,000 | — |
 | Command R+ | `cohere.command-r-plus-v1:0` | 128,000 | — |
 | Command R | `cohere.command-r-v1:0` | 128,000 | — |
 | Llama 3.1 8B Instruct | `meta.llama3-1-8b-instruct-v1:0` | 128,000 | — |
 | Llama 3.1 70B Instruct | `meta.llama3-1-70b-instruct-v1:0` | 128,000 | — |
-| Llama 3.2 1B Instruct | `meta.llama3-2-1b-instruct-v1:0` | 128,000 | — |
-| Llama 3.2 3B Instruct | `meta.llama3-2-3b-instruct-v1:0` | 128,000 | — |
-| Llama 3.2 11B Vision Instruct | `meta.llama3-2-11b-instruct-v1:0` | 128,000 | — |
-| Llama 3.2 90B Vision Instruct | `meta.llama3-2-90b-instruct-v1:0` | 128,000 | — |
-| Llama 4 Scout 17B Instruct | `meta.llama4-scout-17b-instruct-v1:0` | 3,500,000 | — |
-| Llama 4 Maverick 17B Instruct | `meta.llama4-maverick-17b-instruct-v1:0` | 1,000,000 | — |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The listed models pin no output limit, so replies are capped at the node's default of
-4,096 tokens.
+The Claude 5 and Fable models always think, and their thinking counts against the output
+limit, so they pin their whole output window (128,000 tokens). The other listed models pin
+no output limit, so their replies are capped at the node's default of 4,096 tokens.
+
+Deprecated models: `anthropic.claude-opus-4-5-20251101-v1:0`,
+`anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-sonnet-4-5-20250929-v1:0`,
+`meta.llama4-scout-17b-instruct-v1:0`, `meta.llama4-maverick-17b-instruct-v1:0`,
+`anthropic.claude-3-7-sonnet-20250219-v1:0`, `meta.llama3-3-70b-instruct-v1:0`,
+`meta.llama3-2-1b-instruct-v1:0`, `meta.llama3-2-3b-instruct-v1:0`,
+`meta.llama3-2-11b-instruct-v1:0`, `meta.llama3-2-90b-instruct-v1:0`,
+`ai21.jamba-1-5-large-v1:0`, `ai21.jamba-1-5-mini-v1:0`, `cohere.command-r-plus-v1:0`,
+`cohere.command-r-v1:0`, `meta.llama3-1-8b-instruct-v1:0` and
+`meta.llama3-1-70b-instruct-v1:0`. The settings form does not offer them for a new
+choice. A pipeline that already uses one keeps it, and the form shows it marked
+deprecated. Move such pipelines to a current model, for example
+`amazon.nova-2-lite-v1:0` in place of a Llama model, `anthropic.claude-sonnet-5-5` in
+place of `anthropic.claude-sonnet-4-5-20250929-v1:0`, `anthropic.claude-opus-5-5` in
+place of `anthropic.claude-opus-4-5-20251101-v1:0`, or `anthropic.claude-haiku-5-5` in
+place of `anthropic.claude-haiku-4-5-20251001-v1:0`.
 
 ### Custom model
 
@@ -133,9 +165,13 @@ Cache reads and writes are metered separately from fresh input tokens.
 
 ## Authentication
 
-Provide an AWS access key ID and secret access key with permission to invoke the chosen
-Bedrock model in the configured region. Credentials are passed directly to the Bedrock
-client and are not persisted by the node.
+The node signs with an **AWS** connection (Settings > Agent Connections >
+Add connection > AWS), named in the node's settings (`"connection": "AWS"`): an AWS access
+key ID and secret access key with permission to invoke the chosen Bedrock model in the
+node's region, and for temporary credentials from AWS STS their **Session token**. One AWS
+connection serves every node that takes an AWS access key. The node fetches the connection
+when the pipeline starts and passes the keys directly to the Bedrock client; the region and
+the model are the node's settings.
 
 The IAM actions are the same whichever API a model is called through: `bedrock:InvokeModel`
 covers InvokeModel and Converse, and `bedrock:InvokeModelWithResponseStream` covers the
@@ -161,18 +197,21 @@ AWS region first.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `bedrock.profile` | `string` | **Model**<br/>LLM model | `"meta_llama3_3-70b"` |
-| `model` | `string` | **Model**<br/>Bedrock LLM model name or ARN for custom or provisioned models |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `anthropic.claude-fable-5-2`, `anthropic.claude-haiku-5-5`, `anthropic.claude-sonnet-5-5`, `anthropic.claude-opus-5-5`, `anthropic.claude-fable-5-1`, `anthropic.claude-opus-5`, `anthropic.claude-sonnet-5`, `amazon.nova-2-lite-v1:0`, `amazon.nova-pro-v1:0`, `amazon.nova-micro-v1:0`, `anthropic.claude-opus-4-5-20251101-v1:0`, `anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-sonnet-4-5-20250929-v1:0`, `meta.llama4-scout-17b-instruct-v1:0`, `meta.llama4-maverick-17b-instruct-v1:0`, `anthropic.claude-3-7-sonnet-20250219-v1:0`, `meta.llama3-3-70b-instruct-v1:0`, `meta.llama3-2-1b-instruct-v1:0`, `meta.llama3-2-3b-instruct-v1:0`, `meta.llama3-2-11b-instruct-v1:0`, `meta.llama3-2-90b-instruct-v1:0`, `ai21.jamba-1-5-large-v1:0`, `ai21.jamba-1-5-mini-v1:0`, `cohere.command-r-plus-v1:0`, `cohere.command-r-v1:0`, `meta.llama3-1-8b-instruct-v1:0`, `meta.llama3-1-70b-instruct-v1:0`, `custom` | `"amazon.nova-2-lite-v1:0"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelProvider` | `string` | **Model provider**<br/>For a model id that is an ARN only: whose model it is. A model id such as anthropic.claude-... names its provider itself. |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `256000` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `region` | `string` | **Region**<br/>This is defined and provided by the service provider. | `"us-east-1"` |
 
 ## Dependencies
 
 - `langchain-aws`
 - `langchain-core`
 - `langchain`
-- `boto3`
-- `botocore`
+- `packaging`
+- `boto3` `>=1.43.64`
+- `botocore` `>=1.43.64`
 
 ## Source
 

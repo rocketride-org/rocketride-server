@@ -124,131 +124,56 @@
 			"type": "string",
 			"title": "Model",
 			"description": "Deepseek LLM model",
-			"default": "deepseek-reasoner",
+			"default": "deepseek-flash",
 			"enum": {
+				"deepseek-flash": {
+					"title": "DeepSeek-V4.1-Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"deepseek-v4-pro": {
+					"title": "DeepSeek-V4-Pro",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"deepseek-v4-flash-vision-exp": {
+					"title": "DeepSeek-V4-Flash-Vision-Exp",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"deepseek-v4-flash": {
+					"title": "DeepSeek-V4-Flash",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"deepseek-reasoner": {
-					"title": "Cloud Reasoner",
+					"title": "DeepSeek Reasoner",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
 					]
 				},
 				"deepseek-chat": {
-					"title": "Cloud Chat",
+					"title": "DeepSeek Chat",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
-					]
-				},
-				"deepseek-chat-v3-0324": {
-					"title": "DeepSeek: DeepSeek V3 0324",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 147456 }
-					]
-				},
-				"deepseek-chat-v3.1": {
-					"title": "DeepSeek: DeepSeek V3.1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 144900 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-r1": {
-					"title": "DeepSeek: R1",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 64000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-r1-0528": {
-					"title": "DeepSeek: R1 0528",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-r1-distill-llama-70b": {
-					"title": "DeepSeek: R1 Distill Llama 70B",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 7372 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v3.1-terminus": {
-					"title": "DeepSeek: DeepSeek V3.1 Terminus",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v3.2": {
-					"title": "DeepSeek: DeepSeek V3.2",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v3.2-exp": {
-					"title": "DeepSeek: DeepSeek V3.2 Exp",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 163840 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-flash": {
-					"title": "DeepSeek: DeepSeek V4 Flash",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-pro": {
-					"title": "DeepSeek: DeepSeek V4 Pro",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-flash-0731": {
-					"title": "DeepSeek: DeepSeek V4 Flash 0731",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1310720 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-flash-latest": {
-					"title": "DeepSeek V4 Flash Latest",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1310720 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 393216 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-flash-vision-exp": {
-					"title": "DeepSeek: DeepSeek V4 Flash Vision Exp",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
-					]
-				},
-				"deepseek-v4-pro-0813": {
-					"title": "DeepSeek: DeepSeek V4 Pro 0813",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"custom": {
@@ -271,7 +196,8 @@
 		"type": "deepseek",
 		"label": "DeepSeek",
 		"description": "The DeepSeek API, with an API key.",
-		"properties": ["llm_deepseek.apikey"]
+		"properties": ["llm_deepseek.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -282,9 +208,9 @@
 	//		rrext_credentials create takes them (${NAME} reads the environment).
 	//
 	"test": {
-		"profiles": ["deepseek-reasoner"],
+		"profiles": ["deepseek-flash"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
