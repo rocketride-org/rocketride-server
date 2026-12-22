@@ -142,13 +142,13 @@ database` above the grid rather than letting you find out by seeing a row
 twice.
 
 The total under the grid comes from a `COUNT(*)` over the same `WHERE`. It
-is counted when the table opens, then cached per connection, table, filters
+is counted when the table opens, then cached per database, table, filters
 and search for 30 seconds, so turning pages, changing the page size or
-sorting within that time does not count again. The app drops a connection's
+sorting within that time does not count again. The app drops a database's
 cached counts after every Run from a query editor (a SELECT can write
 through a function), after any other statement it sends that is not a read
 (the table designer's Apply), whether or not the statement succeeded, and
-when a direct connection is closed. Rows written outside this app are not in
+when a direct database is closed. Rows written outside this app are not in
 the total until it is next counted: at the first page read 30 seconds or
 more after the last count, or sooner when a page disagrees with the cached
 total (a page with rows past it, or a short page that ends before it). Until
@@ -201,7 +201,7 @@ those is not a separator. Each dialect's own rules apply: MySQL needs
 whitespace after `--` before it is a comment (`SELECT 1--2` is arithmetic),
 and a `$tag$` that continues an identifier opens no PostgreSQL dollar quote.
 The text inside MySQL's `/*! … */` and MariaDB's `/*M! … */` executable
-comments is code, because the server runs it; a connection whose dialect
+comments is code, because the server runs it; a database whose dialect
 could not be probed reads it as code too. PostgreSQL ends a `--` comment at a
 bare carriage return. ClickHouse takes `--`, `//`, `# ` and `#!` line
 comments (any other `#` is code), nests block comments, and reads a
@@ -265,7 +265,7 @@ back.
 
 A `SELECT … INTO` (a new table, a file or variables) returns no rows, so it
 goes out as typed with `no limit applied`. On ClickHouse, and on a
-connection whose dialect could not be probed, a per-group `LIMIT n BY` is not
+database whose dialect could not be probed, a per-group `LIMIT n BY` is not
 the statement's limit: the header's `LIMIT` follows it. There the limit is
 also inserted in front of a trailing `SETTINGS` or `FORMAT` clause, since
 ClickHouse rejects a `LIMIT` after either.
