@@ -72,9 +72,10 @@ On the `video` lane, for each composed video:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `composer.crf` | `number` | **Quality (CRF)**<br/>Constant Rate Factor for H.264. Lower = better quality, larger file. Range 0-51. | `23` |
-| `composer.fps` | `number` | **Output frame rate (fps)**<br/>Playback speed of the output video. Should match the upstream frame rate. | `1` |
-| `composer.profile` | `string` | **Output quality**<br/>Video encoding quality preset | `"standard"` |
+| `profile` | `string (selector)` | **Output quality**<br/>Video encoding quality preset<br/>One of: `standard`, `high` | `"standard"` |
+| `fps` | `number` | **Output frame rate (fps)**<br/>Playback speed of the output video. Should match the upstream frame rate. | `1` |
+| `standard.crf` | `number` | **Quality (CRF)**<br/>Constant Rate Factor for H.264. Lower = better quality, larger file. Range 0-51. | `23` |
+| `high.crf` | `number` | **Quality (CRF)**<br/>Constant Rate Factor for H.264. Lower = better quality, larger file. Range 0-51. | `18` |
 
 ## Source
 

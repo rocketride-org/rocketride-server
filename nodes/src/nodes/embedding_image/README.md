@@ -57,13 +57,8 @@ On completion of an `image` stream, the node emits a base64-backed Image documen
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `embedding.model` | `string` | **Model name**<br/>Hugging face model to use for embedding |  |
-| `embedding.profile` | `string` | **Model**<br/>Embedding model | `"openai-patch16"` |
-
-## Dependencies
-
-- `transformers`
-- `accelerate`
+| `profile` | `string (selector)` | **Model**<br/>Embedding model<br/>One of: `custom`, `openai-patch16`, `openai-patch32`, `google16x224` | `"openai-patch16"` |
+| `custom.model` | `string` | **Model name**<br/>Hugging face model to use for embedding |  |
 
 ## Source
 

@@ -179,6 +179,7 @@ Some MCP tools take no arguments (their input schema is empty). Strict reasoning
 | `sse.headers` | `object` | **Headers**<br/>Extra HTTP headers for the HTTP transports, for values that are not secret. A key or token goes in the MCP server connection (Sign in with): Authorization, Proxy-Authorization, Cookie, X-API-Key, Api-Key and X-Auth-Token are refused here. | `{}` |
 | `authMode` | `string (selector)` | **Sign in with**<br/>None, for a server that asks for no secret (the default), or an MCP server connection (Settings > Agent Connections). Over HTTP the node sends the connection's token and secret headers only to the connection's server, under its path, and the endpoint must be there. Over STDIO the connection's secret environment variables are given to the server process.<br/>One of: `none`, `connection` | `"none"` |
 | `allowedTools` | `array` | **Allowed tools**<br/>Expose only these tools from the server to the agent. Leave empty to expose every tool. |  |
+| `allowedTools[].toolName` | `string` | **Tool name**<br/>Name of the tool as the server lists it, without the server name prefix | `""` |
 
 ## Dependencies
 

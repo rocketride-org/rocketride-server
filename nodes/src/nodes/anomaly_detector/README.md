@@ -139,13 +139,20 @@ warning threshold; its severity still uses the warning and critical thresholds.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `anomaly_detector.criticalThreshold` | `number` | **Critical threshold**<br/>Threshold multiplier for critical-level anomalies | `3` |
-| `anomaly_detector.method` | `string` | **Detection method**<br/>Statistical method used for anomaly detection | `"z_score"` |
-| `anomaly_detector.metric` | `string` | **Metric field**<br/>The metadata field name containing the numeric value to monitor | `"value"` |
-| `anomaly_detector.profile` | `string` | **Detection Method**<br/>Anomaly detection configuration | `"z_score"` |
-| `anomaly_detector.sensitivity` | `number` | **Sensitivity**<br/>Detection sensitivity threshold (lower = more sensitive) | `2` |
-| `anomaly_detector.warningThreshold` | `number` | **Warning threshold**<br/>Threshold multiplier for warning-level anomalies | `2` |
-| `anomaly_detector.windowSize` | `integer` | **Window size**<br/>Number of recent values to consider for statistical calculations | `100` |
+| `method` | `string (selector)` | **Detection method**<br/>Statistical method used for anomaly detection<br/>One of: `z_score`, `iqr`, `rolling_avg` | `"z_score"` |
+| `criticalThreshold` | `number` | **Critical threshold**<br/>Threshold multiplier for critical-level anomalies | `3` |
+| `z_score.sensitivity` | `number` | **Sensitivity**<br/>Detection sensitivity threshold (lower = more sensitive) | `2` |
+| `z_score.windowSize` | `integer` | **Window size**<br/>Number of recent values to consider for statistical calculations | `100` |
+| `z_score.warningThreshold` | `number` | **Warning threshold**<br/>Threshold multiplier for warning-level anomalies | `2` |
+| `iqr.sensitivity` | `number` | **Sensitivity**<br/>Detection sensitivity threshold (lower = more sensitive) | `1.5` |
+| `iqr.windowSize` | `integer` | **Window size**<br/>Number of recent values to consider for statistical calculations | `100` |
+| `iqr.warningThreshold` | `number` | **Warning threshold**<br/>Threshold multiplier for warning-level anomalies | `1.5` |
+| `rolling_avg.sensitivity` | `number` | **Sensitivity**<br/>Detection sensitivity threshold (lower = more sensitive) | `2` |
+| `rolling_avg.windowSize` | `integer` | **Window size**<br/>Number of recent values to consider for statistical calculations | `50` |
+| `rolling_avg.warningThreshold` | `number` | **Warning threshold**<br/>Threshold multiplier for warning-level anomalies | `2` |
+| `metric` | `string` | **Metric field**<br/>The metadata field name containing the numeric value to monitor | `"value"` |
+| `seriesField` | `string` | **Series field**<br/>The metadata field naming the series a document belongs to. Leave empty to keep every value in one series | `""` |
+| `series` | `string` | **Series**<br/>The name of the history values are scored against; detectors naming the same series share it. Text input and documents without the series field use it; with a series field, each of the field's values is a history inside it | `"default"` |
 
 ## Source
 
