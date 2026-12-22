@@ -695,7 +695,7 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 	}
 	const buffer = zip.toBuffer();
 	if (buffer.byteLength > MAX_ZIP_BYTES) {
-		onProgress?.(`pack ABORTED — ${Math.round(buffer.byteLength / (1024 * 1024))} MB zipped exceeds the ${Math.floor(MAX_ZIP_BYTES / (1024 * 1024))} MB upload cap`);
+		onProgress?.(`pack ABORTED — ${Math.floor(buffer.byteLength / (1024 * 1024))} MB zipped exceeds the ${Math.floor(MAX_ZIP_BYTES / (1024 * 1024))} MB upload cap`);
 		throw new Error(`Zip exceeds ${Math.floor(MAX_ZIP_BYTES / (1024 * 1024))}MB — the server refuses larger uploads; narrow appManifest.include or add ignores.`);
 	}
 	onProgress?.(`pack complete — ${files.length} files, ${uncompressedBytes} bytes source, ${buffer.byteLength} bytes zipped`);
