@@ -551,6 +551,35 @@ Error executeTaskString(TextView config) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The refusal of a job file that could not be read or parsed. Its
+///		path is the server's own temp file, so it goes to the log, never to
+///		the caller, and so does a read failure's text, which names it. A
+///		parse's reason goes on one line: the reader writes
+///		"* Line 1, Column 9\n  '1e400' is not a number.\n", and the '*' and
+///		the line breaks would cut the monitor frame that carries the text
+///	@param[in]	path
+///		The job file
+///	@param[in]	ccode
+///		Why it could not be read
+///	@param[in]	parsed
+///		Whether the file was read and its parse failed
+//-------------------------------------------------------------------------
+static Error jobFileRefused(const file::Path &path, const Error &ccode,
+                            bool parsed) noexcept {
+    LOG(Job, "Failed to load job file", path, ccode);
+    if (!parsed) return APERRL(Job, ccode.code(), "Failed to load job file");
+    Text reason;
+    for (const char c : ccode.message()) {
+        const char out = (c == '*' || c == '\n' || c == '\r') ? ' ' : c;
+        if (out == ' ' && (reason.empty() || reason.back() == ' ')) continue;
+        reason += out;
+    }
+    while (!reason.empty() && reason.back() == ' ') reason.pop_back();
+    return APERRL(Job, ccode.code(), "Failed to load job file:", reason);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Given a file path to a .task manifest file, load the content,
 ///		parse it and execute the task
 ///	@param[in]	path
@@ -559,8 +588,7 @@ Error executeTaskString(TextView config) noexcept {
 Error executeTaskManifestFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return jobFileRefused(path, contents.ccode(), false);
 
     // Before the parse, because the parse is itself an expansion pass
     if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
@@ -568,8 +596,7 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     // Parse it into json
     auto manifestObject = json::parse(*contents);
     if (!manifestObject)
-        return APERRL(Job, manifestObject.ccode(), "Failed to load job file",
-                      path);
+        return jobFileRefused(path, manifestObject.ccode(), true);
 
     // Logged parsed, every egress secret redacted: never the raw text
     LOG(Job, "Task manifest:\n",
@@ -620,16 +647,14 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
 Error executeTaskConfigFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return jobFileRefused(path, contents.ccode(), false);
 
     // Before the parse, because the parse is itself an expansion pass
     if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
 
     // Parse it into json
     auto taskObject = json::parse(*contents);
-    if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
+    if (!taskObject) return jobFileRefused(path, taskObject.ccode(), true);
 
     // Logged parsed, every egress secret redacted: the task file holds the
     // engine's token (egress.token), which no log line may carry
