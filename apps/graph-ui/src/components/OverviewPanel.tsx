@@ -31,7 +31,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, DetailPanel, EmptyState, MiniCard, MiniContainer, Section } from 'shell';
-import type { GraphSession } from '../connect';
+import type { CypherDialect, GraphSession } from '../connect';
 import { overviewOf } from '../graph/overview';
 import type { IOverview } from '../graph/overview';
 import { parseSchema } from '../graph/schemaView';
@@ -46,6 +46,8 @@ const styles = {
 export interface OverviewPanelProps {
 	/** The connection whose schema is shown. */
 	session: GraphSession;
+	/** The node's dialect. */
+	dialect: CypherDialect;
 	/** Whether the drawer is open. */
 	open: boolean;
 	/** Fired when the user dismisses the drawer. */
@@ -58,7 +60,7 @@ export interface OverviewPanelProps {
  * @param props - {@link OverviewPanelProps}.
  * @returns The drawer.
  */
-export const OverviewPanel: React.FC<OverviewPanelProps> = ({ session, open, onClose }) => {
+export const OverviewPanel: React.FC<OverviewPanelProps> = ({ session, dialect, open, onClose }) => {
 	const { endpoint } = session;
 	const [view, setView] = useState<IOverview | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -69,10 +71,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ session, open, onC
 		setView(null);
 		setError(null);
 		session.getSchema()
-			.then((answer) => { if (alive) setView(overviewOf(parseSchema(answer))); })
+			.then((answer) => { if (alive) setView(overviewOf(parseSchema(answer), dialect)); })
 			.catch((err: unknown) => { if (alive) setError(err instanceof Error ? err.message : String(err)); });
 		return () => { alive = false; };
-	}, [open, session]);
+	}, [open, session, dialect]);
 
 	return (
 		<DetailPanel open={open} onClose={onClose} modeless width={440} persistKey="graphOverviewWidth" title="Overview" subtitle={`${endpoint.nodeName} · this connection`}>
@@ -84,6 +86,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ session, open, onC
 						{view.tiles.map((tile) => <MiniCard key={tile.id} value={String(tile.value)} label={tile.label} />)}
 					</MiniContainer>
 					<div style={styles.meta}>From the node&apos;s get_schema. It reports no node or relationship counts.</div>
+					{view.capped.map((note) => <div key={note} style={styles.meta}>{note}</div>)}
 					{view.labels.length === 0 && view.types.length === 0 && <EmptyState title="Nothing listed" description="The node's schema lists no labels or relationship types yet." />}
 					{view.labels.length > 0 && (
 						<Section label={`Labels (${view.labels.length})`}>
