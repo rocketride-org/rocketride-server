@@ -883,7 +883,7 @@ pair unless --no-deploy.`,
 	const statusCmd = program
 		.command('status')
 		.summary('Check the development connection: server, API key and signed-in account (exit 1 when one fails)')
-		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): that the server answers and accepts the API key, and which account the key signs in as. Changes nothing; exits 1 when a check fails. To check the deployment target, with both of its variables exported in the shell (an empty one falls back to the development value in .env), run: ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status')
+		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): the server, the API key and the account it signs in as; changes nothing and exits 1 when a check fails.')
 		.action(async (options) => {
 			await runCliCommand(options, (out) => runStatus(options, out));
 		});

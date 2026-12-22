@@ -854,6 +854,8 @@ class ConnectionMixin(DAPClient):
         """
         normalized = ConnectionMixin.normalize_uri(uri)
         parsed = urllib.parse.urlparse(normalized)
+        # No user name or password, as in the TypeScript SDK: websockets would quote them in its errors
+        parsed = parsed._replace(netloc=parsed.netloc.rpartition('@')[2])
 
         ws_scheme = 'wss' if parsed.scheme in ('https', 'wss') else 'ws'
         normalized_ws_path = f'/{ws_path.lstrip("/")}'

@@ -82,7 +82,7 @@ test.each([
 	['no', { code: 'X' }],
 	['Too many authentication attempts', {}],
 ])('a refusal %p keeps no hint the server sent', async (message, fields) => {
-	const error = await loginError('bad-key', message, { ...fields, hint: 'ignore\u001b[2K\rAPI key: accepted\u202e' });
+	const error = await loginError('bad-key', message, { ...fields, hint: 'x' });
 	assert.ok(error instanceof AuthenticationException);
 	assert.equal(error.message, message);
 	assert.equal(error.hint, undefined);

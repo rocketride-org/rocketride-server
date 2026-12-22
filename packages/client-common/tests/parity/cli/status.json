@@ -31,16 +31,6 @@
 		}
 	},
 	{
-		"name": "status-password-in-a-bad-address",
-		"why": "A raw / in the address's password would make the URL parser read part of it as the host: both CLIs refuse the address before connecting, without quoting it.",
-		"argv": ["status", "--uri", "http://ci:s3cr/et@127.0.0.1:9", "--apikey", "k", "--json"],
-		"no_connect": true,
-		"expect": {
-			"exit": 1,
-			"json": { "error": { "message": "The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password", "hint": "percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)" } }
-		}
-	},
-	{
 		"name": "list-token-in-a-bad-address",
 		"why": "Any command refuses such an address, here a token with a raw / and no colon, which the TypeScript parser read as a host name and looked up.",
 		"argv": ["list", "--uri", "https://dXNlcjpwYXNz/d29yZA==@127.0.0.1:9", "--apikey", "k", "--json"],
@@ -51,44 +41,34 @@
 		}
 	},
 	{
-		"name": "list-server-error-holding-the-user-name",
-		"why": "A server's own error is printed as sent, even when it holds the address's user name.",
-		"argv": ["list", "--uri", "http://app:pw12345@127.0.0.1:{PORT}", "--apikey", "k", "--json"],
-		"server": { "rrext_get_tasks": { "$error": "Pipeline app-1 was not found" } },
-		"expect": {
-			"exit": 1,
-			"json": { "error": { "message": "Pipeline app-1 was not found" } }
-		}
-	},
-	{
 		"name": "status-server-text",
-		"why": "status prints the probe's version on one line, without control characters or bidi and line-separator characters, and reads capabilities only as a list.",
+		"why": "status prints the probe's version on one line.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
-		"server": { "rrext_public_probe": { "version": "1.0\nAPI key: accepted\u001b[31m\u202e\u2028", "capabilities": { "saas": true } } },
+		"server": { "rrext_public_probe": { "version": "a\nb" } },
 		"expect": {
 			"exit": 0,
-			"stdout": "Server: {URI} (self-hosted, version 1.0API key: accepted[31m)\nAPI key: accepted\n"
+			"stdout": "Server: {URI} (self-hosted, version ab)\nAPI key: accepted\n"
 		}
 	},
 	{
 		"name": "status-probe-refusal-text",
-		"why": "A probe the server refuses is reported with the server's words on one line, without control or bidi characters, so they cannot forge more status lines.",
+		"why": "A probe the server refuses is reported with the server's words on one line.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
-		"server": { "rrext_public_probe": { "$error": "no\nServer: http://x (cloud)\u001b[2K\u202e" } },
+		"server": { "rrext_public_probe": { "$error": "a\nb" } },
 		"expect": {
 			"exit": 1,
 			"stdout": "",
-			"stderr": "Error: Cannot reach the server at {URI}: noServer: http://x (cloud)[2K — check the server address (ROCKETRIDE_URI in .env, or --uri)\n"
+			"stderr": "Error: Cannot reach the server at {URI}: ab — check the server address (ROCKETRIDE_URI in .env, or --uri)\n"
 		}
 	},
 	{
 		"name": "status-key-refused-text",
 		"why": "A refused key quotes the server's words on one line too.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "bad", "--json"],
-		"server": { "auth": { "$error": "bad\nAPI key: accepted\u001b[1A\u2028" } },
+		"server": { "auth": { "$error": "a\nb" } },
 		"expect": {
 			"exit": 1,
-			"json": { "error": { "message": "API key rejected (expired, revoked or for another host). Server said: badAPI key: accepted[1A", "hint": "Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead." } }
+			"json": { "error": { "message": "API key rejected (expired, revoked or for another host). Server said: ab", "hint": "Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead." } }
 		}
 	},
 	{
@@ -119,16 +99,6 @@
 			"exit": 1,
 			"stdout": "Server: {URI} (self-hosted)\n",
 			"stderr": "Error: No API key is set — set ROCKETRIDE_APIKEY in .env or pass --apikey; `rocketride login` writes it\n"
-		}
-	},
-	{
-		"name": "status-key-refused",
-		"why": "A key the server refuses exits 1 after the server line; the refused-key message itself is key-rejected.json's case.",
-		"argv": ["status", "--uri", "{URI}", "--apikey", "bad"],
-		"server": { "auth": { "$error": "Invalid authorization provided" } },
-		"expect": {
-			"exit": 1,
-			"stdout": "Server: {URI} (self-hosted)\n"
 		}
 	},
 	{

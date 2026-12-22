@@ -120,7 +120,7 @@ def _scheme_end(uri: Optional[str]) -> int:
     return match.end() if match else 0
 
 
-def uri_userinfo(uri: Optional[str]) -> str:
+def _uri_userinfo(uri: Optional[str]) -> str:
     """
     The ``user:password`` part of a server address, without its ``@``.
 
@@ -152,7 +152,7 @@ def display_uri(uri: Optional[str]) -> str:
         return ''
     prefix = uri[: _scheme_end(uri)]
     rest = uri[len(prefix) :]
-    return prefix + rest[len(uri_userinfo(uri)) + 1 :] if '@' in rest else uri
+    return prefix + rest[len(_uri_userinfo(uri)) + 1 :] if '@' in rest else uri
 
 
 #: Said instead of connecting to an address whose user name or password holds a raw / ? # or \
@@ -208,7 +208,7 @@ def safe_error_text(text: str, uri: Optional[str]) -> str:
     Returns:
         ``text``, or the fixed sentence.
     """
-    raw = uri_userinfo(uri)
+    raw = _uri_userinfo(uri)
     # The URL parsers drop a tab, CR or LF anywhere in an address before they quote it, so look for that form too
     for userinfo in {raw, re.sub('[\t\r\n]', '', raw)}:
         password = userinfo.partition(':')[2]

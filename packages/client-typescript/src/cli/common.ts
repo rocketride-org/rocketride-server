@@ -282,7 +282,7 @@ function schemeEnd(uri?: string): number {
  * @param uri - The address as given, possibly empty.
  * @returns The userinfo ('' for none).
  */
-export function uriUserinfo(uri?: string): string {
+function uriUserinfo(uri?: string): string {
 	const rest = (uri ?? '').slice(schemeEnd(uri));
 	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
 }
@@ -301,9 +301,9 @@ export function displayUri(uri?: string): string {
 }
 
 /** Said instead of connecting to an address whose user name or password holds a raw / ? # or \ */
-export const BAD_ADDRESS = 'The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password';
+const BAD_ADDRESS = 'The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password';
 /** How to write such an address so it can be read */
-export const BAD_ADDRESS_HINT = 'percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)';
+const BAD_ADDRESS_HINT = 'percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)';
 
 /**
  * Refuse, before anything connects, an address whose host the CLI and the URL parser read differently.

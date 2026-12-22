@@ -907,13 +907,12 @@ def _unreachable_reason(err: BaseException, uri: str) -> str:
     timeout are named, since the socket's own text differs by language and system; anything else
     is the error's own message, unless it quotes part of the address's ``user:password@``.
     """
-    seen, cause = set(), err
-    while cause is not None and id(cause) not in seen:
+    cause = err
+    while cause is not None:
         if isinstance(cause, ConnectionRefusedError):
             return 'connection refused'
         if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
             return f'no answer within {STATUS_TIMEOUT_MS // 1000} seconds'
-        seen.add(id(cause))
         cause = cause.__cause__ or cause.__context__
     return safe_error_text(str(err), uri)
 
