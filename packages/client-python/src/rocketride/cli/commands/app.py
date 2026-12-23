@@ -40,7 +40,6 @@ from typing import Optional
 
 from rocketride_common.provision import to_http_base
 
-from ..._app_pack import app_slug_of
 from ...deploy_helpers import parse_registry_version, registry_id_of
 from ..utils.common import check_uri, connect_client, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
@@ -166,6 +165,8 @@ async def run_app(args) -> int:
                 return out.fail(f'{args.folder} has no working copy here to deploy', 'pass the app folder')
             # The slug, as the TypeScript CLI's findApp reads it: an old manifest's prefix is ignored
             try:
+                from ..._app_pack import app_slug_of
+
                 app_id = app_slug_of(_manifest_id_at(app_dir))
             except ValueError as err:
                 return out.fail(str(err))
