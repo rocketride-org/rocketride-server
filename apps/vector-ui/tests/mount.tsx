@@ -1,0 +1,115 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * One connection's document, mounted on the shell's stand-in document over a
+ * client whose tool calls the test answers.
+ */
+
+import { afterEach, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import React from 'react';
+import type { Root } from 'react-dom/client';
+import { elementsUnder, installFakeDom, propsOf } from '../../../packages/shell/src/util/testDom';
+import type { FakeElement, FakePage } from '../../../packages/shell/src/util/testDom';
+import ConnectionView from '../src/components/ConnectionView';
+
+const load = createRequire(__filename);
+// This brings in the federation runtime, which must load before a stand-in document is in place.
+void (load('shell') as typeof import('shell')).TabPanel;
+
+export const DOCS = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
+export const STATS = { success: true, count: 6, document_count: 5, model: 'm', vector_size: 384 };
+
+export interface ToolCall { address: string; nodeId: string; tool: string; input: Record<string, unknown> }
+
+/** What a test reads and sets; each test starts afresh. */
+export const world = {
+	page: undefined as unknown as FakePage,
+	/** Every tool call, in order. */
+	calls: [] as ToolCall[],
+	/** Answers every tool call but `stats` and the write probe. */
+	answer: (_call: ToolCall): unknown => undefined,
+	/** Answers `stats`. */
+	stats: (): unknown => STATS,
+};
+let root: Root;
+
+const CLIENT = {
+	tool: async (call: ToolCall) => {
+		world.calls.push(call);
+		if (call.tool === 'stats') return world.stats();
+		if (call.tool === 'soft_delete') return { success: false, error: 'writes through tools are off' };
+		return world.answer(call);
+	},
+};
+
+export const elements = (): FakeElement[] => elementsUnder(world.page.document.body);
+export const text = (): string => world.page.document.body.textContent;
+export const role = (name: string): FakeElement[] => elements().filter((e) => e.getAttribute('role') === name);
+/** Each row's cells. */
+export const rows = (): string[][] => role('row').map((row) => elementsUnder(row).map((cell) => cell.textContent));
+/** The calls of one tool. */
+export const callsOf = (tool: string): ToolCall[] => world.calls.filter((c) => c.tool === tool);
+/** The buttons with this name; one that says why it is disabled carries the reason as hidden text after it. */
+export const buttons = (label: string): FakeElement[] => elements().filter((e) => e.tagName === 'BUTTON' && (e.getAttribute('aria-label') ?? e.firstChild?.textContent) === label);
+/** Why a button is disabled; empty when it can be used. */
+export const reason = (button: FakeElement): string => (button.getAttribute('aria-disabled') === 'true' ? (button.lastChild?.textContent ?? '') : '');
+
+/** Runs one step and lets the calls it starts settle. */
+export const act = (step: () => unknown): Promise<void> => React.act(async () => {
+	step();
+	await new Promise((resolve) => setImmediate(resolve));
+});
+
+/** Presses the last button with this name, which is the innermost page's. */
+export const press = (label: string): Promise<void> => {
+	const button = buttons(label).at(-1);
+	assert.ok(button, `a "${label}" button; the page reads: ${text()}`);
+	assert.equal(reason(button), '', `the "${label}" button is enabled`);
+	return act(() => { button.focus(); button.click(); });
+};
+
+/** Presses a key on an element. */
+export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
+
+export const show = (conn: typeof DOCS): Promise<void> => act(() => root.render(<ConnectionView conn={conn} />));
+
+/** Opens a connection on its Documents page. */
+export async function openDocuments(conn = DOCS): Promise<void> {
+	await show(conn);
+	await press('Documents');
+}
+
+/** Holds the answers of a tool until the test gives them, by the order asked. */
+export function hold(tool: string): Array<{ land: (value: unknown) => void; fail: (reason: string) => void }> {
+	const held: Array<{ land: (value: unknown) => void; fail: (reason: string) => void }> = [];
+	const before = world.answer;
+	world.answer = (call) => call.tool !== tool ? before(call) : new Promise((resolve, reject) => {
+		held.push({ land: resolve, fail: (why) => reject(new Error(why)) });
+	});
+	return held;
+}
+
+/** Puts a client in place, or takes it away. */
+export const connect = (client: unknown = CLIENT): void => { (globalThis as { __shellTestClient?: unknown }).__shellTestClient = client; };
+
+/** Mounts afresh around every test of the file that calls it. */
+export function mountEach(): void {
+	beforeEach(() => {
+		world.page = installFakeDom();
+		world.calls = [];
+		world.stats = () => STATS;
+		connect();
+		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
+		root = createRoot(world.page.document.body.appendChild(world.page.document.createElement('div')) as unknown as HTMLElement);
+	});
+	afterEach(async () => {
+		await act(() => root.unmount());
+		delete (globalThis as { __shellTestClient?: unknown }).__shellTestClient;
+		world.page.uninstall();
+	});
+}

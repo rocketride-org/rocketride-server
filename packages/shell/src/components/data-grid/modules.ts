@@ -92,6 +92,11 @@ declare module 'tabulator-tables' {
 //  - Persistence: layout save/restore through IDataGridPersistence
 //  - Tooltip: truncated-cell hover tooltips
 //
+// Keybindings is NOT registered: in 6.5.2 its Page Up/Down and Home/End
+// bindings only scroll the viewport, and its arrow bindings dispatch nav
+// events no registered module consumes. Row focus keys live in DataGrid
+// (rules in rowKeyboard.ts).
+//
 // Guarded: under the node:test smoke runner (tsx/CJS, no DOM) the
 // tabulator-tables UMD interop yields an undefined Tabulator binding. No
 // grid ever renders there, so registration is safely skipped; every real

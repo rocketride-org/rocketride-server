@@ -29,6 +29,15 @@
 	cursor: pointer;
 }
 
+/* Keyboard rows (onRowActivate; DataGrid adds the modifier class): a focus
+   ring on the keyboard-focused row and on the row holder (the grid's tab
+   stop, unringed by the base theme). */
+.rr-grid--keyboard.tabulator .tabulator-row:focus-visible,
+.rr-grid--keyboard.tabulator .tabulator-tableholder:focus-visible {
+	outline: 2px solid var(--rr-border-focus); /* focus ring (inputs) */
+	outline-offset: -2px;
+}
+
 /* ── Header ────────────────────────────────────────────────────────────────
    Old headerCell spec: 11px/700, 0.08em tracking, uppercase,
    --rr-text-secondary, 9px 12px padding, --rr-border separator. */

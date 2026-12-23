@@ -51,3 +51,22 @@ The figures are read when you open the connection and when you press
 through tools", `allow_write`, is off). The app finds out after each read, by
 calling `soft_delete` with an empty list, which changes nothing. If that call
 fails for another reason, no badge is shown until a **Refresh** finds out.
+
+## Documents
+
+The **Documents** tab lists the store's documents, 100 to a page, in the order
+of their object IDs: the path each was stored under, its object ID and its
+number of chunks. **Previous** and **Next** move through the pages, with the
+rows shown and the total between them, such as `101–200 of 1,234`. Documents in
+the trash are not listed.
+
+The arrow keys move between the rows; Enter reads the focused row to a screen
+reader. A path or ID that is cut off is whole in its tooltip. A page is read
+when you first open the tab, when you move to it and when you press
+**Refresh**; the tab does not poll, and going to another tab and back reads
+nothing. If documents are added or removed
+while you page, a row can show up twice or be passed over: **Refresh** reads the
+page again. If a page cannot be read, the tab shows why, with **Try again**, and
+keeps the rows it had.
+
+A store that cannot list its documents says so instead.
