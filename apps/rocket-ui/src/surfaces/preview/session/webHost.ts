@@ -44,6 +44,7 @@ import type { RocketRideClient, PrefsStore } from 'shell';
 import { createBusAppBuilderHost, projectListing, applyListing, probePackage, runListingPreflight } from 'shared/tools/appdev';
 import type { IAppBuilderHost } from 'shared/tools/appdev';
 import { watchPlace } from '../../../agent/watch';
+import { isStageOn } from '../../mode/stagePlace';
 import { getWorkspace } from '../../workspace/vfs/workspace';
 import { readAppImageDataUri, readAppPackage, readAppText, writeAppFile, writeAppPackage } from './appStore';
 import { openWorkspaceFile } from '../../workspace/vfs/openWorkspaceFile';
@@ -168,8 +169,15 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		// the one true bundle (auto-enqueued on receipt). Progress streams
 		// back through apaevt_build into the Console pane. ────────────────
 		deploy: async (message) => {
+			// asked now, so a switch of mode while the files are packed changes nothing
+			const fromBuilder = isStageOn();
 			session?.pushConsole('log', '[deploy] packing source...');
 			const data = await packAppSource(client, folder);
+			// Builder's Publish sends what the person saw running; an edit can still land, or a build start or fail, with its screen open or while the files are packed
+			const state = fromBuilder ? session?.watch.state : undefined;
+			if (fromBuilder && session?.hasUnbuiltChanges) throw new Error('The app changed since you last ran it. Go back to the app, press Run changes, then publish.');
+			if (state === 'error') throw new Error('The app did not build, so it was not published. Go back to the app to see why, fix it, then publish.');
+			if (state === 'building' || state === 'installing') throw new Error('The app is still building. Publish once it is up.');
 			session?.pushConsole('log', `[deploy] uploading ${(data.byteLength / 1024).toFixed(0)} KB...`);
 			await client.deploy.add({ kind: 'app', data, comment: message });
 			session?.pushConsole('log', '[deploy] accepted — server build queued.');

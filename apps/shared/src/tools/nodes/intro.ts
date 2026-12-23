@@ -29,13 +29,242 @@
 // importable by the VS Code extension host.
 // =============================================================================
 
+import { introHeader } from '../introHeader';
 import { INTRO_STYLE } from '../introStyle';
 
 /** Tab / panel title. */
 export const INTRO_TITLE = 'Introduction to Nodes';
 
 /** The complete standalone HTML document. */
-export const INTRO_HTML =
-	'<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>RocketRide Nodes — An Introduction</title>\n<style>' +
-	INTRO_STYLE +
-	'</style>\n</head>\n<body>\n\n<header class="hero">\n  <div class="inner">\n    <div class="kicker">RocketRide Platform</div>\n    <h1>RocketRide Nodes</h1>\n    <p class="lede">\n      Every box in a RocketRide pipeline is a component from the platform\n      catalog. Nodes are how you add your own: small Python packages that\n      become first-class pipeline components — with their own card in the\n      designer palette, their own configuration, and the same versioned\n      deployment as everything else on the platform.\n    </p>\n  </div>\n</header>\n\n<div class="wrap">\n\n  <!-- ========================================================== -->\n  <!-- WHAT IS A NODE                                              -->\n  <!-- ========================================================== -->\n\n  <h2>What is a node?</h2>\n  <p>\n    The platform ships with a large catalog of pipeline components — parsers,\n    language models, vector stores, agents, tools. A <strong>node</strong> is\n    a custom component you write yourself when the catalog does not have what\n    you need: a connector to your ticketing system, a domain-specific\n    classifier, an in-house enrichment step, a proprietary data source.\n  </p>\n  <p>\n    Once published, your node is indistinguishable from a built-in component.\n    It appears in RocketRide\'s pipeline palette with its own icon, title, and\n    configuration form; it wires into pipelines through the same typed lanes;\n    agents can call its tools; and pipelines that use it run it on the server\n    like any other component.\n  </p>\n\n  <div class="diagram">\n    <div class="flow">\n      <div class="node"><div class="t">webhook</div><div class="s">built-in</div></div>\n      <div class="arrow">&#8594;<span class="lane">tags</span></div>\n      <div class="node"><div class="t">parse</div><div class="s">built-in</div></div>\n      <div class="arrow">&#8594;<span class="lane">text</span></div>\n      <div class="node" style="border-width:2px; border-color:var(--cyan)"><div class="t">sentiment_tagger</div><div class="s">YOUR NODE</div></div>\n      <div class="arrow">&#8594;<span class="lane">text</span></div>\n      <div class="node"><div class="t">response</div><div class="s">built-in</div></div>\n    </div>\n    <div class="caption">A custom node sits in a pipeline exactly like a catalog component — same lanes, same wiring.</div>\n  </div>\n\n  <p>\n    On disk, a node is a folder in your workspace under\n    <code>./nodes/src/nodes/&lt;name&gt;/</code>: a service manifest that\n    describes the component to the platform, and a couple of Python classes\n    that implement its behavior. <strong>The files are the truth</strong> —\n    every tool that touches a node is a lens over that folder, and the VS Code\n    Explorer and editor remain the file manager and the place code gets\n    written.\n  </p>\n\n  <!-- ========================================================== -->\n  <!-- TWO KINDS                                                   -->\n  <!-- ========================================================== -->\n\n  <h2>Two kinds of node</h2>\n  <p>\n    A node is either a <strong>source</strong> or a <strong>filter</strong> —\n    chosen when the node is created, and fixed for its lifetime. They are\n    genuinely different things, with different contracts:\n  </p>\n\n  <div class="grid2">\n    <div class="card">\n      <h4>Filter — sits in the data flow</h4>\n      <p>A filter consumes typed lanes and emits typed lanes. Each input lane\n      it accepts <em>is</em> a handler method: accepting the <code>text</code>\n      lane means implementing <code>writeText()</code>. Whatever the handler\n      emits downstream — by calling the platform\'s write methods — becomes the\n      node\'s output lanes.</p>\n      <p>Examples: a classifier, an enricher, a redactor, a format\n      converter.</p>\n    </div>\n    <div class="card">\n      <h4>Source — brings data in</h4>\n      <p>A source is a pipeline entry point and has no input lanes at all.\n      Its contract is two methods: <code>scanObjects()</code> enumerates the\n      objects that exist (tickets, rows, files, messages), and\n      <code>renderObject()</code> produces each one\'s content into the\n      pipeline.</p>\n      <p>Examples: a ticket-system feed, a CRM export, a proprietary file\n      format reader.</p>\n    </div>\n  </div>\n\n  <div class="callout">\n    <strong>Outputs are inferred, never declared.</strong> You do not write an\n    "outputs" list into a manifest and hope it matches the code. The platform\n    scans your handler code for what it actually emits — a call that writes\n    classifications means the node produces a classifications lane — and the\n    palette card shows those outputs tagged "auto". The code cannot drift from\n    the definition, because the code <em>is</em> the definition.\n  </div>\n\n  <!-- ========================================================== -->\n  <!-- ANATOMY                                                     -->\n  <!-- ========================================================== -->\n\n  <h2>Inside a node package</h2>\n  <p>A typical filter node\'s folder looks like this:</p>\n\n<pre><code>nodes/src/nodes/sentiment_tagger/\n  services.sentiment.json     the service manifest: identity, config fields, invoke needs\n  IGlobal.py                  task-level lifecycle and shared state\n  IInstance.py                the lane handlers - where the work happens\n  helpers/prompts.py          any supporting code you like\n  requirements.txt            Python dependencies, resolved against the platform\n  sentiment.svg               the palette icon\n  README.md                   documentation that ships with the node</code></pre>\n\n  <h3>The service manifest</h3>\n  <p>\n    The manifest (<code>services.&lt;name&gt;.json</code>) is what the platform\n    reads to draw and configure your component: its title, icon, and protocol;\n    its <strong>configuration fields</strong> (typed, with defaults, ranges,\n    and secure password-style entries — these render as the component\'s\n    settings form in RocketRide); and its <strong>invoke\n    requirements</strong> — for example, "this node needs exactly one LLM\n    attached", the same control-plane contract built-in components use.\n  </p>\n\n  <h3>The handler code</h3>\n  <p>\n    The Python side is deliberately small. A filter implements one\n    <code>write*</code> method per lane it consumes; a source implements the\n    scan/render pair. Optional lifecycle overrides (instance startup and\n    teardown, flush, incremental scanning) are available when you need them,\n    and a node that declared an LLM requirement can simply call\n    <code>self.invoke(\'llm\', prompt)</code> to use whatever model the\n    pipeline author attached:\n  </p>\n\n<pre><code>def writeText(self, text: str) -> None:\n    """Handle text lane input."""\n    labels = self.invoke(\'llm\', self._prompt(text))\n    if labels.confidence >= self.IGlobal.threshold:\n        self.instance.writeClassifications(\'sentiment\',\n            labels.confidence, labels.as_dict())\n    if self.IGlobal.emit_text:\n        self.instance.writeText(text)</code></pre>\n\n  <h3>Agent tools</h3>\n  <p>\n    A node can also expose <strong>tools</strong> — methods decorated with\n    input and output schemas that agents can call, exactly like the platform\'s\n    own tool components. One node can be both a lane filter and a tool\n    provider at once.\n  </p>\n\n  <h3>One package, several services</h3>\n  <p>\n    A single node package may carry several manifests — each one a separate\n    component in the palette, with its own title, icon, protocol, and\n    configuration, all sharing the package\'s Python code. This is the same\n    pattern the platform\'s own webhook family uses (chat, dropper, and tools\n    are one package). All services in a package share the node\'s kind: a\n    package is sources or filters, never a mix.\n  </p>\n\n  <!-- ========================================================== -->\n  <!-- THE NODE BUILDER                                            -->\n  <!-- ========================================================== -->\n\n  <h2>The Node Builder</h2>\n  <p>\n    Nodes are developed in the <strong>Node Builder</strong> — the sibling of\n    the pipeline designer, with the same three activity tabs over your work:\n    Design, Develop, and Deploy. Its centerpiece is the <strong>live palette\n    preview</strong>: your node\'s card, rendered exactly as the pipeline\n    designer will draw it, and directly editable.\n  </p>\n\n  <div class="diagram">\n    <div class="npcard">\n      <div class="head">\n        <div class="icon">ST</div>\n        <div>\n          <div class="ttl">Sentiment Tagger</div>\n          <div class="sub">TOOL &#183; FILTER</div>\n        </div>\n        <div class="glyphs">&#9881; &#8942;</div>\n      </div>\n      <div class="body">\n        <div>\n          <div class="lane">Text</div>\n          <div class="lane">Documents</div>\n          <div class="lane" style="color:var(--ink-2); font-size:12px">+ lane</div>\n        </div>\n        <div>\n          <div class="lane out"><span class="auto">auto</span>Classifications</div>\n          <div class="lane out"><span class="auto">auto</span>Text</div>\n        </div>\n      </div>\n      <div class="sect">\n        <span class="lbl">TOOLS</span>\n        <div class="toolrow">analyze(text, labels?)</div>\n      </div>\n      <div class="invoke">LLM <span class="cnt">min 1 &#183; max 1</span></div>\n    </div>\n    <div class="caption">The live node card: every part of it edits the node. Output lanes carry "auto" tags because they are inferred from the code.</div>\n  </div>\n\n  <p>Everything on the card is direct manipulation:</p>\n  <ul>\n    <li><strong>Click an input lane</strong> and its handler code slides in\n      beside the card — read-only, with an "Edit in VS Code" button that opens\n      the real file. Adding a lane writes the handler stub; removing one\n      retires an empty stub.</li>\n    <li><strong>The gear</strong> shows the node\'s configuration form exactly\n      as pipeline authors will see it, with a pencil beside each field that\n      jumps to its definition in the manifest.</li>\n    <li><strong>The kebab menu</strong> holds identity: title, protocol,\n      prefix, class types, description.</li>\n    <li><strong>The icon</strong> is a picker over the <code>.svg</code> files\n      in the node\'s folder.</li>\n  </ul>\n\n  <div class="table-scroll">\n  <table>\n    <tr><th>Node Builder tab</th><th>The question it answers</th></tr>\n    <tr><td><strong>Design</strong></td><td>What does my component look like, and what does it do? The live palette card, with code views one click away.</td></tr>\n    <tr><td><strong>Develop</strong></td><td>Is the package complete and correct? Per-service metadata, the package contents, a Validate pass (manifests, unique protocols, the produces scan, dependency resolution), and a Test button that runs the node in a local engine with sample input on every lane.</td></tr>\n    <tr><td><strong>Deploy</strong></td><td>Which versions exist, and which team runs which one?</td></tr>\n  </table>\n  </div>\n\n  <p>\n    New nodes start from the <strong>New Node wizard</strong> — a name and a\n    kind (source or filter) — which scaffolds the folder with a working\n    manifest and class files, and the sidebar lists every node folder in the\n    workspace alongside your pipelines.\n  </p>\n\n  <!-- ========================================================== -->\n  <!-- SHIPPING                                                    -->\n  <!-- ========================================================== -->\n\n  <h2>Shipping: nodes deploy exactly like pipelines</h2>\n  <p>\n    If you have read the pipelines introduction, you already know this part —\n    that is the point. Nodes ride the same artifact rail as every other\n    RocketRide artifact: publish an immutable version, pin a team to it,\n    promote and roll back by moving the pointer.\n  </p>\n\n  <ol class="steps">\n    <li><span class="st">Build and test locally</span><span class="sd">The Node Builder\'s Test runs your node inside a local engine with a generated harness pipeline — sample input in, emitted lanes out — and Validate checks the manifests, protocols, inferred outputs, and dependencies.</span></li>\n    <li><span class="st">Publish a version</span><span class="sd">Publishing gathers the whole folder — manifests, code, icon, requirements, even binary assets — into one self-contained artifact and records it as the next immutable version (v1, v2, v3, ...).</span></li>\n    <li><span class="st">Pin a team</span><span class="sd">Deploying points a team at one version. From then on, that team\'s pipeline runs materialize the node and load it alongside the built-in catalog.</span></li>\n    <li><span class="st">Promote and roll back freely</span><span class="sd">Different teams can run different versions at once; moving a team between versions is instant, in both directions.</span></li>\n  </ol>\n\n  <div class="callout">\n    <strong>Version resolution happens at run time.</strong> A pipeline never\n    embeds a copy of your node — it uses whatever version is deployed to its\n    team when it runs. Ship a fix, repoint the team, and every pipeline that\n    uses the node picks it up on its next run; roll the pointer back to undo.\n    Nodes have no schedules of their own — they ride along with the pipelines\n    that call them.\n  </div>\n\n  <!-- ========================================================== -->\n  <!-- VOCABULARY                                                  -->\n  <!-- ========================================================== -->\n\n  <h2>Vocabulary worth keeping straight</h2>\n  <div class="table-scroll">\n  <table>\n    <tr><th>Term</th><th>Means exactly</th><th>Never confuse with</th></tr>\n    <tr><td><strong>node</strong></td><td>A custom pipeline-component package you write (a folder under <code>nodes/src/nodes</code>)</td><td>a component instance placed in one pipeline</td></tr>\n    <tr><td><strong>service</strong></td><td>One palette component defined by one manifest; a package may carry several</td><td>the package itself</td></tr>\n    <tr><td><strong>filter</strong></td><td>A node that consumes and emits lanes via <code>write*</code> handlers</td><td>source</td></tr>\n    <tr><td><strong>source</strong></td><td>A node that brings data in via <code>scanObjects</code> + <code>renderObject</code>; no input lanes</td><td>filter</td></tr>\n    <tr><td><strong>lane handler</strong></td><td>The method behind an input lane — the lane and the handler are one thing</td><td>a declared list of inputs</td></tr>\n    <tr><td><strong>produces</strong></td><td>Output lanes, inferred from what the code emits</td><td>something you declare by hand</td></tr>\n    <tr><td><strong>manifest</strong></td><td><code>services.&lt;name&gt;.json</code> — identity, config fields, invoke requirements</td><td>the Python implementation</td></tr>\n    <tr><td><strong>pin</strong></td><td>The pointer from a team to one immutable node version</td><td>the version itself</td></tr>\n  </table>\n  </div>\n\n  <!-- ========================================================== -->\n  <!-- GETTING STARTED                                             -->\n  <!-- ========================================================== -->\n\n  <h2>Where to go next</h2>\n  <div class="grid2">\n    <div class="card">\n      <h4>Before writing a node</h4>\n      <p>Check the catalog first — the component you need may already exist,\n      and built-in components come with no code to maintain. Reach for a node\n      when the capability is genuinely yours: your systems, your formats,\n      your domain logic.</p>\n    </div>\n    <div class="card">\n      <h4>Start from the scaffold</h4>\n      <p>Create the node through the New Node wizard, get the Test harness\n      green on sample input, and only then wire it into a real pipeline.\n      The companion pages — RocketRide Apps and RocketRide Pipelines — cover\n      the platform this all plugs into.</p>\n    </div>\n  </div>\n\n  <footer>\n    RocketRide Nodes — introduction for new users. Describes the Node Builder\n    experience as designed; details may evolve as it ships.\n  </footer>\n\n</div>\n\n</body>\n</html>\n';
+export const INTRO_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Introduction to Nodes</title>
+<style>${INTRO_STYLE}</style>
+</head>
+<body>
+
+${introHeader('nodes', 'Nodes', 'A node is one step of a pipeline. The catalog covers most steps. When it has no node for yours, you write one in Python and publish it to your server.')}
+
+<div class="wrap">
+
+  <h2>What a node is</h2>
+  <p>
+    Every component in a <code>.pipe</code> file names a node in its
+    <code>provider</code> field. A node takes data on typed lanes
+    (<code>text</code>, <code>documents</code>, <code>questions</code>,
+    <code>answers</code> and others) and writes data to lanes. A node can also
+    offer tools that an agent calls.
+  </p>
+  <p>
+    A node you write is used the same way as one from the catalog. Its id is
+    <code>&lt;developerId&gt;.&lt;name&gt;</code>, for example
+    <code>acme.clean_text</code>.
+  </p>
+
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><div class="t">rocketride.webhook</div><div class="s">catalog</div></div>
+      <div class="arrow">&#8594;<span class="lane">text</span></div>
+      <div class="node alt"><div class="t">acme.clean_text</div><div class="s">yours</div></div>
+      <div class="arrow">&#8594;<span class="lane">text</span></div>
+      <div class="node"><div class="t">rocketride.response</div><div class="s">catalog</div></div>
+    </div>
+  </div>
+
+  <p>
+    This section has no visual node editor. You write a node as files and
+    publish it with the <code>rocketride</code> command.
+  </p>
+
+  <h2>When to write one</h2>
+  <p>
+    Look in the catalog first. Write a node when a step has to run inside the
+    pipeline and nothing there does it: a connector to a system of your own, a
+    file format, a rule specific to your business.
+  </p>
+  <p>
+    A pipeline in an app for the store may use catalog nodes only, so a custom
+    node does not belong there.
+  </p>
+
+  <h2>What is in the folder</h2>
+<pre><code>acme__clean_text/
+  .rrnode             marker file: {"contract": 2}
+  services.json       the manifest
+  __init__.py         comments only, no code
+  IInstance.py        required: the lane handlers and tools
+  IGlobal.py          optional: set up once per pipeline
+  IValidator.py       optional: extra checks on the configuration
+  requirements.txt    optional: package names only
+  clean_text.svg      optional: the icon</code></pre>
+  <p>
+    The folder is named after the node id with <code>.</code> written as
+    <code>__</code>. The engine imports each class from the file of the same
+    name. A source also needs an <code>IEndpoint.py</code>.
+  </p>
+
+  <h3>The manifest</h3>
+  <p>
+    <code>services.json</code> tells the server what the node is called, where
+    its code is, which lanes it reads and writes, and what settings it has.
+  </p>
+<pre><code>{
+  "title": "Clean Text",
+  "protocol": "acme.clean_text://",
+  "classType": ["text"],
+  "capabilities": [],
+  "register": "filter",
+  "node": "python",
+  "path": "nodes.acme__clean_text",
+  "description": ["Trims text and can lowercase it."],
+  "icon": "clean_text.svg",
+  "lanes": {
+    "text": ["text"]
+  },
+  "propertyDefinitions": {
+    "clean_text.lowercase": {
+      "type": "boolean",
+      "title": "Lowercase",
+      "default": false
+    }
+  },
+  "properties": ["clean_text.lowercase"]
+}</code></pre>
+  <div class="table-scroll">
+  <table>
+    <tr><th>Field</th><th>What it sets</th></tr>
+    <tr><td><code>protocol</code></td><td>The node id followed by <code>://</code>. A pipeline's <code>provider</code> is the id.</td></tr>
+    <tr><td><code>path</code></td><td>The Python package the engine imports: <code>nodes.</code> plus the folder name.</td></tr>
+    <tr><td><code>register</code></td><td><code>filter</code> for a node inside the flow, <code>endpoint</code> for a source.</td></tr>
+    <tr><td><code>lanes</code></td><td>Each input lane and the lanes the node writes for it. A source uses the input lane <code>_source</code>. A node that is only a tool has none.</td></tr>
+    <tr><td><code>classType</code></td><td>The node's categories. Include <code>tool</code> to let agents use it.</td></tr>
+    <tr><td><code>propertyDefinitions</code>, <code>properties</code></td><td>The settings, and the ones shown in the node's form. The code reads a setting by the last part of its key.</td></tr>
+    <tr><td><code>invoke</code></td><td>Optional. The nodes this one needs attached, such as an <code>llm</code>, with <code>min</code> and <code>max</code>.</td></tr>
+  </table>
+  </div>
+
+  <h3>The handler</h3>
+  <p>
+    <code>IInstance</code> has one method for each lane the node reads:
+    <code>writeText</code>, <code>writeDocuments</code>,
+    <code>writeQuestions</code>, <code>writeAnswers</code>,
+    <code>writeTable</code> and so on. Write the output with the same methods
+    on <code>self.instance</code>.
+  </p>
+<pre><code>from rocketlib import IInstanceBase
+
+
+class IInstance(IInstanceBase):
+    def writeText(self, text: str):
+        text = text.strip()
+        if self.settings.lowercase:
+            text = text.lower()
+        self.instance.writeText(text)
+        self.preventDefault()</code></pre>
+  <p>
+    After a handler returns, the engine forwards the original input.
+    <code>preventDefault()</code> stops that. Call it last when the handler has
+    written its own output.
+  </p>
+  <p>
+    A source implements <code>scanObjects</code> in <code>IEndpoint.py</code>
+    in place of lane handlers.
+  </p>
+
+  <h3>Agent tools</h3>
+  <p>
+    Decorate an <code>IInstance</code> method with
+    <code>@tool_function</code> and add <code>tool</code> to
+    <code>classType</code>. The method name is the tool name. One node can
+    have lanes and tools.
+  </p>
+<pre><code>from rocketlib import IInstanceBase, tool_function
+
+
+class IInstance(IInstanceBase):
+    @tool_function(
+        description='Trim a string.',
+        input_schema={
+            'type': 'object',
+            'required': ['text'],
+            'properties': {'text': {'type': 'string'}},
+        },
+    )
+    def clean(self, args):
+        return {'text': args['text'].strip()}</code></pre>
+
+  <h2>Publish it</h2>
+  <p>
+    Zip the folder, with the folder itself at the top of the zip, and name the
+    file <code>clean_text.rrnode</code>. Then upload it:
+  </p>
+<pre><code>rocketride deploy add clean_text.rrnode --kind node --deploy-to @me</code></pre>
+  <p>
+    Each upload is stored as the next version of the node.
+    <code>--deploy-to</code> sets who is served that version:
+    <code>@me</code>, a team, or <code>@public</code>. Without it the version
+    is stored and nobody can use it yet.
+  </p>
+  <p>The upload needs two things:</p>
+  <ul>
+    <li>the <strong>Node: Publish</strong> permission on one of your teams</li>
+    <li>a developer id for your organization, which is the first part of the node id</li>
+  </ul>
+  <p>The server refuses a package that has:</p>
+  <ul>
+    <li>more than one services file. A published node is one service. Some catalog nodes hold several, a published one cannot.</li>
+    <li>a <code>protocol</code> or <code>path</code> that does not match the folder name</li>
+    <li>no <code>IInstance.py</code>, or a class file that does not compile</li>
+    <li>a requirement that is a URL, a local path or an index option</li>
+    <li>a symlink, a C++ node, or an icon that is not a plain SVG drawing</li>
+  </ul>
+
+  <h2>Who can use it</h2>
+  <p>
+    The catalog and pipeline validation show a published node only to the
+    people it is published to. A node on <code>@public</code> is shown to
+    everyone on that server. A version may need a review before
+    <code>@public</code> serves it.
+  </p>
+  <p>
+    A pipeline does not hold a copy of the node. Each run uses the version
+    published to the person running it, and is refused if no version is.
+    Publish a different version and the next run uses it.
+  </p>
+
+  <h2>Where it runs</h2>
+  <p>
+    A node exists only on the server it was uploaded to. Its code runs inside
+    the task of every run that uses it. The upload checks listed above read the
+    package: the server compiles the class files and never runs them. They do
+    not limit what the code can do when a pipeline runs.
+  </p>
+  <p>
+    How a task is separated from the server is up to whoever operates it. A
+    self-hosted server runs each task as a child process by default, or in a
+    container or a Kubernetes Job when started with
+    <code>--runtime=docker</code> or <code>--runtime=k8s</code>. Publish only
+    code you would run yourself.
+  </p>
+
+  <h2>Test it</h2>
+  <p>
+    There is no test runner for a published node. Publish it to
+    <code>@me</code>, add it to a small pipeline by its id, and run that
+    pipeline:
+  </p>
+<pre><code>{ "id": "clean_1", "provider": "acme.clean_text", "config": {},
+  "input": [{ "lane": "text", "from": "webhook_1" }] }</code></pre>
+  <p>
+    A run installs the node's requirements before it loads the node, and
+    does not start if they cannot be installed.
+  </p>
+
+</div>
+
+</body>
+</html>
+`;

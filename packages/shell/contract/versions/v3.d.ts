@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV3 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T20:40:49.733Z
-// Source commit: c55f3694646d1a4ff7e08833437dec9085a8c397
+// Generated:     2026-12-23T20:05:46.541Z
+// Source commit: 394e16eecea7893f64085d361113291bf5ba8274
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -6585,9 +6585,8 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next statement or commit fails with the code
- * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
- * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6630,10 +6629,7 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
-     * pipe was reaped idle before the commit, which never ran (on MySQL a
-     * DDL statement in the transaction had already committed the work before
-     * it). Every other failure (any other
+     * nothing of it can be in the database. Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6644,7 +6640,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -7019,48 +7015,6 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
-/**
- * Whether a path's file name is `.npmrc`, the one file a pack is refused for
- * by its content.
- *
- * Read as `isEnvFile` reads a name (any case, either reading of the name,
- * without leading whitespace or trailing dots and whitespace), and by its 8.3
- * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
- * refused only when `npmrcHoldsToken` finds a registry credential in it.
- * Mirrors the Python SDK's and the server's `is_npmrc_file`.
- *
- * @param path - A file path, relative or absolute, with `/` or `\` separators.
- * @returns True when the file name is `.npmrc`.
- */
-export declare function isNpmrcFile(path: string): boolean;
-/**
- * Whether an `.npmrc`'s content holds a registry credential, which refuses
- * the pack carrying it.
- *
- * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
- * split at `\r` and `\n`; a key is the text before a line's first `=`, the
- * value the text after it; each is trimmed of every whitespace JavaScript's
- * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
- * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
- * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
- * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
- * ending `[]` is an array key. A credential is a key whose last
- * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
- * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
- * quoted or not. A value that is exactly an environment reference after that
- * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
- * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
- * commented-out credential ships in the file all the same, so a comment line
- * is read without its markers, and every piece of a line between unescaped
- * comment markers is read as a line too, however many markers stand before
- * it (one pass, linear in the line's length). An `.npmrc` without one is
- * plain registry config and packs. Mirrors the Python SDK's and the server's
- * `npmrc_holds_token`.
- *
- * @param content - The file's bytes.
- * @returns True when a line sets one of the credential keys.
- */
-export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -10077,51 +10031,6 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
-/**
- * The app-folder-relative path the server will look for when a manifest declares an icon or
- * readme, or why it would look for none.
- *
- * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
- * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
- * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
- * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
- * absolute path pointing INSIDE the folder resolves to itself.
- *
- * @param declared - The path as the manifest wrote it, with or without a leading `./`.
- * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
- */
-export declare function appAssetPath(declared: string): {
-    rel: string;
-    why?: undefined;
-} | {
-    rel?: undefined;
-    why: string;
-};
-/**
- * Why what stands at a declared asset's path is not an asset.
- *
- * @param declared - The path as the manifest wrote it.
- * @param rel - The path `appAssetPath` read from it.
- * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
- * @returns The reason as a fragment that follows the asset name, or undefined for a file.
- */
-export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
-/**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-export declare function readIncludeEntry(item: string): {
-    entry: string;
-    problem: string | null;
-};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.
@@ -19249,6 +19158,8 @@ interface ChatSnapshot {
     readonly returned: ChatTurnView["returned"];
     /** The running turn's waiting cards, oldest first; [] when none. */
     readonly asks: readonly ChatAskView[];
+    /** When the running turn began (epoch ms); absent while idle. */
+    readonly startedAt?: number;
 }
 /** One chat's rows and its single turn slot. */
 export declare class TurnController {
@@ -19319,6 +19230,8 @@ export interface ChatMessage {
      * body is not drawn falls back to its `text`.
      */
     body?: ChatMessageBody;
+    /** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
+    elapsedMs?: number;
 }
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
 export interface ChatCard {
@@ -19356,6 +19269,16 @@ export interface ChatMessageBody {
 }
 /** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
 export type ChatMessageBodyRenderer = (message: ChatMessage) => React$1.ReactNode;
+/** How ChatView draws the thread: 'bubbles' (the default, bordered bubbles) or 'transcript' (plain prose with an avatar column). */
+export type ChatVariant = "bubbles" | "transcript";
+/**
+ * Draws the avatar beside an agent segment (the rows after a user row) in the transcript look. Called once per
+ * segment, with the segment's first row; `isLatest` is true only for the thread's last segment, the one that holds
+ * the running turn (its first row may be a status row, or the turn's opening user row when nothing has come back yet).
+ */
+export type ChatAvatarRenderer = (message: ChatMessage, at: {
+    isLatest: boolean;
+}) => React$1.ReactNode;
 /** Props for the top-level ChatView component. */
 export interface IChatViewProps {
     /** Current message list managed by the host via useChatMessages. */
@@ -19385,8 +19308,14 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
-    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
+    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. The transcript look asks it for every row, with or without a body; null keeps the text. */
     renderBody?: ChatMessageBodyRenderer;
+    /** How the thread is drawn; default 'bubbles' (see {@link ChatVariant}). */
+    variant?: ChatVariant;
+    /** Draws the avatar of each agent segment; transcript look only (see {@link ChatAvatarRenderer}). */
+    renderAvatar?: ChatAvatarRenderer;
+    /** Draws a row's card in place of the stock one, in any look; null keeps the stock card. */
+    renderCard?: ChatMessageBodyRenderer;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -19419,6 +19348,8 @@ export interface ChatAskCard {
     readonly detail?: string;
     /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
     readonly alwaysLabel?: string;
+    /** What the request will call if allowed, one line each ("GET api.github.com/repos"). Drawn in the transcript look. */
+    readonly calls?: readonly string[];
 }
 /** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
 export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
@@ -19483,6 +19414,8 @@ interface ChatTurnView {
         get(): string;
         set(text: string): void;
     };
+    /** When the running turn began (epoch ms); absent while idle. */
+    readonly startedAt?: number;
 }
 export interface TextResult {
     text: string;
@@ -19497,7 +19430,9 @@ export interface TextResult {
  *   input (reserved for future attachments); `controlsRow` makes the composer
  *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
- *   the links and buttons of a row's card; `renderBody` draws a row's host body.
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body;
+ *   `variant="transcript"` draws plain prose with an avatar column (`renderAvatar`, once per agent
+ *   segment); `renderCard` draws a row's card in place of the stock one.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -19515,6 +19450,12 @@ interface MessageListProps {
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
+    /** How the thread is drawn; default 'bubbles'. */
+    variant?: ChatVariant;
+    /** Draws each agent segment's avatar; transcript look only. */
+    renderAvatar?: ChatAvatarRenderer;
+    /** Draws a row's card in place of RowCard (any look); null keeps RowCard. Called for every row drawn on its own except user rows. */
+    renderCard?: ChatMessageBodyRenderer;
 }
 /**
  * Renders the scrollable message thread with scroll-locked autoscroll.
@@ -19543,6 +19484,8 @@ export interface ChatInputFieldProps {
     turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
+    /** `transcript` (with a `controlsRow`) draws the box as a card on the page, without the band behind it. */
+    variant?: ChatVariant;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
     hint?: React$1.ReactNode;
     /**
