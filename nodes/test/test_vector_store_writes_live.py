@@ -268,6 +268,35 @@ def test_listing_skips_the_schema_row_and_deleted_documents(store_env):
     assert store.getPaths() == {'/test': 'a'}
 
 
+def test_render_joins_the_stored_chunks_in_chunk_order(store_env):
+    """Render sends exactly the document's text: chunkId order, no separator, a missing chunkId skipped.
+
+    The door's render of the same chunks is pinned in packages/ai/tests/ai/doors/test_vector.py.
+    """
+    store, _, _ = store_env
+    texts = [(2, ' three\n'), (0, 'One, '), (5, 'five é😀'), (1, 'two'), (3, '')]
+    store.addChunks([_doc('a', chunk_id, text) for chunk_id, text in texts] + [_doc('b', 0, 'other')])
+
+    rendered: List[str] = []
+    store.render('a', rendered.append)
+    assert rendered == ['One, two three\nfive é😀']
+
+    rendered.clear()
+    store.render('none', rendered.append)
+    assert rendered == []
+
+
+def test_render_sends_one_text_per_window_of_chunk_ids(store_env):
+    """A document longer than renderChunkSize is sent window by window, with nothing lost or sent twice."""
+    store, _, _ = store_env
+    store.addChunks([_doc('a', chunk_id, f'{chunk_id};') for chunk_id in (4, 1, 3, 0, 2)])
+    store.renderChunkSize = 2
+
+    rendered: List[str] = []
+    store.render('a', rendered.append)
+    assert rendered == ['0;1;', '2;3;', '4;']
+
+
 def _tool(store):
     """The store's tools as a call sees them: the real StoreInstanceBase over the store, tools exposed, writes off.
 
