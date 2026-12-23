@@ -155,7 +155,13 @@ def drop_public_apps() -> None:
 def drop_public_apps_naming(app_id: str, version: int) -> None:
     """Forget the held list if it names a version just refused: another process may have moved the app on."""
     held = _public_apps[2] if _public_apps else None
-    if held is None or monotonic() - _public_apps[1] < REFUSAL_SECONDS or not held.done() or held.cancelled() or held.exception():
+    if (
+        held is None
+        or monotonic() - _public_apps[1] < REFUSAL_SECONDS
+        or not held.done()
+        or held.cancelled()
+        or held.exception()
+    ):
         return
     if any(entry.get('id') == app_id and entry.get('registryVersion') == version for entry in held.result()):
         drop_public_apps()
