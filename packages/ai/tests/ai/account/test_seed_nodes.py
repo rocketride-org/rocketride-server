@@ -663,7 +663,9 @@ def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
     """A held seed lease renews past its TTL; a reclaimed lease blocks both mint completion and @public binding."""
     store_dir, _seed = env
     Store.reset()
-    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.15)
+    # The TTL leaves the heartbeat (every TTL/3) room for a slow CI runner's event-loop stalls;
+    # a tighter TTL let one stall expire the lease before its first renewal.
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.6)
     monkeypatch.setattr(seed_nodes, '_SEED_LOCK_POLL', 0.02)
 
     async def run():
@@ -673,8 +675,8 @@ def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
         async with seed_nodes.seed_lock('local', 'node', 'rocketride.renew') as lease:
             first_raw = await raw.read_file(lock_path)
             first_exp = json.loads(first_raw)['expiresAt']
-            # Sleep longer than the initial 0.15s TTL; background heartbeat keeps renewing it.
-            await asyncio.sleep(0.22)
+            # Sleep past the lease's original expiry; the background heartbeat keeps renewing it.
+            await asyncio.sleep(max(0.0, first_exp - time.time()) + 0.1)
             second_raw = await raw.read_file(lock_path)
             second_exp = json.loads(second_raw)['expiresAt']
             assert second_exp > first_exp
