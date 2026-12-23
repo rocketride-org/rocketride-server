@@ -76,7 +76,7 @@ import { ASK_DRAFT_HEADLINE, askDraftText } from '../graph/ask';
 import { failureMark, locateFailure } from '../graph/errorPosition';
 import { INITIAL_QUERY_TABS, MAX_QUERY_TABS, addQueryTab, closeQueryTab } from '../graph/queryTabs';
 import type { QueryTab } from '../graph/queryTabs';
-import { resolveResult, truncationText } from '../graph/results';
+import { countText, resolveResult, truncationText } from '../graph/results';
 import { inspectRow } from '../graph/rowInspect';
 import { parseSchema } from '../graph/schemaView';
 import type { SchemaView } from '../graph/schemaView';
@@ -204,7 +204,7 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 			say(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
 		},
 		onFinished: (end) => {
-			if (end.shown) say(`${end.shown.rowCount ?? 0} rows`);
+			if (end.shown) say(countText(end.shown.rowCount ?? 0, 'row'));
 		},
 	});
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
@@ -305,7 +305,7 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 				<Button variant="ghost" pressed={drawer === 'write'} ariaExpanded={drawer === 'write'} title="Send the editor's statement to the node's execute tool, after a confirmation" onClick={() => setDrawer(drawer === 'write' ? null : 'write')}>
 					Write
 				</Button>
-				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
+				{resolved && <span style={styles.count}>{countText(resolved.rows.length, 'row')} · {countText(resolved.entities.nodes.size, 'node')} · {countText(resolved.entities.relationships.size, 'relationship')}</span>}
 			</div>
 			{failure && (
 				<Banner variant="error">

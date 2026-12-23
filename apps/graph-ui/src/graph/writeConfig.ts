@@ -38,6 +38,7 @@
 import { ExplorerToolError, describeError, executeGate, learnExecuteOff } from 'shared/explorer';
 import type { IBatchHooks, IRunTarget, IStatementRunBase } from 'shared/explorer';
 import type { CypherDialect, ExecuteResult, GraphSession } from '../connect/types';
+import { countText } from './results';
 import { pendingRun } from './runConfig';
 import type { IGraphFailureNotice } from './runConfig';
 
@@ -72,7 +73,7 @@ function checkExecuteReply(reply: unknown): ExplorerToolError | null {
  * @returns The line.
  */
 export function writeSummary(run: Pick<IWriteRun, 'affected' | 'rowCount'>, dialect: CypherDialect | null): string {
-	const returned = `${run.rowCount ?? 0} rows returned`;
+	const returned = `${countText(run.rowCount ?? 0, 'row')} returned`;
 	return dialect === 'age' ? `${returned} · this node does not count changed items` : `${run.affected ?? 0} affected · ${returned}`;
 }
 
