@@ -331,6 +331,8 @@ const SETTINGS_CSS = [
 	`.rr-set.is-narrow:not(.is-desk) > .rr-set-foot{position:sticky;bottom:0}`,
 	// Room for the Save bar, so a field reached with Tab scrolls clear of it
 	`.rr-set.is-narrow:not(.is-desk):has(> .rr-set-foot){scroll-padding-bottom:72px}`,
+	// The section dropdown: a field, 16px so iOS Safari does not zoom the page
+	`.rr-set-bar > select{flex:1;min-width:0;height:40px;padding:0 12px;border:1px solid ${C.line};border-radius:7px;background:${C.panel};color:${C.text};font:${T.body};font-size:16px;cursor:pointer}`,
 	`.rr-set.is-narrow .rr-set-srow{margin-left:-16px;padding-left:13px}`,
 	`.rr-set.is-narrow .rr-set-row{flex-wrap:wrap}`,
 	`.rr-set.is-narrow .rr-set-row > .rr-set-row-main{flex:1 1 100%}`,

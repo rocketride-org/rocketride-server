@@ -892,7 +892,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				{/* Narrow: the nav is one dropdown above the section, which takes the full width */}
 				{narrow && (
 					<nav className="rr-set-bar" aria-label={NAV_LABEL}>
-						<select className="rr-set-input" value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
+						<select value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
 							{query && (
 								<option value="" disabled>
 									Search results
