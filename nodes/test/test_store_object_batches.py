@@ -19,6 +19,7 @@ real round trip on pgvector is in ``test_vector_store_writes_live.py``.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import json
@@ -179,7 +180,7 @@ def _milvus(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.bulkInsertBatchSize = 50
     store.client = MagicMock()
     store.client.delete.side_effect = lambda collection_name, filter: log.delete(
-        json.loads(re.search(r'in (\[.*\])$', filter).group(1))
+        ast.literal_eval(re.search(r'in (\[.*\])$', filter).group(1))
     )
     store.client.upsert.side_effect = lambda collection_name, data: [
         log.add(row['meta']['objectId'], row['meta']['chunkId'], int(row['id'])) for row in data

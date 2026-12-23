@@ -52,7 +52,8 @@ that share a path collapse into one entry and no chunk count is available.
 On most drivers `offset` and `limit` count chunk-0 records, so a page can
 hold fewer than `limit` paths while more follow; the two Postgres stores and
 Astra group by path first and count paths. `parent` is an exact match except
-on Atlas (a case-insensitive pattern) and Qdrant (a text match).
+on Atlas (a case-insensitive pattern), Qdrant (a text match) and Weaviate (a
+match by words).
 A driver that can do better opts in:
 
 ```python
@@ -99,9 +100,11 @@ writes that key as its point ID, encoded as the store needs (Milvus takes a
 instead and replace inside the write's transaction.
 
 A driver that matches an object ID exactly sets `exact_object_match = True`
-(see [What each driver declares](#what-each-driver-declares)). Its `addChunks` returns the IDs of the batch's
-objects that were in the trash, and the `upsert` tool lists them as
-`was_trashed`. This is a report only: every driver writes the new chunks live,
+(see [What each driver declares](#what-each-driver-declares)). Its `addChunks`
+takes `reportTrash` and, when it is true, returns the IDs of the batch's objects
+that were in the trash. Only the `upsert` tool passes it, and lists them as
+`was_trashed`; the data lanes have no use for the answer, so a write there does
+not read the trash on a driver that needs a request for it. This is a report only: every driver writes the new chunks live,
 so an object written again from chunk 0 is out of the trash, and one written
 without chunk 0 has the new chunks live and its other chunks still trashed. A
 trashed chunk whose number is written again is replaced like a live one, so
@@ -110,7 +113,7 @@ returns `None` and `upsert` answers `"trash_checked": false`; it answers the sam
 when an exact-match driver returns `None` because it could not check
 (`rocketride_vector` on a server older than the door's `wasTrashed` field, or a
 trash read that failed). A driver whose store has no distinct query passes one
-bounded read to `trashedObjects(chunks, read)`, which repeats it without the
+bounded read to `trashedObjects(chunks, read)` when `reportTrash` is true, which repeats it without the
 objects already found and turns a failed read into `None`; `objectsFound` is
 the same loop for any other filter. As
 with `supports_document_listing`, only the literal `True` counts.
@@ -182,6 +185,15 @@ between, so such a driver leaves `supports_purge` off.
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
 A driver not in the table declares none of them.
+
+On `store_weaviate` the word match is not limited to these capabilities, and it
+is a known problem that is not fixed. Every filter the driver sends on
+`objectId`, `parent` or `nodeId` also matches stored values that contain all the
+words of the one given. So `get`, `render` and a `search` filtered by object ID
+can return chunks of `report-2024` for `report`; `delete`, `soft_delete`,
+`restore` and a write holding chunk 0 reach that document too; and a `parent` or
+`nodeId` filter is as loose. Collections whose IDs share words are exposed; UUIDs
+and hashes are in practice safe. A fix needs a new property or a new collection.
 
 ## Verification
 
