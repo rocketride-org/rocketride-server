@@ -489,6 +489,14 @@ describe('rocketride init: agent skills', () => {
 		expect(printed.join('\n')).not.toContain('\u017f');
 	});
 
+	it.each(['\x1b[2J', '{"files":{"length":"\\u001b[2J"}}'])('never prints a manifest it cannot use: %j', async (manifest) => {
+		serveDocsBundle(SKILL, undefined, { 'manifest.json': manifest });
+
+		await init('--uri', URI, '--apikey', KEY, '--no-deploy');
+
+		expect([...printed, ...errors].join('\n')).not.toContain('\x1b');
+	});
+
 	it('installs none with --no-skills', async () => {
 		// --no-skills leaves both skill folders unwritten
 		serveDocsBundle();

@@ -158,7 +158,13 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 	const bundle = await fetchArtifact(base, 'client/docs', 'agent docs bundle (docs.zip)');
 	const zip = new AdmZip(bundle);
 	const manifestEntry = zip.getEntry('manifest.json');
-	const manifest = manifestEntry ? JSON.parse(manifestEntry.getData().toString('utf-8')) : { hash: '', files: [] };
+	let manifest;
+	try {
+		manifest = manifestEntry ? JSON.parse(manifestEntry.getData().toString('utf-8')) : { hash: '', files: [] };
+	} catch {
+		// JSON.parse quotes the raw text, which the server controls
+		throw new Error('The agent docs bundle has a manifest.json that is not JSON.');
+	}
 	const hash = String(manifest.hash || '');
 
 	// step: unchanged bundle — stamp matches, nothing to do
@@ -210,7 +216,7 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 	if (hash) {
 		fs.writeFileSync(stampPath, hash + '\n', 'utf-8');
 	}
-	onProgress(`Agent docs installed (${(manifest.files || []).length} files).`);
+	onProgress(`Agent docs installed (${Array.isArray(manifest.files) ? manifest.files.length : 0} files).`);
 	return true;
 }
 
