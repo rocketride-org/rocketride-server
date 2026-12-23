@@ -2604,6 +2604,24 @@ def test_a_put_back_that_fails_still_ends_the_request(monkeypatch):
     assert any('endInstance failed' in str(call.args) for call in conn.debug_message.call_args_list)
 
 
+@pytest.mark.parametrize('failed', [True, False])
+def test_a_count_the_monitor_refuses_never_keeps_the_pipe_from_going_back(monkeypatch, failed):
+    """Only the put-back ends the pipe's request (a transaction on it too), so it runs whatever the report did."""
+
+    def refuse(size):
+        raise TypeError('size out of range')
+
+    monkeypatch.setattr(data_conn, 'monitorCompleted', refuse)
+    monkeypatch.setattr(data_conn, 'monitorFailed', refuse)
+    conn = _make_conn()
+    pipe = MagicMock()
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=pipe, has_failed=failed, hold_started=1.0, size=2**40))
+
+    conn._target.putPipe.assert_called_once_with(pipe)
+    assert any('size out of range' in str(call.args) for call in conn.debug_message.call_args_list)
+
+
 @pytest.mark.asyncio
 async def test_a_borrowed_pipe_whose_put_back_fails_still_ends_the_request(fresh_metrics):
     """A node's endInstance raising inside putPipe: the hold is still booked, then the error reaches the caller."""

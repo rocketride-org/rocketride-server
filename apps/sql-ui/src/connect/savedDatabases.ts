@@ -602,10 +602,19 @@ export function upsertSavedDatabase(db: SavedDatabase): Promise<void> {
  *
  * @param id - The database to delete.
  * @returns Resolves once the store write landed; rejects when it failed, and
- *          the list still holds it.
+ *          the list still holds it, or when another tab changed one of several
+ *          outdated records stored alike, so which one was meant is not known
+ *          and none was removed (the list then shows those left).
  */
 export function deleteSavedDatabase(id: string): Promise<void> {
-	return change((entries) => entries.filter((entry) => entry.id !== id));
+	let unsure = false;
+	return observed(change((entries) => {
+		const meant = outdatedStored.has(id) ? JSON.stringify(outdatedStored.get(id)) : undefined;
+		unsure = meant !== undefined && !entries.some((entry) => entry.id === id) && entries.some((entry) => !entry.record && JSON.stringify(entry.stored) === meant);
+		return entries.filter((entry) => entry.id !== id);
+	}).then(() => {
+		if (unsure) throw new Error('another tab changed a database just like it. Check the list, and remove it again if it is still there.');
+	}));
 }
 
 /**

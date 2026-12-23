@@ -1782,11 +1782,14 @@ class DataConn(DAPConn):
             else:
                 size = conn_pipe.written
 
-            # Signal monitoring
-            if conn_pipe.has_failed:
-                monitorFailed(size)
-            else:
-                monitorCompleted(size)
+            # Signal monitoring; a count that cannot be reported never keeps the pipe from going back
+            try:
+                if conn_pipe.has_failed:
+                    monitorFailed(size)
+                else:
+                    monitorCompleted(size)
+            except Exception as e:
+                self.debug_message(f'Error reporting pipe {conn_pipe.pipe_id} to the monitor: {e}')
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out

@@ -295,8 +295,9 @@ describe('a change made while another tab changed the list', () => {
 		await saved.loadSavedDatabases(store.client);
 		const first = saved.getOutdatedDatabases()[0]!;
 		otherTabStores(store.file, [RECORD, twin]);
-		await saved.deleteSavedDatabase(first.id);
+		await assert.rejects(saved.deleteSavedDatabase(first.id), /another tab changed a database just like it/);
 		assert.deepEqual(JSON.parse(store.file.json!), [RECORD, twin]);
+		assert.equal(saved.getOutdatedDatabases().length, 1);
 
 		// The one left is deleted by the id it is now listed under
 		await saved.deleteSavedDatabase(saved.getOutdatedDatabases()[0]!.id);
