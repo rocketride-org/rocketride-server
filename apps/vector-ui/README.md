@@ -1,0 +1,35 @@
+# Vector Explorer
+
+Keep a list of the vector stores in your RocketRide pipelines and check that
+each one answers.
+
+Every call travels through the store node of one of your pipelines, so it
+reaches exactly the collection that node is configured for, with that node's
+permissions. If apps are new to you, read
+[Apps](../../docs/public/product/concepts/apps.md) first.
+
+## Before you start
+
+- **A published pipeline with a vector store node**, for example
+  [`rocketride_vector`](../../nodes/src/nodes/rocketride_vector/README.md).
+- **The node's tools turned on.** The app calls the node's own tools, which
+  are off by default (`expose_tools`). A node with them off says so when you
+  open its connection.
+
+## Connections
+
+**New Connection** opens a page with a name field and a pipeline picker.
+Select a pipeline, choose one of its store nodes with **Use** (a pipeline can
+have several), then **Save**. A blank name takes the node's. If the save
+fails, the page stays open and says why.
+
+Click a connection to open it. The app asks the node for its `stats` and says
+**Connected**, or shows the node's error with **Try again**. The buttons on
+the row edit or delete the connection; deleting asks first, and never touches
+the store.
+
+A connection is a name, the pipeline's address and the store node's id. It
+holds no secret. The list is saved per user on the server you are connected
+to, in `.workspace/rocketride.vector.json`, so it is there after a reload. A
+pipeline published again under another address leaves its connections pointing
+at the old one: edit them and choose the node again.
