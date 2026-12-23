@@ -115,6 +115,40 @@ describe('locateFailure', () => {
 		assert.equal(failureMark(at, sent, sent, '')?.caret, 16);
 	});
 
+	it('reads FalkorDB 6\'s byte offset, which stops before the token it could not take', () => {
+		// Each text is what FalkorDB 6.4.0 answers for the query; `errCtx:` prints a line break as a space.
+		const cases: Array<[query: string, text: string, word: string, line: number, column: number]> = [
+			['MATCH (n:Person)\nRETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n:Person) RETURN n LIMITT 5, pos 25', 'LIMITT', 2, 10],
+			['MATCH (n:Person)\r\nRETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n:Person)  RETURN n LIMITT 5, pos 26', 'LIMITT', 2, 10],
+			['RETRUN 1', "Invalid input 'RETRUN': expected end of input, errCtx: RETRUN 1, pos 0", 'RETRUN', 1, 1],
+			['MATCH (n)\nRETRUN n', "Invalid input 'RETRUN': expected end of input, errCtx: MATCH (n) RETRUN n, pos 9", 'RETRUN', 2, 1],
+			['MATCH (n) /* c */ RETRUN n', "Invalid input 'RETRUN': expected end of input, errCtx: MATCH (n) /* c */ RETRUN n, pos 9", 'RETRUN', 1, 19],
+			['MATCH (n) // c\nRETRUN n', "Invalid input 'RETRUN': expected end of input, errCtx: MATCH (n) // c RETRUN n, pos 9", 'RETRUN', 2, 1],
+			['RETURN 1 >>> 2', 'Invalid input GreaterThan, errCtx: RETURN 1 >>> 2, pos 10', '>', 1, 11],
+			['MATCH (n {name: "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"})\nRETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n {name: "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"}) RETURN n LIMITT 5, pos 45', 'LIMITT', 2, 10],
+			['MATCH (n {name: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}"}) RETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n {name: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}"}) RETURN n LIMITT 5, pos 45', 'LIMITT', 1, 39],
+			["RETURN 'errCtx: x, pos 3' LIMITT 5", "Unexpected clause following RETURN, errCtx: RETURN 'errCtx: x, pos 3' LIMITT 5, pos 25", 'LIMITT', 1, 27],
+			['MATCH (n)\r\nWHERE n.x @ 3 RETURN n', 'Invalid input at pos: 21 at char @', '@', 2, 11],
+			['MATCH (n)\u00a0RETRUN n', 'Invalid input at pos: 9 at char \u00a0', '\u00a0', 1, 10],
+		];
+		for (const [query, text, word, line, column] of cases) {
+			const at = locateFailure(query, text, 'falkordb');
+			assert.ok(at, query);
+			assert.deepEqual([query.slice(at.start, at.end), at.line, at.column], [word, line, column], query);
+		}
+		// Sent with blank space around it, the node strips the query before FalkorDB counts.
+		assert.equal(locateFailure('\n  MATCH (n)\nRETRUN n ', cases[3][1], 'falkordb')?.start, 13);
+		const unfinished = locateFailure('RETURN 1 +', 'Invalid input EndOfFile, errCtx: RETURN 1 +, pos 10', 'falkordb');
+		assert.deepEqual([unfinished?.start, unfinished?.caret], [9, 10]);
+	});
+
+	it('marks nothing for a FalkorDB 6 offset that stops after the fault, or for another engine', () => {
+		assert.equal(locateFailure('MATCH (n) RETURN n SKIP "a" LIMIT 5', 'SKIP specified value of invalid type, must be a positive integer, errCtx: MATCH (n) RETURN n SKIP "a" LIMIT 5, pos 27', 'falkordb'), null);
+		assert.equal(locateFailure('MATCH (n) WITH n.name RETURN 1', 'WITH clause projections must be aliased, errCtx: MATCH (n) WITH n.name RETURN 1, pos 21', 'falkordb'), null);
+		assert.equal(locateFailure('MATCH (n) RETURN foo(n)', "Unknown function 'foo'", 'falkordb'), null);
+		assert.equal(locateFailure('RETRUN 1', "Invalid input 'RETRUN': expected end of input, errCtx: RETRUN 1, pos 0", 'neo4j'), null);
+	});
+
 	it('gives null when the text names no position or the query is blank', () => {
 		assert.equal(locateFailure('MATCH (n', 'Connection refused', 'neo4j'), null);
 		assert.equal(locateFailure('   ', NEO4J, 'neo4j'), null);

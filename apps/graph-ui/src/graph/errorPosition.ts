@@ -32,7 +32,12 @@
 //             only for a syntax error; the column is zero-based and counts
 //             code points (Python ANTLR), so an emoji is one column.
 //   FalkorDB  4.22: `errMsg: ... line: 1, column: 10, offset: 9 errCtx: ...`,
-//             one-based. 6.0 names no position.
+//             one-based.
+//             6.x: `Unexpected clause following RETURN, errCtx: ..., pos 25`, or
+//             `Invalid input at pos: 9 at char @`: a zero-based count of UTF-8
+//             bytes into the query (not into `errCtx:`, which may be cut), at
+//             the end of the last token read, so the fault is the next token.
+//             Its other sentences stop after the fault, and are not read.
 //
 // A text without its engine's form names no position, and nothing is marked.
 // =============================================================================
@@ -58,6 +63,12 @@ export interface IFailureLocation extends IPosition {
 const NEO4J_POSITION = /\(line (\d+), column (\d+)(?: \(offset: \d+\))?\)/;
 const AGE_POSITION = /\bline (\d+):(\d+)\b/;
 const FALKORDB_POSITION = /\bline: (\d+), column: (\d+), offset: \d+/;
+
+/** FalkorDB 6.x: the byte offset is the first or the second group. */
+const FALKORDB_OFFSET = /^Invalid input at pos: (\d+) at char |^(?:Invalid input |Unexpected clause )[\s\S]*, pos (\d+)$/;
+
+/** What FalkorDB steps over between tokens (it refuses other blanks, such as U+00A0). */
+const FALKORDB_GAP = /^(?:[ \t\r\n]|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/;
 
 /** Past this a number is not a position, so a hostile text cannot make a huge offset. */
 const MAX_COORDINATE = 1_000_000;
@@ -128,6 +139,21 @@ function columnOffset(text: string, from: number, steps: number, codePoints: boo
 }
 
 /**
+ * The offset of the token a FalkorDB 6.x error stopped before.
+ *
+ * @param query - The query FalkorDB ran.
+ * @param text - The error text.
+ * @returns The offset, or null when the text names none.
+ */
+function falkordbOffset(query: string, text: string): number | null {
+	const match = FALKORDB_OFFSET.exec(text);
+	if (!match) return null;
+	const read = new TextEncoder().encode(query).slice(0, Number(match[1] ?? match[2]));
+	const at = new TextDecoder().decode(read).length;
+	return at + (FALKORDB_GAP.exec(query.slice(at))?.[0].length ?? 0);
+}
+
+/**
  * The word around an offset, or the one character there when it is not part of a word.
  *
  * @param text - The text.
@@ -154,14 +180,18 @@ function wordAt(text: string, at: number): [number, number] {
  * @returns The location, or null when the text names no position or the query is blank.
  */
 export function locateFailure(query: string, text: string, dialect: CypherDialect): IFailureLocation | null {
-	const at = failurePosition(text, dialect);
 	// The node strips the query before it runs it, so the engine counts from the first non-blank character.
 	const from = query.length - query.trimStart().length;
 	const own = query.trim();
-	if (!at || !own) return null;
-	const lines = lineStartsOf(own);
-	// A line past the last, or a column past the end, is the end of the query.
-	const within = at.line > lines.length ? own.length : Math.min(own.length, columnOffset(own, lines[at.line - 1], at.column - 1, dialect === 'age'));
+	if (!own) return null;
+	const at = failurePosition(text, dialect);
+	let within = dialect === 'falkordb' ? falkordbOffset(own, text) : null;
+	if (at) {
+		const lines = lineStartsOf(own);
+		// A line past the last, or a column past the end, is the end of the query.
+		within = at.line > lines.length ? own.length : Math.min(own.length, columnOffset(own, lines[at.line - 1], at.column - 1, dialect === 'age'));
+	}
+	if (within === null) return null;
 	const atEnd = within >= own.length;
 	const [start, end] = wordAt(own, atEnd ? own.length - 1 : within);
 	const caret = from + (atEnd ? own.length : start);
