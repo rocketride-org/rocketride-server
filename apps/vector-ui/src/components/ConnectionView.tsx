@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
-/** ConnectionView: one connection's document, with its Overview and Documents pages. */
+/** ConnectionView: one connection's document, with its Overview, Documents and Trash pages. */
 
 import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
@@ -12,28 +12,34 @@ import { endpointKey } from 'shared/explorer';
 import type { SavedVectorConnection } from '../connect';
 import DocumentsPage from './DocumentsPage';
 import Overview from './Overview';
+import TrashPage from './TrashPage';
 
 const styles = {
 	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } as CSSProperties,
 	pages: { flex: 1, minHeight: 0 } as CSSProperties,
 };
 
-const PAGES = { entries: [{ id: 'overview', label: 'Overview' }, { id: 'documents', label: 'Documents' }] };
+const PAGES = { entries: [{ id: 'overview', label: 'Overview' }, { id: 'documents', label: 'Documents' }, { id: 'trash', label: 'Trash' }] };
 
 /**
  * One connection's document. A page stays mounted, so switching keeps what it
- * shows; Documents mounts when it is first opened, so the store is not asked
- * for a listing nobody looks at.
+ * shows; Documents and Trash mount when they are first opened, so the store is
+ * not asked for a listing nobody looks at. A document moved on one of them is
+ * read on both.
  *
  * @param props.conn - The saved connection.
  */
 const ConnectionView: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	const [page, setPage] = useState('overview');
-	const [listed, setListed] = useState(false);
+	const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+	const [turn, setTurn] = useState(0);
+	const changed = (): void => setTurn((n) => n + 1);
 	const open = (id: string): void => {
 		setPage(id);
-		if (id === 'documents') setListed(true);
+		setOpened((was) => new Set(was).add(id));
 	};
+	// Another store's listing starts afresh, at its first page.
+	const store = endpointKey(conn.address, conn.storeNodeId);
 	return (
 		<div style={styles.root}>
 			<TabControl menu={PAGES} activeId={page} onSelect={open} />
@@ -42,8 +48,8 @@ const ConnectionView: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => 
 					activeId={page}
 					panels={{
 						overview: { content: <Overview conn={conn} /> },
-						// Another store's listing starts afresh, at its first page.
-						documents: { content: listed && <DocumentsPage key={endpointKey(conn.address, conn.storeNodeId)} conn={conn} /> },
+						documents: { content: opened.has('documents') && <DocumentsPage key={store} conn={conn} turn={turn} /> },
+						trash: { content: opened.has('trash') && <TrashPage key={store} conn={conn} turn={turn} onChanged={changed} /> },
 					}}
 				/>
 			</div>

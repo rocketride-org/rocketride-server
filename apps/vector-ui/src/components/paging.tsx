@@ -8,9 +8,10 @@
  * moves through it.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, useShellConnection } from 'shell';
+import { announce } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
 
 const styles = {
@@ -53,9 +54,10 @@ export interface PagedRead<T> {
  *
  * @param read - Reads the page at an offset; another function reads again at the same offset, so memoize it.
  * @param ends - Whether a failure means the page read before no longer holds; the page then goes. Memoize it too.
+ * @param turn - Another number reads the same page again, such as after a write.
  * @returns The page and the ways to move.
  */
-export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) => Promise<T>, ends?: (err: unknown) => boolean): PagedRead<T> {
+export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) => Promise<T>, ends?: (err: unknown) => boolean, turn = 0): PagedRead<T> {
 	const { client, isConnected } = useShellConnection();
 	// A new object is a new request, also for the same offset.
 	const [request, setRequest] = useState({ offset: 0 });
@@ -82,7 +84,7 @@ export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) =
 			},
 		);
 		return () => { current = false; };
-	}, [client, isConnected, read, ends, request]);
+	}, [client, isConnected, read, ends, request, turn]);
 
 	const go = useCallback((offset: number) => setRequest({ offset }), []);
 	const again = useCallback(() => setRequest(({ offset }) => ({ offset })), []);
@@ -91,6 +93,39 @@ export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) =
 		setRequest({ offset: 0 });
 	}, []);
 	return { isConnected, page, error, reading, go, again, restart };
+}
+
+/**
+ * Announces each page read, except the one read again because of a write: the
+ * write has its own sentence, and the page may be on a tab nobody looks at.
+ *
+ * @param page - The page.
+ * @param turn - The number of writes so far.
+ * @param sentence - What to say of a page.
+ */
+export function useSaid<T>(page: T | undefined, turn: number, sentence: (page: T) => string): void {
+	const seen = useRef({ turn, sentence });
+	seen.current.sentence = sentence;
+	useEffect(() => {
+		if (page === undefined) return;
+		if (seen.current.turn === turn) announce(seen.current.sentence(page));
+		seen.current.turn = turn;
+		// Only a new page is said, not a new turn.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [page]);
+}
+
+/**
+ * The offset to show once items of a list are gone: the same one while rows
+ * move up into it, else that of the last page left.
+ *
+ * @param at - Where the page sat.
+ * @param gone - The items that left the list.
+ * @param size - The items asked for per page.
+ * @returns The offset.
+ */
+export function offsetAfter({ offset, total }: PagePosition, gone: number, size: number): number {
+	return Math.min(offset, Math.max(0, Math.ceil((total - gone) / size) - 1) * size);
 }
 
 /**

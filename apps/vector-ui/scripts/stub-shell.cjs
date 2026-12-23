@@ -37,11 +37,15 @@ const DocTabs = ({ docs, groupId }) => {
 const DocSplitLayout = ({ docs, renderPane }) =>
 	h('div', null, Object.keys(docs.getState().groups).map((id) => h(React.Fragment, { key: id }, renderPane(id))));
 
-/** A cell: the element its formatter makes, by the text and tooltip of it, or the plain value. */
-const cell = (column, row) => {
-	const made = column.formatter?.({ getValue: () => row[column.field] });
-	const text = made ? made.textContent : row[column.field];
-	return h('span', { key: column.field, role: 'gridcell', title: made?.title }, text);
+/** A cell: the element its formatter makes, once per row as on the real grid, or the plain value. */
+const Cell = ({ column, row }) => {
+	const made = React.useMemo(
+		() => column.formatter?.({ getValue: () => row[column.field], getData: () => row }),
+		[column, row],
+	);
+	return made
+		? h('span', { role: 'gridcell', ref: (el) => { if (el) { el.textContent = ''; el.appendChild(made); } } })
+		: h('span', { role: 'gridcell' }, row[column.field]);
 };
 
 /** The grid as its rows: a click and Enter on one do what they do on the real grid's. */
@@ -53,7 +57,7 @@ const DataGrid = ({ title, columns, data, emptyTitle, onRowClick, onRowActivate 
 			tabIndex: -1,
 			onClick: () => onRowClick?.(row),
 			onKeyDown: (e) => { if (e.key === 'Enter') onRowActivate?.(row); },
-		}, columns.map((c) => cell(c, row)))));
+		}, columns.map((c) => h(Cell, { key: c.field, column: c, row })))));
 
 Object.assign(shell, {
 	useShellConnection: () => {

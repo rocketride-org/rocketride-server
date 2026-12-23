@@ -11,6 +11,7 @@
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getAnnouncement } from 'shared/explorer/a11y/announce';
+import type { FakeElement as Element } from '../../../packages/shell/src/util/testDom';
 import { DOCS, STATS, act, buttons, callsOf, connect, hold, openDocuments, press, reason, role, rows, show, text, mountEach, world } from './mount';
 import type { ToolCall } from './mount';
 
@@ -132,7 +133,7 @@ describe('the Documents page', () => {
 		const documents = [{ object_id: 'id-a', parent: path, chunk_count: 1 }, { object_id: 'id-b', parent: null, chunk_count: 1 }];
 		world.answer = () => ({ success: true, documents, total: 2, offset: 0, has_more: false });
 		await openDocuments();
-		assert.deepEqual(role('gridcell').map((c) => c.getAttribute('title')), [path, 'id-a', null, '', 'id-b', null]);
+		assert.deepEqual(role('gridcell').map((c) => (c.firstChild as Element & { title?: string }).title), [path, 'id-a', undefined, '', 'id-b', undefined]);
 		assert.equal(rows()[0]![0], path);
 	});
 
