@@ -16,9 +16,12 @@
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from 'react';
-import { ChatMessage, CHAT_COLUMN_MAX_WIDTH, type ChatAskAnswer, type ChatAskView, type ChatCard, type ChatCardAction, type ChatMessageBodyRenderer, type ChatTurnView } from '../types';
-import { MessageBubble } from './MessageBubble';
+import { ChatMessage, CHAT_COLUMN_MAX_WIDTH, type ChatAvatarRenderer, type ChatVariant, type ChatAskAnswer, type ChatAskView, type ChatCard, type ChatCardAction, type ChatMessageBodyRenderer, type ChatTurnView } from '../types';
+import { MessageBubble, RowStamp } from './MessageBubble';
 import { TypingIndicator } from './TypingIndicator';
+import { ThinkingFold } from './ThinkingFold';
+import { ApproveCard } from './ApproveCard';
+import { foldThinking, type FoldItem } from './foldThinking';
 import { Button } from '../../button/Button';
 import { EmptyState } from '../../empty-state/EmptyState';
 
@@ -114,11 +117,44 @@ const styles = {
 		marginTop: 8,
 	} as CSSProperties,
 
+	// Transcript look: an agent segment is the 20px avatar column, then its rows.
+	segment: {
+		display: 'flex',
+		alignItems: 'flex-start',
+		gap: 12,
+		marginBottom: 16,
+	} as CSSProperties,
+
+	segmentAvatar: {
+		width: 20,
+		flexShrink: 0,
+		marginTop: 2,
+	} as CSSProperties,
+
+	segmentBody: {
+		flex: 1,
+		minWidth: 0,
+	} as CSSProperties,
+
+	// Transcript look: the one quiet line a live turn shows while it waits on the user.
+	waiting: {
+		fontSize: 13,
+		lineHeight: 1.5,
+		color: 'var(--rr-text-caption)',
+		marginBottom: 8,
+	} as CSSProperties,
+
 	cardHeading: (tone: ChatCard['tone']): CSSProperties => ({
 		fontWeight: 600,
 		color: CARD_TONES[tone],
 	}),
 };
+
+/**
+ * The transcript look's scroll box. Positioned, so the thread's absolutely placed pieces (visually hidden text) stay
+ * inside its clipping and cannot give the page around the chat an overflow of its own.
+ */
+const TRANSCRIPT_SCROLL: CSSProperties = { ...styles.scroll, position: 'relative' };
 
 /** A row card's heading colour per tone. */
 const CARD_TONES: Readonly<Record<ChatCard['tone'], string>> = {
@@ -223,8 +259,49 @@ function typingLabel(turn: ChatTurnView | undefined): string | undefined {
 // MESSAGE LIST
 // =============================================================================
 
-/** A rendered thread item: a single message or a folded thinking group. */
-type RenderItem = { kind: 'message'; message: ChatMessage } | { kind: 'thinking-group'; id: number; messages: ChatMessage[] };
+/** A rendered thread item: a single message or a folded thinking group (in the transcript look, with the row that closed it). */
+type RenderItem = FoldItem;
+
+/**
+ * Transcript look: a user row on its own, or an agent segment (the items after a user row, up to the next one).
+ * `head` is the row the avatar is drawn for: the segment's first row, or the opening user row of a live turn that has
+ * nothing to show yet. `stamp` is the row whose time closes the segment (its last bot/system row).
+ */
+type TranscriptBlock = { kind: 'user'; message: ChatMessage } | { kind: 'segment'; key: number; head?: ChatMessage; items: RenderItem[]; stamp?: ChatMessage; live: boolean };
+
+/** A segment's key: its opening user row's, so the segment and its avatar stay mounted as the turn's first row arrives. */
+const keyAfter = (user: ChatMessage | undefined): number => -(user?.id ?? 0) - 1;
+
+/**
+ * Cuts the thread into user rows and agent segments. While a turn runs (or a card waits) the last segment is live, and
+ * one is opened after a trailing user row so the running turn has its avatar before any row comes back.
+ *
+ * @param items - the thread's items (queued rows excluded).
+ * @param live - whether a turn is running.
+ * @returns The blocks, in thread order.
+ */
+function transcriptBlocks(items: RenderItem[], live: boolean): TranscriptBlock[] {
+	const out: TranscriptBlock[] = [];
+	let seg: Extract<TranscriptBlock, { kind: 'segment' }> | null = null;
+	let lastUser: ChatMessage | undefined;
+	for (const item of items) {
+		if (item.kind === 'message' && item.message.sender === 'user') {
+			seg = null;
+			lastUser = item.message;
+			out.push({ kind: 'user', message: item.message });
+			continue;
+		}
+		const first = item.kind === 'message' ? item.message : item.messages[0];
+		if (!seg) out.push((seg = { kind: 'segment', key: keyAfter(lastUser), head: first, items: [], live: false }));
+		seg.items.push(item);
+		if (item.kind === 'message' && item.message.sender !== 'status') seg.stamp = item.message;
+	}
+	if (live) {
+		if (!seg) out.push((seg = { kind: 'segment', key: keyAfter(lastUser), head: lastUser, items: [], live: true }));
+		seg.live = true;
+	}
+	return out;
+}
 
 export interface MessageListProps {
 	messages: ChatMessage[];
@@ -240,6 +317,12 @@ export interface MessageListProps {
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
 	/** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
 	renderBody?: ChatMessageBodyRenderer;
+	/** How the thread is drawn; default 'bubbles'. */
+	variant?: ChatVariant;
+	/** Draws each agent segment's avatar; transcript look only. */
+	renderAvatar?: ChatAvatarRenderer;
+	/** Draws a row's card in place of RowCard (any look); null keeps RowCard. Called for every row drawn on its own except user rows. */
+	renderCard?: ChatMessageBodyRenderer;
 }
 
 /**
@@ -248,7 +331,7 @@ export interface MessageListProps {
  * @param props - {@link MessageListProps}.
  * @returns The thread element (or an EmptyState when empty).
  */
-export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, emptyTitle, emptyDescription, emptySlot, turn, onCardAction, renderBody }) => {
+export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, emptyTitle, emptyDescription, emptySlot, turn, onCardAction, renderBody, variant, renderAvatar, renderCard }) => {
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const endRef = useRef<HTMLDivElement>(null);
 	// Whether the user is pinned to the bottom (within 40px). Starts true so the
@@ -268,9 +351,20 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 
 	// Autoscroll to the newest message only while pinned to the bottom; if the
 	// user scrolled up to read history, leave their position untouched.
+	// The transcript look scrolls its own box only: scrollIntoView also scrolls every ancestor that can, which
+	// moves the whole chat (and its composer) inside a panel that has any overflow.
+	const transcript = variant === 'transcript';
+	const lastUserId = messages.filter((m) => m.sender === 'user').pop()?.id;
+	const sentRef = useRef(lastUserId);
 	useEffect(() => {
-		if (atBottomRef.current) endRef.current?.scrollIntoView({ behavior: 'smooth' });
-	}, [messages, isTyping, turn?.asks]);
+		// What the person just sent is always shown, wherever they had scrolled to.
+		if (transcript && lastUserId !== sentRef.current) atBottomRef.current = true;
+		sentRef.current = lastUserId;
+		if (!atBottomRef.current) return;
+		const el = scrollRef.current;
+		if (transcript && el) el.scrollTo?.({ top: el.scrollHeight, behavior: 'smooth' });
+		else endRef.current?.scrollIntoView({ behavior: 'smooth' });
+	}, [messages, isTyping, turn?.asks, transcript, lastUserId]);
 
 	// A list drawn again (a split, a moved tab) opens at the latest row at once, and stays there
 	// while pinned when its pane is resized. A new split pane is sized after mount, which left
@@ -290,11 +384,13 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 
 	// Fold consecutive "thinking" status messages into a single collapsible group.
 	// Queued messages are always the last rows; they render apart, below the indicator.
+	// The transcript look folds a whole turn's thinking and step rows instead (foldThinking.ts).
 	const { items, queued } = useMemo((): { items: RenderItem[]; queued: ChatMessage[] } => {
 		const out: RenderItem[] = [];
 		let group: ChatMessage[] | null = null;
 		const firstQueued = messages.findIndex((m) => m.queued);
 		const thread = firstQueued < 0 ? messages : messages.slice(0, firstQueued);
+		if (transcript) return { items: foldThinking(thread), queued: firstQueued < 0 ? [] : messages.slice(firstQueued) };
 
 		for (const msg of thread) {
 			if (msg.sender === 'status' && msg.sseType === 'thinking') {
@@ -309,12 +405,66 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 			}
 		}
 		return { items: out, queued: firstQueued < 0 ? [] : messages.slice(firstQueued) };
-	}, [messages]);
+	}, [messages, transcript]);
 
 	// A brand-new conversation shows the host's rich empty slot when provided,
 	// else the stock EmptyState — never a blank area.
 	if (empty) {
 		return <div style={styles.emptyWrap}>{emptySlot ?? <EmptyState title={emptyTitle ?? 'No messages yet'} description={emptyDescription ?? 'Start the conversation below.'} />}</div>;
+	}
+
+	// A row's card: the host's, else the stock one.
+	const cardOf = (m: ChatMessage): React.ReactNode => (m.sender !== 'user' ? renderCard?.(m) : undefined) ?? (m.card && <RowCard card={m.card} messageId={m.id} onAction={onCardAction} />);
+
+	if (transcript) {
+		// One live tail: while the turn waits on the user only "Waiting for you"; else the open group's current step
+		// spins; the typing dots show only while there is no open group yet (or while stopping).
+		const waiting = !!turn?.asks.length;
+		const running = isTyping || waiting;
+		const blocks = transcriptBlocks(items, running);
+		const latest = blocks.reduce((at, b, i) => (b.kind === 'segment' ? i : at), -1);
+		const lastGroup = items.filter((it) => it.kind === 'thinking-group').pop();
+		const liveGroup = running && lastGroup?.kind === 'thinking-group' && !lastGroup.closing ? lastGroup.id : undefined;
+		const stopping = turn?.phase === 'stopping';
+		const transcriptAsks = turn?.asks.map((ask) => <ApproveCard key={`ask-${ask.id}`} ask={ask} onAnswer={(answer) => turn.answerAsk(ask.id, answer)} />);
+		return (
+			<div style={TRANSCRIPT_SCROLL} ref={scrollRef} onScroll={handleScroll}>
+				<div style={styles.column}>
+					{blocks.map((block, i) =>
+						block.kind === 'user' ? (
+							<React.Fragment key={block.message.id}>
+								<MessageBubble message={block.message} variant={variant} renderBody={renderBody} />
+								{cardOf(block.message)}
+							</React.Fragment>
+						) : (
+							<div key={`seg-${block.key}`} style={styles.segment}>
+								<div style={styles.segmentAvatar}>{block.head && renderAvatar?.(block.head, { isLatest: i === latest })}</div>
+								<div style={styles.segmentBody}>
+									{block.items.map((item) =>
+										item.kind === 'thinking-group' ? (
+											<ThinkingFold key={`tg-${item.id}`} messages={item.messages} closing={item.closing} live={item.id === liveGroup} waiting={waiting || stopping} startedAt={turn?.startedAt} />
+										) : (
+											<React.Fragment key={item.message.id}>
+												<MessageBubble message={item.message} variant={variant} renderBody={renderBody} />
+												{cardOf(item.message)}
+											</React.Fragment>
+										)
+									)}
+									{block.stamp && <RowStamp message={block.stamp} />}
+									{block.live && transcriptAsks}
+									{block.live && waiting && <div style={styles.waiting}>Waiting for you</div>}
+									{block.live && isTyping && !waiting && (liveGroup === undefined || stopping) && <TypingIndicator label={typingLabel(turn)} />}
+								</div>
+							</div>
+						)
+					)}
+					{queued.map((m) => (
+						<MessageBubble key={m.id} message={m} turn={turn} renderBody={renderBody} variant={variant} />
+					))}
+					<div ref={endRef} />
+				</div>
+			</div>
+		);
 	}
 
 	return (
@@ -327,7 +477,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 					) : (
 						<React.Fragment key={item.message.id}>
 							<MessageBubble message={item.message} renderBody={renderBody} />
-							{item.message.card && <RowCard card={item.message.card} messageId={item.message.id} onAction={onCardAction} />}
+							{cardOf(item.message)}
 						</React.Fragment>
 					)
 				)}

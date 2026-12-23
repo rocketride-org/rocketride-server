@@ -88,6 +88,19 @@ test('Stop aborts the turn, hands queued text back, and drops what the turn does
 	assert.equal(calls.length, 1, 'b did not run');
 });
 
+test("Stop's progress text quotes thinking rows but never step labels", async () => {
+	const { chat, calls } = scripted();
+	chat.send('a');
+	calls[0].onStatus('step', 'Read pipelines/x.pipe');
+	calls[0].onStatus('thinking', '- edit_file x.ts — ok');
+	chat.stop();
+	calls[0].answer('ignored');
+	await tick();
+	const closing = chat.snapshot().messages.at(-1)?.text ?? '';
+	assert.ok(closing.includes('- edit_file x.ts — ok'), 'the thinking row is quoted');
+	assert.ok(!closing.includes('Read pipelines/x.pipe'), 'the step label is not');
+});
+
 test('a send while stopping runs next, but a stop while stopping (as teardown calls) hands it back and starts nothing', async () => {
 	const { chat, calls } = scripted();
 	chat.send('a');
@@ -137,4 +150,16 @@ test('a card open at Stop answers stopped, a click after it does nothing, and a 
 	await tick();
 	assert.equal(await call.turn.ask({ title: 'late' }).answer, 'stopped');
 	assert.equal(chat.snapshot().asks.length, 0);
+});
+
+test('the snapshot carries when the running turn began, and drops it once idle', async () => {
+	const { chat, calls } = scripted();
+	assert.equal(chat.snapshot().startedAt, undefined);
+	const before = Date.now();
+	chat.send('a');
+	const started = chat.snapshot().startedAt;
+	assert.ok(started !== undefined && started >= before && started <= Date.now());
+	calls[0].answer('done');
+	await tick();
+	assert.equal(chat.snapshot().startedAt, undefined);
 });
