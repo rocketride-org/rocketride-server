@@ -13,6 +13,8 @@ export interface KeyboardKeeper {
 	watch(app: Window | null): void;
 	/** What the app had focused when the keyboard was last taken back: taking it clears the app's own `activeElement`. */
 	held(): Element | null;
+	/** How many times it was taken back: an app that focuses the same element again shows only here. */
+	takes(): number;
 	stop(): void;
 }
 
@@ -32,6 +34,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 	let last: Element | null = doc.activeElement;
 	let inApp = false;
 	let held: Element | null = null;
+	let takes = 0;
 	const onFocus = (): void => {
 		if (doc.activeElement?.tagName === 'IFRAME') return;
 		last = doc.activeElement;
@@ -47,6 +50,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 		win.setTimeout(() => {
 			if (doc.activeElement !== taken || inApp) return;
 			held = taken.contentDocument?.activeElement ?? null;
+			takes++;
 			(last as HTMLElement | null)?.focus?.({ preventScroll: true });
 			// only when nothing took it: a blur also clears what is focused inside the app
 			if (doc.activeElement === taken) taken.blur();
@@ -66,6 +70,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 			}
 		},
 		held: () => held,
+		takes: () => takes,
 		stop: () => off.abort(),
 	};
 }
