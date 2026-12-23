@@ -2632,6 +2632,10 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
+        # The last automatic-restart notice of this crashed listener engine ({'message', 'capped'}), None before
+        # one: it names only the engine's restart delay or count, so each holder of a shared engine reads it in its
+        # status as well (TaskControl.project_status). A restart starts a new engine, which has none
+        self.listener_restart_notice: Optional[Dict[str, Any]] = None
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -4881,6 +4885,7 @@ class TaskEngine(DAPBase):
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        to_holders: bool = False,
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -4899,6 +4904,9 @@ class TaskEngine(DAPBase):
                 (it may be numbered again here, Step 4) and before anything
                 is broadcast: a caller's state that names the seq (the trace
                 analytics) is then current before any send can suspend.
+            to_holders: Deliver it to every holder whose spec runs here, on a
+                shared engine too: for an engine-level line that names no
+                holder's data (a listener's restart notice).
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -4924,7 +4932,10 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
-        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if to_holders:
+            targets = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        else:
+            targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
@@ -5438,17 +5449,24 @@ class TaskEngine(DAPBase):
 
     async def _emit_listener_restart_notice(self, notice: Dict[str, Any]) -> None:
         """
-        Route a listener restart schedule or cap notice to the owner's output/run log and, at the cap, OPS.
+        Route a listener restart schedule or cap notice to each holder's output/run log and status and, at the cap, OPS.
+
+        The notice names only the engine's restart delay or count, no holder's data, so on a shared engine each
+        holder gets it too: the output line on its own control, and the text in its status (``status``, and at the
+        cap ``exitMessage``), which a shared engine's projection otherwise blanks (``TaskControl.project_status``).
 
         Args:
             notice: Notice dict returned by ``TaskServer._schedule_listener_restart``.
         """
         owner_message = notice.get('owner_message')
-        if owner_message and not self.shared and any(self._runs_here(k) for k in self._holds):
+        if owner_message:
+            self.listener_restart_notice = {'message': owner_message, 'capped': bool(notice.get('capped'))}
+        if owner_message and any(self._runs_here(k) for k in self._holds):
             try:
                 await self._forward_task_event(
                     EVENT_TYPE.OUTPUT,
                     self.build_event('output', body={'category': 'console', 'output': f'{owner_message}\n'}),
+                    to_holders=True,
                 )
             except Exception as e:
                 self.debug_message(f'Listener restart output event failed: {e}')

@@ -3883,6 +3883,74 @@ async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_o
 
 
 @pytest.mark.asyncio
+async def test_a_shared_listener_restart_and_cap_reach_every_holder(catalog, engines, clock, restarts):
+    """On a shared engine each holder gets the restart and cap notices: an output line of its own and its status."""
+    ts = _server()
+    task_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        pass
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Two users' listeners on the default (shared) engine
+    a = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a', ttl=0)
+    b = await _start(ts, _pipeline(), user='user-b', team='team-b', org='org-b', ttl=0)
+    assert a.task is b.task and a.task.shared
+
+    def outputs(key):
+        return [
+            (ev.get('body') or {}).get('output', '').lower()
+            for _, to, ev in task_events
+            if to == key and ev.get('event') == 'output'
+        ]
+
+    # The first backoff waits until the test lets it pass, so the holders' view meanwhile can be read
+    gate = asyncio.Event()
+
+    async def held_sleep(seconds):
+        restarts.slept.append(seconds)
+        await gate.wait()
+
+    task_server.asyncio.sleep = held_sleep
+
+    # A crash schedules the automatic restart: each holder hears of it, and reads it in its status meanwhile
+    crashed = a.task
+    await _crash(crashed)
+    assert a.task is crashed and a.dormant
+    for holder in (a, b):
+        assert any('automatic restart scheduled in 5s' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert 'automatic restart scheduled in 5s' in view['status'].lower()
+        assert view['exitMessage'] == ''
+    gate.set()
+    await _settle(ts)
+    assert a.task is not crashed and a.task is b.task and a.engine_state == 'running'
+    # The restarted engine has no notice: its holders' status is the shared engine's blank again
+    assert a.status_view()['status'] == ''
+
+    # Four more crashes, then the sixth in the hour: the cap
+    for _ in range(4):
+        await _crash(a.task)
+        await _settle(ts)
+    task_events.clear()
+    capped = a.task
+    await _crash(capped)
+    await _settle(ts)
+    assert a.dormant and b.dormant and a.task is capped
+    for holder in (a, b):
+        assert any('leaving it stopped' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert view['engine']['availability'] == 'stopped'
+        assert 'leaving it stopped' in view['status'].lower()
+        assert 'leaving it stopped' in view['exitMessage'].lower()
+
+
+@pytest.mark.asyncio
 async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engines, clock, restarts, monkeypatch):
     """Failed restart attempts retry up to the cap and notify owner + OPS; stopping mid-restart emits nothing."""
     ts = _server()
