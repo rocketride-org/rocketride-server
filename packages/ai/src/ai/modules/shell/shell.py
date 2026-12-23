@@ -479,6 +479,15 @@ async def _resolution_of(kind: str, token: str, artifact_id: str) -> Optional[di
 _VERSION_SEG = re.compile(r'^v(\d{1,9})$')
 _APP_ID_SEG = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.\-]*$')
 _BUNDLE_CACHE = 'private, max-age=3600, immutable'
+# Pipe store files (/pipelines/<id>/v<N>/*) come from untrusted listing publishers and
+# share the shell's origin: isolate every response from scripts/origin state, and force
+# downloads for everything except passive raster images so active types (HTML, SVG,
+# XHTML, JS, XML, etc.) never render as documents on the RocketRide origin.
+# Allow inline styles so SVG icons rendered via <img> keep <style> animations/fills in
+# browsers that enforce an SVG response's own CSP (scripts, framing, origin access, and
+# external fetches stay blocked by default-src 'none' and sandbox).
+_PIPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+_PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'})
 # sha256('<token>.<kind>.<id>') -> {'dirs': {version: serving_dir}, 'expiry',
 # 'resolvedAt', 'floor', 'appId', 'subscription', 'org'} — HARD expiry; every
 # deploy change also drops the artifact's entries (invalidate_app_serving,
@@ -760,12 +769,18 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         data = await (read_store_object(where) if kind == 'pipe' else Store.instance()._store.read_bytes(where))
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
-    media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
+    guessed_type, encoding = mimetypes.guess_type(rest[-1])
+    media_type = (guessed_type or 'application/octet-stream').lower()
     headers = {'Cache-Control': _BUNDLE_CACHE}
     if media_type == 'text/html':
         # Pages reach search through the shell; an HTML file of the build (a snapshot's raw template, wherever
         # the manifest put it, .htm or any case included) is never one to index.
         headers['X-Robots-Tag'] = 'noindex'
+    if kind == 'pipe':
+        headers['Content-Security-Policy'] = _PIPE_CSP
+        headers['X-Content-Type-Options'] = 'nosniff'
+        if encoding is not None or media_type not in _PIPE_INLINE_TYPES:
+            headers['Content-Disposition'] = 'attachment'
     return Response(content=data, media_type=media_type, headers=headers)
 
 

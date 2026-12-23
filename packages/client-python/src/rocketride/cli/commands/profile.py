@@ -219,7 +219,7 @@ def format_tree(result: Dict[str, Any], thread: Optional[int] = None) -> List[st
     return lines
 
 
-async def _read_task_status(client, token: str, name: Optional[str]) -> Dict[str, Any]:
+async def _read_task_status(client, token: Optional[str], name: Optional[str]) -> Dict[str, Any]:
     """
     Read one task's profiling status for ``profile list``.
 
@@ -388,7 +388,7 @@ async def run_profile(args) -> int:
 
         if subcommand == 'list':
             client = await connect_client(args.uri, args.apikey)
-            entries: List[Dict[str, Any]] = [{'token': None, 'name': None, 'status': await client.cprofile_status()}]
+            entries: List[Dict[str, Any]] = [await _read_task_status(client, None, None)]
             tasks = await client.get_tasks()
             entries.extend(
                 await asyncio.gather(*(_read_task_status(client, t.get('token'), t.get('name')) for t in tasks))

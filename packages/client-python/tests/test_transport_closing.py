@@ -314,7 +314,7 @@ async def test_accept_preserves_send_timeout_reason(monkeypatch):
             await closed.wait()
             return {'type': 'websocket.disconnect'}
 
-        async def send_json(self, _message):
+        async def send_text(self, _message):
             await asyncio.Event().wait()
 
         async def close(self, code=1000, reason=None):
