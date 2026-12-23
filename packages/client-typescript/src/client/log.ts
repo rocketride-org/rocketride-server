@@ -37,6 +37,26 @@ import type { RocketRideClient } from './client.js';
 import { LogEventStream } from './log-stream.js';
 import type { LogChaptersResult, LogDeleteResult, LogReadParams, LogReadResult, LogSegmentParams, LogSegmentResult, LogStreamIdentity, LogStreamRef, LogStreamsResult } from './types/log.js';
 
+function isPresent(value: unknown): boolean {
+	return value !== undefined && value !== null && value !== '';
+}
+
+function streamArgs(stream: LogStreamRef): Record<string, unknown> {
+	const args: Record<string, unknown> = {
+		projectId: stream.projectId,
+		source: stream.source,
+	};
+	if (isPresent(stream.owner)) args.owner = stream.owner;
+	if (isPresent(stream.teamId)) args.teamId = stream.teamId;
+	if (stream.runKind !== undefined && stream.runKind !== null) {
+		args.runKind = stream.runKind;
+	}
+	if (stream.version !== undefined && stream.version !== null) {
+		args.version = stream.version;
+	}
+	return args;
+}
+
 // =============================================================================
 // LOG API CLASS
 // =============================================================================
@@ -84,7 +104,7 @@ export class LogApi {
 	async chapters(stream: LogStreamRef): Promise<LogChaptersResult> {
 		return this.client.call<LogChaptersResult>('rrext_log', {
 			subcommand: 'chapters',
-			...stream,
+			...streamArgs(stream),
 		});
 	}
 
@@ -123,11 +143,19 @@ export class LogApi {
 	 * @returns The page of events plus paging/truncation metadata.
 	 */
 	async read(stream: LogStreamRef, params: LogReadParams = {}): Promise<LogReadResult> {
-		return this.client.call<LogReadResult>('rrext_log', {
+		const args: Record<string, unknown> = {
 			subcommand: 'read',
-			...stream,
-			...params,
-		});
+			...streamArgs(stream),
+		};
+		if (params) {
+			for (const key of ['fromSeq', 'toSeq', 'fromTime', 'toTime', 'toSegment', 'cursor', 'maxEvents', 'maxBytes', 'types'] as const) {
+				const value = params[key];
+				if (value !== undefined && value !== null) {
+					args[key] = value;
+				}
+			}
+		}
+		return this.client.call<LogReadResult>('rrext_log', args);
 	}
 
 	/**
@@ -147,12 +175,18 @@ export class LogApi {
 	 * @returns One raw chunk plus paging metadata.
 	 */
 	async segment(stream: LogStreamRef, segment: number, params: LogSegmentParams = {}): Promise<LogSegmentResult> {
-		return this.client.call<LogSegmentResult>('rrext_log', {
+		const args: Record<string, unknown> = {
 			subcommand: 'segment',
-			...stream,
+			...streamArgs(stream),
 			segment,
-			...params,
-		});
+		};
+		if (params?.offset !== undefined && params.offset !== null) {
+			args.offset = params.offset;
+		}
+		if (params?.maxBytes !== undefined && params.maxBytes !== null) {
+			args.maxBytes = params.maxBytes;
+		}
+		return this.client.call<LogSegmentResult>('rrext_log', args);
 	}
 
 	/**
@@ -170,9 +204,9 @@ export class LogApi {
 		const { beforeTime, all } = options;
 		return this.client.call<LogDeleteResult>('rrext_log', {
 			subcommand: 'delete',
-			...stream,
-			...(beforeTime !== undefined && { beforeTime }),
-			...(all !== undefined && { all }),
+			...streamArgs(stream),
+			...(beforeTime !== undefined && beforeTime !== null && { beforeTime }),
+			...(all !== undefined && all !== null && { all }),
 		});
 	}
 }
