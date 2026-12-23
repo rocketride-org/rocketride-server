@@ -110,7 +110,7 @@ describe('buildCompletionModel', () => {
 	it('dates the snapshot and does not promise Refresh will re-read it', () => {
 		// A node without the refresh_schema tool serves its task-start
 		// reflection however often Refresh is pressed, so the hint must not
-		// say "Refresh schema on the connection page" as if that fixed it.
+		// say "Refresh schema on the database page" as if that fixed it.
 		assert.match(MODEL.snapshotNote, /The snapshot dates from \d{2}:\d{2}/);
 		assert.match(MODEL.snapshotNote, /only on nodes with refresh_schema/);
 	});

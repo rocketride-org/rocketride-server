@@ -24,8 +24,10 @@
 """
 The server's keyring seam.
 
-Every credential is a row in the server's database, never a value in an
-engine. This module is the one door between the server and that store:
+Every credential is a row of the server's keyring: a database in the cloud, a
+file on OSS. A node is handed its connection's fields, secrets included, by
+the server's credential fetch (``node_credentials``). This module is the one
+door between the server and that store:
 
 - :class:`AccountRef`: what the server holds of a row. Not secret: a control
   keeps one per node that has a credential (the ``account`` of each
@@ -36,12 +38,11 @@ engine. This module is the one door between the server and that store:
   already registered. With none registered, no node can have a credential:
   every one fails closed.
 - :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
-  so people can manage their credentials in it: add, change, allow more on,
-  delete and list (``rrext_credentials`` ``create``, ``update``, ``allow``,
-  ``delete`` and ``list``; the Add connection form is ``create``). Optional,
-  and checked per subcommand: a registered backend serves choosing
-  (``agents``, ``choose``, ``test``) with none of the five, and each
-  management subcommand whose calls it lacks is refused.
+  so people can manage their credentials in it: add, change, delete and list
+  (``rrext_credentials`` ``create``, ``update``, ``delete`` and ``list``; the
+  Add connection form is ``create``). Optional, and checked per subcommand:
+  each management subcommand whose calls the registered backend lacks is
+  refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -49,6 +50,9 @@ engine. This module is the one door between the server and that store:
   backend checks a secret with it before sealing it, and the credential fetch
   (``node_credentials``) reads :meth:`KeyringBackend.secret`'s answer with it,
   so the two ends agree.
+- :func:`clean_name` and :func:`name_key`: the one rule for a connection's
+  name. Every backend stores a name as :func:`clean_name` gives it and
+  compares names by :func:`name_key`.
 
 Every backend method is synchronous and may block on a database or a file.
 Server code calls them off its event loop (``asyncio.to_thread``). Only
@@ -63,6 +67,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -82,6 +87,8 @@ from typing import (
     Union,
     runtime_checkable,
 )
+
+from ai.common.scopes import frozen_map
 
 if TYPE_CHECKING:
     from .origins import KeyGuard
@@ -103,11 +110,16 @@ class AccountRef:
             has a ``url`` field the row leaves empty (``origins.effective_fields``).
         fields: The row's other non-secret fields (host, region, tenant,
             database user), read-only.
-        scopes: The scopes the row holds (an OAuth grant's, a key's tier).
+        scopes: What the row allows, by the name of the node setting it
+            narrows (``{"model": "*"}``, ``{"database": ["sales"]}``), read-only
+            all the way down (``ai.common.scopes``). A setting it names nothing
+            for allows nothing.
         revision: Which write of the row this is: a text that changes on every write of the row (its fields,
             secret, status or scopes), never derived from the secret; ``''`` when the backend keeps none. The
             server folds it into the node's resolved credential value, so a rotated or edited connection changes
             the key a node's IGlobal is shared by and the next start builds a fresh one (``task_credentials``).
+        status: ``active``, ``disabled`` or ``auth_required``. Only :meth:`KeyringBackend.named` answers a row
+            that is not active; every other read answers active rows alone.
     """
 
     row_id: str
@@ -117,75 +129,122 @@ class AccountRef:
     origin: str
     # Not hashed: a mapping is not hashable, and the row id already tells two refs apart
     fields: Mapping[str, Any] = field(hash=False)
-    scopes: Tuple[str, ...]
+    scopes: Mapping[str, Any] = field(hash=False)
     # Last and defaulted, so a backend that builds refs without it (one that keeps no revision) still builds them
     revision: str = field(default='', compare=False)
+    # The row's status: ``active``, ``disabled`` or ``auth_required``. Not compared, as ``revision`` is not
+    status: str = field(default='active', compare=False)
 
     def __post_init__(self) -> None:
-        """Freeze the fields and the scopes, so a ref shared between threads cannot change under it."""
-        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields or {})))
-        object.__setattr__(self, 'scopes', tuple(self.scopes or ()))
-
-
-@dataclass(frozen=True)
-class ScopeEdit:
-    """
-    One edit of what a row allows, from a form: the scopes it took away and those it added (R254).
-
-    The form sends the list it loaded beside the list it saves, and the
-    difference is this edit. A store applies it to the scopes it holds AT
-    the write, inside :meth:`KeyringAdmin.update`'s one write, so a scope
-    another call allowed after the form loaded stays allowed, and one it
-    removed stays removed: only what this edit changed changes.
-
-    Attributes:
-        added: The scopes the edit added, each once.
-        removed: The scopes the edit took away, each once.
-        limit: The most the row may allow once the edit is applied.
-    """
-
-    added: Tuple[str, ...] = ()
-    removed: Tuple[str, ...] = ()
-    limit: int = 256
-
-    @classmethod
-    def between(cls, loaded: Iterable[str], saved: Iterable[str], limit: int = 256) -> 'ScopeEdit':
         """
-        The edit that turns the list a form loaded into the list it saves.
-
-        Args:
-            loaded: What the form loaded.
-            saved: What it saves.
-            limit: The most the row may allow once the edit is applied.
-
-        Returns:
-            The edit: the saved names not loaded, and the loaded names not saved.
-        """
-        loaded, saved = list(dict.fromkeys(loaded)), list(dict.fromkeys(saved))
-        return cls(
-            added=tuple(name for name in saved if name not in loaded),
-            removed=tuple(name for name in loaded if name not in saved),
-            limit=limit,
-        )
-
-    def apply(self, stored: Iterable[str]) -> List[str]:
-        """
-        The scopes a row allows after this edit: the stored ones it did not remove, then the ones it added, each once.
-
-        Args:
-            stored: What the row allows at the write.
-
-        Returns:
-            The new list (a store keeps it in its own canonical order).
+        Freeze the fields and the scopes, so a ref shared between threads cannot change under it.
 
         Raises:
-            ValueError: The list would hold more than :attr:`limit`.
+            TypeError: The scopes are not a map (a backend reads a stored list with ``scopes.read_map``).
         """
-        removed = set(self.removed)
-        result = list(dict.fromkeys([*(name for name in stored if name not in removed), *self.added]))
-        if len(result) > self.limit:
-            raise ValueError(f'A connection allows at most {self.limit} scopes, and this would make it {len(result)}')
-        return result
+        if self.scopes is not None and not isinstance(self.scopes, Mapping):
+            raise TypeError('AccountRef.scopes is a map of setting name to what the row allows there')
+        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields or {})))
+        object.__setattr__(self, 'scopes', frozen_map(self.scopes))
+
+
+#: The most characters a connection's name holds
+NAME_MAX = 64
+
+# The characters a cleaned name may hold, and its length
+_NAME = re.compile(r'[A-Za-z0-9 ._-]{1,%d}' % NAME_MAX)
+
+# A run of spaces, which a name keeps as one
+_SPACES = re.compile(r' +')
+
+
+def _spaced(value: str) -> str:
+    """
+    A name's spaces as it is kept: none leading or trailing, and each run of them one.
+
+    Args:
+        value: The name as given.
+
+    Returns:
+        The name with its spaces tidied.
+    """
+    return _SPACES.sub(' ', value.strip(' '))
+
+
+def clean_name(value: Any) -> str:
+    """
+    A connection's name as it is stored, from the name a person or a client gives.
+
+    Leading and trailing spaces are removed and a run of spaces becomes one.
+    What remains must be 1 to :data:`NAME_MAX` characters of ``A-Z``,
+    ``a-z``, ``0-9``, space, ``-``, ``_`` and ``.``. Both keyrings check a
+    name with this, so a name one accepts the other accepts too.
+
+    Args:
+        value: The name as given.
+
+    Returns:
+        The name as stored.
+
+    Raises:
+        ValueError: The name is not text, or what remains is not 1 to 64 of those characters.
+    """
+    cleaned = _spaced(value) if isinstance(value, str) else None
+    if cleaned is None or not _NAME.fullmatch(cleaned):
+        raise ValueError(f'A connection name is 1 to 64 letters, digits, spaces, "-", "_" or ".", not {value!r}')
+    return cleaned
+
+
+def name_key(name: str) -> str:
+    """
+    The form two connection names are compared in: their spaces as :func:`clean_name` keeps them, then case-folded.
+
+    Two names with one key are one name: an owner holds at most one connection
+    of a type under it, and a lookup by name finds the connection whose key
+    matches. It never raises. A name that could never be stored may still
+    fold to a stored name's key (``STRAßE`` folds to ``strasse``), so a
+    lookup checks the name with :func:`clean_name` first and finds nothing
+    for one it refuses (:meth:`KeyringBackend.named`).
+
+    Args:
+        name: A name, stored or looked up.
+
+    Returns:
+        The key; ``''``, which no stored name has, for a value that is not text.
+    """
+    return _spaced(name).casefold() if isinstance(name, str) else ''
+
+
+# A character the name rule refuses
+_NOT_IN_NAME = re.compile(r'[^A-Za-z0-9 ._-]')
+
+
+def standard_name(label: str) -> str:
+    """
+    A credential type's standard name: its label made a name the name rule keeps.
+
+    Each character :func:`clean_name` refuses becomes a space, then the result is
+    cleaned as a stored name is: ``SharePoint (app)`` gives ``SharePoint app``.
+
+    Args:
+        label: The type's label, as its node declares it.
+
+    Returns:
+        The name, as stored.
+
+    Raises:
+        ValueError: The label is not text, or what remains is not 1 to 64 characters.
+    """
+    return clean_name(_NOT_IN_NAME.sub(' ', label) if isinstance(label, str) else label)
+
+
+class SecretChanged(Exception):
+    """
+    A conditional secret edit (:attr:`SecretEdit.expect`) met a row that holds something else at the write.
+
+    Raised by :meth:`SecretEdit.apply` inside :meth:`KeyringAdmin.update`'s one write, and raised by the store as it
+    came: nothing is written. Its message names no field's value.
+    """
 
 
 @dataclass(frozen=True)
@@ -197,33 +256,47 @@ class SecretEdit:
     password beside its read-only user's and its client key's), and a form
     sends only the ones a person typed. A store applies this edit to the
     secret it holds AT the write, inside :meth:`KeyringAdmin.update`'s one
-    write, as it applies a :class:`ScopeEdit`, so a field another save set
-    meanwhile is kept too. An update that moves where the connection's key
+    write, so a field another save set meanwhile is kept too. An update that moves where the connection's key
     goes never comes as an edit: the held fields would reach the new place
     (``origins.KeyGuard``), so it replaces the secret whole (``secret``).
+
+    An edit may also be conditional on what the row holds at the write (``expect``): a sign-in's refresh stores
+    its renewed grant only while the row still holds the grant it renewed, so a sign-in or a Disconnect made while
+    the provider answered is kept. Applying such an edit to a row that holds something else raises
+    :class:`SecretChanged` inside the store's write, and the store writes nothing.
 
     Attributes:
         fields: The secret fields given, by name, each non-empty text.
         clear: The held optional secret fields the update removes, by name; never one of ``fields``. One the
             row does not hold removes nothing.
+        expect: The held secret fields the edit is conditional on, by name: each must be held with exactly this
+            value at the write, or not held at all when the value is None.
     """
 
     fields: Tuple[Tuple[str, str], ...] = ()
     clear: Tuple[str, ...] = ()
+    expect: Tuple[Tuple[str, Optional[str]], ...] = ()
 
     @classmethod
-    def of(cls, given: Mapping[str, str], clear: Iterable[str] = ()) -> 'SecretEdit':
+    def of(
+        cls, given: Mapping[str, str], clear: Iterable[str] = (), expect: Optional[Mapping[str, Optional[str]]] = None
+    ) -> 'SecretEdit':
         """
-        The edit an update's secret fields, and the ones it removes, make.
+        The edit an update's secret fields, the ones it removes and the held ones it is conditional on, make.
 
         Args:
             given: The secret fields given, by name.
             clear: The secret fields removed, by name.
+            expect: The held secret fields the edit applies only with, by name (None: not held); None for none.
 
         Returns:
-            The edit, its fields and the removed names each in name order.
+            The edit, its fields, removed names and expected fields each in name order.
         """
-        return cls(fields=tuple(sorted(given.items())), clear=tuple(sorted(set(clear))))
+        return cls(
+            fields=tuple(sorted(given.items())),
+            clear=tuple(sorted(set(clear))),
+            expect=tuple(sorted((expect or {}).items())),
+        )
 
     def apply(self, held: Mapping[str, str]) -> Dict[str, str]:
         """
@@ -234,19 +307,33 @@ class SecretEdit:
 
         Returns:
             The fields after the edit.
+
+        Raises:
+            SecretChanged: A field the edit expects is not held as it expects; the message names no value.
         """
+        if any(held.get(name) != value for name, value in self.expect):
+            raise SecretChanged('the connection changed since it was read')
         removed = set(self.clear)
         return {**{name: value for name, value in held.items() if name not in removed}, **dict(self.fields)}
+
+
+class KeyringOff(Exception):
+    """
+    The registered keyring is switched off: it holds no connection, so a lookup by name cannot be answered.
+
+    Raised by :meth:`KeyringBackend.named` of a keyring that is registered and off (a hosted server with no usable
+    master key), so the server says the node has no keyring rather than that the name finds nothing. Its message
+    says why the keyring is off.
+    """
 
 
 class KeyringBackend(Protocol):
     """
     A keyring store: the server's database in the cloud, a file on OSS.
 
-    Every method is synchronous. A choice is one level's (a person's, a
-    team's or the org's) row for one node of one pipeline; each level chooses
-    only among its own rows, and a run walks the levels. A requirement is
-    what one node of a pipeline needs: its credential type and scopes.
+    Every method is synchronous. A store holds connections alone: a node
+    names its connection in its own settings, and the server finds it by
+    that name (:meth:`named`).
     """
 
     def get(self, row_id: str) -> Optional[AccountRef]:
@@ -261,19 +348,36 @@ class KeyringBackend(Protocol):
         """
         ...
 
-    def usable(self, *, org_id: str, user_id: Optional[str], team_id: Optional[str], provider: str) -> List[AccountRef]:
+    def named(
+        self,
+        *,
+        org_id: str,
+        levels: Sequence[Tuple[str, str]],
+        provider: str,
+        name: str,
+    ) -> Optional[AccountRef]:
         """
-        The active rows of one credential type that a person may use.
+        The connection of one type a name finds: at the first level that holds one, whatever its status.
+
+        Names compare by :func:`name_key`. A connection that is not active is
+        answered, with its ``status``, and the levels after it are not read:
+        the caller refuses the run on it. A name :func:`clean_name` refuses
+        finds nothing, and so does an internal type (:func:`is_internal_type`).
 
         Args:
             org_id: The org.
-            user_id: The person, or None for a run with no person.
-            team_id: The person's home team (a run with no caller: the
-                publication's team), or None.
+            levels: The levels to look in, in order, each ``(kind, id)`` with
+                kind ``user``, ``team`` or ``org`` (an org's id is ``org_id``):
+                for a person their own, their home team's and their org's; a
+                run with no person passes fewer.
             provider: The credential type.
+            name: The name looked up.
 
         Returns:
-            Their own rows first, then their home team's, then the org's.
+            The connection, or None when no level holds one of that name.
+
+        Raises:
+            KeyringOff: The keyring is switched off.
         """
         ...
 
@@ -319,134 +423,6 @@ class KeyringBackend(Protocol):
 
         Returns:
             32 lowercase hex digits.
-        """
-        ...
-
-    def choice(self, *, org_id: str, owner_kind: str, owner_id: str, pipeline_key: str, node_id: str) -> Optional[str]:
-        """
-        The row one level chose for one node of one pipeline.
-
-        One level only: the walk from a person's own choice to their home
-        team's to the org's is the caller's (``task_credentials.select_account``),
-        one call per level.
-
-        Args:
-            org_id: The org.
-            owner_kind: The level: ``user``, ``team`` or ``org``.
-            owner_id: That user's, team's or org's id (an org's is ``org_id``).
-            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
-            node_id: The node's id in that pipeline.
-
-        Returns:
-            The row's id as stored (the row may since have been disabled:
-            :meth:`get` says whether it is usable), or None when that level
-            chose none.
-        """
-        ...
-
-    def set_choice(
-        self,
-        *,
-        org_id: str,
-        owner_kind: str,
-        owner_id: str,
-        pipeline_key: str,
-        node_id: str,
-        row_id: Optional[str],
-    ) -> None:
-        """
-        Keep, or clear, the row one level chose for one node of one pipeline, replacing an earlier choice.
-
-        A level chooses only its own rows: the row must be in ``org_id``, of
-        this owner (its scope kind and id are ``owner_kind`` and ``owner_id``)
-        and active, checked in the same write that keeps it. Whether the
-        caller may choose for this level (the person themselves, a team's
-        admin, an org admin) is the server's check, made before this call.
-
-        Args:
-            org_id: The org.
-            owner_kind: The level: ``user``, ``team`` or ``org``.
-            owner_id: That user's, team's or org's id (an org's is ``org_id``).
-            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
-            node_id: The node's id in that pipeline.
-            row_id: The row chosen, or None to clear the choice (clearing a
-                choice never made does nothing).
-
-        Raises:
-            ValueError: The owner, pipeline key or node id is not well formed.
-            KeyError: No such row of this owner (another owner's, another
-                org's and a missing one read the same), or the row is not
-                active.
-        """
-        ...
-
-    def choices_of(self, *, org_id: str, row_id: str) -> int:
-        """
-        How many node choices name one row: every level's, in every pipeline.
-
-        Args:
-            org_id: The caller's org: a row of another org counts none.
-            row_id: The row.
-
-        Returns:
-            The number of (level, pipeline, node) choices that name it.
-        """
-        ...
-
-    def put_requirements(
-        self,
-        *,
-        org_id: str,
-        pipeline_key: str,
-        nodes: Iterable[Mapping[str, Any]],
-        recorded_by: Optional[str] = None,
-    ) -> None:
-        """
-        Record what each credentialed node of one pipeline needs, replacing what the same recorder recorded for it.
-
-        Rows are unique per ``(org_id, pipeline_key, recorded_by, node_id)``
-        and replaced per ``(org_id, pipeline_key, recorded_by)``: two people
-        who validate the same dev pipeline (one ``dev:`` key, the project's)
-        each keep their own rows, and neither's call removes the other's.
-
-        Args:
-            org_id: The org.
-            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
-            nodes: One mapping per node that needs a credential: ``node_id``,
-                ``type`` (the credential type), ``scopes`` (a list: the
-                fixed names and targets the node needs), ``title`` (the
-                node's display title, ``''`` for none) and ``pipeline`` (the
-                pipeline's display name, ``''`` for none). A store keeps all
-                five and answers them from :meth:`requirements`: the Agent
-                Connections screens show the two names. Empty removes this
-                recorder's rows of the pipeline.
-            recorded_by: The person the rows are recorded for: the server
-                sends the caller's id for a dev pipeline (a ``dev:`` key),
-                whose rows only that person is shown, and None for a
-                published one, whose rows everyone in the org is shown.
-
-        Raises:
-            ValueError: The pipeline key, the recorder or a node is not well
-                formed, or a node id is given twice. Nothing is written.
-        """
-        ...
-
-    def requirements(self, *, org_id: str, pipeline_key: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        What the credentialed nodes of one pipeline, or of every pipeline of the org, need.
-
-        Args:
-            org_id: The org.
-            pipeline_key: Only this pipeline; None for all of the org's.
-
-        Returns:
-            One dict per row, by pipeline key and then in the order recorded
-            (pipeline order): ``pipeline_key``, ``node_id``, ``type``,
-            ``scopes``, ``title``, ``pipeline``, ``recorded_by`` (the
-            person's id, or None for rows nobody recorded) and
-            ``updated_at``. Every recorder's rows are answered: who is shown
-            which is the server's rule (``rrext_credentials`` ``agents``),
-            not the store's.
         """
         ...
 
@@ -504,8 +480,8 @@ class StoredRow(CreatedRow, Protocol):
         ...
 
     @property
-    def scopes(self) -> Sequence[str]:
-        """The scopes it holds."""
+    def scopes(self) -> Mapping[str, Any]:
+        """What it allows, by setting name (``ai.common.scopes``)."""
         ...
 
     @property
@@ -523,9 +499,21 @@ class StoredRow(CreatedRow, Protocol):
         """When it last changed, in the same forms as ``created_at``."""
         ...
 
+    @property
+    def revision(self) -> str:
+        """Which write of the row this is, as :attr:`AccountRef.revision`: what an editor loaded and saves against."""
+        ...
+
+
+class RevisionStale(ValueError):
+    """An update carried the revision its editor loaded, and the row has been written since: nothing is written."""
+
+    #: The argument the refusal names
+    field = 'revision'
+
 
 #: A check an update is held to inside the keyring's own write (``rrext_credentials`` ``update``): called with the
-#: row as it will be stored (its fields, scopes and status after the change, the scopes after a scope edit) and a
+#: row as it will be stored (its fields, scopes and status after the change) and a
 #: reader of the secret fields it will hold (a rotation's new ones, else those it keeps), which opens the secret only
 #: when the check asks. It raises to refuse the update, and the store then writes nothing. What a form saw when it
 #: loaded may be stale by the time it saves; this sees what the write is about to keep.
@@ -537,17 +525,15 @@ class KeyringAdmin(Protocol):
     """
     A keyring people can manage credentials in: implemented beside :class:`KeyringBackend` by the same store.
 
-    Five calls: :meth:`create`, :meth:`update`, :meth:`add_scopes`,
-    :meth:`delete` and :meth:`list`. The server checks, per subcommand, for
-    the calls that subcommand makes (``create``; ``list``; ``list`` and
-    ``update``; ``list`` and ``add_scopes``; ``list`` and ``delete``), so a
-    store with ``create`` alone still adds credentials. The server calls them
-    with keyword arguments only (``row_id`` aside, but for
-    :meth:`add_scopes`), off its event loop. :meth:`list` is asked for
-    everything the caller can see in their org (their own, their home team's
-    and the org's), with no role check; the command, not the store, decides
-    each row's ``canEdit``. :meth:`create`, :meth:`update`,
-    :meth:`add_scopes` and :meth:`delete` are called once the command has
+    Four calls: :meth:`create`, :meth:`update`, :meth:`delete` and
+    :meth:`list`. The server checks, per subcommand, for the calls that
+    subcommand makes (``create``; ``list``; ``list`` and ``update``; ``list``
+    and ``delete``), so a store with ``create`` alone still adds credentials.
+    The server calls them with keyword arguments only (``row_id`` aside), off
+    its event loop. :meth:`list` is asked for everything the caller can see
+    in their org (their own, their home team's and the org's), with no role
+    check; the command, not the store, decides each row's ``canEdit``.
+    :meth:`create`, :meth:`update` and :meth:`delete` are called once the command has
     checked that the caller may change at that scope (and, for a row, that
     they see it), under the roles of
     ``account.credential_scope_refusal``. The store checks no role: it checks
@@ -566,7 +552,7 @@ class KeyringAdmin(Protocol):
         secret: str,
         origin: str = '',
         fields: Optional[Mapping[str, Any]] = None,
-        scopes: Iterable[str] = (),
+        scopes: Optional[Mapping[str, Any]] = None,
         created_by: Optional[str] = None,
     ) -> CreatedRow:
         """
@@ -583,13 +569,13 @@ class KeyringAdmin(Protocol):
                 for a connection whose type's key is optional and left
                 empty. It may hold several fields (a login's password and its
                 read-only user's, an S3 session token): a node is handed every
-                one, except that a login with a read-only user is handed a
-                tier's user and password only when the row's scopes grant that
-                tier (``write``, ``read``).
+                one, except that a login with a read-only user is handed its
+                write login only when the row's ``mayWrite`` field is true.
             origin: The upstream origin it names, or ``''``; read as ``url``
                 by a type whose ``url`` the row leaves empty.
             fields: Its non-secret fields.
-            scopes: The scopes it holds.
+            scopes: What it allows, by setting name; None allows nothing.
+                Held to ``ai.common.scopes.map_problem``.
             created_by: The user adding it, for a store that records who
                 added a row (the SaaS keyring does; the file keyring keeps
                 no creator), or None when no person is known.
@@ -612,12 +598,12 @@ class KeyringAdmin(Protocol):
         secret: Optional[str] = None,
         origin: Optional[str] = None,
         fields: Optional[Mapping[str, Any]] = None,
-        scopes: Optional[Iterable[str]] = None,
+        scopes: Optional[Mapping[str, Any]] = None,
         status: Optional[str] = None,
-        scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
         row_check: Optional[RowCheck] = None,
         secret_edit: Optional[SecretEdit] = None,
+        revision: Optional[str] = None,
     ) -> StoredRow:
         """
         Change a row. Each argument left as None keeps its value.
@@ -641,14 +627,14 @@ class KeyringAdmin(Protocol):
                 and must be that form. With ``key_guard``, refused as
                 ``origins.KeyNotCarried`` when the update moves a sending
                 field on the row as stored then: the held fields would reach
-                the new place. Never given with ``secret``.
+                the new place. An edit with ``expect`` that meets a row
+                holding something else raises :class:`SecretChanged` as it
+                came, and nothing is written. Never given with ``secret``.
             origin: A new origin; ``''`` clears it.
             fields: New non-secret fields, replacing the old; ``{}`` clears them.
-            scopes: New scopes, replacing the old.
+            scopes: What it allows, by setting name, replacing the whole map;
+                ``{}`` allows nothing. The last write wins.
             status: A new status: ``active``, ``disabled`` or ``auth_required``.
-            scope_edit: An edit of the scopes, applied to those stored at the
-                write, in this same write (:meth:`ScopeEdit.apply`); never
-                given with ``scopes``.
             key_guard: The rules the update is held to (T1,
                 :class:`~ai.credentials.origins.KeyGuard`): a fields update without
                 a new key moves no stored key, and a key carried or cleared goes
@@ -662,58 +648,34 @@ class KeyringAdmin(Protocol):
                 store refuses the two together (``ValueError``).
             row_check: A check of the row as this write will store it
                 (:data:`RowCheck`), called inside this same write after the
-                change is applied (fields, scopes, a scope edit, a new
-                secret) and before anything is written: the row it would
+                change is applied (fields, scopes, a new secret) and before
+                anything is written: the row it would
                 keep, and a reader of the secret fields it would hold. What
                 it raises is raised as it came, and nothing is written.
+            revision: The row's revision the editor loaded (:attr:`StoredRow.revision`). Compared inside this
+                same write with the revision the row holds then; another means the row was written since, and
+                :class:`RevisionStale` is raised with nothing written. None writes whatever the row holds.
 
         Returns:
             The row as it is now.
 
         Raises:
             KeyError: No row of that org has this id.
+            RevisionStale: ``revision`` is not the row's revision at the write. Nothing is written.
             ValueError: An argument is not well formed, the new name is
                 taken, ``secret`` and ``secret_edit`` are both given, a
                 ``secret_edit`` meets a held secret that is not fields (with
-                ``field`` ``secretFields``), ``scopes`` and ``scope_edit`` are both given,
-                ``origin`` and ``key_guard`` are both given (with ``field``
-                ``origin``), or the edit would hold more than its limit (with
-                ``field`` ``scopes``), or ``key_guard`` refuses the update
+                ``field`` ``secretFields``), ``origin`` and ``key_guard`` are
+                both given (with ``field`` ``origin``), the scopes are not a
+                map a keyring stores (with ``field`` ``scopes``), or ``key_guard`` refuses the update
                 (``origins.KeyNotCarried`` or ``origins.KeyElsewhere``, raised
                 as it came). Nothing is written.
         """
         ...
 
-    def add_scopes(self, org_id: str, row_id: str, scopes: Sequence[str], max_scopes: int = 256) -> StoredRow:
-        """
-        Add scopes to what a row allows, in ONE write no other write can interleave with.
-
-        Inside that write the row's scopes as they are stored then are merged
-        with the given ones: the stored first, then the new, each once, in
-        that order. So a scope another call removed meanwhile stays removed,
-        and two calls at once both land. ``rrext_credentials`` ``allow`` is
-        this call; ``update`` with ``scopes`` replaces them instead.
-
-        Args:
-            org_id: The caller's org: a row of another org is not found.
-            row_id: The row's id.
-            scopes: The names and targets to add, each in :meth:`update`'s form.
-            max_scopes: The most the row may allow once they are added.
-
-        Returns:
-            The row as it is now, as :meth:`update` returns it.
-
-        Raises:
-            KeyError: No row of that org has this id (the file keyring's ``AccountNotFound``).
-            ValueError: With ``field`` ``scopes``: a scope is not well
-                formed, or the merge would hold more than ``max_scopes``.
-                Nothing is written.
-        """
-        ...
-
     def delete(self, row_id: str, *, org_id: str) -> None:
         """
-        Remove a row and every choice of it.
+        Remove a row.
 
         Args:
             row_id: The row's id.
@@ -816,8 +778,8 @@ CONNECTION_ID_CONTEXT = b'rocketride egress connection id v1'
 
 #: The credential type of the server's own internal rows: an org's run-log key, one row per generation, its secret
 #: the key (``ai.modules.task.run_log_seal``). A row of it is the server's alone: never listed or shown to a caller,
-#: never made, changed, chosen or deleted through the credentials commands, and never handed to a node, whatever a
-#: node's services file declares (:func:`is_internal_type`). No node declares it; the leading underscore keeps it
+#: never made, changed or deleted through the credentials commands, never found by name, and never handed to a node,
+#: whatever a node's services file declares (:func:`is_internal_type`). No node declares it; the leading underscore keeps it
 #: apart from every declared type's name.
 RUN_LOG_KEY_TYPE = '_rocketride_run_log_key'
 
@@ -830,8 +792,8 @@ def is_internal_type(provider: Any) -> bool:
     Whether ``provider`` is one of the server's own internal row types: a row of it is never a caller's or a node's.
 
     Every reader of the keyring outside the server's own users of a type (the run-log writer and replay) skips or
-    refuses such a row: the credentials commands' listing (``cmd_credentials._visible``), ``create``, ``choose`` and
-    the node fetch (``node_credentials``).
+    refuses such a row: the credentials commands' listing (``cmd_credentials._visible``), ``create``, the lookup by
+    name (:meth:`KeyringBackend.named`) and the node fetch (``node_credentials``).
 
     Args:
         provider: A row's credential type, or a type a request names.

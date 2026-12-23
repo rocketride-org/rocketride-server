@@ -43,6 +43,7 @@ import pytest
 from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
+from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
@@ -50,16 +51,19 @@ from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
+    CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
     SHARED_EXIT_CRASHED,
     SHARED_EXIT_START_FAILED,
     SHARED_EXIT_STOPPED,
     TaskEngine,
+    abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
     filter_subprocess_env,
     merge_status_notes,
+    named_by_node,
     presenting_credential,
     saas_pipeline_violation,
 )
@@ -136,9 +140,14 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._pipelineTraceLevel = None
     t._run_kind = 'dev'
     t._owner_kind = 'user'
+    # Started by a request, not on the deploy rail, as an interactive run's engine is
+    t._run_trigger = ''
     t._status = status if status is not None else SimpleNamespace(name='', state=0, exitMessage='')
+    t._control_notes = {}
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
+    # No profile session open on it, as __init__ leaves it
+    t.profiling = None
     t._status_updated = False
     t.info = {}
     # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
@@ -149,6 +158,10 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -824,6 +837,177 @@ def test_merge_status_notes_unkeyed_notes_keep_the_replace_semantics():
     assert merge_status_notes([webhook], [{'nodeId': '', 'x': 1}]) == [{'nodeId': '', 'x': 1}]
     # Two keyed notes of one node in one message: one note per node, the first
     assert merge_status_notes([], [{'nodeId': 'a', 'v': 1}, {'nodeId': 'a', 'v': 2}]) == [{'nodeId': 'a', 'v': 1}]
+
+
+def test_stamped_status_user_notes_isolate_per_control_and_preserve_engine_notes():
+    """Stamped monitorUser notes stay scoped to the owning control and clearing them preserves engine-level notes (R14-C01-18-b2)."""
+    t = _task(status=_make_status_for_update())
+    t.id = 'eng-1'
+    t.shared = False
+    t._holds = {'ctrl-a': True, 'ctrl-b': True}
+    t._control_notes = {}
+    t._launch_id = 1
+    t._trace_prefix = 'eng-1:1:'
+    t.trace_ref = lambda tid: f'eng-1:1:{tid}'
+
+    owners_map = {
+        'eng-1:1:10': SimpleNamespace(control_key='ctrl-a', conn_id=None, late=False),
+        'eng-1:1:11': SimpleNamespace(control_key='ctrl-a', conn_id=None, late=False),
+        'eng-1:1:20': SimpleNamespace(control_key='ctrl-b', conn_id=None, late=False),
+    }
+    t._server = SimpleNamespace(trace_owners=SimpleNamespace(owner=lambda wire: owners_map.get(wire)))
+
+    # Engine-level webhook note (unstamped)
+    webhook_note = {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/{address}'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'notes': [webhook_note]}})
+
+    # Control A emits a stamped note: visible only to A, never B
+    a_note = {'nodeId': 'probe_1', 'note': 'A-only'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [a_note]}})
+    assert t._status.notes == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note, a_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note]
+
+    # Control A clears via stamped empty list: clears A's per-control notes, preserves engine-level webhook note
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 11, 'notes': []}})
+    assert t._status.notes == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note]
+
+    # Control B emits its own stamped note: visible only to B
+    b_note = {'nodeId': 'probe_1', 'note': 'B-only'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 20, 'notes': [b_note]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Unkeyed per-control note lives alongside engine-level unkeyed webhook note (does not replace it)
+    unkeyed_a = {'note': 'A-unkeyed'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [unkeyed_a]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note, unkeyed_a]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Late stamped event/clear from a released control must NOT fall through to the sole remaining holder,
+    # even after trace_owners forgets A's owner record (unregister / grace expiry).
+    del owners_map['eng-1:1:10']
+    del t._holds['ctrl-a']
+    t._control_notes.pop('ctrl-a', None)
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': []}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+    TaskEngine._update_status(
+        t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
+    )
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Verify TaskControl.project_status for B still presents only B's note + engine note
+    from ai.modules.task.task_control import TaskControl
+
+    ctrl_b = TaskControl()
+    ctrl_b.key = 'ctrl-b'
+    ctrl_b.id = 'ctrl-b'
+    ctrl_b.address = 'org.projB.webhook_1'
+    ctrl_b.project_id = 'projB'
+    ctrl_b.source = 'webhook_1'
+    ctrl_b.pipeline = {'name': 'Pipe B'}
+    ctrl_b.engine_starting = False
+    ctrl_b.task = t
+    assert ctrl_b.project_status({'notes': t._status.notes}, shared=False)['notes'] == [
+        {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/org.projB.webhook_1'},
+        b_note,
+    ]
+
+    # Self-driven source engines (scans, listeners) own their engine exclusively and call getPipe()
+    # without a trace_owners claim, so an unclaimed stamped note routes to the sole running holder.
+    t.self_driven = True
+    src_note = {'nodeId': 'scan_1', 'note': 'source-work'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 99, 'notes': [src_note]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note, src_note]
+
+    # _reset_status clears both engine-level and per-control notes
+    TaskEngine._reset_status(t)
+    assert t._status.notes == []
+    assert t._control_notes == {}
+
+
+@pytest.mark.asyncio
+async def test_unowned_traced_status_user_note_drops_detail_routing_and_run_log():
+    """A late traced apaevt_status_user note from a released control neither delivers DETAIL nor logs to a sibling control."""
+    t = _task(status=_make_status_for_update())
+    t.id = 'eng-1'
+    t.shared = False
+    t.self_driven = False
+    t._holds = {'ctrl-b': True}
+    t._control_notes = {}
+    t._launch_id = 1
+    t._trace_prefix = 'eng-1:1:'
+    t.trace_ref = lambda tid: f'eng-1:1:{tid}'
+
+    ctrl_b = SimpleNamespace(
+        key='ctrl-b',
+        id='ctrl-b',
+        project_id='projB',
+        source='webhook_1',
+        task=t,
+        engine_starting=False,
+        on_event=AsyncMock(),
+    )
+    t._server = SimpleNamespace(
+        trace_owners=SimpleNamespace(owner=lambda _wire: None),
+        control_by_key=lambda key: ctrl_b if key == 'ctrl-b' else None,
+        emit_ops=AsyncMock(),
+    )
+    writer = SimpleNamespace(record=MagicMock())
+    t._run_logs = {'ctrl-b': writer}
+
+    # On a non-self-driven private engine, an unowned traced note must not leak to B's detail stream or run log.
+    await TaskEngine.on_event(
+        t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
+    )
+    assert t._control_notes == {}
+    ctrl_b.on_event.assert_not_awaited()
+    writer.record.assert_not_called()
+
+    # On a self-driven private engine with a single holder, an unclaimed traced note still routes to that holder.
+    from ai.modules.task.task_engine import EVENT_TYPE
+
+    t.self_driven = True
+    assert TaskEngine._route(t, EVENT_TYPE.DETAIL, 'apaevt_status_user', {'traceId': 'eng-1:1:99'}) == [
+        ('ctrl-b', None, False)
+    ]
+
+
+def test_project_status_merges_per_control_notes_and_expands_placeholders():
+    """TaskControl.project_status merges per-control notes on private engines, expands placeholders, and scrubs on shared/moved."""
+    from ai.modules.task.task_control import TaskControl
+
+    t = _task(status=_make_status_for_update())
+    t.shared = False
+    t._control_notes = {'ctrl-a': [{'nodeId': 'db_1', 'address': '{address}', 'project': '{project_id}'}]}
+    t._status.notes = [{'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/{address}'}]
+
+    ctrl_a = TaskControl()
+    ctrl_a.key = 'ctrl-a'
+    ctrl_a.id = 'ctrl-a'
+    ctrl_a.address = 'org.projA.webhook_1'
+    ctrl_a.project_id = 'projA'
+    ctrl_a.source = 'webhook_1'
+    ctrl_a.pipeline = {'name': 'Pipe A'}
+    ctrl_a.engine_starting = False
+    ctrl_a.task = t
+
+    body = ctrl_a.project_status({'notes': t._status.notes}, shared=False)
+    assert body['notes'] == [
+        {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/org.projA.webhook_1'},
+        {'nodeId': 'db_1', 'address': 'org.projA.webhook_1', 'project': 'projA'},
+    ]
+
+    # Shared engine scrubs notes to []
+    shared_body = ctrl_a.project_status({'notes': t._status.notes}, shared=True, in_flight=0)
+    assert shared_body['notes'] == []
+
+    # Moved control does not pull per-control notes from the old engine
+    ctrl_a.moved_to = SimpleNamespace(key='enginehash:new')
+    moved_body = ctrl_a.project_status({'notes': []}, shared=False)
+    assert moved_body['notes'] == []
 
 
 def test_update_status_info_event_merges_into_info_dict():
@@ -2959,6 +3143,78 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# _runs_own_source / _metrics_identity — who a self-driven engine's run is billed to
+# ---------------------------------------------------------------------------
+
+
+def test_a_private_listeners_run_is_busy_and_billed_to_its_owner(monkeypatch):
+    """A private listener engine runs its own source: 1.5 s of CPU with no request in flight is billed to its owner.
+
+    The engine's metrics are built as ``start_task`` builds them: ``own_source``
+    from ``_runs_own_source`` and the identity from ``_metrics_identity``.
+    After service-up one sample measures 1500 ms with no request in flight;
+    at 0.001 tokens per ms the owner (user-1, team-1, org-1) is debited 1.5
+    tokens of ``cpu_utilization``.
+    """
+    from ai.modules.task import task_engine, task_metrics
+
+    t = _task(pipeline={'schema': 2, 'components': [{'id': 'src-id', 'provider': 'telegram'}]})
+    t.self_driven = True
+    t.app_id = ''
+    import rocketlib
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
+    monkeypatch.setattr(
+        task_engine.node_store,
+        'served',
+        lambda provider: {'sourceKind': 'listener'} if provider == 'telegram' else None,
+    )
+    own_source = TaskEngine._runs_own_source(t)
+    assert own_source is True
+
+    fake_psutil = MagicMock()
+    fake_psutil.cpu_count = MagicMock(return_value=4)
+    monkeypatch.setattr(task_metrics, 'psutil', fake_psutil)
+    debit = AsyncMock(return_value=True)
+    account = MagicMock(apply_debit=debit)
+    account.get_billing_rates.return_value = {'cpu_compute': 0.001}
+    monkeypatch.setitem(sys.modules, 'ai.account', MagicMock(account=account))
+    status = SimpleNamespace(
+        metrics=SimpleNamespace(
+            cpu_percent=0.0,
+            cpu_memory_mb=0.0,
+            gpu_memory_mb=0.0,
+            gpu_percent=None,
+            peak_cpu_percent=0.0,
+            peak_cpu_memory_mb=0.0,
+            peak_gpu_memory_mb=0.0,
+            avg_cpu_percent=0.0,
+            avg_cpu_memory_mb=0.0,
+            avg_gpu_memory_mb=0.0,
+        ),
+        tokens=SimpleNamespace(
+            cpu_utilization=0.0, cpu_memory=0.0, gpu_memory=0.0, gpu_inference=0.0, custom={}, total=0.0
+        ),
+    )
+    metrics = task_metrics.TaskMetrics(
+        pid=1234,
+        task_status=status,
+        own_pipes=True,
+        own_source=own_source,
+        **TaskEngine._metrics_identity(t),
+    )
+    metrics.set_service_up(True)
+    metrics._sample_cpu_ms = 1500.0
+    metrics._accumulate_sample(0.25)  # no request in flight
+    asyncio.run(metrics._report_to_billing_system())
+
+    lines = {call.kwargs['description']: call.kwargs for call in debit.await_args_list}
+    assert lines['cpu_utilization']['amount'] == pytest.approx(1.5)
+    assert (lines['cpu_utilization']['org_id'], lines['cpu_utilization']['user_id']) == ('org-1', 'user-1')
+    assert lines['cpu_utilization']['team_id'] == 'team-1'
+
+
+# ---------------------------------------------------------------------------
 # _accumulate_analytics — run analytics in the status body
 # ---------------------------------------------------------------------------
 
@@ -3647,12 +3903,13 @@ def test_cap_trace_payload_leaves_unserializable_payloads_alone():
 # ---------------------------------------------------------------------------
 
 
-def _event_task(run_kind='dev'):
-    """A Task wired far enough to run on_event, with the handlers stubbed."""
+def _event_task(trigger='', shared=False):
+    """A Task wired far enough to run on_event, with the handlers stubbed (a private engine started by a request)."""
     from unittest.mock import AsyncMock
 
     t = _task()
-    t._run_kind = run_kind
+    t._run_trigger = trigger
+    t.shared = shared
     t._last_pipeline_event = 0.0
     t._status_trace = []
     # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
@@ -3679,8 +3936,8 @@ def _event_task(run_kind='dev'):
         'apaevt_trace',
     ],
 )
-async def test_on_event_engine_event_records_pipeline_activity_for_a_dev_task(event_type):
-    """Pipeline work is activity: a dev task mid-turn is not idle (its controls read the stamp)."""
+async def test_on_event_engine_event_records_pipeline_activity_on_a_private_engine(event_type):
+    """Pipeline work is activity of a private engine off the deploy rail: mid-turn it is not idle."""
     t = _event_task()
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
@@ -3737,9 +3994,14 @@ async def test_on_event_debugger_passthrough_does_not_count_as_activity():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('event_type', ['apaevt_status_counts', 'apaevt_sse', 'apaevt_trace'])
-async def test_on_event_never_counts_as_activity_for_a_deploy_run(event_type):
-    """A deploy run's ttl is a wall-clock window, not an idle timeout."""
-    t = _event_task(run_kind='deploy')
+@pytest.mark.parametrize(
+    'engine',
+    [{'trigger': 'schedule'}, {'trigger': 'manual'}, {'shared': True}],
+    ids=['schedule', 'run-now', 'shared'],
+)
+async def test_on_event_is_no_activity_of_a_deploy_rail_or_a_shared_engine(event_type, engine):
+    """A deploy-rail run's ttl is its run window, and a shared engine counts its holders' requests only."""
+    t = _event_task(**engine)
 
     await TaskEngine.on_event(t, {'event': event_type, 'body': {}})
 
@@ -3868,6 +4130,10 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t._server.broadcast_task_event = AsyncMock()
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_logs_ending = False
     t._run_log_failed = set()
@@ -4467,6 +4733,130 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
     t._server.engine_crashed.assert_called_once_with(t)
 
 
+_RESOLVER = 'Error*Failed to compile constraints: × No solution found when resolving dependencies*depends.py:1'
+_REFUSAL = 'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+
+
+@pytest.mark.parametrize(
+    'errors, warnings, said',
+    [
+        # A refused start: the resolver's error comes first, the refusal naming the node after it
+        ([_RESOLVER], [_REFUSAL], _REFUSAL),
+        ([_RESOLVER, 'Error*later*x:1'], ['Warning*other*x:1', _REFUSAL, 'Warning*after*x:1'], _REFUSAL),
+        # Two refusals: the last one is what the run last said
+        (
+            [],
+            [_REFUSAL, 'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3'],
+            'Warning*Refusing to run: node b could not be fetched (gone)*node.py:3',
+        ),
+        # No refusal: the last error, else the last warning, as before
+        (['Error*first*x:1', 'Error*last*x:1'], ['Warning*w*x:1'], 'Error*last*x:1'),
+        ([], ['Warning*one*x:1', 'Warning*two*x:1'], 'Warning*two*x:1'),
+        ([], [], None),
+        (None, None, None),
+    ],
+)
+def test_the_abnormal_end_reason_prefers_the_runs_refusal(errors, warnings, said):
+    assert abnormal_end_reason(errors, warnings) == said
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_is_logged_at_the_default_level_naming_the_refusal(monkeypatch):
+    """A refused start is a warning on the server log, whose reason is the refusal naming the node."""
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.debug_task_message = MagicMock()
+    t._status.errors = [_RESOLVER]
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 1: {_REFUSAL}']
+    t.debug_task_message.assert_any_call(f'terminated abnormally with exit code 1: {_REFUSAL}')
+
+
+@pytest.mark.parametrize(
+    'text, providers, named',
+    [
+        # The run's node, by the folder it unpacks it into, is named by its id
+        (_REFUSAL, ['rocketride.qa'], _REFUSAL.replace('rocketride__qa', 'rocketride.qa')),
+        # Only whole names: a longer folder of another node keeps its own id, a node the run lacks is untouched
+        (
+            'a rocketride__qa_x and rocketride__qa then acme__b',
+            ['rocketride.qa', 'rocketride.qa_x'],
+            'a rocketride.qa_x and rocketride.qa then acme__b',
+        ),
+        ('xrocketride__qa', ['rocketride.qa'], 'xrocketride__qa'),
+        # An id with no dot is its own folder; no node, no change
+        ('llm_x cannot be installed', ['llm_x'], 'llm_x cannot be installed'),
+        (_REFUSAL, [], _REFUSAL),
+    ],
+)
+def test_a_runs_node_folder_is_logged_as_the_nodes_id(text, providers, named):
+    assert named_by_node(text, providers) == named
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_names_the_node_by_its_id(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [_REFUSAL]
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: '
+        'Warning*Refusing to run: rocketride.qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_abnormal_end_that_said_nothing_is_logged_with_its_exit_code(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(3, was_running=False)
+    await TaskEngine._terminated(t)
+    assert warned == [f'Task {t.id} terminated abnormally with exit code 3']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['completed', 'stopped', 'crashed'])
+async def test_other_ends_add_no_abnormal_end_warning(monkeypatch, kind):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(0 if kind == 'completed' else 1)
+    t._status.warnings = [_REFUSAL]
+    if kind == 'stopped':
+        t._stop_reason = 'user'
+    if kind == 'crashed':
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    assert not [w for w in warned if 'terminated abnormally' in w]
+
+
+@pytest.mark.asyncio
+async def test_the_abnormal_end_warning_is_masked(monkeypatch):
+    import ai.modules.task.task_engine as engine
+
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1, was_running=False)
+    t._status.warnings = ['Warning*Refusing to run: key sk-secret-value leaked*node.py:2']
+    t.masked_log_line = lambda text: text.replace('sk-secret-value', '***')
+    await TaskEngine._terminated(t)
+    assert warned == [
+        f'Task {t.id} terminated abnormally with exit code 1: Warning*Refusing to run: key *** leaked*node.py:2'
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
@@ -4568,6 +4958,265 @@ async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monk
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+def _stoppable_task():
+    """Minimal running TaskEngine stub with a mock launch that exits on terminate()."""
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    t._in_flight = 0
+    t._in_flight_zero = None
+    t._drain_aborted = False
+    exited = asyncio.Event()
+
+    def _terminate():
+        t._launch.returncode = 0
+        t._status.state = TASK_STATE.COMPLETED.value
+        exited.set()
+
+    t._launch = SimpleNamespace(
+        returncode=None,
+        terminate=MagicMock(side_effect=_terminate),
+        kill=MagicMock(side_effect=_terminate),
+        wait=exited.wait,
+    )
+    return t
+
+
+@pytest.mark.asyncio
+async def test_stop_task_drains_in_flight_request_before_terminate(monkeypatch):
+    """Graceful stop waits for in-flight requests to finish before sending SIGTERM and rejects new sends."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 2.0)
+    t = _stoppable_task()
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def in_flight():
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            entered.set()
+            await release.wait()
+
+    req = asyncio.create_task(in_flight())
+    await entered.wait()
+
+    stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+    await asyncio.sleep(0.02)
+    assert t.state is EngineState.STOPPING
+    assert not t._is_terminating
+    t._launch.terminate.assert_not_called()
+
+    with pytest.raises(RuntimeError, match='terminating'):
+        await TaskEngine._send_data(t, {'command': 'rrext_data', 'arguments': {}})
+
+    release.set()
+    await req
+    await asyncio.wait_for(stop, timeout=2.0)
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_task_drain_respects_timeout_and_non_graceful_interrupts(monkeypatch):
+    """After drain expiry stop_task still sends SIGTERM with a full grace window before kill, and defaults off."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+    t = _stoppable_task()
+    with TaskEngine.request_in_flight(t, 'ctrl-1'):
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user', graceful=True), timeout=2.0)
+    t._launch.terminate.assert_called_once()
+    t._launch.kill.assert_not_called()
+
+    # If the engine ignores SIGTERM after drain expiry, stop_task waits the full grace window before kill().
+    grace = 0.08
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', grace)
+    t_stuck = _stoppable_task()
+    exited = asyncio.Event()
+    events: list[tuple[str, float]] = []
+    loop = asyncio.get_running_loop()
+
+    def _ignore_term():
+        events.append(('terminate', loop.time()))
+
+    def _force_kill():
+        events.append(('kill', loop.time()))
+        t_stuck._launch.returncode = -9
+        t_stuck._status.state = TASK_STATE.COMPLETED.value
+        exited.set()
+
+    t_stuck._launch = SimpleNamespace(
+        returncode=None,
+        terminate=MagicMock(side_effect=_ignore_term),
+        kill=MagicMock(side_effect=_force_kill),
+        wait=exited.wait,
+    )
+    with TaskEngine.request_in_flight(t_stuck, 'ctrl-1'):
+        await asyncio.wait_for(TaskEngine.stop_task(t_stuck, reason='user', graceful=True), timeout=2.0)
+    assert [name for name, _ in events] == ['terminate', 'kill']
+    assert events[1][1] - events[0][1] >= grace * 0.8
+
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
+    t2 = _stoppable_task()
+    with TaskEngine.request_in_flight(t2, 'ctrl-1'):
+        # Default graceful=False skips drain even when reason='user' (e.g. caller-supplied stop_engine reason)
+        await asyncio.wait_for(TaskEngine.stop_task(t2, reason='user'), timeout=2.0)
+    t2._launch.terminate.assert_called_once()
+
+    t3 = _stoppable_task()
+    with TaskEngine.request_in_flight(t3, 'ctrl-1'):
+        graceful = asyncio.create_task(TaskEngine.stop_task(t3, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        t3._launch.terminate.assert_not_called()
+        revoked = asyncio.create_task(TaskEngine.stop_task(t3, reason='connection revoked'))
+        await asyncio.wait_for(asyncio.gather(graceful, revoked), timeout=2.0)
+    t3._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
+    """Cancelling during drain terminates the subprocess; _teardown wakes a waiting drain immediately."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
+    t = _stoppable_task()
+    with TaskEngine.request_in_flight(t, 'ctrl-1'):
+        stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        stop.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stop
+    assert t._is_terminating is True
+    t._launch.terminate.assert_called_once()
+
+    t2 = _stoppable_task()
+    with TaskEngine.request_in_flight(t2, 'ctrl-1'):
+        stop2 = asyncio.create_task(TaskEngine.stop_task(t2, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        t2._launch.returncode = 0
+        await TaskEngine._teardown(t2)
+        await asyncio.wait_for(stop2, timeout=2.0)
+    assert t2._drain_aborted is True
+
+    # S5: stop_engine with caller-supplied reason='user' still stops non-gracefully
+    from ai.modules.task.task_server import TaskServer
+
+    t3 = SimpleNamespace(holds=frozenset())
+    ts = SimpleNamespace(
+        _engines=SimpleNamespace(get=lambda _k: t3, unregister=lambda _e: None),
+        _task_control={},
+        _engine_unavailable={},
+        _engines_stopping=set(),
+        _drop_engine=lambda _e: None,
+        debug_message=lambda _m: None,
+        _stop_engine_now=AsyncMock(),
+    )
+    await TaskServer.stop_engine(ts, 'k', 'user')
+    ts._stop_engine_now.assert_awaited_once_with(t3, 'user')
+
+
+@pytest.mark.asyncio
+async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
+    """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    t = _stoppable_task()
+    t.state = EngineState.STOPPING
+    t._is_terminating = False
+    t._drain_aborted = False
+    t._channel_signalled = False
+    t._data_lock = asyncio.Lock()
+    t._data_token = 'tok'
+    t._bindings = {'cid-1': SimpleNamespace(control_key='ctrl-1')}
+    t.trace_ref = lambda _n: 'prefix/0'
+    t._data_client = SimpleNamespace(
+        dap_request=AsyncMock(return_value={'success': True, 'body': {'ok': True}}),
+        did_fail=lambda _r: False,
+        build_event=lambda name, body: {'event': name, 'body': body},
+        _send=AsyncMock(),
+    )
+
+    for rejected in (
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'open', '_caller': {'correlationId': 'cid-1'}}},
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'process', '_caller': {'correlationId': 'cid-1'}}},
+        {
+            'command': 'rrext_process',
+            'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'unknown'}},
+        },
+    ):
+        with pytest.raises(RuntimeError, match='terminating'):
+            await TaskEngine._send_data(t, rejected)
+
+    cont = {
+        'command': 'rrext_process',
+        'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'cid-1'}},
+    }
+    resp = await TaskEngine._send_data(t, cont)
+    assert resp == {'success': True, 'body': {'ok': True}}
+
+    t._is_terminating = True
+    with pytest.raises(RuntimeError, match='terminating'):
+        await TaskEngine._send_data(t, cont)
+
+
+@pytest.mark.asyncio
+async def test_stop_task_rechecks_in_flight_after_drain_wake(monkeypatch):
+    """If a continuation enters request_in_flight after zero.set() before stop_task resumes, stop_task keeps waiting."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 5.0)
+    t = _stoppable_task()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    second_started = asyncio.Event()
+
+    async def first_and_continuation():
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            await release_first.wait()
+        # Same event-loop turn as zero.set(): continuation enters before stop_task resumes.
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            second_started.set()
+            await release_second.wait()
+
+    work = asyncio.create_task(first_and_continuation())
+    await asyncio.sleep(0)
+
+    stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+    await asyncio.sleep(0.02)
+    t._launch.terminate.assert_not_called()
+
+    release_first.set()
+    await second_started.wait()
+    await asyncio.sleep(0.02)
+    assert t._in_flight == 1
+    t._launch.terminate.assert_not_called()
+
+    release_second.set()
+    await asyncio.gather(work, asyncio.wait_for(stop, timeout=2.0))
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_release_hold_drains_before_releasing_last_hold_when_graceful():
+    """Graceful release of the last hold stops and drains the engine before engine.release() closes bindings."""
+    from ai.modules.task.task_server import TaskServer
+
+    order = []
+    engine = SimpleNamespace(holds={'ctrl-1'}, is_live=True)
+
+    def _release(key):
+        order.append(('release', key))
+        engine.holds.discard(key)
+        return len(engine.holds)
+
+    engine.release = _release
+
+    async def _stop(eng, reason, *, graceful=False):
+        order.append(('stop', graceful))
+        assert ('ctrl-1' in eng.holds) is graceful
+
+    ts = SimpleNamespace(_stop_engine_now=_stop)
+    control = SimpleNamespace(key='ctrl-1', draining=[])
+    await TaskServer.release_hold(ts, engine, control, 'user', graceful=True)
+    assert order == [('stop', True), ('release', 'ctrl-1')]
+
+    order.clear()
+    engine.holds = {'ctrl-1'}
+    await TaskServer.release_hold(ts, engine, control, 'ops', graceful=False)
+    assert order[0] == ('release', 'ctrl-1')
+    assert order[1][0] == 'stop'
 
 
 @pytest.mark.asyncio
@@ -4748,6 +5397,10 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     t._holds = {'starter-key': False, 'other-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     if exit_event is not None:
         await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
@@ -4783,6 +5436,10 @@ async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_
     t._holds = {'other-key': False}
     t._first_holder = first_holder
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4806,6 +5463,10 @@ async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence
     t._holds = {}
     t._first_holder = ''
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4824,6 +5485,10 @@ async def test_a_private_engines_end_records_nothing(monkeypatch):
     t = _ending_task(1)
     t._server.broadcast_server_event = AsyncMock()
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await TaskEngine._terminated(t)
@@ -4860,6 +5525,10 @@ async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_te
     t._holds = {'starter-key': False}
     t._first_holder = 'starter-key'
     t._run_logs = {}
+    t._run_log_streams = {}
+    t._run_logs_left = {}
+    t._run_logs_borrowed = {}
+    t._run_logs_left_borrowed = {}
 
     await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
     await asyncio.wait_for(TaskEngine._terminated(t), 5)
@@ -5620,12 +6289,12 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
-@pytest.mark.parametrize(('kind', 'expected'), [('listener', False), ('scan', True)])
+@pytest.mark.parametrize(('kind', 'expected'), [('listener', True), ('scan', True)])
 async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, kind, expected):
-    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, by its kind.
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics of the engine a run launches bill its own source's run.
 
-    A private engine bills its whole run only when its entry source is a scan
-    (``own_source``): a listener is never billed its idle CPU, and a scan is.
+    A private self-driven engine bills its whole run (``own_source``),
+    a listener's as a scan's.
     """
     import ai.account
     import rocketlib
@@ -6180,6 +6849,88 @@ async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_it
         assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
     else:
         assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_a_runtime_masks_with_the_engine_and_a_failed_start_is_logged_masked(monkeypatch):
+    """
+    The runtime is handed the engine's own mask (LaunchSpec.scrub); the engine's line of a failed start is masked too.
+
+    The runtime's mask also masks a tail that begins a held value: what it read may end inside one. The engine's line
+    is masked before the teardown, which stops masking the values of a control that let go during the start.
+    """
+    held, left = 'placeholder-held-000001', 'placeholder-left-000002'
+    credential_scrub.register_values('ctl-held', [held])
+    credential_scrub.register_values('ctl-left', [left])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._lingering = {'ctl-left'}
+        t._terminated = AsyncMock(side_effect=t._lingering.clear)
+        t._launcher = SimpleNamespace(
+            isolated=True,
+            name='docker',
+            task_data_path='/data',
+            start=AsyncMock(side_effect=RuntimeError(f'the task wrote {held} and {left}')),
+        )
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+        spec = t._launcher.start.call_args.args[0]
+        assert spec.scrub == t.masked_cut_text
+        assert spec.scrub(f'the task wrote {held} and {held[:17]}') == 'the task wrote *** and ***'
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert "Task startup failed: RuntimeError('the task wrote *** and ***')" in lines
+        assert not [line for line in lines if held in line or left in line]
+    finally:
+        credential_scrub.release_control('ctl-held')
+        credential_scrub.release_control('ctl-left')
+
+
+@pytest.mark.parametrize(
+    ('into', 'masked'),
+    [(8, True), (2, False)],
+    ids=['a-start-long-enough-to-mask', 'a-start-too-short-to-mask'],
+)
+async def test_a_failed_start_masks_only_the_first_characters_of_its_error(monkeypatch, into, masked):
+    """
+    The engine's line of a failed start masks only the error's first ``CONST_STARTUP_FAILURE_KEPT`` characters.
+
+    The mask runs before the teardown, on the loop that serves every other request, so its work stays small however
+    large the error is (a runtime's diagnostic it passes on whole). The line says how much more there was, and a value
+    the cut splits never shows: a start of it of ``MIN_TAIL`` characters or more is masked, a shorter one is left out
+    with the characters before it.
+    """
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        t, _ = _startable_task(monkeypatch)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock()
+        before = 'x' * (CONST_STARTUP_FAILURE_KEPT - len("RuntimeError('") - into)
+        error = RuntimeError(f'{before}{held}{"y" * 50000}')
+        first = f"RuntimeError('{before}{held[:into]}"
+        if masked:
+            shown, more = f"RuntimeError('{before}{credential_scrub.MASK}", len(repr(error)) - len(first)
+        else:
+            left_out = credential_scrub.MIN_TAIL - 1
+            shown, more = first[:-left_out], len(repr(error)) - len(first) + left_out
+        start = AsyncMock(side_effect=error)
+        t._launcher = SimpleNamespace(isolated=True, name='docker', task_data_path='/data', start=start)
+        read = []
+
+        def spy(real):
+            return lambda text, keys: read.append(len(text)) or real(text, keys)
+
+        monkeypatch.setattr(credential_scrub, 'mask', spy(credential_scrub.mask))
+        monkeypatch.setattr(credential_scrub, 'mask_cut', spy(credential_scrub.mask_cut))
+
+        with pytest.raises(RuntimeError):
+            await TaskEngine.start_task(t)
+
+        lines = [call.args[0] for call in t.debug_message.call_args_list]
+        assert f'Task startup failed: {shown}... ({more} more characters not shown)' in lines
+        assert max(read) <= CONST_STARTUP_FAILURE_KEPT
+    finally:
+        credential_scrub.release_control('ctl-held')
 
 
 async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):

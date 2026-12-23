@@ -228,22 +228,42 @@ or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
 The node has no host, user or password field. Its service declares a `mysql`
 credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
-keyring: add one in Settings → Agent Connections with the server's host, port,
-user and password and the databases it may open, then choose it for the node
-(for yourself, your team or the workspace). The node fetches the connection when
+keyring: add one in Settings → Agent Connections with the server's host, user
+and password and the databases it may open (the port, 3306 unless you change
+it, the read-only login and the TLS settings are under More options), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when
 the pipeline starts and logs in to the server with its user and password, and
 its TLS settings and certificates.
 
 The connection must allow the node's database, and the server checks it when
-the pipeline starts. After the login, `USE other_db` (or a statement naming
-`other_db.table`) is not stopped: the database user's own grants are the real
-boundary. Give the connection's
-user privileges on the databases the node may reach and no others. The node
-asks for the connection's write tier (it inserts rows); a connection with a
-separate read-only user gives that user only to a node that asks for reads.
+the pipeline starts. Leave the node's database empty to use the one its
+connection allows.
 
-A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+When the connection allows only some databases, the node also reads every
+statement it is about to send (a generated query, or one sent with `execute`)
+for the databases it names: a qualified table (`payroll.salaries`), a
+three-part column, a qualified routine or sequence, `USE`, a `DATABASE` or
+`SCHEMA` statement and `SHOW ... FROM`. A statement naming one the connection
+does not allow (`information_schema` and `mysql` included) is refused before it
+is sent, with `<connection> (<whose>) does not allow <database>`. Quotes,
+backticks, comments and the executed comments (`/*! ... */`) are read as the
+server reads them, with and without `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES`;
+a statement the node cannot read that way (an unclosed string, `PREPARE` or
+`EXECUTE`, a name of four parts) is refused while the connection is limited.
+This check reads only what the node already holds: it asks nothing of the
+server or the database. It is a check the node makes, not a wall: nodes are
+trusted to make it, and the database user's own grants remain the real
+boundary. Give the connection's users privileges on the databases the node may
+reach and no others.
+
+Reads use the connection's read-only user when it has one and its main user
+otherwise; writes use the main user and need **May write**, which a new
+connection has on. With May write on and a read-only user given, the node's
+generated queries run as the read-only user, and its inserts and `execute`
+statements as the main user. With May write off the node refuses to insert
+rows, and `execute` refuses anything but one `SELECT`, before anything is sent.
+
+A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"), and so is one
 whose connection does not allow the node's database.
 
 ## Limitations
@@ -356,22 +376,21 @@ Everything above holds for it.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
-| `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `mysql.profile` | `string` |  | `"default"` |
-| `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 
 ### MariaDB (`services.mariadb.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `mysql.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `mysql.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"database"` |
-| `mysql.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `mysql.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `mysql.table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 
 ## Dependencies
 

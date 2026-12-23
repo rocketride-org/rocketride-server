@@ -24,22 +24,44 @@
 
 import { DAPMessage, TransportCallbacks } from '../types';
 
-const SENSITIVE_PROTOCOL_KEYS = new Set([
-	'apikey',
-	'rocketrideapikey',
+export const SENSITIVE_PROTOCOL_KEYS: ReadonlySet<string> = new Set([
 	'auth',
 	'authorization',
-	'accesstoken',
-	'refreshtoken',
-	'usertoken',
 	'credential',
 	'credentials',
-	'password',
-	'secret',
 	'secretfields',
-	'clientsecret',
 	'verifier',
+	'apikeyid',
+	'keyid',
+	'pat',
+	'cookie',
+	'accountkey',
+	'sshkey',
+	'sslkey',
+	'serviceaccountkey',
+	'serviceaccountjson',
+	'credentialmap',
+	'credentialvalue',
+	'authheadervalue',
+	'webhookheadervalue',
+	'webhookurl',
 ]);
+
+// Canonical endings (lower-case alphanumeric) that identify credential-bearing fields
+// such as apiKeySecret, keySecret, readPassword, x-api-key, and sshPassphrase.
+export const SENSITIVE_PROTOCOL_SUFFIXES = [
+	'token',
+	'secret',
+	'password',
+	'passwd',
+	'passphrase',
+	'apikey',
+	'accesskey',
+	'secretkey',
+	'privatekey',
+	'bearer',
+	'connectionstring',
+] as const;
 
 /**
  * Produce a logging-only copy with credential-bearing fields removed.
@@ -54,8 +76,7 @@ export function redactProtocolMessage<T>(value: T): T {
 			Object.entries(item as Record<string, unknown>).map(([key, child]) => {
 				const normalizedKey = key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 				const isSensitive = SENSITIVE_PROTOCOL_KEYS.has(normalizedKey)
-					|| normalizedKey === 'token'
-					|| normalizedKey.endsWith('token');
+					|| SENSITIVE_PROTOCOL_SUFFIXES.some((suffix) => normalizedKey.endsWith(suffix));
 				return [key, isSensitive ? '<redacted>' : redact(child)];
 			}),
 		);

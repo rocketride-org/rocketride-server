@@ -98,7 +98,7 @@ def test_publish_refuses_the_reports_pipe(provider):
     ],
 )
 def test_an_internal_node_or_a_tool_that_runs_is_left_as_it_was(provider):
-    assert component_checks._definition_of(provider) is not None, provider
+    assert component_checks._definition(provider) is not None, provider
     assert component_checks._runs_in_a_pipeline(provider)
 
 
@@ -165,7 +165,7 @@ def test_an_uploaded_lane_less_node_is_left_to_the_engine(capabilities, lanes, s
     """
     The engine wires a lane-less node by control (a control entry matches the called node's classType alone) and
     takes any lane into it; it never reads ``invoke``. So an uploaded tool with no lanes runs whatever its
-    capabilities, and it is not refused here. Read through the real path: ``_definition_of`` and ``node_store.served``.
+    capabilities, and it is not refused here. Read through the real path: ``_definition`` and ``node_store.served``.
     """
     from ai.modules.task import node_store
 
@@ -173,7 +173,7 @@ def test_an_uploaded_lane_less_node_is_left_to_the_engine(capabilities, lanes, s
     if lanes is not None:
         definition['lanes'] = lanes
     with node_store.using(_served(definition)):
-        assert component_checks._definition_of('acme.lookup') == definition
+        assert component_checks._definition('acme.lookup') == definition
         assert component_checks._runs_in_a_pipeline('acme.lookup')
         problems = component_problems([{'id': 'x_1', 'provider': 'acme.lookup', 'config': {}}], structural)
     assert not [problem for problem in problems if 'cannot run in a pipeline' in problem['message']], problems

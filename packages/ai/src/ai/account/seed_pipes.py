@@ -60,7 +60,14 @@ from rocketlib import debug, warning
 from ai.common.node_packages import content_digest
 
 from .seed_apps import _tree_files, seed_manifest_entries, seed_root
-from .seed_nodes import bind_seed_public, mint_seed_version, newest_seed, seed_build_current
+from .seed_nodes import (
+    bind_seed_public,
+    mint_seed_version,
+    newest_seed,
+    seed_build_current,
+    seed_lock,
+    seed_public_current,
+)
 
 # The artifact kind of a pipeline on the rail.
 KIND = 'pipe'
@@ -192,8 +199,10 @@ async def seed_pipe(
     The version is checked as a deploy checks it (``deployments_publish``: the
     address grammar, the file's id against the name, the format marker, each
     component against the node it names, the parameters), its nodes read as
-    the rail serves them with no caller, as a run with none reads them. Its
-    files are stored as the door stores a bundle's (``pipe_bundle.write_pipe_content``).
+    the rail serves them with no caller, as a run with none reads them. What
+    it uses is recorded from those nodes as the pipe door records it
+    (``metadata.uses``, ``connection_uses.uses_of``). Its files are stored as
+    the door stores a bundle's (``pipe_bundle.write_pipe_content``).
 
     Args:
         account: The active Account (either edition).
@@ -211,6 +220,7 @@ async def seed_pipe(
     """
     from ai.account.pipe_bundle import write_pipe_content
     from ai.modules.task import node_store
+    from ai.modules.task.connection_uses import USES_KEY, uses_of
 
     pipe_name = str(entry['id'])
     bundle, pipeline, block, manifest = pipe_version_of(files)
@@ -220,9 +230,9 @@ async def seed_pipe(
         await write_pipe_content(org_id, org_id, registered, bundle, block)
 
     with node_store.using(await node_store.resolve(None, pipeline, strict=False)):
-        return await mint_seed_version(
-            account, org_id, pipe_name, pipeline, {'manifest': manifest}, actor, digest, write_files, KIND
-        )
+        # What the version uses, read from its nodes as the rail serves them, as the pipe door records it
+        metadata = {'manifest': manifest, USES_KEY: uses_of(pipeline)}
+        return await mint_seed_version(account, org_id, pipe_name, pipeline, metadata, actor, digest, write_files, KIND)
 
 
 # =============================================================================
@@ -257,9 +267,7 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
       it. Older versions stay.
 
     A user's own deploy of the name is never replaced: it is no seed version,
-    and while the public binding serves it a build never repoints it. What the
-    pipe needs (its credential requirements) is recorded for an org on its
-    first run there (``served_requirements.on_run``), as for any published pipe.
+    and while the public binding serves it a build never repoints it.
 
     Args:
         account: The active Account (either edition).
@@ -284,29 +292,44 @@ async def seed_manifest_pipe(account: Any, org_id: str, entry: Dict[str, Any], a
         warning(f'[seed_pipes] no pipeline folder at {_local_pipe_root(folder)}: {pipe_name} is not seeded (rebuild)')
         return False
 
-    # Step 2: what the rail holds
-    try:
-        rows = await account.deployments_versions(org_id, pipe_name)
-    except Exception as exc:
-        raise RuntimeError(f'{pipe_name}: version lookup failed, refusing to seed') from exc
+    async def _load_rows() -> List[Dict[str, Any]]:
+        try:
+            return await account.deployments_versions(org_id, pipe_name)
+        except Exception as exc:
+            raise RuntimeError(f'{pipe_name}: version lookup failed, refusing to seed') from exc
+
+    # Fast path (no lock): already current and bound on steady-state starts
+    rows = await _load_rows()
     seed = newest_seed(rows)
-
     if seed is not None and seed_build_current(seed, digest):
-        # The version is there: a pointer that is not on it is bound to it
-        version = int(seed.get('version', 1))
-        if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor):
+        if await seed_public_current(account, org_id, KIND, pipe_name, rows, int(seed.get('version', 1))):
             return False
-        debug(f'[seed_pipes] restored the public binding of {pipe_name} v{version}')
+
+    async with seed_lock(org_id, KIND, pipe_name) as lease:
+        # Step 2: re-read under the lock so a concurrent seeder's version or binding is observed
+        rows = await _load_rows()
+        seed = newest_seed(rows)
+
+        if seed is not None and seed_build_current(seed, digest):
+            # The version is there: a pointer that is not on it is bound to it
+            version = int(seed.get('version', 1))
+            if not await bind_seed_public(
+                account, org_id, KIND, pipe_name, rows, version, _snapshot_of(seed), actor, lease=lease
+            ):
+                return False
+            debug(f'[seed_pipes] restored the public binding of {pipe_name} v{version}')
+            return True
+
+        # Step 3: mint the version
+        registered = await seed_pipe(account, org_id, entry, actor, files, digest)
+        version = int(registered.get('version', 1))
+
+        # Step 4: bind the public audience, unless it serves a deliberate deploy
+        if not await bind_seed_public(
+            account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor, lease=lease
+        ):
+            debug(f'[seed_pipes] {pipe_name}: the public binding serves a direct deploy and is left alone')
         return True
-
-    # Step 3: mint the version
-    registered = await seed_pipe(account, org_id, entry, actor, files, digest)
-    version = int(registered.get('version', 1))
-
-    # Step 4: bind the public audience, unless it serves a deliberate deploy
-    if not await bind_seed_public(account, org_id, KIND, pipe_name, rows, version, _snapshot_of(registered), actor):
-        debug(f'[seed_pipes] {pipe_name}: the public binding serves a direct deploy and is left alone')
-    return True
 
 
 # =============================================================================

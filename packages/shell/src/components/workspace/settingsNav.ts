@@ -33,7 +33,7 @@
 // then every other category A→Z. A rich section's count, severity and icon
 // ride onto its entry; a group's header totals its members' counts (shown
 // while the group is closed) and takes the error severity when any member has
-// it.
+// it. The Desktop look draws the same menu its own way (deskNavOf).
 // =============================================================================
 
 import type { ReactNode } from 'react';
@@ -108,4 +108,43 @@ export function buildSettingsNav(sections: readonly ISettingsNavSection[]): View
 	// Step 5: by order, ties alphabetical (a stable sort keeps declaration order within one label)
 	ranked.sort((a, b) => a.order - b.order || a.entry.label.localeCompare(b.entry.label));
 	return { entries: ranked.map((r) => r.entry) };
+}
+
+// =============================================================================
+// THE DESKTOP LOOK'S NAV
+// =============================================================================
+
+/** One thing the Desktop look's nav draws, top to bottom. */
+export type DeskNavItem = { kind: 'label'; label: string } | { kind: 'row'; entry: ViewMenuEntry } | { kind: 'fold'; id: string; label: string; entries: ViewMenuEntry[] };
+
+/** The group whose rows after its first fold under "Apps & agents" (Agent Connections: Connections, then one row per app). */
+const FOLD_GROUP = 'group:agent-connections';
+
+/** Settings' own groups; every other entry is an app's, under "App settings". */
+const SETTINGS_GROUPS = new Set(['group:account', 'group:workspace', FOLD_GROUP]);
+
+/**
+ * Lays out the Desktop look's nav: each of Settings' own groups is a label
+ * over its rows, with Agent Connections' rows after its first folded under
+ * "Apps & agents". Everything else is the apps' own, under one "App
+ * settings" label: their plain sections first, so none reads as part of a
+ * fold above it, then each app's group folded under its name.
+ *
+ * @param menu - The nav menu (buildSettingsNav).
+ * @returns What to draw, in order.
+ */
+export function deskNavOf(menu: ViewMenu): DeskNavItem[] {
+	const out: DeskNavItem[] = [];
+	const apps = menu.entries.filter((entry) => !SETTINGS_GROUPS.has(entry.id));
+	for (const group of menu.entries.filter((entry) => SETTINGS_GROUPS.has(entry.id))) {
+		const rows = group.children ?? [];
+		const folded = group.id === FOLD_GROUP ? rows.slice(1) : [];
+		out.push({ kind: 'label', label: group.label });
+		for (const entry of rows.slice(0, rows.length - folded.length)) out.push({ kind: 'row', entry });
+		if (folded.length) out.push({ kind: 'fold', id: 'apps', label: 'Apps & agents', entries: folded });
+	}
+	if (apps.length) out.push({ kind: 'label', label: 'App settings' });
+	for (const entry of apps) if (!entry.children) out.push({ kind: 'row', entry });
+	for (const entry of apps) if (entry.children) out.push({ kind: 'fold', id: entry.id, label: entry.label, entries: entry.children });
+	return out;
 }

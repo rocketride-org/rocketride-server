@@ -67,7 +67,7 @@ MULTILINE_FIELDS = frozenset({'sslrootcert', 'sslcert', 'sslkey', 'caCertificate
 #: The fields that hold a connection's own CA, which the shipped types mark ``"role": "ca"``.
 CA_FIELDS = frozenset({'sslrootcert', 'caCertificate'})
 
-#: A login type's fields, as the shared database fields name them (its scopes field aside).
+#: A login type's text fields, as the shared database fields name them ("May write" aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
 
 #: The login placement every test login type uses.
@@ -105,7 +105,6 @@ def kind(
     auth: List[Dict[str, Any]],
     origin: str = '$url',
     names: Iterable[str] = ('url', 'apikey'),
-    scoped: bool = False,
     **extra: Any,
 ) -> Dict[str, Any]:
     """
@@ -115,10 +114,9 @@ def kind(
         auth: Where its credential goes.
         origin: Its origin: the connection's ``url`` by default.
         names: Its fields' short names.
-        scoped: Whether it holds scopes (a field at ``scopes``).
         **extra: Its other members (``allow``, ``usage`` ...).
     """
-    properties = [field(name) for name in names] + ([field('scopes', 'array')] if scoped else [])
+    properties = [field(name) for name in names]
     return {'label': 'Test', 'properties': properties, 'origin': origin, 'auth': auth, **extra}
 
 
@@ -130,15 +128,9 @@ def bearer(origin: str = '$url', **extra: Any) -> Dict[str, Any]:
     return kind(BEARER, origin, names, **extra)
 
 
-def scopes_field() -> Dict[str, Any]:
-    """A login type's ``scopes`` field, as the engine expands one: free text, its tiers and its databases."""
-    item = {'name': 'scope', 'path': 'scopes[].scope', 'type': 'string', 'title': 'Access or database'}
-    return {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'title': 'Access and databases', 'item': item}
-
-
 def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     """
-    A resolved login type, as the engine hands one over: the shared database fields and its scopes field.
+    A resolved login type, as the engine hands one over: the shared database fields and "May write".
 
     Args:
         protocol: The wire protocol it speaks.
@@ -147,7 +139,7 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     schema: Dict[str, Any] = {
         'label': 'Database',
         'protocol': protocol,
-        'properties': [field(name) for name in LOGIN_FIELDS] + [scopes_field()],
+        'properties': [field(name) for name in LOGIN_FIELDS] + [field('mayWrite', 'boolean')],
         'origin': {'host': '$host', 'port': '$port'},
         'auth': copy.deepcopy(LOGIN),
         'tiers': copy.deepcopy(READ_TIER),

@@ -110,6 +110,19 @@ describe('validateStoreBlock', () => {
 	});
 });
 
+describe('a declared path', () => {
+	it("loses the spaces the server strips, which are not JavaScript's", () => {
+		// The Python packer's test holds the same cases: `str.strip()` takes U+001C and U+0085, never U+FEFF
+		for (const pad of ['\x1c', '\x1d', '\x1e', '\x1f', '\x85', '\u3000', '\t']) {
+			expect(validateStoreBlock({ readme: `${pad}README.md${pad}`, icon: `icon.svg${pad}` })).toEqual({ readme: 'README.md', icon: 'icon.svg' });
+			expect(() => validateStoreBlock({ readme: pad })).toThrow(/store\.readme must be a non-empty relative path/);
+		}
+		expect(validateStoreBlock({ readme: '\uFEFFREADME.md' })).toEqual({ readme: '\uFEFFREADME.md' });
+		// Inside the path they are part of the name
+		expect(validateStoreBlock({ readme: '\x85my\u3000 read me.md\x1c' })).toEqual({ readme: 'my\u3000 read me.md' });
+	});
+});
+
 describe('scanReadmeReferences', () => {
 	it('finds markdown images, links and HTML img in order, skipping URLs, anchors and code', () => {
 		const md = [
@@ -208,8 +221,8 @@ describe('packPipe', () => {
 		expect(packed.store?.tagline).toBe('Reads documents');
 		expect(packed.warnings).toEqual([]);
 		expect(packed.files).toEqual(['docBrain.pipe', 'README.md', 'assets/flow.png', 'assets/nested/deep.png', 'docs/guide.md', 'icon.svg']);
-		// adm-zip lists a read archive in its own order; the set is what it
-		// can confirm, the write order is `files` and the determinism check
+		// Read this way adm-zip lists the entries in its own order; the set is
+		// what it confirms here, the order has its own case below
 		const names = new AdmZip(Buffer.from(packed.data)).getEntries().map((e) => e.entryName);
 		expect([...names].sort()).toEqual([...packed.files].sort());
 		expect(Buffer.from(packPipe(path.join(folder, 'docBrain.pipe')).data).equals(Buffer.from(packed.data))).toBe(true);
@@ -385,12 +398,136 @@ describe('packPipe', () => {
 		expect(() => packPipe(path.join(folder, 'junction.pipe'))).toThrow(/out\/README\.md resolves outside/);
 	});
 
+	/** A pipe whose README holds these bytes, declared by its store block or found beside it; returns the pipe's path. */
+	function readmeFolder(folder: string, readme: string | Buffer, files: Record<string, string | Buffer> = {}, declared = true): string {
+		return path.join(folderOf(folder, { 'p.pipe': pipeJson(declared ? { readme: 'README.md' } : undefined), 'README.md': readme, ...files }), 'p.pipe');
+	}
+
+	it('reads a first-line definition behind one byte-order mark', () => {
+		const readme = '\uFEFF[logo]: assets/a.png\r\n\r\n![a][logo]\r\n';
+		const packed = packPipe(readmeFolder('mark', readme, { 'assets/a.png': '1' }));
+		expect(packed.files).toEqual(['p.pipe', 'README.md', 'assets/a.png']);
+		// The README travels as it is on disk, mark included
+		expect(new AdmZip(Buffer.from(packed.data)).readFile('README.md')?.equals(Buffer.from(readme, 'utf8'))).toBe(true);
+		// A file it names and that is missing is refused by name, as without the mark
+		expect(() => packPipe(readmeFolder('missing', readme))).toThrow(/assets\/a\.png does not exist beside the pipe/);
+		// Only one mark is no part of the text: after a second one the line defines nothing
+		expect(packPipe(readmeFolder('twice', `\uFEFF${readme}`, { 'assets/a.png': '1' })).files).toEqual(['p.pipe', 'README.md']);
+	});
+
+	it('refuses a README that is not UTF-8 by name, declared or found beside the pipe', () => {
+		const cases: Record<string, Buffer> = {
+			latin1: Buffer.from('caf\u00e9 ![a](assets/\u00e9.png)', 'latin1'),
+			cp1252: Buffer.from([0x93, 0x71, 0x94]),
+			utf16le: Buffer.from('\uFEFF![a](a.png)', 'utf16le'),
+			utf16be: Buffer.from('![a](a.png)', 'utf16le').swap16(),
+			nul: Buffer.from('# Title\0'),
+			cut: Buffer.from([0x61, 0xe2, 0x82]),
+			halfPair: Buffer.from([0x61, 0xed, 0xa0, 0x80]),
+			overlong: Buffer.from([0x61, 0xc0, 0xaf]),
+		};
+		for (const [name, readme] of Object.entries(cases)) {
+			for (const declared of [true, false]) {
+				// The Python packer and the web editor say the same sentence
+				expect(() => packPipe(readmeFolder(`${name}-${declared}`, readme, {}, declared))).toThrow(new Error('README.md is not UTF-8 text: save it as UTF-8 and deploy again'));
+			}
+		}
+	});
+
+	it('takes any UTF-8 README and judges no other file', () => {
+		for (const [n, text] of ['', 'caf\u00e9 \u{1F600}', 'a \uFFFD already in the text', 'end\x1a', 'a\rb\u2028c\u0085'].entries()) {
+			const readme = `${text}\n\n[data](data.bin)`;
+			const packed = packPipe(readmeFolder(`ok${n}`, readme, { 'data.bin': Buffer.from([0xff, 0, 0xfe]) }));
+			expect(packed.files).toEqual(['p.pipe', 'README.md', 'data.bin']);
+			const zip = new AdmZip(Buffer.from(packed.data));
+			expect(zip.readFile('README.md')?.equals(Buffer.from(readme, 'utf8'))).toBe(true);
+			expect(zip.readFile('data.bin')?.equals(Buffer.from([0xff, 0, 0xfe]))).toBe(true);
+		}
+	});
+
+	it('writes the pipe first, then code-point order, with fixed dates', () => {
+		// The Python packer's test holds the same list: one folder is one zip listing in both languages
+		const names = ['\u{1F600}.png', '\uFF5E.png', '\u00e9.png', 'b.png', 'B.png', 'a-1.png', 'a1.png', 'Z/z.png'];
+		const readme = names.map((name) => `![x](${name})`).join('\n');
+		const file = readmeFolder('order', readme, Object.fromEntries(names.map((name) => [name, '1'])));
+		const packed = packPipe(file);
+		expect(packed.files).toEqual(['p.pipe', 'B.png', 'README.md', 'Z/z.png', 'a-1.png', 'a1.png', 'b.png', '\u00e9.png', '\uFF5E.png', '\u{1F600}.png']);
+		// `noSort` reads the entries in the order the archive holds them
+		const entries = new AdmZip(Buffer.from(packed.data), { noSort: true }).getEntries();
+		expect(entries.map((entry) => entry.entryName)).toEqual(packed.files);
+		for (const entry of entries) expect(entry.header.time).toEqual(new Date(1980, 0, 1, 0, 0, 0));
+		expect(Buffer.from(packPipe(file).data).equals(Buffer.from(packed.data))).toBe(true);
+	});
+
 	it('refuses a non-pipe, invalid JSON, an invalid block and an oversized readme', () => {
 		const folder = folderOf('bad', { 'bad.json': '{}', 'broken.pipe': '{', 'block.pipe': pipeJson({ mode: 'usage' }), 'big.pipe': pipeJson({ readme: 'big.md' }), 'big.md': 'x'.repeat(1024 * 1024 + 1) });
 		expect(() => packPipe(path.join(folder, 'bad.json'))).toThrow(/is not a \.pipe file/);
 		expect(() => packPipe(path.join(folder, 'broken.pipe'))).toThrow(/not valid JSON/);
 		expect(() => packPipe(path.join(folder, 'block.pipe'))).toThrow(/store\.mode/);
 		expect(() => packPipe(path.join(folder, 'big.pipe'))).toThrow(/big\.md exceeds/);
+	});
+
+	it('refuses README-linked and declared env/credentials files while allowing .env.example', () => {
+		for (const [rel, pattern] of [
+			['.env', /is a \.env file/],
+			['.env.local', /is a \.env file/],
+			['.envrc', /is a \.env file/],
+			['sub/.env', /is a \.env file/],
+			['.dev.vars', /is a credentials file/],
+		] as const) {
+			const folder = folderOf(`env-${rel.replace(/[^a-z0-9]/gi, '_')}`, {
+				'env.pipe': pipeJson({ readme: 'README.md' }),
+				'README.md': `[cfg](${rel})`,
+				[rel]: 'SECRET=1',
+			});
+			expect(() => packPipe(path.join(folder, 'env.pipe'))).toThrow(pattern);
+		}
+		for (const key of ['readme', 'icon'] as const) {
+			const folder = folderOf(`decl-${key}`, { 'p.pipe': pipeJson({ [key]: '.env' }), '.env': 'SECRET=1' });
+			expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.env is a \.env file/);
+		}
+		const example = folderOf('example', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[tpl](.env.example)',
+			'.env.example': 'KEY=',
+		});
+		expect(packPipe(path.join(example, 'p.pipe')).files).toContain('.env.example');
+	});
+
+	fileLinkCase.run(`refuses a symlink inside the pipe directory targeting .env${fileLinkCase.why}`, () => {
+		const folder = folderOf('sym-env', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[n](notes.txt)',
+			'.env': 'SECRET=1',
+		});
+		fs.symlinkSync(path.join(folder, '.env'), path.join(folder, 'notes.txt'), 'file');
+		expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.env is a \.env file/);
+	});
+
+	it('refuses a token-bearing .npmrc and allows a token-free .npmrc', () => {
+		const token = folderOf('npmrc-token', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[rc](.npmrc)',
+			'.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+		});
+		expect(() => packPipe(path.join(token, 'p.pipe'))).toThrow(/\.npmrc holds a registry credential/);
+
+		const clean = folderOf('npmrc-clean', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[rc](.npmrc)',
+			'.npmrc': 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n',
+		});
+		expect(packPipe(path.join(clean, 'p.pipe')).files).toContain('.npmrc');
+	});
+
+	fileLinkCase.run(`refuses a symlink inside the pipe directory targeting a token-bearing .npmrc${fileLinkCase.why}`, () => {
+		const folder = folderOf('sym-npmrc', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[n](notes.txt)',
+			'.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+		});
+		fs.symlinkSync(path.join(folder, '.npmrc'), path.join(folder, 'notes.txt'), 'file');
+		expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.npmrc holds a registry credential/);
 	});
 });
 

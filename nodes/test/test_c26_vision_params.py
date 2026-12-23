@@ -327,10 +327,10 @@ def test_face_detection_formats_landmarks_per_call(monkeypatch):
 
 #: node -> (the control's stored config, the schema's default model, another model a call picks)
 DRIVERS = {
-    'llm_vision_openai': ({}, 'gpt-4.1', 'gpt-4o'),
-    'llm_vision_gemini': ({}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
-    'llm_vision_mistral': ({}, 'mistral-large-2512', 'mistral-small-2506'),
-    'llm_vision_ollama': ({}, 'llama3.2-vision:11b', 'llava:7b'),
+    'llm_vision_openai': ({}, 'gpt-6.1-terra', 'gpt-6.2-sol'),
+    'llm_vision_gemini': ({}, 'models/gemini-helium', 'models/gemini-3.5-flash-lite'),
+    'llm_vision_mistral': ({}, 'mistral-large-4-0', 'mistral-small-2603'),
+    'llm_vision_ollama': ({}, 'gemma4:12b', 'qwen3.8:latest'),
 }
 
 

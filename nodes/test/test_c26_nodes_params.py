@@ -502,6 +502,11 @@ class _RecordingEmbeddings:
         return [[0.0, 1.0, 2.0] for _ in texts]
 
 
+def _openai_connection():
+    """The embedding node's OpenAI connection, allowing every model."""
+    return StandInServer({'openai': {'apikey': 'sk-test'}}, scopes={'openai': {'model': '*'}}).credentials('openai')
+
+
 def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     from ai.common.schema import Question
 
@@ -509,7 +514,7 @@ def test_embedding_openai_embeds_each_call_with_its_own_model(monkeypatch):
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _RecordingEmbeddings)
     _RecordingEmbeddings.built = []
     config = control_config('rocketride.embedding_openai', {})
-    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, 'sk-test')
+    embedding = module.OpenAIEmbeddingWrapper('embedding_openai', config, {}, _openai_connection())
     glb = SimpleNamespace(config=config, embedding=embedding)
     models = []
     for params in ({}, {'model': 'text-embedding-3-large'}, {}):
@@ -544,7 +549,7 @@ def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(mon
     module = importlib.import_module('nodes.embedding_openai.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(module, 'OpenAIEmbeddings', _GatedEmbeddings)
     _GatedEmbeddings.built, _GatedEmbeddings.probing, _GatedEmbeddings.gate = [], threading.Event(), threading.Event()
-    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, 'sk-test')
+    wrapper = module.OpenAIEmbeddingWrapper('embedding_openai', {}, {}, _openai_connection())
     wrapper.getVectorSize('text-embedding-3-small')
 
     # Two first calls of the large model; the first one's probe is held at the gate.
@@ -628,7 +633,7 @@ def test_rerank_cohere_reranks_each_call_with_its_own_model_and_bounds():
         instance.writeQuestions(question)
 
     assert [(c['model'], c['top_n'], c['min_score']) for c in calls] == [
-        ('rerank-english-v3.0', 5, 0.0),
+        ('rerank-v5.0-pro', 5, 0.0),
         ('my-reranker', 2, 0.4),
     ]
 
@@ -639,12 +644,17 @@ def test_rerank_cohere_reranks_each_call_with_its_own_model_and_bounds():
 def test_accessibility_describe_prompts_each_call_by_its_own_settings():
     from rocketlib import AVI_ACTION
 
+    import contextlib
+
     asked = []
+    # The chat serves each call inside calling(), where the real one checks the call's model against its connection
     chat = SimpleNamespace(
         chat=lambda question, system_prompt: (
             asked.append((question.questions[0].text, system_prompt))
             or SimpleNamespace(getText=lambda: 'a description')
-        )
+        ),
+        call=None,
+        calling=contextlib.nullcontext,
     )
     glb = SimpleNamespace(config=control_config('rocketride.accessibility_describe', {}), chat=chat)
     for params in ({}, {'prompt': 'Read the sign.', 'spatialFormat': 'relative', 'prioritizeHazards': 'low'}):

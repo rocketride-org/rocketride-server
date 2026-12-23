@@ -19,13 +19,15 @@
  * inline as its title, body and footer, since an open dialog draws them;
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
- * closed; PopupRow as its content; InputField as a native input; ToggleGroup
+ * closed; PopupRow as its content; InputField as a native input; Disclosure
+ * as its summary line, and what is under it while open; ToggleGroup
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
  * region; MiniContainer, MiniCard, Section and LabelValue as their text;
  * useAuthUser as the identity a test installs, none by default; TabControl as
- * nothing and TabPanel as its active panel; SidebarMenu as its labels),
+ * nothing and TabPanel as its active panel; SidebarMenu as its labels;
+ * Explorer as its rows' paths, or its config's empty words with no row),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -58,7 +60,7 @@ const React = require('react');
 /** The shell's category formatter source: pure, so the stub serves the real one. */
 const FORMAT_CATEGORY_SOURCE = path.join(
 	__dirname,
-	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
+	'../../../packages/shell/src/modules/tiles/formatCategory.ts',
 );
 
 /** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
@@ -82,7 +84,11 @@ const NODE_CONFIG_NAMED = {
 		'flattenLeaves',
 		'hasConfigurableSchema',
 		'constantMarkers',
+		'effectiveValue',
+		'isFlagged',
+		'isReachable',
 	],
+	'scopes.ts': ['only'],
 	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
 	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
 	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
@@ -123,6 +129,14 @@ const stub = {
 	PopupRow: ({ children }) => React.createElement('div', null, children),
 	// The shell's input is a styled native input: every prop passes through.
 	InputField: (props) => React.createElement('input', props),
+	// The open-and-close line: its summary as a button saying whether it is open, what is under it only while open.
+	Disclosure: ({ summary, open, children }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('button', { type: 'button', 'aria-expanded': open }, summary),
+			open ? children : null
+		),
 	// The segmented control: one pressed-state button per option.
 	ToggleGroup: ({ options, value, disabled }) =>
 		React.createElement(
@@ -138,8 +152,18 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere.
-	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
+	// The bus: a test's emits (file-change notices and the like) go nowhere;
+	// not connected, and retained topics never publish.
+	ConnectionManager: {
+		getInstance: () => ({
+			emit: () => {},
+			on: () => () => {},
+			isConnected: () => false,
+			subscribe: () => () => {},
+		}),
+	},
+	// The retained system topic hosts publish the connection level on.
+	HOST_CONNECTION_TOPIC: 'host:connection',
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -200,6 +224,8 @@ const stub = {
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	BxTrash: () => React.createElement('span', { 'data-icon': 'trash' }),
+	BxNote: () => React.createElement('span', { 'data-icon': 'note' }),
+	BxPlus: () => React.createElement('span', { 'data-icon': 'plus' }),
 	// The shell's signed-in identity: the one a test installs on globalThis.__shellTestAuthUser,
 	// none by default (a host outside the shell's identity context, as the VS Code sidebar is).
 	useAuthUser: () => globalThis.__shellTestAuthUser ?? null,
@@ -213,6 +239,13 @@ const stub = {
 			null,
 			(menu?.entries ?? []).map((e) => React.createElement('div', { key: e.id }, e.label)),
 		),
+	// The file tree: one row per entry's path, or its config's empty words when it has none (the real one's rule).
+	Explorer: ({ entries, config }) =>
+		(entries ?? []).length > 0
+			? React.createElement('div', null, entries.map((e) => React.createElement('div', { key: e.path }, e.path)))
+			: React.createElement('div', null, config?.emptyMessage ?? 'No files'),
+	// The tree's no-op file system: only passed through.
+	NOOP_VFS: {},
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
@@ -253,7 +286,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  * test (the sidebar's dev-tool lock asks it), the app serving rule and its checkout
  * (the lock and the catalog's action read them), the Agent tab's turn controller, the
  * workspace's cached view, its sidebar module list, its staged file system's
- * write conflict and glob matcher, and its partition names are among them: this
+ * write conflict and glob matcher, its partition names, and how a connection is
+ * named by name and type and listed by the Connection field are among them: this
  * package's modules take each through the barrel, and a value left undefined
  * (a base class above all) fails the module that uses it as it loads.
  */
@@ -261,6 +295,7 @@ const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
+	'modules/tiles/teamShare.ts': ['shareTargets'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
@@ -275,6 +310,7 @@ const SHELL_PURE = {
 	],
 	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
 	'workspace/workspaceStore.ts': ['appPartition'],
+	'modules/agent-connections/connections.ts': ['connectionWithType', 'availableOfType', 'connectionLabel'],
 };
 
 /**
@@ -379,10 +415,142 @@ for (const name of importedShellNames()) {
 	if (!(name in stub)) stub[name] = unserved(name);
 }
 
+// =============================================================================
+// THE REAL SHELL, FOR THE SUITES WRITTEN AGAINST IT
+// =============================================================================
+//
+// The Desktop, the bell and the request button moved here from the shell with
+// their suites, which were written against the shell's real modules: they set
+// the real identity context, spy on the real connection singleton, read the real
+// toast store and draw with the shell's own shallow render. node:test runs every
+// test file in a process of its own, so in the process of one of those suites
+// the stub serves every name of the barrel from its real source (and the three
+// test helpers beside it), lazily, module by module; every other suite keeps the
+// stand-ins above.
+
+/** The suites that run against the real shell: their files sit under these folders. */
+const REAL_SHELL_SUITES = /[\\/]src[\\/]components[\\/](desktop|bell|requests)[\\/][^\\/]+\.test\.tsx?$/;
+
+/**
+ * The test helpers the shell's suites read beside the barrel: name, then its
+ * source (relative to packages/shell/src).
+ */
+const REAL_SHELL_TEST_HELPERS = {
+	shallow: 'util/testShallow.ts',
+	find: 'util/testShallow.ts',
+	findAll: 'util/testShallow.ts',
+	ShellIdentityContext: 'hooks/useAuthUser.ts',
+	toastStore: 'components/toast/Toast.tsx',
+};
+
+/**
+ * Whether this process runs one of the suites written against the real shell.
+ * A test file's process carries that one file as its only argument; the
+ * runner's own process carries the list, and serves nothing.
+ *
+ * @returns {boolean} True in such a suite's process.
+ */
+function runsRealShellSuite() {
+	const args = process.argv.slice(1);
+	return args.length === 1 && REAL_SHELL_SUITES.test(args[0]);
+}
+
+/**
+ * The barrel's runtime names and where each comes from, read from the barrel's
+ * own source (packages/shell/src/api.ts): what it imports and re-exports by name,
+ * and the modules it re-exports whole.
+ *
+ * @returns {{ named: Map<string, [string, string]>, whole: string[] }} Each
+ *   name's [module, member], and the wholly re-exported modules.
+ */
+function barrelSources() {
+	const api = fs.readFileSync(path.join(SHELL_SRC, 'api.ts'), 'utf8');
+	const named = new Map();
+	for (const m of api.matchAll(/^(import|export)\s+(?!type\b)([^;]*?)\s+from\s+'(\.[^']+)';/gm)) {
+		const [, verb, clause, source] = m;
+		const def = verb === 'import' ? clause.match(/^([\w$]+)\s*(,|$)/) : null;
+		if (def) named.set(def[1], [source, 'default']);
+		const braces = clause.match(/\{([^}]*)\}/);
+		if (!braces) continue;
+		for (const part of braces[1].split(',')) {
+			const item = part.trim();
+			if (!item || item.startsWith('type ')) continue;
+			const [member, alias] = item.split(/\s+as\s+/).map((s) => s.trim());
+			named.set(alias || member, [source, member]);
+		}
+	}
+	const whole = [...api.matchAll(/^export\s+\*\s+from\s+'(\.[^']+)';/gm)].map((m) => m[1]);
+	return { named, whole };
+}
+
+/**
+ * The real shell for a suite's process: every barrel name, each loaded from its
+ * source on first use (tsx compiles it), plus the test helpers.
+ *
+ * @returns {object} The module the suite's 'shell' imports read.
+ */
+function realShell() {
+	const shell = {};
+	const { named, whole } = barrelSources();
+	for (const [name, source] of Object.entries(REAL_SHELL_TEST_HELPERS)) named.set(name, [source, name]);
+	for (const [name, [source, member]] of named) {
+		const get = () => require(path.join(SHELL_SRC, source))[member];
+		Object.defineProperty(shell, name, { enumerable: true, get });
+	}
+	// The wholly re-exported modules (the icon set): their names, read once they are asked for
+	for (const source of whole) {
+		const text = fs.readFileSync(require.resolve(path.join(SHELL_SRC, source) + '.tsx'), 'utf8');
+		for (const m of text.matchAll(/^export\s+(?:const|function)\s+([\w$]+)/gm)) {
+			if (m[1] in shell) continue;
+			const get = () => require(path.join(SHELL_SRC, source))[m[1]];
+			Object.defineProperty(shell, m[1], { enumerable: true, get });
+		}
+	}
+	return shell;
+}
+
+/** Whether this process serves the real shell. */
+const servesRealShell = runsRealShellSuite();
+
+/** What 'shell' resolves to in this process. */
+const served = servesRealShell ? realShell() : stub;
+
+/** The importing modules whose 'shell' names are loaded already. */
+const evaluatedFor = new Set();
+
+/**
+ * Loads the shell modules behind the names an importing module takes from
+ * 'shell', as the module loads. An ES import evaluates its target when the
+ * importer loads, before any test body runs; the compiled form reads each name
+ * only when it is used, which could load a module after a test has put its own
+ * globals in place (a module that reads `document` as it loads then sees the
+ * test's). Reading the names here keeps the load order the suites were written for.
+ *
+ * @param {object | undefined} parent - The importing module.
+ */
+function evaluateImportsOf(parent) {
+	const file = parent && parent.filename;
+	if (!file || evaluatedFor.has(file)) return;
+	evaluatedFor.add(file);
+	const text = fs.readFileSync(file, 'utf8');
+	for (const match of text.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]shell['"]/g)) {
+		if (match[1]) continue;
+		for (const part of match[2].split(',')) {
+			const item = part.trim();
+			if (!item || item.startsWith('type ')) continue;
+			const name = item.split(/\s+as\s+/)[0].trim();
+			void served[name];
+		}
+	}
+}
+
 // step: intercept CJS loads of the shell specifier before tsx resolves it
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-	if (request === 'shell') return stub;
+	if (request === 'shell') {
+		if (servesRealShell) evaluateImportsOf(parent);
+		return served;
+	}
 	// Bundler `?url` asset imports (tool icons) stand in as their own request
 	// string — the URL the bundler would emit. A require.extensions hook can't
 	// do this: tsx claims unknown extensions as JS after the preload runs.
