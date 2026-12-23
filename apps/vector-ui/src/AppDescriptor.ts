@@ -9,6 +9,7 @@ import 'react/jsx-dev-runtime';
 
 import type { AppDescriptor } from 'shell';
 import VectorApp from './VectorApp';
+import { VectorDevTool, VectorDevToolSidebar } from './VectorDevTool';
 
 /**
  * Vector Explorer: one document per connection in the client area, the
@@ -20,6 +21,8 @@ const VECTOR_APP: AppDescriptor = {
 	name: 'Vector Explorer',
 	branding: { appName: 'Vector Explorer' },
 	app: VectorApp,
+	devToolFrame: VectorDevTool,
+	devToolSidebar: VectorDevToolSidebar,
 };
 
 export default VECTOR_APP;
