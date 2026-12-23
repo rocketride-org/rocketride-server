@@ -690,6 +690,11 @@ def setup_parser() -> argparse.ArgumentParser:
         '--workspace', help='Workspace root the zip is rooted at (default: current directory)'
     )
     app_deploy_parser.add_argument('--comment', help='What-changed note kept in the registry')
+    app_deploy_parser.add_argument(
+        '--publish',
+        metavar='TARGET',
+        help='After the server build finishes, publish to @me, @<team>, =team/<tid>, @org or @public',
+    )
     app_deploy_parser.add_argument('--verbose', action='store_true', help='Narrate every pack step')
 
     app_create_parser = app_subparsers.add_parser(

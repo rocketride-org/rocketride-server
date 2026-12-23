@@ -736,8 +736,8 @@ Sub-commands:
 
 Use `app` to build and ship apps from a terminal, with the same steps as the
 [App Builder](/guides/apps/app-builder). The Python CLI has only `create`,
-`verify`, and `deploy`, and its `verify` has no `--store` and its `deploy` has
-no `--publish`. The other sub-commands need the TypeScript CLI
+`verify`, and `deploy`, its `verify` has no `--store`, and its `deploy` takes
+the app folder only. The other sub-commands need the TypeScript CLI
 (`npx rocketride`).
 
 ```bash
@@ -747,6 +747,12 @@ rocketride app verify clock                 # check the app without deploying it
 rocketride app deploy clock --publish @me   # deploy, wait for the server build, publish to yourself
 rocketride app versions clock
 ```
+
+With `--publish`, `app deploy` ends with the link that opens the app
+(`Open: <web app>/?appid=<developer id>.<slug>`, and `url` in `--json`), or,
+when the server build fails, with the build log on stderr. If your organization has no
+developer id yet, `app deploy` stops before uploading anything; an org admin
+sets one with `npx rocketride app developer register <id>`.
 
 `[app]` is an app folder, an app id, the app's name, or nothing for the
 current directory. In the Python CLI, `verify` and `deploy` take only an app
@@ -760,7 +766,7 @@ Sub-commands:
 | `dev [app]` | Serve a live preview. `--open` opens it in your browser. |
 | `verify [app]` | Check the app against what the server's deploy step refuses: the manifest (its id, and the types of its listing fields and `mode`), the declared assets, the format marker of every pipe, and the pack against the server's caps (100 MB unpacked, 2000 files). Needs no connection. Your organization's developer id is checked only at deploy. `--store` adds the public store-submission checks. |
 | `deploy [app]` | Pack the source and deploy it as the next registry version. An `appManifest.include` entry or app folder that leads outside the workspace is refused; anything else that resolves outside it is left out of the pack, named by `--verbose` as it packs and listed by `app verify` either way — but only where the walk reaches it, since a directory the ignore rules exclude is never visited. `--publish <target>` waits for the server build and publishes the new version. |
-| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, or `@public`. The retired `@team/<name>` and `@user` are refused. |
+| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, `@org` (the whole organization; org admins only), or `@public`. The retired `@team/<name>` and `@user` are refused. |
 | `unpublish [app]`, `disable [app]` | Stop serving the audience given by `--from`. `disable` keeps it listed, switched off. |
 | `versions [app]` | List versions, newest first, with build status and audiences. |
 | `where [app]` | Show which audiences serve which version. |

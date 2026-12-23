@@ -1001,7 +1001,8 @@ class ConnectionMixin(DAPClient):
         # code is a caller bug; the substitution would mask it as a connection
         # error against the wrong host.
         if port is None and 'rocketride.ai' not in (parsed.hostname or ''):
-            hostname = parsed.hostname
+            # An IPv6 literal keeps its brackets (hostname drops them)
+            hostname = f'[{parsed.hostname}]' if ':' in (parsed.hostname or '') else parsed.hostname
             if not hostname:
                 raise ValueError(f"Invalid URI '{_without_userinfo(uri)}': missing hostname")
             parsed = parsed._replace(netloc=f'{hostname}:{CONST_DEFAULT_WEB_PORT}')

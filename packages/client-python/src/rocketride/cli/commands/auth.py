@@ -227,8 +227,9 @@ def web_app_url_for(server_base: str) -> str:
     The web app a signed-in user should land on for a server.
 
     The cloud API (CONST_DEFAULT_WEB_CLOUD) is fronted by the cloud web app at
-    rocketride.ai; any other server serves its web app from its own origin.
-    Mirrors the TypeScript CLI's webAppUrlFor.
+    rocketride.ai; any other server serves its web app from its own origin
+    (the URL is printed and opened, so no ``user:password@``, path, query or
+    fragment of the address is kept). Mirrors the TypeScript CLI's webAppUrlFor.
 
     Args:
         server_base: The server's http(s) origin (to_http_base of its URI).
@@ -238,24 +239,31 @@ def web_app_url_for(server_base: str) -> str:
     """
     from ...core.constants import CONST_DEFAULT_WEB_CLOUD
 
-    origin = server_base.rstrip('/')
-    return (
-        _CLOUD_WEB_APP_URL if _canonical_origin(origin) == _canonical_origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
-    )
+    origin = _origin(server_base)
+    return _CLOUD_WEB_APP_URL if origin == _origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
 
 
-def _canonical_origin(url: str) -> str:
-    """Lowercase scheme://host with a default port dropped (like the WHATWG URL origin)."""
-    parsed = urllib.parse.urlparse(url)
+def _origin(url: str) -> str:
+    """
+    ``scheme://host[:port]`` of an http(s) URL, as the WHATWG URL parser reads it (TypeScript's ``new URL``).
+
+    Only the authority's host and port are kept, so an ``@`` in a path, query or fragment names no host.
+    The scheme and host are lower-cased, the host IDNA-encoded and, when IPv6, bracketed; the scheme's
+    default port is dropped.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port
+    scheme = parsed.scheme
+    host = parsed.hostname or ''
     try:
-        port = parsed.port
-    except ValueError:
-        return url.lower()
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or '').lower()
-    if port is None or (scheme, port) in (('http', 80), ('https', 443)):
-        return f'{scheme}://{host}'
-    return f'{scheme}://{host}:{port}'
+        host = host.encode('idna').decode('ascii')
+    except UnicodeError:
+        # Not IDNA-encodable: kept as typed (the WHATWG parser would refuse it, and so the connect)
+        pass
+    if ':' in host:
+        host = f'[{host}]'
+    default = {'http': 80, 'https': 443}.get(scheme)
+    return f'{scheme}://{host}' + (f':{port}' if port is not None and port != default else '')
 
 
 def _palette_vars(p: Dict[str, str]) -> str:
@@ -464,7 +472,7 @@ async def _sign_in_saas(uri: str, out: Output) -> str:
     # step: browser authorization via the loopback redirect; the browser
     # waits on its callback page until this sign-in finishes
     grant, finish = _authorize_via_loopback(DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID, challenge, out)
-    web_url = web_app_url_for(to_http_base(uri))
+    web_url = web_app_url_for(to_http_base(RocketRideClient.normalize_uri(uri.strip())))
     page = _render_callback_page(False, error='Sign-in did not complete; see your terminal.')
 
     # step: exchange the code over a temporary DAP connection — the

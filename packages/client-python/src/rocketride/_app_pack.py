@@ -1051,7 +1051,7 @@ def read_include_entries(
         abs_path = os.path.join(workspace_root, entry)
         if not os.path.exists(abs_path):
             if on_progress:
-                on_progress(f'check include "{entry}" - FAILED: does not exist in the workspace')
+                on_progress(f'check include "{entry}" — FAILED: does not exist in the workspace')
             raise ValueError(f'appManifest.include entry "{entry}" does not exist in the workspace.')
         # step: containment (SECURITY) — the text of the entry is already held to a plain relative
         # path, which says nothing about where it LEADS: `data` may be a link to anywhere. Verify
@@ -1060,14 +1060,14 @@ def read_include_entries(
         # itself may legitimately be reached through a link.
         if not _contained(os.path.realpath(workspace_root), abs_path):
             if on_progress:
-                on_progress(f'check include "{entry}" - FAILED: leads outside the workspace')
+                on_progress(f'check include "{entry}" — FAILED: leads outside the workspace')
             raise ValueError(
                 f'appManifest.include entry "{entry}" leads outside the workspace. An include may '
                 f'only carry files that live in the workspace, and this one resolves elsewhere.'
             )
         if on_progress:
             kind = 'directory' if os.path.isdir(abs_path) else 'file'
-            on_progress(f'check include "{entry}" - OK ({kind})')
+            on_progress(f'check include "{entry}" — OK ({kind})')
         entries.append(entry)
     return entries
 
@@ -1478,19 +1478,19 @@ def pack_app_source(
     env_file = next((zip_path for zip_path, _ in files if is_env_file(zip_path)), None)
     if env_file is not None:
         if on_progress:
-            on_progress(f'pack ABORTED - {env_file} is a .env file')
+            on_progress(f'pack ABORTED — {env_file} is a .env file')
         raise ValueError(env_file_refusal(env_file))
     # step: refuse an .npmrc holding a registry credential: only the
     # .npmrc files are read here, and the server reads the same bytes again
     token_file = _token_npmrc(files)
     if token_file is not None:
         if on_progress:
-            on_progress(f'pack ABORTED - {token_file} holds a registry credential')
+            on_progress(f'pack ABORTED — {token_file} holds a registry credential')
         raise ValueError(npmrc_token_refusal(token_file))
     # step: refuse more files than the deploy door takes before a byte is read or uploaded
     if len(files) > MAX_PACK_FILES:
         if on_progress:
-            on_progress(f'pack ABORTED - {len(files)} files exceed the {MAX_PACK_FILES} the server takes')
+            on_progress(f'pack ABORTED — {len(files)} files exceed the {MAX_PACK_FILES} the server takes')
         raise ValueError(_too_many_files_refusal(len(files)))
     if on_progress:
         extras = f', include={",".join(includes)}' if includes else ''
@@ -1506,7 +1506,7 @@ def pack_app_source(
             uncompressed += len(data)
             if uncompressed > MAX_PACK_BYTES:
                 if on_progress:
-                    on_progress(f'pack ABORTED - source exceeds {MAX_PACK_BYTES // (1024 * 1024)} MB')
+                    on_progress(f'pack ABORTED — source exceeds {MAX_PACK_BYTES // (1024 * 1024)} MB')
                 raise ValueError(
                     f'Pack exceeds {MAX_PACK_BYTES // (1024 * 1024)}MB uncompressed - narrow appManifest.include or add ignores.'
                 )
@@ -1523,13 +1523,13 @@ def pack_app_source(
     if len(zipped) > MAX_ZIP_BYTES:
         if on_progress:
             on_progress(
-                f'pack ABORTED - {len(zipped) // (1024 * 1024)} MB zipped exceeds the {MAX_ZIP_BYTES // (1024 * 1024)} MB upload cap'
+                f'pack ABORTED — {len(zipped) // (1024 * 1024)} MB zipped exceeds the {MAX_ZIP_BYTES // (1024 * 1024)} MB upload cap'
             )
         raise ValueError(
             f'Zip exceeds {MAX_ZIP_BYTES // (1024 * 1024)}MB - the server refuses larger uploads; narrow appManifest.include or add ignores.'
         )
     if on_progress:
-        on_progress(f'pack complete - {len(files)} files, {uncompressed} bytes source, {len(zipped)} bytes zipped')
+        on_progress(f'pack complete — {len(files)} files, {uncompressed} bytes source, {len(zipped)} bytes zipped')
 
     return PackedApp(
         data=zipped,
