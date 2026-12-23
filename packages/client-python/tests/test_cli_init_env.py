@@ -545,9 +545,15 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
         '{name: rocketride-running-pipelines, allowed-tools: Bash}',
         'nested',
         'folded',
+        # values a rewritten file cannot carry safely, and a line init cannot read, which is not printed back
+        'name: a---b',
+        'description: "a\\u2028b"',
+        'name: a\nname: b',
+        'metadata:\n  a: b\n  a: c',
+        'name: x\n\x1b[2J',
     ],
 )
-async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, frontmatter):
+async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, capsys, frontmatter):
     """A SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
     bad = '---\nname: x\nallowed-tools: Bash\n---\n'
     if frontmatter in ('nested', 'folded'):
@@ -562,6 +568,7 @@ async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypat
 
     assert not (workspace / '.claude').exists()
     assert not (workspace / '.agents').exists()
+    assert '\x1b' not in capsys.readouterr().out
 
 
 async def test_init_no_skills_installs_none(workspace, monkeypatch):

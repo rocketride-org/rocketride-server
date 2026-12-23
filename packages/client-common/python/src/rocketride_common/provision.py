@@ -305,17 +305,13 @@ def install_skills(workspace_root: str) -> int:
                     f'{", ".join(SKILL_FRONTMATTER_KEYS)} as plain values, so a skill cannot let a coding agent run tools without asking'
                 ) from None
         contents[rel] = data
-    # step: both folders exist and lead outside the bundle before either is swept
-    real_source = os.path.realpath(source)
+    # step: both folders exist before either is swept
     for skill_dir in SKILL_DIRS:
         target = os.path.join(workspace_root, skill_dir)
         try:
             os.makedirs(target, exist_ok=True)
         except OSError as err:
             raise RuntimeError(f'could not write {skill_dir}: {err}') from err
-        real_target = os.path.realpath(target)
-        if real_target == real_source or real_target.startswith(real_source + os.sep):
-            raise RuntimeError(f'could not write {skill_dir}: it leads into .rocketride/docs/skills')
     written = []
     for skill_dir in SKILL_DIRS:
         target = os.path.join(workspace_root, skill_dir)
@@ -390,7 +386,7 @@ def _clean_skill_file(text: str) -> str:
             continue
         if line[0] in ' \t':
             if metadata is None or not line.startswith('  ') or line[2] in ' \t':
-                raise ValueError(f"has a frontmatter line init cannot read: '{line.strip()[:40]}'")
+                raise ValueError('has a frontmatter line init cannot read')
             key, value = _skill_entry(line[2:])
             if any(key == seen for seen, _ in metadata):
                 raise ValueError(f'sets metadata {key} twice')
@@ -431,7 +427,7 @@ def _skill_entry(line: str, top: bool = False):
     """
     match = _SKILL_ENTRY_LINE.fullmatch(line)
     if not match:
-        raise ValueError(f"has a frontmatter line init cannot read: '{line.strip()[:40]}'")
+        raise ValueError('has a frontmatter line init cannot read')
     key, value = match.group(1), match.group(2) or ''
     if top and key not in SKILL_FRONTMATTER_KEYS:
         raise ValueError(f'sets {key} in its frontmatter')

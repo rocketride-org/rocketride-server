@@ -250,19 +250,12 @@ export function installSkills(workspaceRoot: string): number {
 		}
 		contents.set(rel, data);
 	}
-	// step: both folders exist and lead outside the bundle before either is swept
-	const realSource = fs.realpathSync(source);
+	// step: both folders exist before either is swept
 	for (const skillDir of SKILL_DIRS) {
-		const target = path.join(workspaceRoot, skillDir);
-		let realTarget: string;
 		try {
-			fs.mkdirSync(target, { recursive: true });
-			realTarget = fs.realpathSync(target);
+			fs.mkdirSync(path.join(workspaceRoot, skillDir), { recursive: true });
 		} catch (err) {
 			throw new Error(`could not write ${skillDir}: ${err instanceof Error ? err.message : String(err)}`);
-		}
-		if (realTarget === realSource || realTarget.startsWith(realSource + path.sep)) {
-			throw new Error(`could not write ${skillDir}: it leads into .rocketride/docs/skills`);
 		}
 	}
 	const written: string[] = [];
@@ -310,7 +303,7 @@ function listSkillFiles(source: string, rel: string, files: string[]): void {
 const SKILL_REFUSED_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]/;
 
 /** A `key: value` frontmatter line. */
-const SKILL_ENTRY_LINE = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$/;
+const SKILL_ENTRY_LINE = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$/s;
 
 /** A single-quoted YAML scalar on one line. */
 const SKILL_SINGLE_QUOTED = /^'((?:[^']|'')*)'$/;
@@ -355,7 +348,7 @@ function cleanSkillFile(text: string): string {
 		}
 		if (line[0] === ' ' || line[0] === '\t') {
 			if (!metadata || !line.startsWith('  ') || line[2] === ' ' || line[2] === '\t') {
-				throw new Error(`has a frontmatter line init cannot read: '${line.trim().slice(0, 40)}'`);
+				throw new Error('has a frontmatter line init cannot read');
 			}
 			const [key, value] = skillEntry(line.slice(2), false);
 			if (metadata.some(([seen]) => seen === key)) {
@@ -392,7 +385,7 @@ function cleanSkillFile(text: string): string {
 function skillEntry(line: string, top: boolean): [string, string | undefined] {
 	const match = SKILL_ENTRY_LINE.exec(line);
 	if (!match) {
-		throw new Error(`has a frontmatter line init cannot read: '${line.trim().slice(0, 40)}'`);
+		throw new Error('has a frontmatter line init cannot read');
 	}
 	const key = match[1];
 	const raw = match[2] ?? '';

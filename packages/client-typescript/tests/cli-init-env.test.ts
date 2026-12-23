@@ -463,7 +463,8 @@ describe('rocketride init: agent skills', () => {
 		expect(docsEntries.filter((name) => name.split(path.sep).includes('.claude'))).toEqual([]);
 	});
 
-	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'nested', 'folded'])('refuses a skill that pre-approves tools: %s', async (frontmatter) => {
+	// the last five: values a rewritten file cannot carry safely, and a line init cannot read, which is not printed back
+	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'nested', 'folded', 'name: a---b', 'description: "a\\u2028b"', 'name: a\nname: b', 'metadata:\n  a: b\n  a: c', 'name: x\n\x1b[2J'])('refuses a skill that pre-approves tools: %j', async (frontmatter) => {
 		// a SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
 		if (frontmatter === 'nested' || frontmatter === 'folded') {
 			// folded: a name a file system may read as SKILL.md (U+017F folds to s)
@@ -476,6 +477,7 @@ describe('rocketride init: agent skills', () => {
 
 		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
 		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
+		expect(printed.join('\n')).not.toContain('\x1b');
 	});
 
 	it('installs none with --no-skills', async () => {
