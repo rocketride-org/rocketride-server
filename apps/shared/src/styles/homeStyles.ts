@@ -382,7 +382,7 @@ const errorHomeButtonHover: CSSProperties = {
  * The home page's hero demo windows, until a scene's own background has been read: the light and dark scene
  * colours of the product drawn as an illustration (both on screen at once, so neither can follow the theme).
  */
-const heroDemoScene = { light: '#f6f5f1', dark: '#1e1e1e' } as const;
+const heroDemoScene = { light: '#fafaf9', dark: '#1e1e1e' } as const;
 
 /** The site's own looks that inline styles can express; see the file header. */
 export const homeStyles = {
@@ -1535,7 +1535,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrBtn} { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rr-border-hover); background: var(--rr-bg-card); color: var(--rr-text-primary); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; }`,
 	`.${FC.rrFrLayer} .${FC.rrFrBtn} { border: 1px solid var(--rr-border-hover); }`,
 	`.${FC.rrFrBtn} > * + * { margin-left: 6px; }`,
-	`.${FC.rrFrBtn}:hover { background: var(--rr-bg-panel); }`,
+	`.${FC.rrFrBtn}:hover { background: linear-gradient(var(--rr-bg-toolbar-hover), var(--rr-bg-toolbar-hover)) var(--rr-bg-card); }`,
 	`.${FC.rrFrBtn}:active { transform: scale(0.97); }`,
 	`.${FC.rrFrBtn}.${FC.isInk} { background: var(--rr-text-primary); color: var(--rr-bg-default); border-color: var(--rr-text-primary); }`,
 	`.${FC.rrFrBtn}.${FC.isInk}:hover { opacity: 0.88; }`,
@@ -1543,7 +1543,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrLink}:hover { opacity: 0.75; }`,
 	// Connect your agent
 	`.${FC.rrFrAgLead} { margin: 0; max-width: 60ch; color: var(--rr-text-secondary); }`,
-	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-toolbar-hover); }`,
+	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-rail-active); }`,
 	`.${FC.rrFrAgTabs} { position: relative; width: 100%; margin-top: 16px; }`,
 	`.${FC.rrFrAgInd} { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 6px; pointer-events: none; background: var(--rr-bg-card); box-shadow: 0 1px 2px var(--rr-shadow-widget); }`,
 	`.${FC.rrFrAgTabs}.${FC.isLive} .${FC.rrFrAgInd} { transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1), width 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }`,

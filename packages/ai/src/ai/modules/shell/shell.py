@@ -256,13 +256,16 @@ async def shell_static(request: Request):
     if file_path.exists() and file_path.is_file():
         if is_static:
             return FileResponse(file_path, headers={'Cache-Control': 'public, max-age=31536000, immutable'})
+        # A theme keeps its name when its colours change, so a kept copy would show the old ones
+        if segments[:1] == ['themes']:
+            return FileResponse(file_path, headers={'Cache-Control': 'no-cache'})
         return FileResponse(file_path)
 
     # SPA fallback: serve index.html for any unmatched route so that
     # client-side routing (React Router, etc.) can handle it.
     index_path = Path(_shell_root) / 'index.html'
     if index_path.exists() and index_path.is_file():
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers={'Cache-Control': 'no-cache'})
 
     # Shell hasn't been built yet
     raise HTTPException(
