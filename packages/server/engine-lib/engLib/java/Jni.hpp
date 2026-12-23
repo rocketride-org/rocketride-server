@@ -297,16 +297,43 @@ public:
 
     //-----------------------------------------------------------------
     ///	@details
-    ///		Get the text associated with an exception
+    ///		Get the text associated with an exception. Caller must have
+    ///		cleared the pending JNI exception before calling.
     ///	@param[in] exception
     ///		The java exception
     //-----------------------------------------------------------------
     ErrorOr<Text> renderException(jthrowable exception) const noexcept {
-        // Use the raw API rather than invokeObjectMethod because we may enter
-        // an infinite loop
-        const auto toLocalizedMessageId =
-            getLocalizedMessageId(getClass(ExceptionClassName));
-        return toText(m_env->CallObjectMethod(exception, toLocalizedMessageId));
+        if (!exception) return {};
+        // Use raw local JNI refs (never NewGlobalRef or throwing helpers)
+        // against java/lang/Throwable so failed documents neither leak global
+        // refs nor call std::terminate() (R15-C11-06-b1).
+        jclass throwableClass = m_env->FindClass("java/lang/Throwable");
+        if (!throwableClass) {
+            m_env->ExceptionClear();
+            return Text{"Java exception"};
+        }
+        Text message;
+        if (auto msgId = m_env->GetMethodID(throwableClass,
+                                            "getLocalizedMessage",
+                                            "()Ljava/lang/String;")) {
+            if (auto jmsg = m_env->CallObjectMethod(exception, msgId)) {
+                message = toText(jmsg);
+                m_env->DeleteLocalRef(jmsg);
+            }
+            if (m_env->ExceptionCheck()) m_env->ExceptionClear();
+        }
+        if (message.empty()) {
+            if (auto toStrId = m_env->GetMethodID(throwableClass, "toString",
+                                                  "()Ljava/lang/String;")) {
+                if (auto jstr = m_env->CallObjectMethod(exception, toStrId)) {
+                    message = toText(jstr);
+                    m_env->DeleteLocalRef(jstr);
+                }
+                if (m_env->ExceptionCheck()) m_env->ExceptionClear();
+            }
+        }
+        m_env->DeleteLocalRef(throwableClass);
+        return message.empty() ? Text{"Java exception"} : message;
     }
 
     //-----------------------------------------------------------------
@@ -319,17 +346,16 @@ public:
         auto exception = m_env->ExceptionOccurred();
         if (!exception) return {};
 
-        // Convert to an error
-        auto error = APERRT(Ec::Java, renderException(exception));
-
-        // Print to stderr if dev logging is enabled or if this is a debug build
-        if (log::isLevelEnabled(Lvl::Java)) {
-            LOG(Java, error);
-            m_env->ExceptionDescribe();
-        }
-
-        // Clear the exception
+        // Describe while pending if Java logging is enabled, then clear
+        // before invoking any JNI methods on the saved jthrowable ref
+        if (log::isLevelEnabled(Lvl::Java)) m_env->ExceptionDescribe();
         m_env->ExceptionClear();
+
+        // Convert to an error and release the local reference
+        auto error = APERRT(Ec::Java, renderException(exception));
+        m_env->DeleteLocalRef(exception);
+
+        if (log::isLevelEnabled(Lvl::Java)) LOG(Java, error);
         return error;
     }
 
