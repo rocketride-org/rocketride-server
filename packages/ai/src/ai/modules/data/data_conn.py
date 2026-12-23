@@ -68,6 +68,11 @@ STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # its last frame): the same limit, as an unstreamed write of the value has
 STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
+# The owner of the engine's profile session, the same for every data link: the server strips any owner a
+# client names, so the session is the engine's, and a stop through any link ends it, also through the link
+# a reconnect of the data channel brings (a per-link owner would refuse every stop after one)
+PROFILE_OWNER = 'data:engine'
+
 # The engine's own references, taken at import: rebinding a public name of
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
@@ -1105,8 +1110,8 @@ class DataConn(DAPConn):
         nobody is left to close it, so no node's close hook may commit what
         it holds and no node's flush may produce output for it.
         """
-        # Release any cProfile session owned by this connection
-        profiler.release(f'data:{id(self)}')
+        # Release the engine's cProfile session
+        profiler.release(PROFILE_OWNER)
 
         # Signal shutdown to monitoring task
         self._shutdown_event.set()
@@ -3384,18 +3389,17 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
-        # The session belongs to this data link: the server strips any owner
-        # a client names, so any stop the link carries ends it
+        # The session is the engine's (PROFILE_OWNER): any stop any data link carries ends it
         args = request.get('arguments') or {}
         session = args.get('session', None)
-        result = profiler.start(f'data:{id(self)}', session)
+        result = profiler.start(PROFILE_OWNER, session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Stop the active cProfile session on this engine subprocess.
 
-        Only the data link that started the session can stop it.
+        A stop through any data link ends it, also after the data channel reconnected (``PROFILE_OWNER``).
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -3407,7 +3411,7 @@ class DataConn(DAPConn):
         """
         args = request.get('arguments') or {}
         expected_session = args.get('session') or None
-        result = profiler.stop(f'data:{id(self)}', expected_session=expected_session)
+        result = profiler.stop(PROFILE_OWNER, expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -3423,12 +3427,7 @@ class DataConn(DAPConn):
             Dict[str, Any]: DAP response with active, owner, session, runtime
         """
         result = profiler.status()
-        link_owner = f'data:{id(self)}'
-        body = {
-            **result,
-            'detached_owned': bool(result.get('active') and result.get('owner') == link_owner),
-        }
-        return self.build_response(request, body=body)
+        return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_report(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -340,7 +340,10 @@ class CProfileCommands(DAPConn):
                 - arguments.target (str, optional): Control id, or None for local
 
         Returns:
-            Dict[str, Any]: DAP response with active, owner, session, runtime
+            Dict[str, Any]: DAP response with active, owner, session, runtime,
+            and owned: whether this caller can stop the session. A local
+            session stops only for the connection that started it; an
+            engine's stops for any authorized caller, so there owned is active.
 
         Usage Example:
         { "command": "rrext_cprofile_status" }
@@ -354,14 +357,10 @@ class CProfileCommands(DAPConn):
             response = await self._proxy_to_task(request, target)
             body = response.get('body')
             if isinstance(body, dict):
-                owner = body.get('owner')
-                detached_owned = bool(body.get('detached_owned'))
-                is_owned = bool(body.get('active') and (owner == self._owner_id() or detached_owned))
-                out_body = {k: v for k, v in body.items() if k != 'detached_owned'}
-                out_body['owned'] = is_owned
+                # An engine's session stops for any authorized caller: owned (can stop) is active
                 response = {
                     **response,
-                    'body': out_body,
+                    'body': {**body, 'owned': bool(body.get('active'))},
                 }
             return response
 
