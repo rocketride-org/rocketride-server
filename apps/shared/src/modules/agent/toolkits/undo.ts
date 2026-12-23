@@ -167,10 +167,11 @@ export class UndoRecord {
 	 * What a path held before the turn's first change to it, while Undo still keeps it: the base a turn's net line counts are
 	 * taken against, so an edit and its revert count 0.
 	 *
-	 * @returns The content (null: it did not exist); undefined when the turn has not changed the path, or once Undo is unavailable.
+	 * @returns The content (null: it did not exist); undefined when the turn has not changed the path, someone else changed it too, or Undo is unavailable.
 	 */
 	base(path: string): string | null | undefined {
-		return this.reason === undefined ? this.paths.get(path)?.before : undefined;
+		const entry = this.paths.get(path);
+		return this.reason === undefined && !entry?.spoiled ? entry?.before : undefined;
 	}
 
 	/**

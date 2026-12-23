@@ -843,6 +843,7 @@ test('stepLabel names the first call that touched the work as going on, and neve
 	assert.equal(stepLabel([{ tool: 'edit_file', args: { path: 'a.ts' } }, { tool: 'read_file', args: { path: 'b.ts' } }]), 'Editing a.ts and 1 more');
 	assert.equal(stepLabel([{ tool: 'memory.peek', args: { ref: 'r1' } }, { tool: 'check_app', args: { app: 'apps/x-ui' } }]), 'Checking apps/x-ui and 1 more');
 	assert.equal(stepLabel([{ tool: 'rocketride_client', args: { method: 'validate', params: [] } }]), 'Checking with validate');
+	assert.equal(stepLabel([{ tool: 'toString', args: {} }]), 'Using toString', 'a tool the model made up');
 	assert.equal(stepLabel([{ tool: 'ask_user', args: { question: 'Which key, sk-abcdefghijkl?' } }], hide), 'Asking you');
 	assert.equal(stepLabel([{ tool: 'read_file', args: { path: 'keys/sk-abcdefghijklmnop.txt' } }], hide), 'Reading a file', 'a target the redaction changes is left out');
 	assert.equal(stepLabel([{ tool: 'deploy_app', args: { task_token: 'tk_secret_run' } }]), 'Deploying an app', 'a token is never named');

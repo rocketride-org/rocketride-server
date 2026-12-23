@@ -637,15 +637,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	// segment's avatar shows them stuck, so a failure can be found by scanning back
 	const failedSegments = useMemo(() => {
 		const failed = new Set<number>();
-		let head: number | null = null;
+		let segment: number[] = [];
 		for (const m of shown) {
 			if (m.sender === 'user') {
-				head = null;
+				segment = [];
 				continue;
 			}
-			head ??= m.id;
+			segment.push(m.id);
 			const outcome = session.turnFor(m.id)?.outcome;
-			if (m.isError || outcome === 'failed' || outcome === 'incomplete') failed.add(head);
+			if (m.isError || outcome === 'failed' || outcome === 'incomplete') segment.forEach((id) => failed.add(id));
 		}
 		return failed;
 	}, [shown, session]);

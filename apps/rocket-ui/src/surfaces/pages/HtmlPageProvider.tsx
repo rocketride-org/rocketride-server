@@ -61,7 +61,7 @@ const styles: Record<string, CSSProperties> = {
 function withTheme(html: string): string {
 	const theme = getComputedStyle(document.documentElement);
 	const values = [...new Set(html.match(/--rr-[\w-]+/g))].map((token) => [token, theme.getPropertyValue(token).trim()]).filter(([, value]) => value);
-	return values.length ? html.replace('</head>', `<style>:root{${values.map((pair) => pair.join(':')).join(';')}}</style></head>`) : html;
+	return values.length ? html.replace(/<\/head>/i, (end) => `<style>:root{${values.map((pair) => pair.join(':')).join(';')}}</style>${end}`) : html;
 }
 
 /**

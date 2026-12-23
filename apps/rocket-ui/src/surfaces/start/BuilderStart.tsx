@@ -27,7 +27,7 @@ import { fillPromptBox } from 'shared/tools/agent/AgentConversation';
 import { AgentMascot } from 'shared/tools/agent/AgentMascot';
 import { getDocs } from '../../docs';
 import { builderUri, findEditor } from '../../agent/userView';
-import { takeOpening } from './chatAbout';
+import { openings } from './chatAbout';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
@@ -397,14 +397,17 @@ function useWidth(ref: React.RefObject<HTMLElement>): number {
 /** The start screen of one empty conversation. */
 export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disabled, draft, onSend, model }) => {
 	// step: the box holds the conversation's draft, so a mode switch or a layout change keeps the text
-	const [value, setValue] = useState(() => draft?.get() || takeOpening(sessionId));
+	const [value, setValue] = useState(() => draft?.get() || openings.get(sessionId) || '');
 	const [focused, setFocused] = useState(false);
 	// The Ringlet shows this conversation's own state: 'listening' while the box holds text, and so on
 	const mascotState = useAgentSessionState(sessionId);
 	const hintId = useId();
 	const [apps, setApps] = useState<StoredApp[] | null>(null);
 	const boxRef = useRef<HTMLTextAreaElement>(null);
-	useEffect(() => draft?.set(value), [draft, value]);
+	useEffect(() => {
+		draft?.set(value);
+		openings.delete(sessionId);
+	}, [draft, value, sessionId]);
 	// step: a new session is ready to type in, unless the person is typing somewhere else or answering a dialog
 	useEffect(() => {
 		const at = document.activeElement;

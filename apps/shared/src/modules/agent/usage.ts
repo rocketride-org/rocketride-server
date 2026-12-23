@@ -43,7 +43,7 @@
  * @returns "12,345 tokens" (en-US).
  */
 export function tokensText(tokens: number): string {
-	return `${tokens.toLocaleString()} tokens`;
+	return `${tokens.toLocaleString('en-US')} tokens`;
 }
 
 /**

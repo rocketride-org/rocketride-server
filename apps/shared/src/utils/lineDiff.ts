@@ -85,7 +85,7 @@ export function diffLines(before: string | null, after: string | null, budget = 
 		for (const text of midA) out.push({ type: 'del', text });
 		for (const text of midB) out.push({ type: 'add', text });
 	} else {
-		out.push(...lcsDiff(midA, midB));
+		for (const line of lcsDiff(midA, midB)) out.push(line);
 	}
 
 	for (let i = endA; i < a.length; i++) out.push({ type: 'same', text: a[i] });

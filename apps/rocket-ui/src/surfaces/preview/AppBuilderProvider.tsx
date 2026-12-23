@@ -286,12 +286,17 @@ const AppBuilderProvider: React.FC<{
 	// the preview, says so over the preview and offers the user's own Reload preview. So does a builder the
 	// user opened once it holds a change the agent wrote (WebDevSession.holdsAgentChanges).
 	const [awaitingApproval, setAwaitingApproval] = useState(false);
+	const [unbuilt, setUnbuilt] = useState(false);
 	useEffect(() => {
 		if (!session) {
 			setAwaitingApproval(false);
+			setUnbuilt(false);
 			return;
 		}
-		const off = session.subscribeWatch(() => setAwaitingApproval(session.awaitingApproval));
+		const off = session.subscribeWatch(() => {
+			setAwaitingApproval(session.awaitingApproval);
+			setUnbuilt(session.hasUnbuiltChanges);
+		});
 		return () => {
 			off();
 		};
@@ -513,6 +518,7 @@ const AppBuilderProvider: React.FC<{
 					name={app.name}
 					frame={frame}
 					firstBuild={firstBuild.view !== null}
+					unbuilt={unbuilt}
 					onFrame={setFrame}
 					publishing={publishing}
 					onPublishing={setPublishing}

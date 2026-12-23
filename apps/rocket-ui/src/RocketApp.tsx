@@ -656,12 +656,14 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 										if (!editor) return null;
 										const isActive = idx === group.activeEditorIndex;
 										const lifted = stage.lift[editorId];
+										// On the stage a press or the keyboard makes its editor the active one, as a press on its tab does in Coder
+										const activate = lifted && !(isActive && state.activeGroupId === groupId) ? () => docs.setActiveEditor(groupId, idx) : undefined;
 										return (
 											<div
 												key={editorId}
 												data-rr-editor={editorId}
-												// On the stage a press makes its editor the active one, as a press on its tab does in Coder
-												onMouseDownCapture={stageOn && !(isActive && state.activeGroupId === groupId) ? () => docs.setActiveEditor(groupId, idx) : undefined}
+												onMouseDownCapture={activate}
+												onFocusCapture={activate}
 												style={lifted ? liftedStyle(lifted, editorId === stage.pick.beside?.id) : {
 													display: isActive ? 'flex' : 'none',
 													flex: 1,

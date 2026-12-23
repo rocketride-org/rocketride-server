@@ -256,7 +256,7 @@ class IInstance(IInstanceBase):
     <code>@me</code>, add it to a small pipeline by its id, and run that
     pipeline:
   </p>
-<pre><code>{ "id": "clean_1", "provider": "acme.clean_text",
+<pre><code>{ "id": "clean_1", "provider": "acme.clean_text", "config": {},
   "input": [{ "lane": "text", "from": "webhook_1" }] }</code></pre>
   <p>
     A run installs the node's requirements before it loads the node, and

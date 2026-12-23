@@ -808,6 +808,11 @@ export class WebDevSession {
 		this.acquireTypesOf(this.openSourceTexts());
 	}
 
+	/** Whether the files hold changes the preview does not run yet. */
+	get hasUnbuiltChanges(): boolean {
+		return this.unbuilt;
+	}
+
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
 	get adoptsExternalChanges(): boolean {
 		return this.adoptsOnItsOwn;
@@ -1429,7 +1434,7 @@ export class WebDevSession {
 		if (!this.previewWindow) return;
 		// step: a session that does not re-render on its own only notes the change; catchUp() builds it
 		if (!this.adoptsOnItsOwn) {
-			this.unbuilt = true;
+			this.noteUnbuilt();
 			return;
 		}
 		if (this.mounted && this.refresh && path.endsWith('.tsx') && path !== ENTRY_PATH && this.lastLink) {
@@ -1445,7 +1450,13 @@ export class WebDevSession {
 	/** Rebuilds for an adopted change, or only notes it on a session that does not re-render on its own. */
 	private async rerender(): Promise<void> {
 		if (this.adoptsOnItsOwn) await this.rebuild();
-		else this.unbuilt = true;
+		else this.noteUnbuilt();
+	}
+
+	/** The files are ahead of what the preview runs: the watch listeners are told, though the build's own state stands. */
+	private noteUnbuilt(): void {
+		this.unbuilt = true;
+		this.setWatch(this.watchStatus);
 	}
 
 	/** Queues/coalesces a full rebuild from the models as they stand; a relink a reload asked for is dropped, since this build supersedes it. */

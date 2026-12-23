@@ -424,7 +424,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages, isTyping, em
 		const blocks = transcriptBlocks(items, running);
 		const latest = blocks.reduce((at, b, i) => (b.kind === 'segment' ? i : at), -1);
 		const lastGroup = items.filter((it) => it.kind === 'thinking-group').pop();
-		const liveGroup = running && lastGroup?.kind === 'thinking-group' && !lastGroup.closing ? lastGroup.id : undefined;
+		const liveGroup = running && lastGroup?.kind === 'thinking-group' && !lastGroup.ended ? lastGroup.id : undefined;
 		const stopping = turn?.phase === 'stopping';
 		const transcriptAsks = turn?.asks.map((ask) => <ApproveCard key={`ask-${ask.id}`} ask={ask} onAnswer={(answer) => turn.answerAsk(ask.id, answer)} />);
 		return (

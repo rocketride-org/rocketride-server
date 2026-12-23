@@ -48,6 +48,8 @@ export interface BuilderPreviewBarProps {
 	onFrame: (frame: PreviewFrame) => void;
 	/** The first version is not up yet: its cover says how it goes, and there is nothing to size, refresh or publish. */
 	firstBuild: boolean;
+	/** The files hold changes the app on screen does not run yet. */
+	unbuilt: boolean;
 	/** The publish screen is over the app. */
 	publishing: boolean;
 	onPublishing: (open: boolean) => void;
@@ -55,12 +57,13 @@ export interface BuilderPreviewBarProps {
 	onClose: () => void;
 }
 
-export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name, frame, onFrame, firstBuild, publishing, onPublishing, onClose }) => {
+export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name, frame, onFrame, firstBuild, unbuilt, publishing, onPublishing, onClose }) => {
 	const [watch, setWatch] = useState<WatchStatus | null>(null);
 	useEffect(() => host.subscribeWatch?.(setWatch), [host]);
 	const hasChat = useStageHasChat();
 	// publishing packs the files as they are now, which until the build is up are not what the person sees
-	const notShown = !!watch && watch.state !== 'ok' && watch.state !== 'idle';
+	const pending = unbuilt || watch?.state === 'held';
+	const notShown = pending || (!!watch && watch.state !== 'ok' && watch.state !== 'idle');
 
 	return (
 		<>
@@ -82,18 +85,19 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name
 						<Button variant={frame === 'phone' ? 'secondary' : 'ghost'} small title="Phone" ariaLabel="Phone" pressed={frame === 'phone'} onClick={() => onFrame('phone')}>
 							<Smartphone size={14} />
 						</Button>
-						{watch?.state === 'held' && host.reloadPreview && (
+						{/* a reload also approves the changes that wait, so while some do, the one button says so */}
+						{host.reloadPreview && pending && (
 							<Button variant="secondary" small title="Run the agent's latest changes in the app" onClick={() => host.reloadPreview?.()}>
 								Run changes
 							</Button>
 						)}
-						{host.reloadPreview && (
+						{host.reloadPreview && !pending && (
 							<Button variant="ghost" small title="Refresh the app" ariaLabel="Refresh the app" onClick={() => host.reloadPreview?.()}>
 								<RefreshCw size={14} />
 							</Button>
 						)}
 						<span style={styles.publish}>
-							<Button variant="primary" small disabled={notShown} title={notShown ? 'Publish once the app is running' : undefined} onClick={() => onPublishing(true)}>
+							<Button variant="primary" small disabled={notShown} title={pending ? 'Run the latest changes first' : notShown ? 'Publish once the app is running' : undefined} onClick={() => onPublishing(true)}>
 								Publish
 							</Button>
 						</span>

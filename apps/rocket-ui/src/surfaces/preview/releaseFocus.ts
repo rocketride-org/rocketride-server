@@ -25,6 +25,8 @@ export interface KeyboardKeeper {
  */
 export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null): KeyboardKeeper {
 	const doc = win.document;
+	const off = new AbortController();
+	const { signal } = off;
 	let last: Element | null = doc.activeElement;
 	let inApp = false;
 	const onFocus = (): void => {
@@ -45,24 +47,19 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 			if (doc.activeElement === taken) taken.blur();
 		}, 0);
 	};
-	doc.addEventListener('focusin', onFocus);
-	doc.addEventListener('keydown', onKey, true);
-	doc.addEventListener('pointerdown', onPress, true);
-	win.addEventListener('blur', onBlur);
+	doc.addEventListener('focusin', onFocus, { signal });
+	doc.addEventListener('keydown', onKey, { capture: true, signal });
+	doc.addEventListener('pointerdown', onPress, { capture: true, signal });
+	win.addEventListener('blur', onBlur, { signal });
 	return {
 		watch: (app) => {
 			try {
-				app?.addEventListener('pointerdown', () => (inApp = true), true);
-				app?.addEventListener('pointerover', (e) => (e.target as Element).tagName === 'IFRAME' && (inApp = true), true);
+				app?.addEventListener('pointerdown', () => (inApp = true), { capture: true, signal });
+				app?.addEventListener('pointerover', (e) => (e.target as Element).tagName === 'IFRAME' && (inApp = true), { capture: true, signal });
 			} catch {
 				/* the browser's own error page is another origin: nothing in it takes the keyboard */
 			}
 		},
-		stop: () => {
-			doc.removeEventListener('focusin', onFocus);
-			doc.removeEventListener('keydown', onKey, true);
-			doc.removeEventListener('pointerdown', onPress, true);
-			win.removeEventListener('blur', onBlur);
-		},
+		stop: () => off.abort(),
 	};
 }

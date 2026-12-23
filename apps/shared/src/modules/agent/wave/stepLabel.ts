@@ -70,7 +70,7 @@ function callLabel(call: ToolCall, hide: (text: string) => string): string {
 		if (typeof method !== 'string' || hide(method) !== method || !/^[A-Za-z0-9_.]+$/.test(method)) return 'Calling the engine';
 		return method === 'validate' ? `Checking with ${method}` : `Running ${method}`;
 	}
-	const [verb, alone] = VERBS[call.tool] ?? [`Using ${call.tool}`, `Using ${call.tool}`];
+	const [verb, alone] = (Object.hasOwn(VERBS, call.tool) ? VERBS[call.tool] : undefined) ?? [`Using ${call.tool}`, `Using ${call.tool}`];
 	const named = LABEL_ARGS.map((name) => call.args[name]).find((value): value is string => typeof value === 'string' && value !== '') ?? '';
 	const raw = named.trim().split('\n', 1)[0];
 	if (!verb || !raw || hide(raw) !== raw) return alone;

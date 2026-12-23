@@ -24,6 +24,8 @@ export type FoldItem =
 			messages: ChatMessage[];
 			/** The row that ended the group (the turn's result or a thrown error); absent while the turn still runs. */
 			closing?: ChatMessage;
+			/** Its turn is over, with or without such a row. */
+			ended?: true;
 	  };
 
 /** Whether a row is one the fold takes in. */
@@ -58,6 +60,7 @@ export function foldThinking(thread: readonly ChatMessage[]): FoldItem[] {
 		if (!group) continue;
 		if (closes(message) || (message.sender === 'user' && answered)) {
 			if (closes(message)) group.closing = message;
+			group.ended = true;
 			group = null;
 			answered = false;
 		} else if (message.sender !== 'user' && message.sender !== 'status') {

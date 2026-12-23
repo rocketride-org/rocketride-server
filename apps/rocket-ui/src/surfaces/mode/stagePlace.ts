@@ -146,7 +146,9 @@ export async function closeBeside(docs: StageDocs, editorId?: string): Promise<v
 	const closed = await docs.requestCloseEditor(id);
 	if (!closed) return docs.setActiveEditor(beside.groupId, beside.index);
 	if (!chat) return;
-	if (!next) keepBeside(docs, chat.id, null);
+	// unless another view came beside it while the save prompt was up
+	const now = besideOf(docs.getState(), chat.id);
+	if (!next && (!now || sameView(now, uri))) keepBeside(docs, chat.id, null);
 	dropView(docs, chat.id, uri);
 }
 

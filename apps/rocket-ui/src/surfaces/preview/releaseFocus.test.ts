@@ -15,7 +15,7 @@ import { keepKeyboard } from './releaseFocus';
 
 test('an app that takes the keyboard by itself gives it back; one the person is in keeps it', () => {
 	const on: Record<string, (e: unknown) => void> = {};
-	const listen = { addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn), removeEventListener: () => undefined };
+	const listen = { addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn) };
 	const chat = { tagName: 'TEXTAREA', focus: () => (doc.activeElement = chat) };
 	const frame = { tagName: 'IFRAME', blur: () => undefined };
 	const doc: { activeElement: unknown } = { ...listen, activeElement: chat };

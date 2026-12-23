@@ -1118,7 +1118,7 @@ test('a turn reports its end, each model request and each tool call, with real t
 	const end = events[events.length - 1][1];
 	const requests = events.filter(([event]) => event === 'agent_model:request').reduce((sum, [, props]) => sum + (typeof props.input_tokens === 'number' ? props.input_tokens + Number(props.output_tokens) : 0), 0);
 	assert.deepEqual({ requests, end: Number(end.input_tokens) + Number(end.output_tokens), uncounted: end.uncounted }, { requests: 2200, end: 2200, uncounted: 0 }, 'the turn end and the requests read one meter');
-	assert.match(usageMeta(ended), /^claude-sonnet-5-5 · 2[,.]?200 tokens · \d+s$/, 'the card shows the model, the tokens and the time, with no price');
+	assert.match(usageMeta(ended), /^claude-sonnet-5-5 · 2,200 tokens · \d+s$/, 'the card shows the model, the tokens and the time, with no price');
 	assert.equal(typeof ended.durationMs, 'number', 'the turn keeps its wall time');
 	assert.ok(
 		events.every(([, props]) => props.turn_id === ended.turnId && props.conversation_id === session.sessionId && props.model === 'claude-sonnet-5-5'),

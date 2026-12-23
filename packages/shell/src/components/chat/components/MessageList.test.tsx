@@ -77,6 +77,9 @@ describe('MessageList', () => {
 		assert.match(html, /Allow once/);
 		assert.doesNotMatch(html, /rr-chat-dot|rr-chat-spin/);
 		assert.match(draw({ messages: [row(1, 'user', 'go'), step(2)], isTyping: true, turn: turnIn() }).html, /rr-chat-spin/);
+		const next = draw({ messages: [row(1, 'user', 'go'), step(2), row(3, 'bot', 'Done'), row(4, 'user', 'next')], isTyping: true, turn: turnIn() }).html;
+		assert.doesNotMatch(next, /rr-chat-spin/, "an earlier turn's steps stay closed");
+		assert.match(next, /rr-chat-dot/);
 	});
 
 	it('approves only from the buttons (Enter on the card does nothing, Escape denies), with no Always allow without a label', () => {
