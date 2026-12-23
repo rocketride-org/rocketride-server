@@ -32,7 +32,8 @@
  * type comes from the client's type, so tsc refuses a missing or extra method and
  * an ask on a sync method (it can't wait for a card). An ask shows a "Needs your
  * OK" card unless Auto or the entry's grant is on; an entry marked `always` (adding,
- * changing or deleting a connection) shows it whatever they say. Either runs terminate/restart
+ * changing or deleting a connection, publishing a node) shows it whatever they say, and so does a node
+ * version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
  * send, chat and tool are free on such a run only after the same recheck. The
@@ -56,6 +57,7 @@ import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
+import { moduleOf } from './nodePackage';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
 // =============================================================================
@@ -210,6 +212,12 @@ const PIPELINE_RUNS = new Set(['use', 'submit', 'restart']);
 /** The tool act that deploys an app; one the approvals let through marks the app as the agent's (deployedBy). */
 const DEPLOY_APP = 'deploy_app';
 
+/** The tool act that publishes a custom node: it always asks, and lets through the one node upload it makes (passKey). */
+export const PUBLISH_NODE = 'publish_node';
+
+/** True for a deploy.add that uploads a custom node. */
+const isNodeUpload = (name: string, params: readonly unknown[]): boolean => name === 'deploy.add' && isJsonObject(params[0]) && params[0].kind === 'node';
+
 /** The app slugs the agent deployed (deploy_app) in this workspace view's life, the session: a grant never covers running their code. */
 const deployedBy = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
@@ -244,8 +252,11 @@ function blocked(name: string, why: string): string {
 	return `${name} is blocked: ${why}.`;
 }
 
+/** How the error of a call whose card the user declined starts; nothing else says it. */
+export const DECLINED = 'The user declined: ';
+
 function declined(title: string): string {
-	return `The user declined: ${title}. Don't retry it; ask the user what they want instead.`;
+	return `${DECLINED}${title}. Don't retry it; ask the user what they want instead.`;
 }
 
 /** The run was stopped before the user answered. */
@@ -576,6 +587,8 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId, folder)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
 	// params are [appId, folder] (appCheck.ts): the boot approval above is its only card
 	check_app: FREE,
+	// params are [node id, folder, target, bytes] (nodeTools.ts): the node's code runs inside the user's pipeline runs, so it asks every time
+	[PUBLISH_NODE]: ask(async ([id, folder]) => ({ title: `Publish the node ${text(id)} to you`, detail: `The code in ${text(folder)} will run inside your pipelines. Only you can use it.` }), { always: true }),
 	// params are [appId, folder] (showView.ts): the user's own builder; the boot approval above asks only for code the agent wrote or made (OPENS_USER_VIEW)
 	show_view: FREE,
 	// params are [folder path] (appTools.ts): free; letting it through marks the folder as the agent's (Approvals.approve)
@@ -601,6 +614,7 @@ function unlisted(name: string): AskRule {
  * @returns Its rule for these arguments; an ask whose arguments make it free is free.
  */
 function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined, vfs: IWorkspaceFileSystem | undefined): Rule {
+	if (isNodeUpload(name, params)) return { tier: 'never', why: 'Publish a node with publish_node' };
 	const rule = listedRule(name, acts);
 	const listed = rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
 	const code = runsCode(name, params, vfs);
@@ -1366,9 +1380,24 @@ export class Approvals {
 				};
 			}
 		}
+		// step: publish_node promises "only you", so putting a node in front of others, turning it on there again, or sending it to review asks every time
+		const target = act.name === 'deploy.deploy' ? act.params[2] : act.name === 'deploy.enable' ? act.params[1] : act.name === 'submitApp' ? '@public' : '@me';
+		if (rule !== FREE && rule.tier === 'ask' && target !== '@me' && (await this.mayBeNode(act.params[0]))) return { ...rule, always: true };
 		const listed = listedRule(act.name, true);
 		if (rule !== FREE || listed === FREE || listed.tier !== 'ask' || !listed.target) return rule;
 		return (await this.moved(listed.target(act.params))) === null ? rule : listed;
+	}
+
+	/**
+	 * Whether an id on the deploy rail is a node's, or may be. Its versions in the registry say its kind (the
+	 * read the server decides the publish permission by), so a node published elsewhere, or whose folder is
+	 * gone, counts; a read that fails or finds no version counts too. A version with no kind is a pipeline's, as the server reads it. A node folder of that id
+	 * in the workspace is a second yes.
+	 */
+	private async mayBeNode(id: unknown): Promise<boolean> {
+		if (typeof id !== 'string' || (await this.o.vfs.stat(`nodes/${moduleOf(id)}`)) === 'dir') return true;
+		const newest: unknown = await capped(async () => (await requireClient(this.o.client).deploy.versions(id, { pageSize: 1 })).rows[0], undefined, this.o.signal);
+		return !isJsonObject(newest) || newest.kind === 'node';
 	}
 
 	/**
@@ -1525,6 +1554,11 @@ export class Approvals {
 	 * @throws blocked for a never method; afterStop for an ask method once the run is stopped; unannounced for an ask method with no pass.
 	 */
 	private check(name: string, params: readonly unknown[]): void {
+		// step: a node upload is refused by its rule, except the one a running publish_node holds a pass for
+		if (isNodeUpload(name, params) && this.take(passKey(name, params))) {
+			if (this.o.signal.aborted) throw new Error(afterStop(name));
+			return;
+		}
 		const rule = rate(name, params, false, this.o.runs, this.o.vfs);
 		if (rule === FREE) return;
 		if (rule.tier === 'never') throw new Error(blocked(name, rule.why));
@@ -1540,9 +1574,11 @@ export class Approvals {
 /**
  * The key a pass is kept under. The params are the very values the tool's run
  * passes (rocketride_client applies the same array; publish_app passes the same
- * primitives), so their JSON matches without sorting keys.
+ * primitives), so their JSON matches without sorting keys. publish_node and the
+ * upload it makes share one key: the upload's params are the package's bytes.
  */
 function passKey(name: string, params: readonly unknown[]): string {
+	if (name === PUBLISH_NODE || isNodeUpload(name, params)) return PUBLISH_NODE;
 	return `${name}(${JSON.stringify(params)})`;
 }
 

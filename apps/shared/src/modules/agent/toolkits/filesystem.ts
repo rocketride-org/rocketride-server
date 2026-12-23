@@ -45,7 +45,7 @@ import { StaleVersionError, StaleWriteError } from '../../vfs/stagedFileSystem';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
-import { SUMMARY_BUDGET } from '../wave/summary';
+import { SUMMARY_HARD_CAP } from '../wave/summary';
 import { hasRefusedPathChar, listPaths, numberArg, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
@@ -285,10 +285,10 @@ function isTextLike(path: string): boolean {
 
 /** The default group instructions — generic file-tool doctrine only. */
 const FILESYSTEM_INSTRUCTIONS = `File tools operate on the workspace virtual filesystem. Paths are workspace-relative and always use forward slashes.
-- Read a file before editing or overwriting it. edit_file and write_file refuse a file you have not read. write_file refuses a file that changed since you read it; edit_file then applies your anchor to the current content only when it still matches once. Either way, read the file again before your next change to it.
+- Read a file before editing or overwriting it, unless you wrote it in this turn: after your own write_file or edit_file you hold its current content, so change it again without reading it. edit_file and write_file refuse a file you have not read. Read a file again only when a refusal says it changed since you read it.
 - Prefer edit_file (exact-anchor find/replace) for changes; write_file replaces a whole file.
 - Reads see the user's unsaved editor buffers. Changing a file with unsaved changes asks the user first; if they keep their changes, the call is refused: ask them how to proceed instead of retrying.
-- A read shows at most about ${SUMMARY_BUDGET} characters of whole lines; a longer one ends with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`;
+- A read shows at most about ${SUMMARY_HARD_CAP} characters of whole lines; a longer one ends with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`;
 
 const UNSAVED_TITLE = 'Unsaved changes';
 
@@ -525,7 +525,7 @@ export class FileTracker {
 
 /**
  * Each `#` to `###` heading outside a code fence, with the lines its section spans: up to the next
- * heading of the same or a higher level. `###` headings go when the outline would not fit SUMMARY_BUDGET.
+ * heading of the same or a higher level. `###` headings go when the outline would not fit SUMMARY_HARD_CAP.
  *
  * @param note - The read's hidden-secret note, kept in the outline.
  * @returns The outline, or null when the file has no headings or even its `#` and `##` ones do not fit.
@@ -547,7 +547,7 @@ function markdownOutline(path: string, lines: string[], note: string): string | 
 		if (kept.length === 0) return null;
 		const rows = kept.map((section) => `${section.from}-${section.to} ${section.text}`);
 		const outline = `[${path} has ${lines.length} lines, more than one read shows. Its sections, with line ranges:]\n${rows.join('\n')}${note}\n[Read a section with offset=<from> and limit=<to-from+1>; you can read several in one step.]`;
-		if (outline.length <= SUMMARY_BUDGET) return outline;
+		if (outline.length <= SUMMARY_HARD_CAP) return outline;
 	}
 	return null;
 }
@@ -560,7 +560,7 @@ function markdownOutline(path: string, lines: string[], note: string): string | 
 const WINDOW_HEADER = /^\[Lines (\d+)-\d+ of (\d+) in ([^\n]*)\]\n/;
 
 /**
- * read_file's view of a stored read: the whole lines that fit SUMMARY_BUDGET under a
+ * read_file's view of a stored read: the whole lines that fit SUMMARY_HARD_CAP under a
  * `[Lines a-b of N in path]` header, ending with the offset to read on from when cut, and a whole
  * read of a long Markdown file as its outline. Every page has the header, which also keeps a JSON
  * file (a .pipe, package.json) from being shown as a structural summary that cuts its strings.
@@ -581,7 +581,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 	const total = window ? Number(window[2]) : slice.length;
 	const header = (end: number) => `[Lines ${start}-${end} of ${total} in ${path}]\n`;
 	const all = header(start - 1 + slice.length) + slice.join('\n') + note;
-	if (all.length <= SUMMARY_BUDGET) return all;
+	if (all.length <= SUMMARY_HARD_CAP) return all;
 	const outline = whole && /\.md$/i.test(path) ? markdownOutline(path, slice, note) : null;
 	if (outline) return outline;
 
@@ -591,7 +591,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 	let end = start - 1;
 	for (const line of slice) {
 		const grown = end < start ? line : `${body}\n${line}`;
-		if (header(end + 1).length + grown.length + note.length + readOn(end + 2).length > SUMMARY_BUDGET) break;
+		if (header(end + 1).length + grown.length + note.length + readOn(end + 2).length > SUMMARY_HARD_CAP) break;
 		body = grown;
 		end += 1;
 	}
@@ -599,7 +599,7 @@ function readPage(result: string, args: Record<string, unknown>): string {
 
 	const first = slice[0];
 	const cut = (kept: number) => `\n[Line ${start} cut to its first ${kept} of ${first.length} characters.${start < total ? ` Read on with offset=${start + 1}.` : ''}]`;
-	const kept = Math.max(0, SUMMARY_BUDGET - header(start).length - note.length - cut(first.length).length);
+	const kept = Math.max(0, SUMMARY_HARD_CAP - header(start).length - note.length - cut(first.length).length);
 	return header(start) + first.slice(0, kept) + note + cut(kept);
 }
 
@@ -624,7 +624,7 @@ export class FilesystemTools extends AgentToolkit {
 	/** The secret values this run's reads hid, each with its marker; writes put them back. */
 	readonly secrets = new SecretMarkers();
 
-	private readonly afterSave?: (path: string) => Promise<string>;
+	private readonly afterSave?: (path: string, content: string) => Promise<string>;
 
 	private readonly unsaved?: UnsavedOptions;
 
@@ -634,13 +634,13 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * @param vfs - The host's workspace view: the SAME instance its editors register
 	 *   overlays on, so agent reads see unsaved buffers and the dirty guard protects them.
-	 * @param afterSave - Called with the canonical path after each save that worked;
+	 * @param afterSave - Called with the canonical path and the saved text after each save that worked;
 	 *   its text is appended to the tool result.
 	 * @param unsaved - How to ask about unsaved changes; without it a dirty path is refused.
 	 * @param listStored - The host's listing of the store that skips no folder (AgentHost.listStored), for the
 	 *   `.env` check of a folder move or delete inside the build trees the view does not list.
 	 */
-	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister) {
+	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string, content: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister) {
 		super();
 		this.vfs = vfs;
 		this.undo = new UndoRecord(vfs);
@@ -982,10 +982,10 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/** The host's note for a save that worked; a throwing hook adds nothing, since the save already happened. */
-	private async noteAfterSave(path: string): Promise<string> {
+	private async noteAfterSave(path: string, content: string): Promise<string> {
 		if (!this.afterSave) return '';
 		try {
-			return await this.afterSave(path);
+			return await this.afterSave(path, content);
 		} catch {
 			return '';
 		}
@@ -1019,6 +1019,11 @@ export class FilesystemTools extends AgentToolkit {
 				if (TEXT_EXTENSIONS.has(ext) && !isEnvFile(path)) out.push(path);
 			}
 		}
+	}
+
+	/** A file as read_file shows it, counted as read, for a tool that hands the model a file it made. */
+	async page(path: string): Promise<string> {
+		return readPage(await this.readFile(path), { path });
 	}
 
 	// ── Executors ────────────────────────────────────────────────────────
@@ -1090,7 +1095,7 @@ export class FilesystemTools extends AgentToolkit {
 		// step: the model writes markers; the file gets the values they stand for
 		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
-		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path)}`;
+		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path, content)}`;
 	}
 
 	/**
@@ -1146,7 +1151,7 @@ export class FilesystemTools extends AgentToolkit {
 		const writer = this.vfs.lastWriter(path);
 		await this.writeAt(path, updated, version, this.undoText(content), 'edit_file', true, saved);
 		const note = stale ? ` ${this.appliedNote(choice, writer, path)}` : '';
-		return `Replaced ${occurrences} occurrence(s) in ${path}.${note}${await this.noteAfterSave(path)}`;
+		return `Replaced ${occurrences} occurrence(s) in ${path}.${note}${await this.noteAfterSave(path, updated)}`;
 	}
 
 	/** What an edit result adds when the file had changed since the read and the anchor still matched once. */
@@ -1396,7 +1401,7 @@ export class FilesystemTools extends AgentToolkit {
 		return [
 			new AgentTool({
 				name: 'read_file',
-				description: `Read one file as UTF-8 text, or a line window of it via offset/limit (1-based). Reads see unsaved editor buffers. One read shows at most about ${SUMMARY_BUDGET} characters of whole lines; a longer file or window comes back as its first part, ending with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`,
+				description: `Read one file as UTF-8 text, or a line window of it via offset/limit (1-based). Reads see unsaved editor buffers. One read shows at most about ${SUMMARY_HARD_CAP} characters of whole lines; a longer file or window comes back as its first part, ending with the offset to read on from, and a whole read of a long Markdown file returns its section outline with line ranges.`,
 				parameters: {
 					type: 'object',
 					properties: {
@@ -1433,7 +1438,7 @@ export class FilesystemTools extends AgentToolkit {
 			}),
 			new AgentTool({
 				name: 'search_files',
-				description: `Search file contents across the workspace (or one subtree or file). Literal case-insensitive by default; set isRegex for a JavaScript regex. Returns path:line:text matches, capped at ${SEARCH_MAX_RESULTS}. Build trees are skipped.`,
+				description: `Search file contents across the workspace (or one subtree or file). Literal case-insensitive by default; set isRegex for a JavaScript regex. Returns path:line:text matches, capped at ${SEARCH_MAX_RESULTS}. Build trees are skipped, and so are the .rocketride/ guides unless path names them.`,
 				parameters: {
 					type: 'object',
 					properties: {

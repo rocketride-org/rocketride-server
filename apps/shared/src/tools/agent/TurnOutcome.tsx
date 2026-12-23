@@ -17,7 +17,7 @@ import { Check, CircleHelp, Minus, Plug, Undo2, X } from 'lucide-react';
 import { Button, Disclosure } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage } from 'shell';
 
-import { CHECKED, checkLine, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, UNDO } from '../../modules/agent/turn';
+import { CHECKED, checkLine, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, UNDO } from '../../modules/agent/turn';
 import type { AgentSession } from '../../modules/agent/agent';
 import type { NeedsInputRequest, TurnCheck, TurnFile, TurnRecord } from '../../modules/agent/turn';
 
@@ -111,9 +111,12 @@ export function proseWithoutChecks(text: string): string | null {
 	return kept.length === paragraphs.length ? null : kept.join('\n\n').trim();
 }
 
+/** The kinds of request this file draws its own card for; any other falls back to the stock card. */
+const DRAWN_REQUESTS = new Set(['question', 'connection', 'sample']);
+
 /** Whether the transcript draws this turn's checks as lines (so its prose drops the code's "Checked: …" paragraph). */
 export function drawsChecks(message: ChatMessage, turn: TurnRecord | undefined): boolean {
-	return !!message.card && !!turn && turn.outcome === 'done' && turn.checks.length > 0 && (!turn.request || turn.request.kind === 'question' || turn.request.kind === 'connection');
+	return !!message.card && !!turn && turn.outcome === 'done' && turn.checks.length > 0 && (!turn.request || DRAWN_REQUESTS.has(turn.request.kind));
 }
 
 /** The connection a request names, as the person knows it. */
@@ -245,7 +248,7 @@ export function turnOutcome({ message, turn, undo, onAction }: TurnOutcomeProps)
 	const card = message.card;
 	if (!card || !turn) return null;
 	const { request } = turn;
-	if (request && request.kind !== 'question' && request.kind !== 'connection') return null;
+	if (request && !DRAWN_REQUESTS.has(request.kind)) return null;
 	if (turn.outcome === 'needs_input' && !request) return null;
 
 	const send = (action: ChatCardAction): void => onAction(message.id, action);
@@ -304,6 +307,14 @@ export function turnOutcome({ message, turn, undo, onAction }: TurnOutcomeProps)
 					<AskCard label="Needs you" icon={<Plug size={ICON} aria-hidden="true" style={styles.glyph('var(--rr-text-primary)')} />} title={asked.found ? `${name} needs fixing` : `${name} isn't connected yet`} text={(asked.node && asked.text ? card.lines?.[0] : undefined) ?? (asked.found ? `Open the ${name} connection and fix it, then continue.` : `Add a ${name} connection, then continue.`)}>
 						<div style={styles.askButtons}>
 							<ActionButtons actions={ordered} press={press} primary={OPEN_CONNECTIONS} />
+						</div>
+					</AskCard>
+				);
+			} else if (asked.kind === 'sample') {
+				body = (
+					<AskCard label="Needs a sample" icon={<CircleHelp size={ICON} aria-hidden="true" style={styles.glyph('var(--rr-text-primary)')} />} title={message.text.includes(asked.question) ? 'Upload a real file to test with' : asked.question}>
+						<div style={styles.askButtons}>
+							<ActionButtons actions={own} press={press} primary={OPEN_UPLOAD} />
 						</div>
 					</AskCard>
 				);

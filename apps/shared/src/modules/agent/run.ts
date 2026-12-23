@@ -42,18 +42,23 @@ import type { ChatModel, KeyTrouble } from './model';
 import { CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
 import type { CheckReport, MarkerSource } from './toolkits/appCheck';
-import { Approvals } from './toolkits/approval';
+import { Approvals, DECLINED } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
-import { redactDeep, redactText, shellChoice, type ChoiceFn, type ClientGetter } from './toolkits/common';
+import { type ChoiceFn, type ClientGetter, isJsonObject, redactDeep, redactText, shellChoice, textArg, unwrap } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
+import { FindModelToolkit } from './toolkits/findModel';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
+import { NodeToolkit } from './toolkits/nodeTools';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
-import { RocketRideClientToolkit, RunLedger } from './toolkits/rocketrideClient';
+import { byToken, fileOf, NOT_ALLOWED, RocketRideClientToolkit, RUN_METHODS, RunLedger, sentTo } from './toolkits/rocketrideClient';
+import { TRACE_MARK } from './toolkits/runTrace';
+import { SampleToolkit } from './toolkits/sample';
+import { screenNotes } from './toolkits/screenNotes';
 import { SHOW_VIEW_TOOL, ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
-import { composeToolkits, UserTime } from './tools';
+import { composeToolkits, UserTime, type ToolAct } from './tools';
 import { CHECKED, keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
 import { UsageMeter } from './usage';
 import { runLoop, TOOL_TIMEOUT_MS, type FinishRule, type LoopResult, type RanCall } from './wave/loop';
@@ -71,6 +76,9 @@ export const CHANGE_TOOLS: ReadonlySet<string> = new Set(['write_file', 'edit_fi
 /** The longest a save or a check waits for Monaco's marker source to load, in milliseconds. */
 const MARKERS_LOAD_LIMIT_MS = 10_000;
 
+/** Why a run that answered with nothing in it is not a test. */
+const NO_RESULT = 'it returned no result';
+
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
 
 /** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
@@ -85,8 +93,8 @@ const APP_FOLDER = /^apps\/([^/]+)$/;
 /** An app's TypeScript file: the app folder, then the path inside the app. */
 const APP_TYPESCRIPT_FILE = /^apps\/([^/]+)\/(.+\.tsx?)$/;
 
-/** The folder in create_app's result (`Created <id> in apps/<folder>.`). */
-const CREATED_APP = / in apps\/([^/\s]+)\.$/;
+/** The folder in the first line of create_app's result (`Created <id> in apps/<folder>.`). */
+const CREATED_APP = /^Created .* in apps\/([^/\s]+)\.$/m;
 
 /** The start of a checks line, once markdown is stripped. Emphasis may close before the colon (`**Checked**:`). */
 const CHECKS_LINE = /^(?:Checked|Not checked)[*_]*:/;
@@ -120,6 +128,8 @@ export interface AgentRunOptions {
 	conversationId?: string;
 	/** The runs the conversation started. The run adds the ones it starts to this array (default: none, kept nowhere). */
 	runs?: RunRecord[];
+	/** What the conversation's earlier turns left. The run opens with a note of it, and adds its own when it ends (default: nothing). */
+	carried?: CarriedWork;
 	/** Takes the run's Undo record when the run ends, however it ends. It holds file content, so it stays in memory. */
 	undo?: (record: UndoRecord) => void;
 	/** Where the turn's model requests and tool calls are reported, already bound to the turn (default: nothing). */
@@ -183,6 +193,72 @@ function validateSummary(v: SaveValidation): string {
 	return v.errors.length === 0 ? 'validate OK' : `validate: ${v.errors.length} ${v.errors.length === 1 ? 'error' : 'errors'}`;
 }
 
+/** What a text holds as JSON; undefined when it is not JSON. */
+function parsed(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
+/** The error a value holds under `error`, given as an object or as its JSON; undefined when it holds none, or an empty one. */
+function errorIn(value: unknown): string | undefined {
+	const held = typeof value === 'string' ? parsed(value) : value;
+	if (!isJsonObject(held) || !held.error) return undefined;
+	const message = isJsonObject(held.error) ? held.error.message : held.error;
+	return typeof message === 'string' && message ? message : 'the pipeline failed and gave no reason';
+}
+
+/** Whether a value holds nothing to read: no text, and no list or object with any in it. */
+function isBlank(value: unknown): boolean {
+	if (typeof value === 'string') return value.trim() === '';
+	return value === null || value === undefined || (typeof value === 'object' && Object.values(value).every(isBlank));
+}
+
+/**
+ * Why a run's reply does not show that its pipeline works, or undefined when it does. A pipeline that fails on
+ * its input still replies, with the reason in `error`; a custom node that caught its own failure sends
+ * `{"error": ...}` as its text or answer; and a run whose data stopped on the way replies with no result.
+ */
+function runError(text: string): string | undefined {
+	const reply = parsed(text);
+	// step: a long reply is cut, so it is JSON no more, and it held a result
+	if (!isJsonObject(reply)) return text.startsWith('{') ? undefined : NO_RESULT;
+	const lanes = { text: 'text', answers: 'answers', ...(isJsonObject(reply.result_types) ? reply.result_types : {}) };
+	const sent = Object.entries(lanes).flatMap(([field, type]) => (type === 'text' || type === 'answers' ? reply[field] : []));
+	const error = [reply, ...sent].map(errorIn).find((found) => found !== undefined);
+	return error ?? (Object.keys(lanes).every((field) => isBlank(reply[field])) ? NO_RESULT : undefined);
+}
+
+/** The parts of a pipeline file that decide what runs, as one text; undefined for a file that is no pipeline. Layout, titles and formatting are not among them. */
+function whatRuns(content: string | null | undefined): string | undefined {
+	const file = parsed(content ?? '');
+	const pipeline = isJsonObject(file) ? unwrap(file) : file;
+	if (!isJsonObject(pipeline) || !Array.isArray(pipeline.components)) return undefined;
+	const components = pipeline.components.filter(isJsonObject).map(({ id, provider, config, input, control }) => ({ id, provider, config, input, control }));
+	return JSON.stringify([components, pipeline.source, pipeline.parameters, pipeline.roots]);
+}
+
+/** How a pipeline's latest test run went. */
+interface Trial {
+	/** What the file ran when it was last saved (whatRuns); unset for one this run has not saved. */
+	runs?: string;
+	answered: boolean;
+	error?: string;
+	/** The wave the finish rule asked for a test run in. */
+	refused?: number;
+	/** The user declined a run of it in this turn, so no run is asked for again. */
+	declined?: boolean;
+}
+
+/** How a pipeline's test run went, in a few words. */
+function trialSummary(trial: Trial | undefined): string {
+	// a run that ended with nothing to read proves no more than that it ran, as a pipeline that only stores does
+	if (trial?.error === NO_RESULT) return 'test run returned nothing';
+	return trial?.answered ? 'test run OK' : trial?.error ? 'test run failed' : 'not test run';
+}
+
 /**
  * Every check result the run saw, and the finish rule the loop asks before it
  * accepts an answer. Only tool results write to it. Per target:
@@ -192,6 +268,13 @@ function validateSummary(v: SaveValidation): string {
  * - A changed pipeline must not have failed validate on its latest save (every
  *   save validates; a node with no usable connection fails it). Delete drops
  *   it; rename carries its result.
+ * - A saved pipeline should have answered a test run since the latest save that
+ *   changed what it runs: a submit of its file, or a use or restart of it and then
+ *   a send, chat or try_sample on that token, with a result and no error. Validate and check_app
+ *   both pass a pipeline that fails on its first input. The rule refuses once per
+ *   such save, then lets the answer through and the checks line says it was not
+ *   tested, because some inputs cannot be sent from here. It never asks for a run
+ *   of a pipeline the user declined to run in this turn.
  * - Any other change needs nothing.
  * A change is any CHANGE_TOOLS call, even a failed one, since a write may land
  * before its error. Deleting an app folder drops its record; renaming moves it.
@@ -206,18 +289,33 @@ export class CheckRecord implements FinishRule {
 	private readonly apps = new Map<string, { changed: number; passed: number; report?: CheckReport }>();
 	/** What validate found on each pipeline's latest save, by path, in the order first saved. */
 	private readonly pipelines = new Map<string, SaveValidation>();
+	/** How the latest test run of each pipeline the run saved or used went, by path. */
+	private readonly trials = new Map<string, Trial>();
 
 	/**
 	 * @param appFolder - Finds the folder of the app a check_app call names, the
 	 *   way check_app does; resolves null when no app matches.
+	 * @param runs - The conversation's run records, each with the file it runs. A save takes the file off
+	 *   them, and a rename moves it.
 	 */
-	constructor(private readonly appFolder: (ref: string) => Promise<string | null>) {}
+	constructor(
+		private readonly appFolder: (ref: string) => Promise<string | null>,
+		private readonly runs: RunRecord[] = []
+	) {}
 
 	/**
 	 * A wave starts; results recorded from here on belong to it.
 	 */
 	beginWave(wave: number): void {
 		this.wave = wave;
+	}
+
+	/**
+	 * The user declined an act's own card, which the loop reports as a call that never ran.
+	 */
+	declined(act: ToolAct): void {
+		const path = this.pipelineOf(act.name, act.params);
+		if (path !== undefined) this.trialOf(path).declined = true;
 	}
 
 	/**
@@ -230,12 +328,55 @@ export class CheckRecord implements FinishRule {
 	}
 
 	/**
-	 * Records what validate found on a pipeline save (the save hook).
+	 * Records what validate found on a pipeline save (the save hook). A save that changes nothing that runs
+	 * leaves its test run as it was.
 	 *
 	 * @param path - The saved pipeline's canonical path.
+	 * @param content - The saved text.
+	 * @param base - What the file held before the turn's first change to it, when it held anything.
 	 */
-	pipelineSaved(path: string, validation: SaveValidation): void {
+	pipelineSaved(path: string, validation: SaveValidation, content?: string, base?: string | null): void {
 		this.pipelines.set(path, validation);
+		const last = this.trials.get(path);
+		const runs = whatRuns(content);
+		if (runs !== undefined && runs === (last?.runs ?? whatRuns(base))) return;
+		this.trials.set(path, { runs, answered: false, declined: last?.declined });
+		// a run that is already going keeps the version it started with, so it no longer tests this file
+		for (const run of this.runs) if (run.path === path) run.path = undefined;
+	}
+
+	/** The pipeline file a run call is about: the one it starts, or the one the run it sends to was started from. */
+	private pipelineOf(method: unknown, params: unknown): string | undefined {
+		if (RUN_METHODS.has(String(method))) return canonical(fileOf(Array.isArray(params) ? params[0] : undefined)) ?? undefined;
+		return this.runs.find((run) => run.token === sentTo(method, params))?.path;
+	}
+
+	/** The record of a pipeline's test run, made on first use. */
+	private trialOf(path: string): Trial {
+		const trial = this.trials.get(path) ?? { answered: false };
+		this.trials.set(path, trial);
+		return trial;
+	}
+
+	/** Hears one run call: a submit of a pipeline's file, and a send, chat or try_sample on a run of it, says whether the pipeline answered. */
+	private tried({ tool, args, result = '', error }: RanCall): void {
+		// step: try_sample with no file only lists the samples
+		if (tool === 'try_sample' && !textArg(args, 'file')) return;
+		const [method, params] = tool === 'try_sample' ? ['send', [args.token]] : [args.method, args.params];
+		const path = this.pipelineOf(method, params);
+		if (path === undefined) return;
+		const starts = method === 'use' || method === 'restart';
+		// step: a use or restart that worked has tested nothing yet, and a submit no run of this file answered tested another version
+		if (error === undefined && (starts || !this.runs.some((run) => run.path === path))) return;
+		const trial = this.trialOf(path);
+		if (error?.includes(NOT_ALLOWED)) {
+			trial.declined = true;
+			return;
+		}
+		// step: the trace account after a send or chat is no part of the reply
+		trial.error = error ?? runError(result.split(TRACE_MARK, 1)[0]);
+		// step: a use or restart that failed takes nothing from an earlier answer
+		if (!starts) trial.answered = trial.error === undefined || trial.error === NO_RESULT;
 	}
 
 	/**
@@ -251,6 +392,8 @@ export class CheckRecord implements FinishRule {
 			} else if (CHANGE_TOOLS.has(call.tool)) {
 				this.changed = true;
 				this.change(call);
+			} else if (call.tool === 'rocketride_client' || call.tool === 'try_sample') {
+				this.tried(call);
 			}
 		}
 	}
@@ -261,6 +404,35 @@ export class CheckRecord implements FinishRule {
 	 * @returns A refusal naming each app with no passing check_app since its last change and each pipeline whose last save failed validate, or null.
 	 */
 	unchecked(): string | null {
+		const failed = this.failed();
+		if (failed !== null) return failed;
+		const untested = [...this.trials].filter(([path, t]) => this.pipelines.has(path) && !t.answered && !t.declined && (t.refused === undefined || t.refused === this.wave));
+		if (untested.length === 0) return null;
+		for (const [, t] of untested) t.refused = this.wave;
+		const named = untested.map(([path, t]) => (t.error ? `${path} (its last run failed: ${t.error.slice(0, 300)})` : path)).join('; ');
+		return `Not finished: no test run has answered since the last save of ${named}. Validation does not prove a pipeline works. use it, send it realistic input, read the answer, fix what fails and terminate it before you finish. If a run would send, post, write to an outside system or spend money beyond a model call, do not run it without the user's go-ahead: ask with ask_user, or report it untested. If its input cannot be sent from here, finish and say plainly what is untested.`;
+	}
+
+	/**
+	 * What the next turn is told of each app and pipeline this run learned about, by path: '' when its checks
+	 * passed, null for a pipeline the user declined to run.
+	 */
+	leftToTell(): Map<string, string | null> {
+		const left = new Map<string, string | null>();
+		for (const [folder, app] of this.apps) left.set(`apps/${folder}`, app.passed > app.changed ? '' : `${APP_CHECK_TOOL} had not passed since its last change`);
+		for (const path of new Set([...this.pipelines.keys(), ...this.trials.keys()])) {
+			const saved = this.pipelines.get(path);
+			const trial = this.trials.get(path);
+			if (saved && 'errors' in saved && saved.errors.length > 0) left.set(path, 'its last save had failed validation');
+			else if (trial?.answered) left.set(path, trial.error === NO_RESULT ? 'its test run returned nothing' : '');
+			else if (trial?.declined) left.set(path, null);
+			else if (trial) left.set(path, trial.error ? 'its last test run had failed' : 'no test run had answered since its last save');
+		}
+		return left;
+	}
+
+	/** What a check found wrong or never covered: work that must not be called finished. */
+	failed(): string | null {
 		const apps = [...this.apps].filter(([, app]) => app.changed >= 0 && app.passed <= app.changed).map(([folder]) => folder);
 		const pipes = [...this.pipelines].filter(([, v]) => 'errors' in v && v.errors.length > 0).map(([path]) => path);
 		const parts: string[] = [];
@@ -284,7 +456,8 @@ export class CheckRecord implements FinishRule {
 				.join(' · ');
 			groups.push({ target: report.target, text });
 		}
-		for (const [path, v] of this.pipelines) groups.push({ target: path, text: validateSummary(v) });
+		// a save that changed nothing that runs has no trial, and no test to speak of
+		for (const [path, v] of this.pipelines) groups.push({ target: path, text: [validateSummary(v), ...(this.trials.has(path) ? [trialSummary(this.trials.get(path))] : [])].join(' · ') });
 		const said = groups.filter((g) => g.text.length > 0);
 		if (said.length === 0) return '';
 		if (said.length === 1) return `${CHECKED}${said[0].text}`;
@@ -308,6 +481,9 @@ export class CheckRecord implements FinishRule {
 		}
 		for (const [path, v] of this.pipelines) {
 			out.push({ target: path, step: 'validate', status: 'failed' in v ? 'not_run' : v.errors.length === 0 ? 'pass' : 'fail', summary: validateSummary(v) });
+			const trial = this.trials.get(path);
+			// step: the card draws these in place of the checks line, so the test run's verdict goes with them
+			if (trial) out.push({ target: path, step: 'test run', status: trial.error === NO_RESULT ? 'not_run' : trial.answered ? 'pass' : trial.error ? 'fail' : 'not_run', summary: trialSummary(trial) });
 		}
 		return out;
 	}
@@ -361,7 +537,11 @@ export class CheckRecord implements FinishRule {
 	/** Forgets every app folder and pipeline at or under a deleted path. */
 	private drop(path: string): void {
 		for (const folder of [...this.apps.keys()]) if (within(`apps/${folder}`, path)) this.apps.delete(folder);
-		for (const pipe of [...this.pipelines.keys()]) if (within(pipe, path)) this.pipelines.delete(pipe);
+		for (const pipe of [...this.pipelines.keys()]) {
+			if (!within(pipe, path)) continue;
+			this.pipelines.delete(pipe);
+			this.trials.delete(pipe);
+		}
 	}
 
 	/**
@@ -379,8 +559,13 @@ export class CheckRecord implements FinishRule {
 		for (const [pipe, validation] of [...this.pipelines]) {
 			if (!within(pipe, from)) continue;
 			this.pipelines.delete(pipe);
+			const trial = this.trials.get(pipe);
+			this.trials.delete(pipe);
 			const moved = to + pipe.slice(from.length);
-			if (moved.endsWith('.pipe')) this.pipelines.set(moved, validation);
+			if (!moved.endsWith('.pipe')) continue;
+			this.pipelines.set(moved, validation);
+			if (trial) this.trials.set(moved, trial);
+			for (const run of this.runs) if (run.path === pipe) run.path = moved;
 		}
 	}
 }
@@ -440,7 +625,7 @@ function finalText(result: LoopResult, checks: CheckRecord, shown: (text: string
 		.join('\n')
 		.trim();
 	const parts = [answer, checks.checksLine()];
-	const unchecked = result.stopReason === 'needs_input' ? checks.unchecked() !== null : result.stopReason !== 'done';
+	const unchecked = result.stopReason === 'needs_input' ? checks.failed() !== null : result.stopReason !== 'done';
 	if (checks.changed && unchecked) parts.push(NOT_CHECKED);
 	return shown(parts.filter((part) => part.length > 0).join('\n\n'));
 }
@@ -483,6 +668,64 @@ function changedFilesNote(tracker: FileTracker, vfs: { version(path: string): nu
 }
 
 // =============================================================================
+// CARRIED WORK — what one turn leaves for the conversation's next one
+// =============================================================================
+
+/** What a conversation's turns leave for its next one, whose history holds only the chat's text. In memory only: a version means nothing after a reload. */
+export interface CarriedWork {
+	/** Each file the turns changed, with its version then. */
+	files: Map<string, number>;
+	/** What was open on each app folder and pipeline when the last turn ended, by path; '' when its checks passed. */
+	left: Map<string, string>;
+}
+
+/** The most files the note names, the last changed. */
+const CARRIED_FILES_SHOWN = 30;
+
+/**
+ * Adds what a turn changed and checked to its conversation's carried work. What is open goes with a turn that
+ * ended 'done', whose answer said it, or 'stopped', since the user wants no more of it; any other turn, such as
+ * one that ended on a question, leaves it for the next.
+ */
+function carry(carried: CarriedWork, tracker: FileTracker, checks: CheckRecord, ended: LoopResult['stopReason'], vfs: { version(path: string): number }): void {
+	for (const { path, change, from } of tracker.changes()) {
+		for (const kept of [...carried.files.keys()]) if (within(kept, from ?? path)) carried.files.delete(kept);
+		if (change !== 'deleted') carried.files.set(path, tracker.get(path)?.readVersion ?? vfs.version(path));
+	}
+	for (const [path, left] of checks.leftToTell()) {
+		if (left === null) carried.left.delete(path);
+		else carried.left.set(path, left);
+	}
+	if (ended !== 'done' && ended !== 'stopped') return;
+	for (const [path, left] of [...carried.left]) if (left !== '') carried.left.delete(path);
+}
+
+/** The note a turn opens with, about the files earlier turns changed and nobody has changed since; empty when there are none. */
+function carriedNote(carried: CarriedWork | undefined, vfs: { version(path: string): number }): string[] {
+	const files = [...(carried?.files ?? [])].map(([path, version]) => ({ path, same: vfs.version(path) === version }));
+	const same = files.filter((file) => file.same).map((file) => file.path);
+	if (!carried || same.length === 0) return [];
+	// step: a check speaks only for a target whose carried files are all as the turns left them
+	const known = [...carried.left].filter(([target]) => {
+		const inside = files.filter((file) => within(file.path, target));
+		return inside.length > 0 && inside.every((file) => file.same);
+	});
+	const passed = known.filter(([, left]) => left === '').map(([target]) => target);
+	const open = known.filter(([, left]) => left !== '').map(([target, left]) => `${target}: ${left}.`);
+	const unnamed = same.length > CARRIED_FILES_SHOWN ? ` and ${same.length - CARRIED_FILES_SHOWN} more` : '';
+	return [
+		[
+			`Earlier in this chat you created or changed these files, and nobody has changed them since: ${same.slice(-CARRIED_FILES_SHOWN).join(', ')}${unnamed}.`,
+			...(passed.length > 0 ? [`Checked and passing, which still holds: ${passed.join(', ')}.`] : []),
+			...(same.length < files.length ? ['Other files you changed were changed again since, so check again after your changes.'] : []),
+			'Do not list the workspace, read the guides or read these files again only to confirm them: read just the file this message makes you change (a long one as several windows in one step).',
+			...(open.length > 0 ? [`For your information, when the last turn ended: ${open.join(' ')} Act on that only where this message calls for it.`] : []),
+			'If this message asks for no change and brings nothing to test, answer now in a few sentences: what is ready and, if anything is, what stays untested.',
+		].join(' '),
+	];
+}
+
+// =============================================================================
 // RUN
 // =============================================================================
 
@@ -509,7 +752,8 @@ export async function runAgent(request: string, callback: (type: string, content
 			return null;
 		}
 	};
-	const checks = new CheckRecord(appFolderOf);
+	const runs = options.runs ?? [];
+	const checks = new CheckRecord(appFolderOf, runs);
 
 	// step: the workspace; every save that works returns the types of an app's TypeScript file
 	// or the validate of a pipeline, and the validate is recorded for the finish rule
@@ -517,25 +761,26 @@ export async function runAgent(request: string, callback: (type: string, content
 	// step: the runs the conversation started; a use, or a submit that sent a pipeline, that starts or restarts its control adds one, and Auto stops or restarts only those
 	const scopeKey = host.scopeKey ?? '';
 	const currentScope = deps.currentScope ?? (() => findAgentHost()?.scopeKey);
-	const ledger = new RunLedger(options.runs ?? [], { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '' });
+	const ledger = new RunLedger(runs, { client, scopeKey, currentScope: () => currentScope() ?? '', conversationId: options.conversationId ?? '' });
 	// step: the run's approvals; the toolkits and the save hook below get its checked client,
 	// and every card it shows is redacted on its way to the chat
 	// step: the run's tool clocks, which a question to the user holds: an unsaved-changes question, and a boot
 	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
 	const userTime = new UserTime();
 	const { ask, allow } = options;
+	const askConsent = allow && ((question: ConsentQuestion): Promise<boolean> => userTime.during(allow(question)));
 	// step: every card's wait counts toward the turn's time waiting on the user (waitMs); only a card asked from inside a tool holds the tool clocks
 	const askCounted = ask && ((card: ChatAskCard): ChatAsking => {
 		const asking = ask(redactCard(card, shown));
 		return { answer: userTime.measure(asking.answer), approve: () => asking.approve() };
 	});
 	const approvals = new Approvals({ client, vfs, ask: askCounted, settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
-	const afterSave = async (path: string): Promise<string> => {
+	const afterSave = async (path: string, content: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
-		if (appFile) return typesNote(vfs, markers, appFile[1], appFile[2], hide);
+		if (appFile) return (await typesNote(vfs, markers, appFile[1], appFile[2], hide)) + screenNotes(path, content);
 		if (!path.endsWith('.pipe')) return '';
 		const validation = await validateSaved(approvals.client, vfs, path);
-		checks.pipelineSaved(path, validation);
+		checks.pipelineSaved(path, validation, content, files.undo.base(path));
 		return validateNote(validation, hide);
 	};
 
@@ -573,14 +818,18 @@ export async function runAgent(request: string, callback: (type: string, content
 		files,
 		new InventoryToolkit(vfs, (id) => host.devSession(id) !== null),
 		// a refused run's consent question holds the tool clocks while the user answers it
-		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, allow && ((question) => userTime.during(allow(question))), (method, params) => approvals.renew(method, params)),
+		new RocketRideClientToolkit(approvals.client, vfs, hide, ledger, askConsent, (method, params) => approvals.renew(method, params)),
 		// a scaffold writes files the Undo record does not hold, so a turn that creates an app cannot be undone
-		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
+		new AppToolkit(approvals.client, host, { signal: options.signal, hide, created: (path) => files.tracker.created(path), page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created an app') }),
 		// a check borrows this turn's use_app page of the app when the user has no preview open, and asks the
 		// folder's boot approval again right before it builds
 		new AppCheckToolkit(host, markers, (folder, report) => checks.appChecked(folder, report), { signal: options.signal, hide, lease: appUse.leaseForCheck, confirmBuild: (appId, folder) => approvals.confirmBoot(APP_CHECK_TOOL, appId, folder) }),
 		appUse,
+		new FindModelToolkit(),
+		new NodeToolkit(approvals.client, vfs, { created: (path) => files.tracker.created(path), page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created a node') }),
 		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
+		// step: only where the host can open the upload page
+		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)))] : []),
 		askUser,
 	]);
 	// step: cards and the answer hold text the loop never saw (a server's names, check_app's summaries),
@@ -641,6 +890,8 @@ export async function runAgent(request: string, callback: (type: string, content
 		report: options.report,
 	});
 
+	const opening = carriedNote(options.carried, vfs);
+	const changedFiles = changedFilesNote(files.tracker, vfs);
 	let result: LoopResult;
 	try {
 		result = await runLoop({
@@ -651,11 +902,15 @@ export async function runAgent(request: string, callback: (type: string, content
 			timeoutMs: (tool) => (tool === 'deploy_app' ? DEPLOY_APP_TIMEOUT_MS : TOOL_TIMEOUT_MS),
 			signal: options.signal,
 			takeQueued: options.takeQueued,
-			approve: (act, run) => approvals.approve(act, run),
+			approve: (act, run) =>
+				approvals.approve(act, run).catch((error: unknown) => {
+					if (error instanceof Error && error.message.startsWith(DECLINED)) checks.declined(act);
+					throw error;
+				}),
 			// check_app, deploy_app and publish_app may name the app by id or name; ordered by its folder, like an edit under it
 			appFolder: appFolderOf,
 			secrets: files.secrets,
-			notes: changedFilesNote(files.tracker, vfs),
+			notes: () => [...opening.splice(0), ...changedFiles()],
 			userTime,
 			endTurn: () => askUser.request?.question ?? null,
 			withdrawAsk: () => {
@@ -676,6 +931,7 @@ export async function runAgent(request: string, callback: (type: string, content
 
 	if (keyTrouble && result.stopReason === 'error') return endForKey(keyTrouble, finalText(result, checks, shown), result.waves, result.toolCalls);
 
+	if (options.carried) carry(options.carried, files.tracker, checks, result.stopReason, vfs);
 	// step: a stopped run writes no answer: the chat closes the turn with its stop row, and this adds the one fact that row can't know
 	const text = result.stopReason === 'stopped' ? '' : finalText(result, checks, shown);
 	if (result.stopReason !== 'stopped') callback('content', text);

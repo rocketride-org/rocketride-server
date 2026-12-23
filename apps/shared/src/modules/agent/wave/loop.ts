@@ -405,6 +405,7 @@ function cleanPath(value: unknown): string[] {
  * the user has open, which a show_view of the app can move and restart.
  * deploy_app and publish_app hold it too: a deploy packs the app's files, so an edit planned before
  * it is in the version, and a publish picks the newest built version, so a deploy planned before it is.
+ * check_node and publish_node hold their node's folder the same way: each reads its files, and a publish packs them.
  * show_view holds the app folder or pipeline file it shows: an edit planned before it is in place
  * when the view opens, and one planned after it lands while the user watches.
  */
@@ -428,6 +429,15 @@ function writePaths(call: ToolCall): string[] {
 		case 'deploy_app':
 		case 'publish_app':
 			return typeof args.app === 'string' ? cleanPath(`apps/${stripAppsPrefix(args.app)}`) : [];
+		// each node tool refuses anything but one folder under nodes/, bare or as nodes/<folder>. create_node's folder starts
+		// with the user's developer id, which the call does not hold, so it holds nodes/ itself
+		case 'create_node':
+			return ['nodes'];
+		case 'check_node':
+		case 'publish_node': {
+			const folder = cleanPath(args.folder)[0]?.split('/').pop();
+			return folder ? [`nodes/${folder}`] : [];
+		}
 		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
 		case 'show_view':
 			return cleanPath(args.path);
