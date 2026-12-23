@@ -189,6 +189,11 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 		if (entry.isDirectory || entryName === 'manifest.json' || entryName.includes('..') || path.isAbsolute(entryName)) {
 			continue;
 		}
+		// a name is printed below and in a failed write's message, so one that could carry terminal escapes is never used
+		if (/[^\x20-\x7e]/.test(entry.entryName)) {
+			onProgress('Skipped docs entry whose name is not printable ASCII.');
+			continue;
+		}
 		// a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
 		if (entryName.split('/').some((part) => part.startsWith('.'))) {
 			onProgress(`Skipped docs entry with a dot-named folder or file: ${entry.entryName}`);
@@ -237,8 +242,8 @@ export function installSkills(workspaceRoot: string): number {
 	const contents = new Map<string, Buffer>();
 	for (const rel of files) {
 		// a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
-		if (/[\u0080-\uffff]/.test(rel)) {
-			throw new Error(`${rel.split(path.sep).join('/')} is refused; init installs only skill files whose names are plain ASCII, so no name a file system reads as SKILL.md can skip the frontmatter check`);
+		if (/[^\x20-\x7e]/.test(rel)) {
+			throw new Error('a skill file is refused; init installs only skill files whose names are printable ASCII, so no name a file system reads as SKILL.md can skip the frontmatter check');
 		}
 		let data = fs.readFileSync(path.join(source, rel));
 		if (path.basename(rel).toLowerCase() === 'skill.md') {

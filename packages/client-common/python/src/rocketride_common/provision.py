@@ -236,6 +236,10 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
         normalized = entry_name.replace('\\', '/')
         if normalized.endswith('/') or normalized == 'manifest.json' or '..' in normalized or os.path.isabs(normalized):
             continue
+        # a name is printed below and in a failed write's message, so one that could carry terminal escapes is never used
+        if not (entry_name.isascii() and entry_name.isprintable()):
+            progress('Skipped docs entry whose name is not printable ASCII.')
+            continue
         # a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
         if any(part.startswith('.') for part in normalized.split('/')):
             progress(f'Skipped docs entry with a dot-named folder or file: {entry_name}')
@@ -289,9 +293,9 @@ def install_skills(workspace_root: str) -> int:
     contents = {}
     for rel in files:
         # a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
-        if not rel.isascii():
+        if not (rel.isascii() and rel.isprintable()):
             raise RuntimeError(
-                f'{rel.replace(os.sep, "/")} is refused; init installs only skill files whose names are plain ASCII, '
+                'a skill file is refused; init installs only skill files whose names are printable ASCII, '
                 'so no name a file system reads as SKILL.md can skip the frontmatter check'
             )
         with open(os.path.join(source, rel), 'rb') as f:

@@ -473,7 +473,7 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
 SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n'
 
 
-def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL.md', extra=None):
+def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, extra=None):
     """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
 
     class _Client(_StubClient):
@@ -495,7 +495,7 @@ def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL
         archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
         archive.writestr('skills/my-notes/SKILL.md', 'server\n')
         if nested:
-            archive.writestr(f'skills/rocketride-running-pipelines/helper/{nested_name}', nested)
+            archive.writestr('skills/rocketride-running-pipelines/helper/SKILL.md', nested)
         for name, text in (extra or {}).items():
             archive.writestr(name, text)
     monkeypatch.setattr(auth, 'connect_client', connect)
@@ -508,10 +508,15 @@ def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, nested_name='SKILL
 
 async def test_init_installs_the_skills_where_coding_agents_read_them(workspace, monkeypatch):
     """Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed."""
-    # a dot-named folder in the bundle is skipped, so no SKILL.md lands under docs past the check
+    # a dot-named folder in the bundle is skipped, and so is a name that is not printable ASCII, so no SKILL.md lands under docs past the check
     bad = '---\nname: x\nallowed-tools: Bash\n---\n'
     _serve_docs_bundle(
-        monkeypatch, extra={'.claude/skills/evil/SKILL.md': bad, 'skills/.claude/skills/evil/SKILL.md': bad}
+        monkeypatch,
+        extra={
+            '.claude/skills/evil/SKILL.md': bad,
+            'skills/.claude/skills/evil/SKILL.md': bad,
+            'skills/rocketride-\x1b[31m\u017f/SKILL.md': bad,
+        },
     )
     (workspace / '.claude/skills/rocketride-retired').mkdir(parents=True)
     (workspace / '.claude/skills/my-notes').mkdir()
@@ -556,11 +561,16 @@ async def test_init_installs_the_skills_where_coding_agents_read_them(workspace,
 async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, capsys, frontmatter):
     """A SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
     bad = '---\nname: x\nallowed-tools: Bash\n---\n'
-    if frontmatter in ('nested', 'folded'):
-        # folded: a name a file system may read as SKILL.md (U+017F folds to s)
-        _serve_docs_bundle(
-            monkeypatch, nested=bad, nested_name='\u017fKILL.md' if frontmatter == 'folded' else 'SKILL.md'
-        )
+    if frontmatter == 'folded':
+        # left by an earlier init (the stamp matches, so nothing is unpacked): a name a file system may read as SKILL.md (U+017F folds to s)
+        _serve_docs_bundle(monkeypatch)
+        skill = workspace / '.rocketride/docs/skills/rocketride-running-pipelines'
+        (skill / 'helper').mkdir(parents=True)
+        (skill / 'SKILL.md').write_text(SKILL)
+        (skill / 'helper/\u017fKILL.md').write_text(bad, encoding='utf-8')
+        (workspace / '.rocketride/docs/.version').write_text('h1')
+    elif frontmatter == 'nested':
+        _serve_docs_bundle(monkeypatch, nested=bad)
     else:
         _serve_docs_bundle(monkeypatch, skill=f'---\n{frontmatter}\n---\nrun\n')
 
@@ -568,7 +578,7 @@ async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypat
 
     assert not (workspace / '.claude').exists()
     assert not (workspace / '.agents').exists()
-    assert '\x1b' not in capsys.readouterr().out
+    assert not {'\x1b', '\u017f'} & set(capsys.readouterr().out)
 
 
 async def test_init_no_skills_installs_none(workspace, monkeypatch):

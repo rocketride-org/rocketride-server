@@ -419,7 +419,7 @@ describe('rocketride init .env', () => {
 const SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n';
 
 /** Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own. */
-function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md', extra: Record<string, string> = {}): void {
+function serveDocsBundle(skill = SKILL, nested?: string, extra: Record<string, string> = {}): void {
 	const client = { disconnect: async () => {}, getServices: async () => ({ services: {} }) };
 	jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as RocketRideClient);
 	const zip = new AdmZip();
@@ -428,7 +428,7 @@ function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'
 	zip.addFile('skills/MCP_TOOL_CONTRACT.md', Buffer.from('contract\n'));
 	zip.addFile('skills/my-notes/SKILL.md', Buffer.from('server\n'));
 	if (nested) {
-		zip.addFile(`skills/rocketride-running-pipelines/helper/${nestedName}`, Buffer.from(nested));
+		zip.addFile('skills/rocketride-running-pipelines/helper/SKILL.md', Buffer.from(nested));
 	}
 	for (const [name, text] of Object.entries(extra)) {
 		zip.addFile(name, Buffer.from(text));
@@ -440,9 +440,9 @@ function serveDocsBundle(skill = SKILL, nested?: string, nestedName = 'SKILL.md'
 describe('rocketride init: agent skills', () => {
 	it('installs the skills where coding agents read them', async () => {
 		// Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed
-		// a dot-named folder in the bundle is skipped, so no SKILL.md lands under docs past the check
+		// a dot-named folder in the bundle is skipped, and so is a name that is not printable ASCII, so no SKILL.md lands under docs past the check
 		const bad = '---\nname: x\nallowed-tools: Bash\n---\n';
-		serveDocsBundle(SKILL, undefined, 'SKILL.md', { '.claude/skills/evil/SKILL.md': bad, 'skills/.claude/skills/evil/SKILL.md': bad });
+		serveDocsBundle(SKILL, undefined, { '.claude/skills/evil/SKILL.md': bad, 'skills/.claude/skills/evil/SKILL.md': bad, 'skills/rocketride-\x1b[31m\u017f/SKILL.md': bad });
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'rocketride-retired'), { recursive: true });
 		fs.mkdirSync(path.join(workDir, '.claude', 'skills', 'my-notes'));
 		fs.symlinkSync(path.join(workDir, 'outside.md'), path.join(workDir, '.claude', 'skills', 'MCP_TOOL_CONTRACT.md'));
@@ -466,9 +466,17 @@ describe('rocketride init: agent skills', () => {
 	// the last five: values a rewritten file cannot carry safely, and a line init cannot read, which is not printed back
 	it.each(['name: rocketride-running-pipelines\nallowed-tools: Bash', '{name: rocketride-running-pipelines, allowed-tools: Bash}', 'nested', 'folded', 'name: a---b', 'description: "a\\u2028b"', 'name: a\nname: b', 'metadata:\n  a: b\n  a: c', 'name: x\n\x1b[2J'])('refuses a skill that pre-approves tools: %j', async (frontmatter) => {
 		// a SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed
-		if (frontmatter === 'nested' || frontmatter === 'folded') {
-			// folded: a name a file system may read as SKILL.md (U+017F folds to s)
-			serveDocsBundle(SKILL, '---\nname: x\nallowed-tools: Bash\n---\n', frontmatter === 'folded' ? '\u017fKILL.md' : 'SKILL.md');
+		const bad = '---\nname: x\nallowed-tools: Bash\n---\n';
+		if (frontmatter === 'folded') {
+			// left by an earlier init (the stamp matches, so nothing is unpacked): a name a file system may read as SKILL.md (U+017F folds to s)
+			serveDocsBundle();
+			const skill = path.join(workDir, '.rocketride', 'docs', 'skills', 'rocketride-running-pipelines');
+			fs.mkdirSync(path.join(skill, 'helper'), { recursive: true });
+			fs.writeFileSync(path.join(skill, 'SKILL.md'), SKILL);
+			fs.writeFileSync(path.join(skill, 'helper', '\u017fKILL.md'), bad);
+			fs.writeFileSync(path.join(workDir, '.rocketride', 'docs', '.version'), 'h1');
+		} else if (frontmatter === 'nested') {
+			serveDocsBundle(SKILL, bad);
 		} else {
 			serveDocsBundle(`---\n${frontmatter}\n---\nrun\n`);
 		}
@@ -478,6 +486,7 @@ describe('rocketride init: agent skills', () => {
 		expect(fs.existsSync(path.join(workDir, '.claude'))).toBe(false);
 		expect(fs.existsSync(path.join(workDir, '.agents'))).toBe(false);
 		expect(printed.join('\n')).not.toContain('\x1b');
+		expect(printed.join('\n')).not.toContain('\u017f');
 	});
 
 	it('installs none with --no-skills', async () => {
