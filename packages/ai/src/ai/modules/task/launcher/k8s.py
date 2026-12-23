@@ -2028,8 +2028,9 @@ class K8sLauncher(Launcher):
                     address = f'127.0.0.1:{port}'
                 else:
                     address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
-            except K8sError as e:
-                # A stream that fit in the pipe was "sent" before the attach was refused: it says why
+            except (RuntimeError, OSError) as e:
+                # A stream that fit in the pipe was "sent" before the attach was refused: it says why, whichever
+                # later step failed, a K8sError, the port pool used up or a port-forward that cannot run
                 if process.returncode is None:
                     raise
                 said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, spec.scrub)

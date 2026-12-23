@@ -3058,6 +3058,48 @@ async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(said, e
     assert ended_said is carried
 
 
+@pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
+@pytest.mark.parametrize(
+    'step, error',
+    [('port-pool', RuntimeError), ('forward-spawn', OSError)],
+    ids=['port-pool-used-up', 'port-forward-cannot-run'],
+)
+async def test_a_later_step_that_fails_with_another_error_carries_what_an_ended_attach_said(step, error, ended):
+    """The port pool used up or a port-forward that cannot run, after a refused attach, names the attach too (#4537)."""
+    cli = FakeKubectl()
+    server = _server()
+    failure = error('no port is left' if step == 'port-pool' else 'too many open files')
+
+    def attach_refused_then_fail(*args):
+        """The attach writes its refusal and exits, or only closes its stderr; then the step fails."""
+        cli.attach_process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+        if ended:
+            cli.attach_process.exit(1)
+        else:
+            cli.attach_process.stderr.close()
+        raise failure
+
+    if step == 'port-pool':
+        server.assign_port.side_effect = attach_refused_then_fail
+    else:
+        spawn = cli.spawn
+
+        async def spawn_or_fail(args):
+            """The port-forward cannot run; the watch can."""
+            if args[0] == 'port-forward':
+                attach_refused_then_fail()
+            return await spawn(args)
+
+        cli.spawn = spawn_or_fail
+    with pytest.raises((RuntimeError, OSError)) as raised:
+        await _launcher(cli, server=server).start(_spec())
+    if ended:
+        assert type(raised.value) is K8sError
+        assert str(raised.value) == f'{failure}; kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    else:
+        assert raised.value is failure
+
+
 @pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
 async def test_what_an_ended_attach_said_in_a_later_steps_error_is_masked(cut):
     """The attach's words in a later step's error are masked before they are cut, as #4555's are (#4537)."""

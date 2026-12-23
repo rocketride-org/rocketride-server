@@ -1410,6 +1410,27 @@ async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch,
     assert str(raised.value) == f'Container c0ffee did not start{why}'
 
 
+@pytest.mark.parametrize('said, detail', [(START_REFUSAL, START_REFUSAL), ('', 'no message')], ids=['said', 'silent'])
+async def test_a_start_the_cli_gave_up_on_names_the_refused_state_inspect_too(monkeypatch, said, detail):
+    """A CLI that exits while the state inspect is refused: the error has what it said, or no message, and why (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.start_cli = {'returncode': 1, 'stderr': f'{said}\n'.encode() if said else b''}
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """Every state inspect is refused; the address one answers."""
+        if '{{.State.Status}}' in args:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    why = 'docker inspect failed: Error response from daemon: permission denied'
+    assert str(raised.value) == f'Container c0ffee did not start: {detail}: {why}'
+
+
 @pytest.mark.parametrize('looked', ['state', 'address'])
 async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
     """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""

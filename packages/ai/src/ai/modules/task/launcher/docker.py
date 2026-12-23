@@ -1673,8 +1673,8 @@ class DockerLauncher(Launcher):
                 caller whose timeout cancels the polling.
 
         Raises:
-            DockerError: If the container does not start; with the daemon's reason when the CLI gave up, or
-                why the last inspect failed.
+            DockerError: If the container does not start; with the daemon's reason when the CLI gave up, and
+                why the last inspect failed, unless it failed because the container is gone.
         """
         for _ in range(200):
             result = await self._cli.run(['inspect', '--format', '{{.State.Status}}', container_id], check=False)
@@ -1695,7 +1695,9 @@ class DockerLauncher(Launcher):
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
                 detail = masked_said(said, scrub).strip()[-4000:]
-                raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
+                raise DockerError(
+                    f'Container {container_id[:12]} did not start: {detail or "no message"}{_inspect_failure(failures)}'
+                )
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start{_inspect_failure(failures)}')
 
