@@ -9,6 +9,6 @@ export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
 export { checkConnection } from './session';
 export {
 	connectionFromChoice, deleteSavedConnection, loadSavedConnections,
-	resetSavedConnections, upsertSavedConnection, useSavedConnections, useSavedConnectionsStatus,
+	resetSavedConnections, upsertSavedConnection, useDeletingConnections, useSavedConnections, useSavedConnectionsStatus,
 } from './savedConnections';
 export type { SavedVectorConnection } from './savedConnections';
