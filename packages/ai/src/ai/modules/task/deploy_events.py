@@ -104,6 +104,11 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         invalidate_app_serving(project_id)
     except Exception as e:
         error(f'[DEPLOY] {project_id}: serving-cache invalidation failed: {e}')
+    # The search index's rows of a pipe follow what it serves. Its own task: the broadcast below
+    # never waits for a registry read, and never raises for it (nodes and apps are skipped)
+    from .search_index import schedule_pipe_update
+
+    schedule_pipe_update(org_id, project_id, team_id, action)
     try:
         # Local import: rocketride is the client SDK package — imported
         # lazily so module import never depends on it.

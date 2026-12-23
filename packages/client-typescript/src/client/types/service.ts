@@ -150,6 +150,8 @@ export interface ServiceSummary {
 	 * own. Declared by sources only; a source that declares none is a scan.
 	 */
 	sourceKind?: 'request' | 'listener' | 'scan';
+	/** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+	permission?: 'read' | 'write' | 'destructive';
 	/** Tile/card rendering hint for the pipeline editor. */
 	tile?: Record<string, unknown>;
 	/**
