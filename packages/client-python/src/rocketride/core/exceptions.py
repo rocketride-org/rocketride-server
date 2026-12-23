@@ -253,9 +253,9 @@ class DAPException(Exception):
         Machine-readable error code sent by the server, or None.
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
-        ``TASK_COMPLETED``, ``TASK_STOPPED``; ``TASK_AUTH_REQUIRED`` when
-        nodes cannot run on the connection they name, listed in ``missing``,
-        with ``authUrl``);
+        ``TASK_COMPLETED``, ``TASK_STOPPED`` (also a data request to a task
+        that is stopping); ``TASK_AUTH_REQUIRED`` when nodes cannot run on
+        the connection they name, listed in ``missing``, with ``authUrl``);
         classify on it rather than on the message text, which is written for
         people.
         """

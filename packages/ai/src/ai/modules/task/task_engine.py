@@ -3399,12 +3399,14 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            RuntimeError: If task is terminating or connection fails
+            TaskError: ``TASK_STOPPED`` if the task is terminating, also for
+                a request that was out when a stop that was asked for began
+            RuntimeError: If the connection fails
         """
         # Prevent operations during termination (activity is recorded on the
         # control the request came through, by the caller)
         if self._is_terminating:
-            raise RuntimeError('Task is terminating, cannot process data requests')
+            raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
@@ -3413,12 +3415,36 @@ class TaskEngine(DAPBase):
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
+            # A stop that began while we waited for the channel or the lock
+            # refuses the request before any frame, with the text this path
+            # had before it carried a code: once teardown has cleared the
+            # client, the 'not running' text
+            if self._is_terminating:
+                if not self._data_client:
+                    raise TaskError(TaskError.STOPPED, 'Task is not running, cannot open the data channel')
+                raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
             if not self._data_client:
                 # No token or no launch: the run never started, the runtime is still
                 # starting it, or it was torn down while we waited for the lock
                 if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
-                self._data_client = await self._dial()
+                try:
+                    dialled = await self._dial()
+                except Exception as e:
+                    # A stop that began during the dial ended the subprocess
+                    # under it: the dial's text, with the code. Only a stop
+                    # that was asked for: a task that ended by itself (a
+                    # crash) sets the flag too, and its error stays uncoded
+                    if self._is_terminating and self._stop_reason is not None:
+                        raise TaskError(TaskError.STOPPED, str(e)) from e
+                    raise
+                # A stop that began during the dial: its teardown saw no
+                # client to close, so close this one and send nothing
+                if self._is_terminating:
+                    with contextlib.suppress(Exception):
+                        await dialled.disconnect()
+                    raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
+                self._data_client = dialled
                 self._data_connected.set()
             client = self._data_client
             # The wire traceId's prefix of the launch this client belongs to,
@@ -3439,25 +3465,33 @@ class TaskEngine(DAPBase):
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
-        # A stream frame: an event of this connection's own numbering (build_event), no reply
-        if stream:
-            await client._send(client.build_event(STREAM_EVENT, body=args))
-            return {}
+        try:
+            # A stream frame: an event of this connection's own numbering (build_event), no reply
+            if stream:
+                await client._send(client.build_event(STREAM_EVENT, body=args))
+                return {}
 
-        # Build a brand new DAP packet for the outbound hop instead of forwarding
-        # the inbound dict.  Many concurrent inbound chat clients multiplex through
-        # this single _data_client; if we forwarded their dicts verbatim, the
-        # caller-supplied seqs (e.g. two clients both using seq=128) would collide
-        # in DAPClient._pending_requests, the second future would overwrite the
-        # first, and one of the two responses would be silently dropped -- hanging
-        # the originating chat forever.  dap_request() builds a fresh envelope via
-        # build_request() which allocates a unique seq from _data_client._next_seq()
-        # so each outbound message has its own correlation slot.
-        response = await client.dap_request(
-            command=data['command'],
-            arguments=args,
-            token=args.get('token'),
-        )
+            # Build a brand new DAP packet for the outbound hop instead of forwarding
+            # the inbound dict.  Many concurrent inbound chat clients multiplex through
+            # this single _data_client; if we forwarded their dicts verbatim, the
+            # caller-supplied seqs (e.g. two clients both using seq=128) would collide
+            # in DAPClient._pending_requests, the second future would overwrite the
+            # first, and one of the two responses would be silently dropped -- hanging
+            # the originating chat forever.  dap_request() builds a fresh envelope via
+            # build_request() which allocates a unique seq from _data_client._next_seq()
+            # so each outbound message has its own correlation slot.
+            response = await client.dap_request(
+                command=data['command'],
+                arguments=args,
+                token=args.get('token'),
+            )
+        except Exception as e:
+            # The request was out when a stop began and the stopping task
+            # closed the channel under it: the transport's text, with the code
+            # (a crash's stays uncoded)
+            if self._is_terminating and self._stop_reason is not None:
+                raise TaskError(TaskError.STOPPED, str(e)) from e
+            raise
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
         # with the values of the frame's own control only, never another holder's (another caller's value echoed
@@ -3480,6 +3514,10 @@ class TaskEngine(DAPBase):
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
                 raise TaskError(code, message)
+            # An uncoded failure the stopping task answered a request that
+            # was out when the stop began: its text, with the code
+            if self._is_terminating and self._stop_reason is not None:
+                raise TaskError(TaskError.STOPPED, message)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
