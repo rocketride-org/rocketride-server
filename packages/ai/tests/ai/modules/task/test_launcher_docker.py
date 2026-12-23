@@ -1365,16 +1365,62 @@ async def test_an_inspect_refused_once_then_answered_is_reported_by_the_answer(m
         await _launcher(cli).start(_spec())
 
 
-async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(monkeypatch):
-    """A start that runs out of time still names why the address inspect failed (#4537)."""
+@pytest.mark.parametrize('stderr, named', [('refusal {n}\n', 'refusal 40'), ('', 'exit 1')], ids=['said', 'silent'])
+async def test_an_address_error_names_the_last_refusal(monkeypatch, stderr, named):
+    """Of 40 refused address inspects the error names the last; one that says nothing, by its exit code (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+    tries = iter(range(1, 1000))
+
+    def refused(args):
+        """The state reads; each address inspect is refused, in words of its own."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', stderr.format(n=next(tries)))
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee address could not be read: docker inspect failed: {named}'
+
+
+@pytest.mark.parametrize(
+    'refused, why',
+    [(200, ': docker inspect failed: Error response from daemon: permission denied'), (1, '')],
+    ids=['every-look', 'first-look'],
+)
+async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why):
+    """A daemon that refuses every state inspect is named in the error; one refusal a later answer follows is not (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.states = ['created']
+    answer = cli.responses['inspect']
+    looks = iter(range(1, 1000))
+
+    def refused_first(args):
+        """The first ``refused`` state inspects are refused; the later ones find the container still created."""
+        if '{{.State.Status}}' in args and next(looks) <= refused:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused_first
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start{why}'
+
+
+@pytest.mark.parametrize('looked', ['state', 'address'])
+async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
+    """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""
     cli = FakeCli()
     answer = cli.responses['inspect']
 
     def refused(args):
-        """The state reads; the address does not."""
-        if '{{.State.Status}}' in args:
-            return answer(args)
-        return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        """The inspect the case names is refused; the other one answers."""
+        if ('{{.State.Status}}' in args) == (looked == 'state'):
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
 
     cli.responses['inspect'] = refused
     original = cli.run
@@ -1383,8 +1429,8 @@ async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(
     deadlines = []
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI: the first address inspect is refused, and the start's time is up at the second one."""
-        if args[0] == 'inspect' and '{{.State.Status}}' not in args:
+        """The fake CLI: the first inspect the case names is refused, and the start's time is up at the second one."""
+        if args[0] == 'inspect' and ('{{.State.Status}}' in args) == (looked == 'state'):
             looks.append(args)
             if len(looks) > 1:
                 time_is_up.set()
@@ -1413,8 +1459,8 @@ async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(
         match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
     ):
         await _launcher(cli).start(_spec())
-    # Both waits of the start went through the fake, so no clock decided the outcome
-    assert deadlines == [dk.CONST_CLI_TIMEOUT, dk.CONST_CLI_TIMEOUT]
+    # Each wait the start reached went through the fake, so no clock decided the outcome
+    assert deadlines == [dk.CONST_CLI_TIMEOUT] * (1 if looked == 'state' else 2)
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
