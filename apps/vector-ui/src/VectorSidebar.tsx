@@ -9,7 +9,7 @@
 
 import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
-import { BxEditAlt, BxPlus, BxTrash, Button, ConfirmDialog, SidebarMenu } from 'shell';
+import { Banner, BxEditAlt, BxPlus, BxTrash, Button, ConfirmDialog, SidebarMenu } from 'shell';
 import type { ViewMenu } from 'shell';
 import { deleteSavedConnection, useSavedConnections, useSavedConnectionsStatus } from './connect';
 import type { SavedVectorConnection } from './connect';
@@ -47,17 +47,40 @@ const styles = {
 	} as CSSProperties,
 	icon: { display: 'inline-flex', width: 17, height: 17, flexShrink: 0 } as CSSProperties,
 	name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as CSSProperties,
+	banner: { marginBottom: 12 } as CSSProperties,
 };
 
 /** The add entry. */
 const MENU: ViewMenu = { entries: [{ id: 'newConnection', label: 'New Connection', icon: <BxPlus size={16} /> }] };
+
+/** The delete dialog: whose it is, and what its write has said so far. */
+interface DeleteDialog {
+	/** The connection to delete. */
+	conn: SavedVectorConnection;
+	/** The write is on its way. */
+	busy?: boolean;
+	/** Why the last try failed. */
+	error?: string;
+}
 
 /** Vector Explorer's sidebar. */
 const VectorSidebar: React.FC = () => {
 	const connections = useSavedConnections();
 	const status = useSavedConnectionsStatus();
 	const activeId = activeConnection.useActiveKey();
-	const [deleting, setDeleting] = useState<SavedVectorConnection | null>(null);
+	const [deleting, setDeleting] = useState<DeleteDialog | null>(null);
+
+	// Cancel only hides a dialog whose write is on its way (a write has no deadline), so a failure opens it again.
+	const confirmDelete = async (conn: SavedVectorConnection): Promise<void> => {
+		setDeleting({ conn, busy: true });
+		try {
+			await deleteSavedConnection(conn.id);
+		} catch (err) {
+			setDeleting({ conn, error: `"${conn.name}" could not be deleted: ${err instanceof Error ? err.message : String(err)}` });
+			return;
+		}
+		setDeleting((current) => (current?.conn.id === conn.id ? null : current));
+	};
 
 	let notice: string | null = null;
 	if (status === 'loading') notice = 'Loading connections…';
@@ -82,8 +105,8 @@ const VectorSidebar: React.FC = () => {
 								<span style={styles.name}>{conn.name}</span>
 							</button>
 							<Button variant="ghost" small iconOnly ariaLabel={`Edit ${conn.name}`} title="Edit connection" onClick={() => openConnectionEditor(conn)}><BxEditAlt size={14} /></Button>
-							{/* The store drops a delete made before the list is loaded, so none is offered then. */}
-							<Button variant="ghost" small iconOnly ariaLabel={`Delete ${conn.name}`} title="Delete connection" disabled={status !== 'ready'} onClick={() => setDeleting(conn)}><BxTrash size={14} /></Button>
+							{/* The store refuses a delete made before the list is loaded, so none is offered then. */}
+							<Button variant="ghost" small iconOnly ariaLabel={`Delete ${conn.name}`} title="Delete connection" disabled={status !== 'ready'} onClick={() => setDeleting({ conn })}><BxTrash size={14} /></Button>
 						</div>
 					);
 				})}
@@ -92,12 +115,17 @@ const VectorSidebar: React.FC = () => {
 			{deleting && (
 				<ConfirmDialog
 					title="Delete connection?"
-					message={`"${deleting.name}" is removed from your list. The store and its documents are not touched.`}
-					confirmLabel="Delete"
+					message={
+						<>
+							{deleting.error && <div style={styles.banner}><Banner variant="error">{deleting.error}</Banner></div>}
+							{`"${deleting.conn.name}" is removed from your list. The store and its documents are not touched.`}
+						</>
+					}
+					confirmLabel={deleting.busy ? 'Deleting…' : 'Delete'}
 					destructive
-					confirmDisabled={status !== 'ready'}
+					confirmDisabled={deleting.busy || status !== 'ready'}
 					onCancel={() => setDeleting(null)}
-					onConfirm={() => { deleteSavedConnection(deleting.id); setDeleting(null); }}
+					onConfirm={() => { void confirmDelete(deleting.conn); }}
 				/>
 			)}
 		</>

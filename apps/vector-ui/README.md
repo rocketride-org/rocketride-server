@@ -27,7 +27,8 @@ fails, the page stays open and says why.
 Click a connection to open it. The app asks the node for its `stats` and says
 **Connected**, or shows the node's error with **Try again**. The buttons on
 the row edit or delete the connection; deleting asks first, and never touches
-the store.
+the store. If the delete fails, the dialog says why and the connection stays
+in the list with its tab open.
 
 A connection is a name, the pipeline's address and the store node's id. It
 holds no secret. The list is saved per user on the server you are connected
