@@ -46,7 +46,7 @@ from pydantic import ValidationError
 from rocketlib import debug, error, warning
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
-from ai.common.store import DocumentStoreBase
+from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 
 
 """
@@ -58,6 +58,10 @@ NOTE: MongoDB Atlas Vector Search requires:
 Atlas Vector Search supports cosine similarity, euclidean distance, and dot product
 similarity metrics for vector search operations.
 """
+
+
+# Compare strings byte for byte, whatever default collation a customer's collection was created with
+_EXACT = {'locale': 'simple'}
 
 
 class Store(DocumentStoreBase):
@@ -81,6 +85,10 @@ class Store(DocumentStoreBase):
     collection: Collection | None = None
     vector_index_name: str = 'vector_index'
     text_index_name: str = 'text_index'
+
+    supports_document_listing: bool = True
+    exact_object_match: bool = True
+    supports_purge: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: MongoClient):
         """Initialize the MongoDB Atlas vector store on the caller's client.
@@ -277,6 +285,40 @@ class Store(DocumentStoreBase):
         documents = list(cursor)
         return self._convertToDocs(documents)
 
+    def _listedDocuments(self, parent: str | None, deleted: bool, *stages: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Group the chunks in one state, active or soft-deleted, by document on the server.
+
+        Args:
+            parent: An exact parent path to filter on, or None for every path.
+            deleted: True groups the chunks in the trash. A chunk without the flag is in neither state, as for get.
+            stages: What to do with the groups.
+
+        Returns:
+            The rows of the last stage; none without a collection. The store's own control row, which
+            carries isDeleted like a trashed document, is never among them.
+        """
+        if not self._doesCollectionExist():
+            return []
+
+        chunks: Dict[str, Any] = {'meta.isDeleted': bool(deleted), 'meta.objectId': {'$ne': CONTROL_OBJECT_ID}}
+        if parent is not None:
+            chunks['meta.parent'] = parent
+        group = {'_id': '$meta.objectId', 'parent': {'$min': '$meta.parent'}, 'chunk_count': {'$sum': 1}}
+        return list(self.collection.aggregate([{'$match': chunks}, {'$group': group}, *stages], collation=_EXACT))
+
+    def listDocuments(
+        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+    ) -> List[Dict[str, Any]]:
+        """List documents one by one, ordered by object ID; see DocumentStoreBase."""
+        rows = self._listedDocuments(parent, deleted, {'$sort': {'_id': 1}}, {'$skip': offset}, {'$limit': limit})
+        return [{'object_id': row['_id'], 'parent': row['parent'], 'chunk_count': row['chunk_count']} for row in rows]
+
+    def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
+        """Count the documents listDocuments pages through for the same filter."""
+        rows = self._listedDocuments(parent, deleted, {'$count': 'documents'})
+        return rows[0]['documents'] if rows else 0
+
     def getPaths(self, parent: str | None = None, offset: int = 0, limit: int = 1000) -> Dict[str, str]:
         """Get unique parent paths."""
         if not self.doesCollectionExist():
@@ -301,19 +343,44 @@ class Store(DocumentStoreBase):
 
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def _storedObjects(self, objectIds: List[str], **conditions: Any) -> List[str]:
+        """
+        Return those of the given object IDs that have a chunk.
+
+        Args:
+            objectIds: The object IDs, matched exactly as given.
+            conditions: More metadata fields the chunk must have, by value.
+        """
+        chunks = {
+            'meta.objectId': {'$in': objectIds},
+            **{f'meta.{field}': value for field, value in conditions.items()},
+        }
+        return self.collection.distinct('meta.objectId', chunks, collation=_EXACT)
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """Add document chunks to the store.
 
         Args:
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+            reportTrash: Look for the batch's objects in the trash, which costs a request.
+
+        Returns:
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         if not chunks:
-            return
+            return []
 
         if checkCollection and not self.createCollection(chunks):
-            return
+            return None
+
+        # The objects in the trash, read before anything is replaced, to report them
+        trashed = (
+            self.trashedObjects(chunks, lambda objectIds: self._storedObjects(objectIds, isDeleted=True))
+            if reportTrash
+            else None
+        )
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
@@ -354,6 +421,7 @@ class Store(DocumentStoreBase):
         # Insert remaining documents
         if documents:
             write(documents)
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """Remove documents by object IDs."""
@@ -363,6 +431,27 @@ class Store(DocumentStoreBase):
             return
 
         self.collection.delete_many({'meta.objectId': {'$in': objectIds}})
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete the chunks of the given objects that are still in the trash.
+
+        MongoDB tests the filter and deletes a document in one step, and tests it again when another
+        write changed the document first, so a chunk restored or written live in the meantime stays.
+
+        Args:
+            objectIds: The object IDs, matched exactly as given.
+
+        Returns:
+            The given object IDs that still have chunks afterwards.
+        """
+        if not self._doesCollectionExist():
+            return []
+
+        trashed = {'meta.objectId': {'$in': objectIds}, 'meta.isDeleted': True}
+        self.collection.delete_many(trashed, collation=_EXACT)
+        stored = set(self._storedObjects(objectIds))
+        return [objectId for objectId in objectIds if objectId in stored]
 
     def markDeleted(self, objectIds: List[str]) -> None:
         """Mark documents as deleted."""

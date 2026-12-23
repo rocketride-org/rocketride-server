@@ -31,12 +31,20 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 | --- | --- |
 | `search` | Search the collection for matching documents. |
 | `objdir` | Lists the distinct parent paths of active documents in the collection as a map of parent path to one object ID each; accepts optional `parent` (a case-insensitive pattern, not an exact path), `offset`, and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. |
+| `list_documents` | Lists the documents one by one, ordered by object ID (byte by byte, so `B` comes before `a`; the Postgres stores use their database's collation), each with its `parent` and `chunk_count`; accepts optional `parent` (an exact path, unlike `objdir`), `deleted` (true lists the trash), `offset`, and `limit` (default 100, cap 1000), and returns `total` and `has_more` beside the page. Atlas groups the chunks on the server for each page. |
 | `get` | Returns up to `limit` chunks (default and cap 100) of one document by `object_id`, ordered by chunk ID, with `total`, `has_more`, and `truncated`; an object ID the store does not hold, or one in the trash, returns a failure object. |
-| `stats` | Returns the collection's count as this store reports it, `document_count` (null on this store, which does not list documents), the embedding model name, and the vector size. |
-| `upsert` | Add or update documents in the collection. |
+| `stats` | Returns the collection's count as this store reports it, `document_count` (the active documents), the embedding model name, and the vector size. |
+| `upsert` | Add or update documents in the collection. A document in the trash comes back: its new chunks are active and the reply lists it in `was_trashed`; a call without its chunk 0 leaves its other chunks in the trash. |
 | `delete` | Remove documents by object ID. |
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is null on this store. |
-| `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` cannot be restored. |
+| `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` or `purge` cannot be restored. |
+| `purge` | Removes for good the documents of a non-empty `object_ids` array that are still in the trash; this cannot be undone. An ID must match exactly. A document restored or written again in the meantime stays: the reply lists every ID that still has chunks in `kept`. |
+
+**Known problem:** a collection this node creates cannot be read by the node after its first write. The node stores its setup record in a form it refuses to read back, so `upsert`, `delete`, `soft_delete`, `restore`, `get`, `objdir`, `search` and `stats` fail with "Collection setup record is missing or invalid". `list_documents` and `purge` do not read that record, but with `soft_delete` failing there is nothing in the trash to list or purge, and with `upsert` failing nothing to report in `was_trashed`. Pull request #3033 fixes this; until it is in, what this section says about those functions does not hold for such a collection.
+
+This node has no setting that turns its functions off (it has neither the `expose_tools` nor the `allow_write` field of RocketRide Vector): an agent it is wired to as a tool gets every function, including the ones that change or permanently delete documents. To limit that, give this node a connection whose database user may only read.
+
+`list_documents`, `purge` and the `was_trashed` report compare an object ID byte for byte, whatever the collection's default collation. `get`, `delete`, `soft_delete`, `restore`, and the replacement of an object written again from chunk 0 follow that collation: on a collection its owner created to ignore case, `soft_delete` of `report` also trashes `Report`. A collection this node creates has no such collation.
 
 `search` and an `upsert` without a supplied embedding use the node's bound embedding provider. Tool invocations do not flow through the pipeline's embedding lane, so bind that provider when agents should create or search vectors automatically. Agents distinguish multiple Atlas nodes by their pipeline node IDs.
 
@@ -76,7 +84,7 @@ The implementation flushes an insert batch at 500 documents or when its accumula
 
 ### Tool Server Name
 
-The name defaults to `atlas` and labels this store in tool-response messages. Pipeline agents address all eight functions listed above by node ID, for example `<node id>.search` or `<node id>.restore`; changing this label does not change those addresses.
+The name defaults to `atlas` and labels this store in tool-response messages. Pipeline agents address all the functions listed above by node ID, for example `<node id>.search` or `<node id>.restore`; changing this label does not change those addresses.
 
 ## Authentication
 
@@ -94,7 +102,7 @@ The node signs in only with what the URI itself holds: a user name and password 
 
 Both search modes apply filters for node, parent, permissions, object, table, and chunk information. Default filters also require `meta.isDeleted` to be false, so soft-deleted chunks remain stored but do not appear in ordinary searches. `markDeleted` and `markActive` toggle that flag, while `remove` permanently deletes the selected objects.
 
-When a batch includes `chunkId` 0 for an object, the node removes all older chunks for that object before inserting the new batch. This is replacement behavior for a full re-ingest, not an append-only import. Each chunk is written under an ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. The trash is not checked on write: a chunk of a soft-deleted object is written live, and the `upsert` tool reply carries `"trash_checked": false`. Inserts flush at 500 documents or when their accumulated Python object size passes the configured payload limit. Rendering an object rebuilds its text by chunk ID in windows, so it can handle large multi-chunk documents.
+When a batch includes `chunkId` 0 for an object, the node removes all older chunks for that object before inserting the new batch. This is replacement behavior for a full re-ingest, not an append-only import. Each chunk is written under an ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. A chunk of a soft-deleted object is written live, and the `upsert` tool reply lists the object in `was_trashed`: the `upsert` tool first asks Atlas which of its objects are in the trash, which a write on the `documents` lane does not. When that read fails, the write goes on and the reply carries `"trash_checked": false`. Inserts flush at 500 documents or when their accumulated Python object size passes the configured payload limit. Rendering an object rebuilds its text by chunk ID in windows, so it can handle large multi-chunk documents.
 
 Rendering does not query an application-level full-text document. Instead, it fetches matching chunks by object and chunk range, places them into their chunk-ID positions, and joins the available content. Gaps therefore remain gaps rather than shifting later chunks into earlier positions.
 
