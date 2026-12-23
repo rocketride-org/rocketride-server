@@ -1296,6 +1296,31 @@ async def test_a_signal_the_daemon_refuses_is_logged(monkeypatch):
     gate.set()
 
 
+async def test_a_signal_whose_cli_raises_is_logged(monkeypatch):
+    """A docker kill that raises, its timeout for one, leaves the reason in the log (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'debug', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''))
+    gate = asyncio.Event()
+    original = cli.run
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI, with docker wait held at the gate and docker kill timing out."""
+        if args[0] == 'wait':
+            await gate.wait()
+        if args[0] == 'kill':
+            raise DockerError('docker kill timed out after 60 s')
+        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+
+    cli.run = run
+    launch = await _launcher(cli).start(_spec())
+    launch.kill()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert '[docker] docker kill of c0ffee failed: docker kill timed out after 60 s' in logged
+    gate.set()
+
+
 async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
     """The error names why ``docker inspect`` failed, not an IPv4 address (#4537)."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
@@ -1310,6 +1335,25 @@ async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkey
 
     cli.responses['inspect'] = refused
     with pytest.raises(DockerError, match='docker inspect failed: Error response from daemon: permission denied'):
+        await _launcher(cli).start(_spec())
+
+
+async def test_an_inspect_refused_once_then_answered_is_reported_by_the_answer(monkeypatch):
+    """A refused address inspect that a later one answers does not stand in for the answer (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
+    answer = cli.responses['inspect']
+    refusals = [CliResult(1, '', 'Error response from daemon: busy\n')]
+
+    def refused_once(args):
+        """The state reads; the first address inspect is refused, the later ones answer."""
+        if '{{.State.Status}}' not in args and refusals:
+            return refusals.pop()
+        return answer(args)
+
+    cli.responses['inspect'] = refused_once
+    with pytest.raises(DockerError, match='no IPv4 address'):
         await _launcher(cli).start(_spec())
 
 
