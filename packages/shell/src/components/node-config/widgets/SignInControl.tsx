@@ -43,6 +43,14 @@
  * broker, and takes only the return that echoes it, on either path: a return
  * a crafted link or another sign-in brings is never this connection's grant.
  * The state lives only while the sign-in waits, at most {@link WAIT_MS}.
+ *
+ * A sign-in that does not come back says so in words: the window closed with
+ * no return, or the wait ran out, with the one cause the screen cannot see (a
+ * broker refusing this server's address, which it shows as
+ * `invalid_redirect_url` in its window). When that refusal is known before the
+ * click (the hosted broker and a local address, `brokerRefusesReturn`), a line
+ * beside the button says so; the button stays: a broker of one's own may take
+ * the address.
  */
 
 import { CSSProperties, ReactElement, useCallback, useEffect, useRef, useState } from 'react';
@@ -50,7 +58,7 @@ import { CSSProperties, ReactElement, useCallback, useEffect, useRef, useState }
 import { Button } from '../../button/Button';
 import { commonStyles } from '../../../themes/styles';
 import { useOAuthEnv } from '../OAuthEnvContext';
-import { isReturnFor, onSignInReturn, requestedScopes, returnFromUrl, signInResult, signInState } from '../signIn';
+import { brokerRefusesReturn, closedWithoutReturn, isReturnFor, localAddressNote, onSignInReturn, requestedScopes, returnFromUrl, returnOrigin, signInResult, signInState, waitedTooLong } from '../signIn';
 import type { ISignInResult, SignInAllowed, SignInReturn, SignInType } from '../signIn';
 
 // =============================================================================
@@ -78,9 +86,6 @@ const WAIT_MS = 10 * 60 * 1000;
 /** What the control says when the sign-in window comes back with a return that is not this sign-in's. */
 const NOT_THIS_SIGN_IN = 'The sign-in that came back is not the one this screen started. Sign in again.';
 
-/** What the control says when the sign-in waited too long. */
-const WAITED_TOO_LONG = 'The sign-in took too long and was stopped. Sign in again.';
-
 /** The sign-in window's name and size. */
 const WINDOW_NAME = 'rocketride-sign-in';
 const WINDOW_FEATURES = 'width=520,height=680';
@@ -93,6 +98,7 @@ const styles = {
 	row: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } as CSSProperties,
 	status: { ...commonStyles.textMuted, flex: 1 } as CSSProperties,
 	error: { color: 'var(--rr-color-error)', fontSize: 12, marginTop: 4 } as CSSProperties,
+	note: { ...commonStyles.textMuted, fontSize: 12, marginTop: 4 } as CSSProperties,
 	mark: { display: 'inline-block', width: 14, height: 14, marginRight: 6, verticalAlign: '-2px' } as CSSProperties,
 };
 
@@ -207,6 +213,11 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 	// Nothing of a sign-in outlives the control
 	useEffect(() => finish, [finish]);
 
+	// Where the sign-in returns: this app's own address; a host with a deep link names its own
+	const base = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : '';
+	const returnUrl = (oauthReturnUrl || base).replace('/auth/vscode/google', `/auth/vscode/${type}`);
+	const origin = returnOrigin(returnUrl);
+
 	// What the connection allows now: an access taken away while the sign-in waits is not handed back
 	const allowedNow = useRef(allowed);
 	allowedNow.current = allowed;
@@ -235,17 +246,13 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 			return;
 		}
 		setError(null);
-
-		// The return comes back to this app's own address; a host with a deep link names its own
-		const base = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : '';
-		const returnUrl = (oauthReturnUrl || base).replace('/auth/vscode/google', `/auth/vscode/${type}`);
 		const state = signInState();
 		const target = signInUrl(oauth2RootUrl, type, scopes, returnUrl, state);
 
 		// The wait, and the state with it, ends when no return has come in time
 		const expire = () => {
 			finish();
-			setError(WAITED_TOO_LONG);
+			setError(waitedTooLong(origin));
 		};
 
 		const stop = onSignInReturn(receive);
@@ -263,8 +270,10 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 			return;
 		}
 		const timer = setInterval(() => {
+			// Closed with no return: by the person, or after the broker refused the sign-in in its window
 			if (popup.closed) {
 				finish();
+				setError(closedWithoutReturn(origin));
 				return;
 			}
 			let href = '';
@@ -286,9 +295,11 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 		}, POLL_MS);
 		pending.current = { state, scopes, popup, timer, deadline: setTimeout(expire, WAIT_MS), stop };
 		setWaiting(true);
-	}, [allowed, finish, oauth2RootUrl, oauthReturnUrl, onOpenExternal, receive, type]);
+	}, [allowed, finish, oauth2RootUrl, onOpenExternal, origin, receive, returnUrl, type]);
 
 	const unavailable = !oauth2RootUrl;
+	// Known before the click, from the two addresses alone: the hosted broker takes no local address
+	const refused = !unavailable && brokerRefusesReturn(oauth2RootUrl, returnUrl);
 	return (
 		<div>
 			<div style={styles.row}>
@@ -310,6 +321,7 @@ export default function SignInControl({ type, allowed, signedIn, onSignedIn, dis
 					</Button>
 				)}
 			</div>
+			{refused && !waiting && !error && <div style={styles.note}>{localAddressNote(origin)}</div>}
 			{error && (
 				<div role="alert" style={styles.error}>
 					{error}

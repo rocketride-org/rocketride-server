@@ -170,7 +170,7 @@ const styles = {
 	error: {
 		padding: '2px 8px 4px 18px',
 		fontSize: 12,
-		color: 'var(--rr-error, #f44747)',
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 
 	/** What a row needs, under it: a sentence and the action. */
@@ -343,7 +343,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 		if (confirmDeleteId === entry.id) {
 			return (
 				<>
-					<span style={{ ...styles.rowLabel, color: 'var(--rr-error, #f44747)' }}>Remove {entry.name}?</span>
+					<span style={{ ...styles.rowLabel, color: 'var(--rr-color-error)' }}>Remove {entry.name}?</span>
 					{/* Raw buttons: the shell's Button hands its click no event, and these sit in a row whose own click must not also fire */}
 					<button
 						type="button"
