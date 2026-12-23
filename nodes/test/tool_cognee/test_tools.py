@@ -241,8 +241,9 @@ def test_shared_cognee_example_topology_and_documentation():
     ]
     assert 'profile' not in cognee['config']
     assert 'default' not in cognee['config']
-    # The server's URL and its key are the node's connection's (Settings > Agent Connections)
+    # The server's URL and its key are the node's connection's, which the node names by its standard name
     assert cognee['config'] == {
+        'connection': 'Cognee',
         'dataset': 'shared-research',
         'allow_dataset_override': False,
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
@@ -263,8 +264,8 @@ def test_shared_cognee_example_topology_and_documentation():
     anthropic = [component for component in components if component['provider'] == 'rocketride.llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
-        # The model is written out; the key is the connection's, nowhere in the config
-        assert component['config'] == {'model': 'claude-sonnet-4-6'}
+        # The model is written out; the key is the named connection's, nowhere in the config
+        assert component['config'] == {'connection': 'Anthropic', 'model': 'claude-sonnet-5-5'}
         assert 'apikey' not in json.dumps(component['config'])
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()

@@ -69,45 +69,39 @@ The whitelist is the node's configuration, not a per-call parameter, so a call c
 change the hosts the node may reach; a call that passes it is refused. A missing
 whitelist is the empty one.
 
-While Authentication is set the whitelist must be non-empty, and every pattern must pin
-one exact `https://` host with escaped dots. Whole-authority forms such as
-`^https://[^/]+/`, plain `http://`, and alternations are refused at startup, because a
-configured credential would otherwise travel to any host the agent names. The same
-whitelist rule applies when any default header is configured.
+Without a connection, while any default header is configured, the whitelist must be
+non-empty, and every pattern must pin one exact `https://` host with escaped dots.
+Whole-authority forms such as `^https://[^/]+/`, plain `http://`, and alternations are
+refused, because a default header would otherwise travel to any host the agent names.
 
 ### Authentication
 
 `Authentication` selects the credential sent with every request: `none` (default; the
-caller supplies auth per call), `bearer` (`Bearer token`, sent as `Authorization: Bearer
-...`), `basic` (`Basic auth username` and `Basic auth password`), or `api_key` (`API key
-header name` and `API key value`, for example `X-API-Key`), or `connection` (an HTTP API
-connection, see [Agent Connections](#agent-connections)). Write the secret in its field,
-which is a secure setting; to keep it out of the node's settings, use an HTTP API
-connection instead. Either way the value never reaches the agent.
-`Authentication` and every credential field under it, `API key header name` included,
-are the node's configuration, not per-call parameters: a call cannot turn a credential
-on, switch its type, or move an API key into another header, and a call that passes one
-is refused. A missing type is `none`.
+caller supplies auth per call) or `connection` (an HTTP API connection, see
+[Agent Connections](#agent-connections)). The node holds no credential of its own: a
+bearer token, a Basic user name and password, or an API key header lives in the
+connection, and never reaches the agent. `Authentication` is the node's configuration,
+not a per-call parameter: a call cannot turn a credential on or switch its type, and a
+call that passes one is refused. A missing type is `none`.
 
-Three rules apply as soon as the type is not `none`. The selected fields must be complete:
-an empty token, or `<REDACTED>` in place of a value, fails the node at
-startup, naming the setting, instead of sending an anonymous request. The URL whitelist must be
-non-empty, and every pattern must pin one exact `https://` host. Per-call credentials
-(`bearer_token`, `basic_auth`, `auth` other than `none`, and `Authorization` /
-`Proxy-Authorization` / `Cookie` / `Host` headers) are rejected. Fields that
-belong to another type are ignored with a warning. The credential is only ever sent as a
-header, never as a query parameter, and never to a redirect target.
+On a connection, per-call credentials (`bearer_token`, `basic_auth`, `auth` other than
+`none`, and `Authorization` / `Proxy-Authorization` / `Cookie` / `Host` headers, and the
+connection's API key header) are rejected. The credential is only ever sent as a header,
+never as a query parameter, and never to a redirect target.
 
 ### Default headers
 
-Rows of header name and value sent with every request, for example `Accept:
-application/vnd.github+json` or `X-GitHub-Api-Version: 2022-11-28`. A per-call header
-with the same name (matched case-insensitively) replaces the default. `Authorization`,
-`Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, and
-`Transfer-Encoding` are refused here, and so is the API key header name while
-Authentication is `api_key`; credentials belong in the Authentication fields, and body
-headers are derived from the request body. Configuring any default header
-requires the same pinned https whitelist as Authentication. Blank rows are ignored. A
+Rows of header name and value sent with every request, for values that are not secret, for
+example `Accept: application/vnd.github+json` or `X-GitHub-Api-Version: 2022-11-28`: they are
+saved in the pipeline. A per-call header with the same name (matched case-insensitively)
+replaces the default. A key or token belongs in the HTTP API connection, as its credential
+or one of its secret headers: `Authorization`, `Proxy-Authorization`, `Cookie`, `X-API-Key`,
+`Api-Key` and `X-Auth-Token` are refused here in any letter case, and so is the API key
+header of the node's HTTP API connection. That list catches the usual names a key travels
+under, not every one. `Host`, `Content-Type`, `Content-Length` and `Transfer-Encoding` are
+refused too: the host comes from the checked URL, and body headers are derived from the
+request body. Without a connection, configuring any default header requires a whitelist
+whose every pattern pins one exact https host. Blank rows are ignored. A
 value without a name, a duplicate name, or `<REDACTED>` in place of a value fails startup, naming
 the Default headers setting.
 
@@ -115,7 +109,8 @@ Default headers are the one guardrail a call keeps: a pipeline can expose them s
 call sets its own, and an agent cannot set them. They can widen nothing a call could not
 already do with its own `headers` input: a call's values are literal (a
 `${...}` in one is sent as its text), no credential
-header can be named, and the hosts they reach are the node's whitelist.
+header can be named, and the hosts they reach are the connection's origin or the node's
+whitelist.
 
 ### Network boundary
 
@@ -150,9 +145,8 @@ rather than a rate-limit error.
 
 The node needs whatever the target API accepts: a bearer token (for GitHub, a fine-grained
 personal access token carrying only the permissions the agent's calls need), a Basic
-username and password, or an API key header. Keep the secret in an HTTP API connection
-(Authentication: HTTP API connection, below), or write it in the matching Authentication
-field, a secure setting of the node.
+username and password, or an API key header. The secret is an HTTP API connection's
+(Authentication: HTTP API connection, below); the node holds none of its own.
 
 Per-call credentials remain available while Authentication is `none`. The simple shortcuts
 set bearer or Basic authentication when the equivalent advanced object is absent, and the
@@ -163,14 +157,18 @@ header or query parameter.
 
 With Authentication set to **HTTP API connection**, the node holds no credential of its own: the credential is the
 one an **Agent Connections** connection of the HTTP API type holds (Settings → Agent Connections → Add connection →
-HTTP API, then choose it for the node, for yourself, your team or the workspace). The connection names:
+HTTP API, then name it in the node's settings, for yourself, your team or the workspace). The connection names:
 
 - **API URL**: the API's URL, `http://` or `https://`, its server and optionally the path every request stays under,
   such as `https://api.example.com/v2`;
 - **Credential type**: a bearer token, a user name and password (Basic), or an API key in a header of the API's
   choosing (any header but `Host`, a connection-level header such as `Connection` or `Transfer-Encoding`, or
   `Content-Length` / `Content-Type`);
-- the token or key, or the user name and password.
+- the token or key, or the user name and password;
+- **Secret headers** (optional): further headers the API takes a key or token in, one `Name: value` per line. They
+  go with the credential, on every call, under the same rules; a default header of the same name takes the
+  connection's value, and a call may not set one. Not `Authorization`, the API key header, `Host`, or a
+  connection-level or body header.
 
 The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline
 ends. Before every call it holds the call's final URL, every path and query parameter applied, to the connection:
@@ -188,10 +186,9 @@ verifies every call against that CA and the operator's outbound CA only, not the
 public certificate is refused saying so. Without one, calls verify as before.
 
 On a connection the URL whitelist is optional and only narrows the calls further; default headers need no pinned
-whitelist, since the connection's origin pins them too. Per-call credentials are refused, as for every configured
-credential. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. Every
-other Authentication type, and every pipeline saved before connections existed, runs exactly as before and asks for
-no connection.
+whitelist, since the connection's origin pins them too. Per-call credentials are refused. A pipeline whose node has
+no connection named fails to start with a sentence naming what to do. Authentication `none` holds no credential and
+asks for no connection.
 
 ## Notes
 
@@ -233,9 +230,9 @@ Four security guardrails are enforced before every request:
   the node's state so every engine replica serving the pipeline shares them. On by
   default (10/s, 100/min, 5 concurrent).
 
-A credential configured on the node (bearer, Basic, or API key header, written in its
-settings) is applied to every request. It makes the whitelist
-mandatory and turns per-call credentials into an error.
+The credential of the node's HTTP API connection (bearer, Basic, or API key header) is
+applied to every request, only to the connection's origin, and turns per-call credentials
+into an error.
 
 ---
 
@@ -253,16 +250,11 @@ mandatory and turns per-call credentials into an error.
 | `allowHEAD` | boolean | Default false.  |
 | `allowOPTIONS` | boolean | Default false.  |
 | `whitelistPattern` | string | Default empty.  |
-| `urlWhitelist` | array | Regex patterns for allowed public URLs. A request URL must match at least one pattern. If empty, all public URLs are allowed; non-public network destinations remain blocked. Mandatory and every pattern must pin one exact https host while `authType` is not `none` or any default header is set. |
-| `authType` | string | Default "none". Credential sent with every request: `none`, `bearer`, `basic`, or `api_key`. |
-| `authToken` | string | Bearer token for `authType: bearer`. Secure; written here, or held in an HTTP API connection instead. |
-| `authUsername` | string | Username for `authType: basic`. |
-| `authPassword` | string | Password for `authType: basic`. Secure. |
-| `authHeaderName` | string | Header carrying the key for `authType: api_key`, e.g. `X-API-Key`. |
-| `authHeaderValue` | string | Key sent in that header. Secure. |
+| `urlWhitelist` | array | Regex patterns for allowed public URLs. A request URL must match at least one pattern. If empty, all public URLs are allowed; non-public network destinations remain blocked. Without a connection, mandatory and every pattern must pin one exact https host while any default header is set. |
+| `authType` | string | Default "none". Credential sent with every request: `none`, or `connection` (the node's HTTP API connection's). |
 | `headerName` | string | Default empty. Name column of a `defaultHeaders` row. |
 | `headerValue` | string | Default empty. Value column of a `defaultHeaders` row. |
-| `defaultHeaders` | array | Headers sent with every request; a per-call header of the same name replaces one. `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, and `Transfer-Encoding` are refused. Requires a pinned https whitelist when any row is set. |
+| `defaultHeaders` | array | Headers sent with every request; a per-call header of the same name replaces one. `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, and `Transfer-Encoding` are refused. Without a connection, requires a pinned https whitelist when any row is set. |
 | `rateLimitPerSecond` | number | Default 10. Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. |
 | `rateLimitPerMinute` | number | Default 100. Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. |
 | `maxConcurrentRequests` | number | Default 5. Maximum number of HTTP requests that can be in-flight simultaneously. |
@@ -348,12 +340,10 @@ The `auth` object supports `type`: `none`, `basic`, `bearer`, or `api_key`.
 For the common cases, the `bearer_token` and `basic_auth` shortcuts are simpler and
 expand to the same thing.
 
-The same three types (API key as a header only) can be fixed in the node config via
-`authType` and the matching `auth*` fields, written in the node's settings (or held in an
-HTTP API connection). A configured credential replaces per-call auth entirely. One written in
-the node's own settings requires an exact-host https whitelist; on an HTTP API connection the
-connection's origin restricts where requests go, so the whitelist is optional there (see
-[Agent Connections](#agent-connections)).
+The same three types (API key as a header only) can be fixed for every call by an HTTP API
+connection (`authType: connection`). The connection's credential replaces per-call auth
+entirely, and the connection's origin restricts where requests go, so the whitelist is
+optional there (see [Agent Connections](#agent-connections)).
 
 ---
 
@@ -407,28 +397,22 @@ non-zero value is clamped to a minimum of `1`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `http_request.allowDELETE` | `boolean` | **DELETE** | `true` |
-| `http_request.allowGET` | `boolean` | **GET** | `true` |
-| `http_request.allowHEAD` | `boolean` | **HEAD** | `false` |
-| `http_request.allowOPTIONS` | `boolean` | **OPTIONS** | `false` |
-| `http_request.allowPATCH` | `boolean` | **PATCH** | `true` |
-| `http_request.allowPOST` | `boolean` | **POST** | `true` |
-| `http_request.allowPUT` | `boolean` | **PUT** | `true` |
-| `http_request.authHeaderName` | `string` | **API key header name**<br/>Header that carries the key when Authentication is API key header, e.g. X-API-Key. | `""` |
-| `http_request.authHeaderValue` | `string` | **API key value**<br/>Value sent in the API key header. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
-| `http_request.authPassword` | `string` | **Basic auth password**<br/>Used when Authentication is Basic. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
-| `http_request.authToken` | `string` | **Bearer token**<br/>Sent as "Authorization: Bearer <token>" when Authentication is Bearer token. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. | `""` |
-| `http_request.authType` | `string` | **Authentication**<br/>Credential applied to every request this node sends, instead of passing tokens per call: written in this node's settings, or held in an HTTP API connection. When set in the node's settings, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. | `"none"` |
-| `http_request.authUsername` | `string` | **Basic auth username**<br/>Used when Authentication is Basic. | `""` |
-| `http_request.defaultHeaders` | `array` | **Default headers**<br/>Headers sent with every request, e.g. Accept or X-GitHub-Api-Version. A per-call header with the same name (case-insensitive) replaces the default. Authorization, Proxy-Authorization, Cookie, Host, Content-Type, Content-Length, and Transfer-Encoding are not allowed here; credentials belong in the Authentication fields. Non-empty default headers require the same pinned https whitelist as Authentication. Blank rows are ignored. |  |
-| `http_request.headerName` | `string` | **Header name** | `""` |
-| `http_request.headerValue` | `string` | **Header value** | `""` |
-| `http_request.maxConcurrentRequests` | `number` | **Max concurrent requests**<br/>Maximum number of HTTP requests that can be in-flight simultaneously. | `5` |
-| `http_request.rateLimitPerMinute` | `number` | **Max requests per minute**<br/>Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. | `100` |
-| `http_request.rateLimitPerSecond` | `number` | **Max requests per second**<br/>Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. | `10` |
-| `http_request.serverName` | `string` | **Server name**<br/>Namespace prefix for the tool: <serverName>.http_request | `"http"` |
-| `http_request.urlWhitelist` | `array` | **URL Whitelist**<br/>Python regex patterns applied with match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. A request-time source recognizer accepts only exact literal/escaped hosts with supported numeric-port forms, or a deliberate [^/] whole-authority form, followed by an explicit authority boundary. Unsupported or ambiguous authority syntax fails closed even when the regex matches. [] or only blank placeholder rows allows all public destinations; non-public destinations remain blocked. Blank rows mixed with valid patterns are ignored; invalid non-empty regexes, non-string values, and malformed entries fail closed. |  |
-| `http_request.whitelistPattern` | `string` | **URL Pattern (regex)**<br/>Applied with Python regex match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. After matching, a fail-closed source grammar requires a literal HTTP(S) scheme; an exact literal/escaped DNS, IPv4, or bracketed-IPv6 host with an optional exact or [0-9]-based port policy, or a whole-authority [^/] policy; and an explicit path, query, or end boundary. Unsupported or ambiguous authority regex syntax is denied at request time. Example: ^https://api\.example\.com(?::[0-9]+)?(?:/\|$). Scheme-only prefixes are denied; use an empty whitelist to allow all public destinations. Blank placeholder rows are ignored. | `""` |
+| `allowGET` | `boolean` | **GET** | `true` |
+| `allowPOST` | `boolean` | **POST** | `true` |
+| `allowPUT` | `boolean` | **PUT** | `true` |
+| `allowPATCH` | `boolean` | **PATCH** | `true` |
+| `allowDELETE` | `boolean` | **DELETE** | `true` |
+| `allowHEAD` | `boolean` | **HEAD** | `false` |
+| `allowOPTIONS` | `boolean` | **OPTIONS** | `false` |
+| `urlWhitelist` | `array<object>` | **URL Whitelist**<br/>Python regex patterns applied with match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. A request-time source recognizer accepts only exact literal/escaped hosts with supported numeric-port forms, or a deliberate [^/] whole-authority form, followed by an explicit authority boundary. Unsupported or ambiguous authority syntax fails closed even when the regex matches. [] or only blank placeholder rows allows all public destinations; non-public destinations remain blocked. Blank rows mixed with valid patterns are ignored; invalid non-empty regexes and malformed entries fail closed. |  |
+| `urlWhitelist[].whitelistPattern` | `string` | **URL Pattern (regex)**<br/>Applied with Python regex match() to the final canonical URL after path substitution, regular query parameters, and query-based API-key auth. After matching, a fail-closed source grammar requires a literal HTTP(S) scheme; an exact literal/escaped DNS, IPv4, or bracketed-IPv6 host with an optional exact or [0-9]-based port policy, or a whole-authority [^/] policy; and an explicit path, query, or end boundary. Unsupported or ambiguous authority regex syntax is denied at request time. Example: ^https://api\.example\.com(?::[0-9]+)?(?:/\|$). Scheme-only prefixes are denied; use an empty whitelist to allow all public destinations. Blank placeholder rows are ignored. | `""` |
+| `authType` | `string (selector)` | **Authentication**<br/>Credential applied to every request this node sends, instead of passing tokens per call. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's server and port, over its scheme (http or https), under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected. With none, the caller supplies auth per request.<br/>One of: `none`, `connection` | `"none"` |
+| `defaultHeaders` | `array<object>` | **Default headers**<br/>Headers sent with every request, for values that are not secret, e.g. Accept or X-GitHub-Api-Version. A key or token goes in the HTTP API connection: Authorization, Proxy-Authorization, Cookie, X-API-Key, Api-Key and X-Auth-Token are refused here, as are Host, Content-Type, Content-Length, Transfer-Encoding and the connection's API key header. A per-call header with the same name (case-insensitive) replaces the default. Without a connection, non-empty default headers require a URL whitelist whose every pattern pins one exact https host. Blank rows are ignored. |  |
+| `defaultHeaders[].headerName` | `string` | **Header name** | `""` |
+| `defaultHeaders[].headerValue` | `string` | **Header value** | `""` |
+| `rateLimitPerSecond` | `integer` | **Max requests per second**<br/>Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. 0 keeps the default; all three limits at 0 disable rate limiting. | `10` |
+| `rateLimitPerMinute` | `integer` | **Max requests per minute**<br/>Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. 0 keeps the default; all three limits at 0 disable rate limiting. | `100` |
+| `maxConcurrentRequests` | `integer` | **Max concurrent requests**<br/>Maximum number of HTTP requests that can be in-flight simultaneously. 0 keeps the default; all three limits at 0 disable rate limiting. | `5` |
 
 ## Source
 

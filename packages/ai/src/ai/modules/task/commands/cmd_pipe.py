@@ -38,8 +38,9 @@
 #
 # What takes a schedule is the source's kind (``interfaces.schedule_refusal``):
 # a request source takes neither a schedule nor a run-now (its callers start
-# it), a listener's schedule needs a run window; set, resume and run refuse
-# what does not fit, while clear and pause are always allowed.
+# it), a listener's schedule needs a run window, and a component that is no
+# source takes neither; set, resume and run refuse what does not fit, while
+# clear and pause are always allowed.
 #   preview       THE single cron evaluator (validate + next-N occurrences)
 #   interfaces    the callable nodes of the publication that answers an address
 #                 for the caller, by classType — a pure read, no engine (plan 3.6)
@@ -67,16 +68,18 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
-from ai.account.app_deploy import publish_block_of
+from ai.account.app_deploy import _UPLOADING_VERSIONS, is_withdrawn_version, publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
-from ai.account.file_store import normalize_path, parse_scope
+from ai.account.file_store import normalize_path, parse_scope, roots_problem
 from ai.account.roots import KIND_TEAM
 from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
+from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
+from .. import connection_uses
 from ..task_control import DeploymentRef, unattended_attribution
 from ..types import session_standing
 
@@ -252,7 +255,8 @@ class DeployPipeCommands(_DeployBase):
         ``fires`` (``'schedule'`` or ``'run'``): the source must be one that
         takes a schedule (of run window ``window``) or a run-now, by its
         provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
-        request source, and a listener's schedule only with a window.
+        request source, a listener's schedule only with a window, and never a
+        component that is no source.
         """
         from .. import services_catalog
         from ..interfaces import schedule_refusal
@@ -270,6 +274,9 @@ class DeployPipeCommands(_DeployBase):
 
         # Step 3: an unattended run resolves no team name
         if unattended:
+            problem = roots_problem(pipeline.get('roots'))
+            if problem:
+                raise ValueError(f'Version {dep["version"]} of {project_id} can never start: {problem}')
             named = [text for text in pipeline.get('roots') or [] if isinstance(text, str) and _names_a_team(text)]
             if named:
                 raise ValueError(
@@ -297,9 +304,10 @@ class DeployPipeCommands(_DeployBase):
 
         The deployed version's source and the stored schedule's run window
         are judged by ``interfaces.schedule_refusal``: a request source never
-        takes one, a listener's needs a window. A deployment that is gone, or
-        a source the version does not contain, is left to the resume's own
-        handling: only the kind of source is checked here.
+        takes one, nor does a component that is no source, and a listener's
+        needs a window. A deployment that is gone, or a source the version
+        does not contain, is left to the resume's own handling: only the kind
+        of source is checked here.
         """
         from .. import services_catalog
         from ..interfaces import schedule_refusal
@@ -322,7 +330,13 @@ class DeployPipeCommands(_DeployBase):
     # =========================================================================
 
     async def _deploy_deploy(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike."""
+        """
+        Point an audience (a team, '@me' or '@public') at a published version — promotion and rollback alike.
+
+        The reply is the deployment row with what the version uses (``uses``) and the uses no connection at the
+        audience's levels provides (``unavailable``, ``connection_uses.publication_uses``): a warning, never a
+        refusal. Neither is answered for a version that records nothing.
+        """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
         if not isinstance(version, int):
@@ -346,18 +360,31 @@ class DeployPipeCommands(_DeployBase):
         # and never resolve
         billing_team = self._billing_team_of(team_id)
 
+        # A start refuses a version whose stored artifact is gone or changed, so no rung is moved to one. The read may
+        # take long, so it comes before the gate, and what the rung served before it is kept for the last check
+        # (@public's gate reads the artifact itself)
+        before = await look_at_rung(account, org_id, team_id, project_id)
+        if team_id != PUBLIC_AUDIENCE:
+            await require_whole_artifact(account, org_id, project_id, version)
+
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
         # any version that did not fail. The internal rungs ('@me', a team,
         # '@org') take the same gate's internal rule: any version that did
         # not fail, since a failed one's content never fully landed and no
-        # rung serves or runs it. A version missing from the rail is left
-        # to the pointer write, which refuses it by name
+        # rung serves or runs it; plus refusing versions whose content is
+        # still uploading (and explicit 'private' rows on a ladder-less
+        # server, where finished deploys promote to 'ready'). A version
+        # missing from the rail is refused here on an internal rung so a
+        # concurrent publish cannot slip past these checks
+        entries = await account.deployments_versions(org_id, project_id)
+        entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
+            entry = entry or {}
         else:
-            entries = await account.deployments_versions(org_id, project_id)
-            entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
+            if entry is None:
+                raise ValueError(f'version {version} is not published for {project_id}')
             refusal = publish_block_of(
                 project_id,
                 version,
@@ -365,10 +392,27 @@ class DeployPipeCommands(_DeployBase):
                 False,
                 bool(account.review_ladder),
             )
+            if not refusal and (org_id, project_id, version) in _UPLOADING_VERSIONS:
+                refusal = (
+                    f'Version {version} of {project_id} is still uploading — '
+                    'wait for the upload to finish before deploying'
+                )
+            elif (
+                not refusal
+                and not account.review_ladder
+                and entry.get('state') == 'private'
+                and not await is_withdrawn_version(account, org_id, project_id, version)
+            ):
+                refusal = (
+                    f'Version {version} of {project_id} is not ready to deploy (state {entry["state"]!r}): '
+                    'its deploy did not finish, so deploy it again'
+                )
             if refusal:
                 raise ValueError(refusal)
 
+        now = await look_at_rung(account, org_id, team_id, project_id)
         self._require_same_session(standing)
+        require_not_overtaken(project_id, version, before, now)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(
@@ -379,8 +423,43 @@ class DeployPipeCommands(_DeployBase):
             org_id=org_id,
         )
         await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
+        # What the version uses, and which of those connections the audience's people have none of: a warning,
+        # never a refusal. Imported here: task_consent imports the task package's modules this one does
+        from ..task_consent import publication_subject
+
+        used = await connection_uses.publication_uses(
+            entry,
+            team_id,
+            org_id=org_id,
+            account_info=self._account_info,
+            subject=publication_subject(org_id, project_id, version),
+        )
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
-        return self.build_response(request, body=self._describe(dep))
+        return self.build_response(request, body={**self._describe(dep), **used})
+
+    async def _with_uses(self, org_id: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Deployment rows, each with what the version it points at uses (``uses``) when that version records it.
+
+        The registry entries are read in one request (``deployments_version_entries``), each project once.
+
+        Args:
+            org_id: The org whose registry holds the versions.
+            rows: The deployment rows (``projectId``, ``version``).
+
+        Returns:
+            The rows, each a copy with ``uses`` where its version records it.
+        """
+        wanted = [
+            (org_id, str(row.get('projectId') or ''), row.get('version'))
+            for row in rows
+            if row.get('projectId') and isinstance(row.get('version'), int)
+        ]
+        entries = await account.deployments_version_entries(list(dict.fromkeys(wanted))) if wanted else {}
+        return [
+            connection_uses.with_uses(row, entries.get((org_id, str(row.get('projectId') or ''), row.get('version'))))
+            for row in rows
+        ]
 
     # =========================================================================
     # READS
@@ -393,7 +472,8 @@ class DeployPipeCommands(_DeployBase):
         every user's personal space. A regular user sees their own personal
         space, the organization's store publications, its org-rung
         publications (every member's rung, plan 3.2) and the teams they are
-        a member of.
+        a member of. Each row carries what its version uses (``uses``) when
+        that version records it.
         """
         org_id = self._org_id()
         # The org and the visible slice are one session's, read before the
@@ -422,6 +502,7 @@ class DeployPipeCommands(_DeployBase):
             deployments = await account.deployments_list(org_id, None)
             if visible is not None:
                 deployments = [d for d in deployments if d.get('teamId') in visible]
+        deployments = await self._with_uses(org_id, deployments)
         self._require_same_session(standing)
         deployments = [self._describe(d) for d in deployments]
         # Standard list-API envelope ({rows,total,page,pageSize}): rows are
@@ -438,13 +519,15 @@ class DeployPipeCommands(_DeployBase):
         return self.build_response(request, body=body)
 
     async def _deploy_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """One team deployment, registry-joined (visibility-gated scope)."""
+        """One team deployment, registry-joined (visibility-gated scope), with what its version uses (``uses``)."""
         project_id = self._registry_id(args.get('projectId'))
         team_id = self._visible_team_ref(args)
 
-        dep = await account.deployments_get(self._org_id(), team_id, project_id)
+        org_id = self._org_id()
+        dep = await account.deployments_get(org_id, team_id, project_id)
         if dep is None:
             raise ValueError(f'No deployment of {project_id} for team {team_id}')
+        (dep,) = await self._with_uses(org_id, [dep])
         return self.build_response(request, body=self._describe(dep))
 
     # =========================================================================
@@ -832,16 +915,20 @@ class DeployPipeCommands(_DeployBase):
         names the one rung to read, ``@<team>/...`` or ``=team/<tid>/...``
         for one team's publication). The retired ``team`` option is refused.
 
-        Body: ``{address, rung, version, teamId?, interfaces, sources,
-        parameters}`` where ``interfaces`` is ``{address: {classType:
-        [{nodeId, name}]}}`` — sources under their own address, every other
+        Body: ``{address, rung, version, teamId?, handle?, interfaces,
+        sources, parameters}``. ``teamId`` (the team's audience, as a
+        deployment row carries it) and ``handle`` (the team as the caller
+        knows it) are there only when a team's rung answers. ``interfaces``
+        is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's ``@spec``
-        control answers before any publication (the spec it submitted;
-        ``version`` is None), as it does for ``submit()``; nothing has to be
-        running on any rung.
+        ``interfaces.pipe_sources``). The caller's own ``@me`` control
+        answers before any publication (for a pipeline they sent, the spec
+        it submitted; ``version`` is None), as it does for ``submit()``; a
+        live control of a publication reports the version it serves, and a
+        publication with no live control the version that would start;
+        nothing has to be running on any rung.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, refuse_team_option
@@ -864,9 +951,9 @@ class DeployPipeCommands(_DeployBase):
 
         # Step 2: THE decision every name call makes (TaskServer.resolve_target
         # in read mode, plan 3.2): what answers this target for this caller, in
-        # the ladder's order — @spec, @me, the teams in team order, @public, or
+        # the ladder's order — @me, the teams in team order, @org, @public, or
         # the one rung a root names — without starting anything. The answer is
-        # the caller's registered control (the spec it submitted; @spec has no
+        # the caller's registered control (a sent pipeline's has no
         # publication, and a dormant control's spec stays readable) or a
         # publication's pin with the registry artifact the decision read.
         # Nothing has to be running on any rung; no rung answering is
@@ -885,6 +972,7 @@ class DeployPipeCommands(_DeployBase):
             # A team publication is read with the same permission a data
             # request on it needs; @me is the caller's own, @public is anyone's
             self.verify_team_permission(deployment.team, 'task.data')
+        team = self._team_fields(deployment.team) if pin.rung == 'team' else {}
 
         # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
         # once, as the rail serves them to the caller (one it is not served describes nothing), for the
@@ -906,10 +994,24 @@ class DeployPipeCommands(_DeployBase):
         name = _pipeline_name(resolution.artifact)
         if name:
             body['name'] = name
-        if pin.rung == 'team':
-            body['teamId'] = deployment.team
+        body.update(team)
         self._require_same_session(standing)
         return self.build_response(request, body=body)
+
+    def _team_fields(self, team_id: str) -> Dict[str, str]:
+        """
+        The team that answers, as a deployment row names it: ``teamId`` (its audience) and ``handle``.
+
+        A client passes ``teamId`` back unchanged and shows ``handle``.
+
+        Args:
+            team_id: The answering team's bare id.
+
+        Returns:
+            ``{teamId, handle}``, the handle as THIS caller reads it.
+        """
+        audience = team_audience(team_id)
+        return {'teamId': audience, 'handle': self._describe({'teamId': audience})['handle']}
 
     async def _interfaces_of_control(self, control: Any) -> Dict[str, Any]:
         """
@@ -919,8 +1021,12 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
-            parameters}`` — a live run has no registry version to report.
+            ``{address, rung, version, name?, teamId?, handle?, interfaces,
+            sources, parameters}``: ``version`` is the registry version a live
+            run of a publication serves (the one a ``:N`` call named, or the
+            rung's), None for a pipeline its caller sent. ``teamId`` and
+            ``handle`` name the answering team as a deployment row does
+            (``_team_fields``), on the team rung only.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
@@ -936,7 +1042,8 @@ class DeployPipeCommands(_DeployBase):
         parsed = parse_address(control.address)
         pipeline = control.pipeline
         rung = control.rung
-        owner_id = control.owner_id
+        version = control.version
+        team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
         node_store.use(nodes)
@@ -947,7 +1054,7 @@ class DeployPipeCommands(_DeployBase):
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
-            'version': None,
+            'version': version,
             'interfaces': interfaces,
             'sources': sources,
             'parameters': describe_parameters(pipeline or {}),
@@ -955,6 +1062,5 @@ class DeployPipeCommands(_DeployBase):
         name = _pipeline_name(pipeline)
         if name:
             body['name'] = name
-        if rung == 'team':
-            body['teamId'] = owner_id
+        body.update(team)
         return body

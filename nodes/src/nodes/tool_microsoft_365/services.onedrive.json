@@ -10,42 +10,16 @@
 	"prefix": "onedrive",
 	"icon": "onedrive.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/onedrive",
-	"description": ["Exposes Microsoft OneDrive operations as agent tools.", "List and search files and folders, read metadata, download and upload content, create folders, copy/move/rename items, trash and restore, and manage sharing (links and permission grants) on the acting user's OneDrive via the Microsoft Graph drive API.", "Anonymous sharing links, invites to non-individual recipients, and permanent delete, are gated behind explicit config flags. Authenticates as an Entra app through a Microsoft 365 users connection, or via user OAuth."],
-	"tile": ["OneDrive (${parameters.onedrive.access})"],
+	"description": ["Exposes Microsoft OneDrive operations as agent tools.", "List and search files and folders, read metadata, download and upload content, create folders, copy/move/rename items, trash and restore, and manage sharing (links and permission grants) on the acting user's OneDrive via the Microsoft Graph drive API.", "Anonymous sharing links, invites to non-individual recipients, and permanent delete, are gated behind explicit config flags. Signs in with a Microsoft 365 connection."],
+	"tile": ["OneDrive (${parameters.onedrive.onedriveAccess})"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Authentication comes from the shared Microsoft
-	//		definitions (microsoft.authType selects the app or the signed-in user).
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
 	//
 	"propertyDefinitions": {
-		"onedrive.tenantId": {
-			"type": "string",
-			"title": "Tenant ID",
-			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
-			"required": true
-		},
-		"onedrive.clientId": {
-			"type": "string",
-			"title": "Client ID",
-			"description": "The app registration's Application (client) ID.",
-			"required": true
-		},
-		"onedrive.clientSecret": {
-			"type": "string",
-			"title": "Client secret",
-			"description": "A client secret of the app registration: its Value, not its Secret ID.",
-			"secret": true,
-			"required": true
-		},
-		"onedrive.scopes": {
-			"type": "array",
-			"title": "Users",
-			"description": "The users a node may act as, by user principal name (alice@contoso.com): their mail, calendars and OneDrive. With none listed it reaches none. A node's Acting User must be spelled exactly as it is listed here: the match is letter for letter, while Microsoft ignores case.",
-			"item": { "name": "user", "type": "string", "title": "User (UPN)" },
-			"default": []
-		},
-		"onedrive.access": {
+		"onedrive.onedriveAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": "Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing).",
@@ -68,24 +42,21 @@
 			"default": false
 		}
 	},
-	"properties": ["type", "microsoft.authType", "onedrive.access", "onedrive.allowPublicSharing", "onedrive.allowHardDelete"],
+	"properties": ["type", "onedrive.onedriveAccess", "onedrive.allowPublicSharing", "onedrive.allowHardDelete"],
 	//
-	// Optional:
-	//		The fields of this node's Microsoft 365 connection: the app
-	//		registration (its tenant, client ID and client secret) and the
-	//		users it may act as. They are this node's own fields, defined
-	//		above; beginGlobal reads them with
-	//		self.server.credentials('microsoft_users'). The Acting User must
-	//		be one of these users: the node refuses to start for any other.
-	//		"when": only the app mode (authType "service") asks for a
-	//		connection; the user mode signs in itself.
+	// Required:
+	//		The node's Microsoft 365 sign-in connection: the grant the person
+	//		signed in with and the accesses it allows
+	//		(core/services.common.microsoft.json). beginGlobal reads its token
+	//		with self.server.credentials('microsoft'). What the connection allows
+	//		of onedriveAccess is held by the connection; a node whose level it does not
+	//		allow is refused when the pipeline starts.
 	//
 	"credentials": {
-		"type": "microsoft_users",
-		"label": "Microsoft 365 users (app)",
-		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
-		"properties": ["onedrive.tenantId", "onedrive.clientId", "onedrive.clientSecret", "onedrive.scopes"],
-		"when": { "authType": ["service"] },
-		"scopes": [{ "field": "userPrincipalName" }]
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["microsoft.grant"],
+		"scopes": [{ "field": "onedriveAccess", "title": "OneDrive access" }]
 	}
 }

@@ -72,7 +72,7 @@ PLAY = TaskControl(
     key='=control/' + uuid.uuid4().hex,
     address='acme.tool.webhook',
     project_id='tool',
-    rung='spec',
+    rung='me',
     owner_kind='user',
     userId='alice',
     teamId='team-a',

@@ -25,6 +25,7 @@ import '../../../themes/rocketride-vscode.css';
 import '../../styles/root.css';
 
 import React from 'react';
+import { getShellApi } from 'shell';
 import { mountComponent } from '../../../shared/util/mount';
 import { attachBusRealm } from '../hooks/busRealm';
 import WelcomePage from '../welcome/WelcomeWebview';
@@ -62,4 +63,15 @@ if (rootElement) {
 }
 
 const page = document.body.dataset.rrPage ?? '';
-mountComponent(PAGES[page] ?? PageNotFound, page || 'page-frame');
+const Page = PAGES[page] ?? PageNotFound;
+const { ToastHost } = getShellApi();
+
+/** The page under the frame's toast host: a frame mounts its host before its contents. */
+const FramedPage: React.FC = () => (
+	<>
+		<ToastHost />
+		<Page />
+	</>
+);
+
+mountComponent(FramedPage, page || 'page-frame');

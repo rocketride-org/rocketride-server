@@ -152,7 +152,7 @@ export const LogList: React.FC<ILogListProps> = ({ rows, emptyTitle, emptyDescri
 					// keying is correct here; the list only ever appends/trims.
 					<div key={i} style={styles.row}>
 						<span style={styles.time}>{r.time}</span>
-						<span style={{ color: r.accentColor ?? '#8250df' }}>{r.accent}</span>
+						<span style={{ color: r.accentColor ?? 'var(--rr-accent)' }}>{r.accent}</span>
 						{r.detail ? <span style={styles.detail}>{r.detail}</span> : null}
 					</div>
 				))}

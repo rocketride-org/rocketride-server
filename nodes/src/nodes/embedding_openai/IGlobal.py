@@ -46,10 +46,10 @@ class IGlobal(IGlobalBase):
         """
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's connection: the key comes from its fields
+        # The node's connection: its key, and the models it allows each call
         creds = self.server.credentials('openai')
 
-        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, creds.fields['apikey'])
+        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, creds)
 
     def endGlobal(self):
         """Close the embedders' clients and let them go."""

@@ -21,8 +21,7 @@ All requests are sent with **temperature 0.0** for deterministic output. Transie
 
 Choose a model from the **Model** selector for the quality, latency, and context window
 the task needs, then choose a connection (see Authentication) and set the prompts. Each listed model pins its model id
-and token limit. The default is **Mistral Large 3 - Premier Vision (256k tokens)**
-(`mistral-large-2512`).
+and token limit. The default is **Mistral Large 4** (`mistral-large-4-0`).
 
 The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one client, sends each request on the call's model and counts tokens with that model's tokenizer (built once per model). The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -30,13 +29,23 @@ The model settings (the selector, a custom model id and its token limits), the s
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Mistral Large 3 - Premier Vision (256k tokens) **(default)** | `mistral-large-2512` | 256,000 | — |
-| Mistral Medium 3.1 - Balanced Vision (128k tokens) | `mistral-medium-2508` | 128,000 | — |
-| Mistral Small 3.2 - Fast & Cheap Vision (128k tokens) | `mistral-small-2506` | 128,000 | — |
-| Ministral 3 14B - High Performance Vision (256k tokens) | `ministral-14b-2512` | 256,000 | — |
-| Ministral 3 8B - Balanced Vision (256k tokens) | `ministral-8b-2512` | 256,000 | — |
-| Ministral 3 3B - Efficient Vision (256k tokens) | `ministral-3b-2512` | 256,000 | — |
+| Mistral 5 Flash | `mistral-5-flash` | 1,000,000 | — |
+| Mistral 5 Nano | `mistral-5-nano` | 1,000,000 | — |
+| Mistral Large 4 **(default)** | `mistral-large-4-0` | 1,000,000 | 128,000 |
+| Mistral Small 4 | `mistral-small-2603` | 256,000 | — |
+| Ministral 3 (14B) | `ministral-14b-2512` | 256,000 | — |
+| Ministral 3 (8B) | `ministral-8b-2512` | 256,000 | — |
+| Ministral 3 (3B) | `ministral-3b-2512` | 256,000 | — |
+| Mistral Large 3 | `mistral-large-2512` | 256,000 | — |
+| Mistral Medium 3.1 | `mistral-medium-2508` | 128,000 | — |
+| Mistral Small 3.2 | `mistral-small-2506` | 128,000 | — |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `mistral-large-2512`, `mistral-medium-2508` and `mistral-small-2506`. The
+settings form does not offer them for a new choice. A pipeline that already uses one keeps it,
+and the form shows it marked deprecated. Move such pipelines to a current model, for example
+`mistral-large-4-0` in place of `mistral-large-2512` or `mistral-small-2603` in place of
+`mistral-small-2506`.
 
 ### Custom model
 
@@ -47,7 +56,11 @@ sent to Mistral as each request's output cap; the node lowers it to the context
 limit, requires at least 1,024, and reports it to nodes that ask for the model's
 output length.
 
-When the output limit is empty (always, for a listed model), each request carries
+Mistral Large 4 reasons before it answers, at "high" effort unless the request names
+one. Its request carries an output cap of 128,000 tokens and `reasoning_effort` "low";
+its answer is the reply's text, without the reasoning trace.
+
+When the output limit is empty (every other listed model), each request carries
 an output cap of 4,096 tokens and a longer reply stops there; choose **Custom model**
 and set a higher output limit when you expect long answers. The output cap and the
 input (the image and the prompt) share the context window: keep the output limit
@@ -81,10 +94,9 @@ describe what to extract or explain from every image; it defaults to
 The node has no `apikey` field and holds no key. Its service declares a `mistral`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key,
-then choose it for the node (for yourself, your team or the workspace). The node
-fetches its key when the pipeline starts. A pipeline started
-with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
-node ("no connection chosen").
+then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node
+fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the
+node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -108,15 +120,16 @@ image input" error. HTTP(S) URLs and local file paths are not accepted on either
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_mistral.profile` | `string` | **Vision Model**<br/>Select the Mistral vision model to use | `"mistral-large-3"` |
-| `model` | `string` | **Model**<br/>Mistral Vision model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Mistral vision model to use<br/>One of: `mistral-5-flash`, `mistral-5-nano`, `mistral-large-4-0`, `mistral-small-2603`, `ministral-14b-2512`, `ministral-8b-2512`, `ministral-3b-2512`, `mistral-large-2512`, `mistral-medium-2508`, `mistral-small-2506`, `custom` | `"mistral-large-4-0"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `256000` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
-- `mistralai`
+- `mistralai` `>=3`
 - `mistral-common[sentencepiece]`
 
 ## Source

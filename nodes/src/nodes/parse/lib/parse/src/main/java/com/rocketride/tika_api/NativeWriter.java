@@ -2,6 +2,7 @@ package com.rocketride.tika_api;
 
 import com.rocketride.*;
 import java.io.IOException;
+import java.lang.ref.SoftReference;
 import java.util.Objects;
 import org.apache.log4j.Logger;
 
@@ -9,15 +10,14 @@ public class NativeWriter extends java.io.Writer {
     private static Logger logger = Logger.getLogger(NativeWriter.class);
     private long nativeHandle = 0;
 
-    // The buffer's capacity, in characters
-    private static final int BUFFER_SIZE = 1024 * 1024;
+    // The buffer's capacity, in characters (64K chars = 128 KiB, well below
+    // G1GC humongous threshold; larger writes stream straight to native).
+    static final int BUFFER_SIZE = 64 * 1024;
 
-    // A released writer's buffer, kept for the next writer this thread makes. A
-    // document is written on one thread, one document at a time, so a writer
-    // took a new million-character array (2 MB) for every document. The buffer
-    // is TAKEN from here by the writer that uses it and put back by release(),
-    // so two writers alive at once on one thread never share one
-    private static final ThreadLocal<char[]> SPARE = new ThreadLocal<char[]>();
+    // A released writer's buffer, kept softly for the next writer this thread
+    // makes so reuse avoids per-doc allocations while idle threads remain
+    // reclaimable under GC (R14-C07-09-b1).
+    private static final ThreadLocal<SoftReference<char[]>> SPARE = new ThreadLocal<>();
 
     private char[] buffer = takeBuffer();
     private int length = 0;
@@ -30,11 +30,11 @@ public class NativeWriter extends java.io.Writer {
     }
 
     private static char[] takeBuffer() {
-        char[] spare = SPARE.get();
-        if (spare == null)
-            return new char[BUFFER_SIZE];
-        SPARE.remove();
-        return spare;
+        SoftReference<char[]> ref = SPARE.get();
+        char[] spare = (ref != null) ? ref.get() : null;
+        if (ref != null)
+            SPARE.remove();
+        return (spare != null && spare.length == BUFFER_SIZE) ? spare : new char[BUFFER_SIZE];
     }
 
     /**
@@ -52,7 +52,7 @@ public class NativeWriter extends java.io.Writer {
         buffer = null;
         length = 0;
         if (mine.length == BUFFER_SIZE)
-            SPARE.set(mine);
+            SPARE.set(new SoftReference<>(mine));
     }
 
     public long getNativeHandle() {
@@ -84,8 +84,8 @@ public class NativeWriter extends java.io.Writer {
 			// Flush the data we have in the buffer
             flush(false);
 
-            // Our buffer should be empty now; if the data is still larger than our capacity, it must be larger than
-            // 1 MB-- just send it directly to native
+            // Our buffer should be empty now; if the data is still larger than our capacity, it exceeds
+            // BUFFER_SIZE (64K chars) -- just send it directly to native
             if (len > capacity()) {
                 onTextExtracted(this.nativeHandle, cbuf, off, len, false);
                 return;

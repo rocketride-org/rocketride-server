@@ -74,6 +74,10 @@ def _http_options() -> dict:
     return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
 
 
+#: The cap on a reply of a model that answers without thinking first: the description the
+#: default prompt asks for (under 150 words) fits well inside it
+DESCRIPTION_TOKENS = 1024
+
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
     'high': '\n\nCRITICAL: You MUST lead with hazards. If no hazards exist, explicitly state the area appears safe.',
@@ -239,6 +243,12 @@ class Chat(ChatBase):
             )
         ]
 
+        # The reply's cap. A short description needs DESCRIPTION_TOKENS; a model that thinks first
+        # (its branch's reasoning flag) spends its thinking from the same cap, so it gets its
+        # declared output window (modelOutputTokens) to answer in after it thinks
+        call = self.call
+        max_output_tokens = call.output_tokens if call.reasoning else DESCRIPTION_TOKENS
+
         for attempt in range(max_retries + 1):
             try:
                 response = self._client.models.generate_content(
@@ -247,7 +257,7 @@ class Chat(ChatBase):
                     config={
                         'system_instruction': system_prompt,
                         'temperature': 0.3,
-                        'max_output_tokens': 1024,
+                        'max_output_tokens': max_output_tokens,
                     },
                 )
 

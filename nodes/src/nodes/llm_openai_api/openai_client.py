@@ -36,16 +36,33 @@ import re
 import threading
 from typing import Any, Dict, Iterator, Mapping, Tuple
 
+import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
-from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, UNBOUND_MODEL
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
-from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
-from openai import DefaultAsyncHttpxClient
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    APITimeoutError,
+    AuthenticationError,
+    DefaultAsyncHttpxClient,
+    DefaultHttpxClient,
+    RateLimitError,
+)
 
 #: The Nebius Token Factory API, which the llm_nebius preset reaches.
 NEBIUS_URL = 'https://api.tokenfactory.nebius.com/v1'
+
+#: Seconds to wait for a connection, matching the OpenAI SDK's default.
+CONNECT_TIMEOUT = 5.0
+
+#: Per-operation request timeout (read/write/pool, plus the SDK's connect timeout).
+#: Passed explicitly to ChatOpenAI because LangChain defaults request_timeout to None
+#: and forwards timeout=None, which the OpenAI SDK treats as no timeout at all.
+REQUEST_TIMEOUT = httpx.Timeout(60.0, connect=CONNECT_TIMEOUT)
 
 # The parameter name as a word of its own: `temperature`, 'temperature', temperature=0.0.
 _TEMPERATURE_WORD = re.compile(r'\btemperature\b', re.IGNORECASE)
@@ -277,6 +294,7 @@ class Chat(ChatBase):
                 api_key=apikey or KEYLESS_API_KEY,
                 base_url=base_url,
                 stream_usage=True,
+                timeout=REQUEST_TIMEOUT,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,
                 openai_proxy=None,
@@ -318,13 +336,12 @@ class Chat(ChatBase):
             ChatCall: The call's model, limits and reasoning flag.
 
         Raises:
-            ValueError: The call names no model, or its values are refused by ``ChatBase.resolve_call``.
+            SettingMissing: The call names no model.
+            ValueError: Its values are refused by ``ChatBase.resolve_call``.
         """
         call = super().resolve_call(settings)
         if call.model is None:
-            raise ValueError(
-                "No model: set the node's Model, or pass the model with the call (the pipeline's model parameter)"
-            )
+            raise SettingMissing('model')
         return call
 
     def call_kwargs(self) -> Dict[str, Any]:
@@ -356,6 +373,8 @@ class Chat(ChatBase):
         """
         if isinstance(error, AuthenticationError):
             return ValueError('Invalid API key.')
+        if isinstance(error, APITimeoutError):
+            return ValueError('Request to the API timed out.')
         if isinstance(error, APIError):
             return ValueError('An error occurred with the API.')
         if isinstance(error, RateLimitError):

@@ -18,8 +18,8 @@ it pins.
 ```
 
 The sync reads each branch as one model and writes back only what a branch
-holds: its token limits, its `reasoning` constant, and a ` (deprecated)` mark
-on its title. It never deletes a branch and never touches the `custom` branch.
+holds: its token limits, its `reasoning` constant, and a `"deprecated": true`
+flag beside its title. It never deletes a branch and never touches the `custom` branch.
 A file still in the pre-B6 format (`preconfig.profiles` and a
 `fields` block), or one with no `model` selector, is refused and left as it is.
 
@@ -153,14 +153,15 @@ Pick primary source  →  fetch model list  →  discovery gate  →  capability
 
    One more guard sits above all of it: if **more than half** of a provider's verified models come back `retired`, the run deprecates nothing and warns instead. A retirement message is per-model evidence, but a break one level up — a retired API version, say — produces that same message for every model at once. Providers do not retire most of a catalogue in one go, so a majority verdict says more about the API than about the models, and a real mass retirement is then applied deliberately rather than swept in.
 
-   **No mark is lifted by the sync, a passing call included.** A branch records only the ` (deprecated)` mark on its title, not who made it or why, so every mark reads as one a human made. A model that turns up again is reported as "listed again but still deprecated", and a human clears the mark.
-5. **Merge** into the `model` selector. Each branch is read as one profile keyed by its model id; a branch records no source, so every one reads as `modelSource: manual`: the provider's own API has authority to deprecate it, a fallback source (OpenRouter, LiteLLM) has none.
-   - New model, smoke passed → a new branch, inserted immediately before `custom` wherever it sits (appended after the last member, past its comma and comment, when there is no `custom`), in sorted model-id order, so a repeated run writes the same bytes. It is wired like its siblings: it pins the token limits the node's model branches pin (a vision node's pin the context window only, an embedding node's pin nothing), and `reasoning: true` when the model reasons and some branch of the node pins `reasoning` already. A sync never adds a constant kind that none of a node's branches carries: Gemini's branches pin no `reasoning`, so none is written there, whatever OpenRouter says. Nothing else of the new profile reaches the branch: not `apikey`, not a `base_url` or `serverbase` from `extra_profile_fields`. Properties the node's form shows for every model (a vision node's prompts, the key) sit at the selector's level and need nothing per branch
+   **No flag is lifted by the sync, a passing call included.** A branch records only its `"deprecated": true` flag, not who set it or why, so every flag reads as one a human set. A model that turns up again is reported as "listed again but still deprecated", and a human removes the flag.
+5. **Merge** into the `model` selector. Each branch is read as one profile keyed by its model id; a branch records no source, so every one reads as `modelSource: manual`: the provider's own API has authority to deprecate it, a fallback source (OpenRouter, LiteLLM) has none. A constant no source the sync reads can supply is pinned by hand and kept as written whenever the sync edits its branch: `fixedTemperature` (the provider fixes the model's temperature, so the node sends none) and `inferenceProfiles` (the Bedrock cross-region profiles the model is offered through). A new branch gets neither; when every model branch of a node pins one, the node takes no new model from the sync (see the holds below), since a branch without it would be sent the wrong request.
+   - New model, smoke passed → a new branch, inserted before the selector's first member (a selector lists current models newest first, and a new model is the newest), in sorted model-id order, so a repeated run writes the same bytes. Its title is the model's own name: the provider API's name for it as written, else OpenRouter's name without its `Vendor: ` prefix (`Claude Opus 4.7`, not `Anthropic: Claude Opus 4.7`), else one derived from the id through `title_mappings`. It is wired like its siblings: it pins the token limits the node's model branches pin (a vision node's pin the context window only, an embedding node's pin nothing), and `reasoning: true` when the model reasons and some branch of the node pins `reasoning` already. A sync never adds a constant kind that none of a node's branches carries: Gemini's branches pin no `reasoning`, so none is written there, whatever OpenRouter says. Nothing else of the new profile reaches the branch: not `apikey`, not a `base_url` or `serverbase` from `extra_profile_fields`. Properties the node's form shows for every model (a vision node's prompts, the key) sit at the selector's level and need nothing per branch
    - New model whose id differs from an existing branch's only in case or punctuation (its derived key, dots, underscores, slashes and colons as hyphens and lowercase, matches the branch's: `grok-4.1-fast-reasoning` against `grok-4-1-fast-reasoning`) → **not added**, and not merged either: reported under "Not added" as a possible alias of that branch, which is left as it was. The two may be one model or two. A provider's declared alias (Gemini's `models/` prefix, Anthropic's dots) is the only automatic match, and `patch()` refuses such a look-alike as a backstop
    - New model on a node whose every model branch supplies a leaf the sync does not write (such as a per-model `serverbase`; no node in the catalogue has one today, since `llm_minimax` and `llm_gmi_cloud` take their endpoint from their connection) → **not added**: reported under "Not added" for a human to write, since a branch without it would not start
    - Existing model → update its token-limit constants (insert one the node pins and the branch lacks) and stamp `reasoning` when a source says it reasons, on a node some branch of which pins `reasoning` already; titles are left as they are. A change a branch cannot hold (a limit the node's branches do not pin, `modelSource`) is not written and not reported
    - A limit change that looks wrong → **held for a human**, never written: the context window growing more than 10x, the output limit (`modelOutputTokens`) growing more than 2x, either shrinking below a tenth of its current value, a limit the branch holds no value for (or holds as 0), or a change that would leave the resulting pair (each limit as written, or as it stands when its change is held) with the output above the window. In that last case every change to the pair is held, so a window lowered under an unchanged output is held too. Sources do report an output limit as the window, or a window in the wrong unit, and a wrong limit breaks every call to the model. The branch's other changes still apply; a new branch whose output exceeds its own window is not added. Each one is listed under "Held for a human" with the old and new value, and `patch()` refuses such a change as a backstop
-   - Model no longer in API → ` (deprecated)` appended to its branch title. The branch stays: old pipes and saved configs still select it. No mark is ever lifted by the sync: only a human clears one
+   - Model no longer in API → `"deprecated": true` added to its branch, on its own line after the title; the title is left as it is. The branch stays where it is: old pipes and saved configs still select it, and the settings form no longer offers it. No flag is ever lifted by the sync: only a human removes one, and moves a newly flagged branch below the current ones
+   - The rest of the age rule is applied by hand, and the sync keeps it: a model its provider released more than about six months ago is flagged unless people still select it (still sold, no retirement announced, nothing newer at its tier), a retired or retiring model is flagged whatever its age, and an id the provider never lists is deleted and named in the provider's `model_filter.exclude_exact`, so no fallback source adds it back
    - Model in `protected_profiles` → never deprecated (e.g. `"custom"`)
    - Every edit is made in place. Comments, formatting, line endings and everything outside the selector's branches are left byte for byte, and a write that would change anything outside them is refused
    - A dry run renders exactly what an applied run would write, without writing it, so a write the patcher refuses (a branch it cannot edit, such as a hand-added title-only one on a node whose branches pin limits) shows in the dry run too. Either way it is that provider's error: the run carries on with the other providers and exits 1
@@ -186,7 +187,7 @@ After the run the sync reports every model branch with `modelOutputTokens == mod
 
 The sync has two distinct modes:
 
-- **Enrichment-only (default)**: refreshes the `modelTotalTokens`, `modelOutputTokens` and `reasoning` constants and the deprecated mark on branches already in `services.json`. Never adds or removes a branch. Safe to run anywhere; no API key required.
+- **Enrichment-only (default)**: refreshes the `modelTotalTokens`, `modelOutputTokens` and `reasoning` constants and the deprecated flag on branches already in `services.json`. Never adds or removes a branch. Safe to run anywhere; no API key required.
 - **Discovery (with `--enable-discovery`)**: additionally adds new branches for models found in the configured sources. The discovery source for each provider is the first `--model-source` entry whose prerequisite is satisfied (and which is permitted for discovery, see below).
 
 **Strict discovery (default when `--enable-discovery` is set)**: only the `provider` source can introduce new profiles. If the provider's API key is missing, that provider runs enrichment-only and the report shows `discovery skipped — set ROCKETRIDE_APIKEY_<PROVIDER>`. This is the production-safe mode: profiles in `services.json` only ever come from the native API, so they are guaranteed to be invokable through the native SDK.
@@ -213,7 +214,7 @@ With no key, OpenRouter becomes the model source, and any profile it does not li
 A keyless run would therefore retire models that work. The hosts would lose their whole catalogue in one PR.
 
 **2. Fallback discovery invents IDs the runtime cannot call.**
-The weekly workflow runs every keyless provider with `--allow-fallback-discovery`, so new profiles would be created with OpenRouter's spelling: `mistral-medium-3.1` where Mistral's API wants `mistral-medium-2508`, or a bare `llama-4-scout` where GMI Cloud wants `meta-llama/Llama-4-Scout-17B-16E-Instruct`. It can also add a model the node is not for: the one ERNIE entry OpenRouter carries is `ernie-4.5-vl-424b-a47b`, a vision-language model, which a keyless run would put in Qianfan's text-only node. This is not hypothetical — see the four dead profiles documented in `nodes/src/nodes/llm_qwen/README.md`, which arrived exactly this way.
+The weekly workflow runs every keyless provider with `--allow-fallback-discovery`, so new profiles would be created with OpenRouter's spelling: `mistral-medium-3.1` where Mistral's API wants `mistral-medium-2508`, or a bare `llama-4-scout` where GMI Cloud wants `meta-llama/Llama-4-Scout-17B-16E-Instruct`. It can also add a model the node is not for: the one ERNIE entry OpenRouter carries is `ernie-4.5-vl-424b-a47b`, a vision-language model, which a keyless run would put in Qianfan's text-only node. This is not hypothetical: `llm_qwen` lists `qwen3.5-9b` and `qwen3-max-thinking`, ids Alibaba lists nowhere, which arrived exactly this way; they are deleted now, and named in `exclude_exact`.
 
 **3. The token numbers would belong to someone else.**
 For a host, a database entry under a similar ID describes a different deployment. LiteLLM answers `gpt-4o` with 16384 (an output limit) and `claude-opus-4.5` with 64000; OpenRouter shows `llama-3.3-70b-instruct` served with anything from 12288 to 131072 tokens, depending on the host. See [Model hosts](#model-hosts-gmi-cloud-nebius) below.
@@ -269,7 +270,7 @@ A new vision model is then smoke-tested with a small PNG attached (`vision_opena
 | ------ | ------------------------------------------------------------------------- |
 | `+`    | New model added (a new branch)                                            |
 | `~`    | Existing model updated (a branch constant)                                |
-| `-`    | Model deprecated (` (deprecated)` appended to its branch title)           |
+| `-`    | Model deprecated (`"deprecated": true` added to its branch)               |
 | `!`    | New model skipped (smoke test failed), or not added (see "Not added")     |
 | `?`    | Token limit is an estimate, or a deprecated model is listed again: verify |
 
@@ -359,7 +360,7 @@ but should not be synced:
 Per-provider `protected_profiles` adds to this list for that provider only.
 
 Every entry names a model id: a branch key of the node's `model` selector, exactly as
-the node stores it (`MiniMaxAI/MiniMax-M2.5`, `glm-4.5-air`, `meta-llama/Llama-4-Scout-17B-16E-Instruct`).
+the node stores it (`MiniMaxAI/MiniMax-M2.5`, `glm-4.5-air`, `meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8`).
 A test checks that each one names a branch.
 
 Each entry is either a bare string (always active) or a `["model-id", "YYYY-MM-DD"]` pair
@@ -431,7 +432,8 @@ manual dispatch. It:
 1. Splits the providers by whether their API key secret is set (the `PROVIDER_KEY` map in the workflow).
 2. Syncs the providers **with** a key in strict mode: `--enable-discovery --apply --pr-body`, native API only.
 3. Syncs the providers **without** a key with `--allow-fallback-discovery`, so OpenRouter/LiteLLM may add models. Key-only providers (`require_api_key`) are skipped here with a note in the PR body.
-4. Opens one PR via `peter-evans/create-pull-request` with both reports as the body, and fails the run afterwards if either step reported an error. The PR is opened with a release-bot GitHub App token (`RELEASE_BOT_APP_ID` / `RELEASE_BOT_PRIVATE_KEY`), not `GITHUB_TOKEN`, so its CI starts without a manual "Approve workflows to run". The App needs Contents and Pull requests write access on this repo.
+4. Runs `scripts/gen-node-profiles.py`, which rewrites the generated `## Profiles` tables in node READMEs from the new `services.json` (see the README schema, section 6). The sync edits no README itself, so without this step the README check fails the sync PR.
+5. Opens one PR via `peter-evans/create-pull-request` with both reports as the body, and fails the run afterwards if either step reported an error. The PR is opened with a release-bot GitHub App token (`RELEASE_BOT_APP_ID` / `RELEASE_BOT_PRIVATE_KEY`), not `GITHUB_TOKEN`, so its CI starts without a manual "Approve workflows to run". The App needs Contents and Pull requests write access on this repo.
 
 Review fallback-mode additions before merging: some may be OpenRouter routing aliases that the native SDK does not accept.
 

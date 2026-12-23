@@ -40,6 +40,7 @@ Used by ``pipediff`` for a ``.pipe`` read and by the ``validate`` command, and -
 policy is named in the module that skips it, rather than left for a reader to discover.
 
 Functions:
+    dumps_json: Serialize strict JSON, replacing non-finite floats with null on the slow path.
     parse_finite_float: Python's float rounding, refusing overflow and underflow-to-zero.
     reject_json_constant: Refuse NaN, Infinity and -Infinity.
     refuse_nonfinite: The same refusal after the parse, for a reader that takes no hooks, and
@@ -50,10 +51,12 @@ Functions:
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
 __all__ = [
+    'dumps_json',
     'parse_finite_float',
     'refuse_nonfinite',
     'refuse_underflowing_literals',
@@ -95,6 +98,72 @@ _HEX_DIGITS = _DIGITS + 'abcdefABCDEF'
 #: Which is why this is not ``str.splitlines()`` logic: that splits on all seven, so it is both
 #: right about two of these and wrong about three.
 _LINE_ENDS = '\n\r  '
+
+
+def _replace_nonfinite(value: Any) -> Any:
+    """Return ``value`` with non-finite floats replaced by ``None`` (and non-finite dict keys by ``str``)."""
+    if isinstance(value, float):
+        return None if not math.isfinite(value) else value
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+
+    def _wrap(obj: Any) -> tuple[Any, Any]:
+        if isinstance(obj, dict):
+            return {}, iter(obj.items())
+        return [], iter(enumerate(obj))
+
+    root_out, root_it = _wrap(value)
+    stack: list[tuple[int, Any, Any]] = [(id(value), root_out, root_it)]
+    active: dict[int, Any] = {id(value): root_out}
+    while stack:
+        obj_id, out, entries = stack[-1]
+        try:
+            key, item = next(entries)
+        except StopIteration:
+            stack.pop()
+            active.pop(obj_id, None)
+            continue
+        is_dict = isinstance(out, dict)
+        if is_dict and isinstance(key, float) and not math.isfinite(key):
+            key = 'NaN' if math.isnan(key) else ('Infinity' if key > 0 else '-Infinity')
+        if isinstance(item, float):
+            item = None if not math.isfinite(item) else item
+        elif isinstance(item, (dict, list, tuple)):
+            child_id = id(item)
+            if child_id in active:
+                item = active[child_id]
+            else:
+                child_out, child_it = _wrap(item)
+                if is_dict:
+                    out[key] = child_out
+                else:
+                    out.append(child_out)
+                active[child_id] = child_out
+                stack.append((child_id, child_out, child_it))
+                continue
+        if is_dict:
+            out[key] = item
+        else:
+            out.append(item)
+    return root_out
+
+
+def dumps_json(value: Any, **kwargs: Any) -> str:
+    """
+    Serialize ``value`` as strict JSON, writing ``null`` for ``NaN``, ``Infinity`` and ``-Infinity``.
+
+    Uses ``allow_nan=False`` on the fast path and only copies containers when a non-finite float is
+    encountered, matching JavaScript's ``JSON.stringify`` so strict parsers accept every frame.
+    """
+    try:
+        return json.dumps(value, allow_nan=False, **kwargs)
+    except ValueError as exc:
+        if not str(exc).startswith('Out of range float values'):
+            raise
+        default = kwargs.get('default')
+        if default is not None:
+            kwargs['default'] = lambda obj: _replace_nonfinite(default(obj))
+        return json.dumps(_replace_nonfinite(value), allow_nan=False, **kwargs)
 
 
 def parse_finite_float(literal: str) -> float:

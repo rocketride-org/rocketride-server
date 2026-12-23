@@ -77,12 +77,10 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Everything is stored flat except the
-	//		credentials: the authentication method is a selector whose
-	//		branches carry the password or the bearer token, or, on its
-	//		connection branch, nothing: the login is the ArangoDB connection's
-	//		(the arangodb_connection.* fields, which only the credentials block
-	//		below uses).
+	//		Local property definitions. The endpoint and the login are the
+	//		node's ArangoDB connection's: the arangodb_connection.* fields,
+	//		which only the credentials block below uses. The database and the
+	//		query settings are the node's own, at the root.
 	//
 	"propertyDefinitions": {
 		"arangodb.db_description": {
@@ -93,32 +91,6 @@
 			"description": "What is this database used for? Describe its collections, graphs and domain - this helps the LLM generate more accurate AQL queries.",
 			"param": true,
 			"tool": false
-		},
-		"arangodb.endpoint": {
-			"type": "string",
-			"title": "Connection endpoint",
-			"default": "http://localhost:8529",
-			"minLength": 1,
-			"description": "HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS)."
-		},
-		"arangodb.user": {
-			"type": "string",
-			"title": "User",
-			"default": "root",
-			"description": "Username to authenticate with ArangoDB. Defaults to 'root'."
-		},
-		"arangodb.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to authenticate with the ArangoDB instance.",
-			"secret": true
-		},
-		"arangodb.token": {
-			"type": "string",
-			"title": "Bearer token",
-			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud).",
-			"secret": true,
-			"required": true
 		},
 		"arangodb.database": {
 			"type": "string",
@@ -151,9 +123,18 @@
 			"type": "string",
 			"title": "Bearer token",
 			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). Set the password or the token, not both.",
-			"secret": true
+			"secret": true,
+			"advanced": true
+		},
+		"arangodb_connection.noLogin": {
+			"type": "boolean",
+			"title": "No password",
+			"default": false,
+			"description": "On for a server with authentication off, or a user whose password is empty: the node sends the user (root when empty) with an empty password. Leave the password and the token empty.",
+			"advanced": true
 		},
 		"arangodb.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max validation attempts",
 			"default": 5,
@@ -164,6 +145,7 @@
 			"tool": false
 		},
 		"arangodb.max_execute_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max result rows",
 			"default": 25000,
@@ -186,27 +168,6 @@
 	//
 	"properties": [
 		"arangodb.db_description",
-		"arangodb.endpoint",
-		{
-			"name": "auth_method",
-			"type": "string",
-			"title": "Authentication",
-			"description": "How the node signs in. With an ArangoDB connection the endpoint and the login are the connection's (Settings > Agent Connections); the Connection endpoint above is not used, and the Database name below still is.",
-			"default": "userpass",
-			"enum": {
-				"userpass": {
-					"title": "Username & Password",
-					"properties": ["arangodb.user", "arangodb.password"]
-				},
-				"token": {
-					"title": "Bearer / JWT Token",
-					"properties": ["arangodb.token"]
-				},
-				"connection": {
-					"title": "ArangoDB connection (Settings > Agent Connections)"
-				}
-			}
-		},
 		"arangodb.database",
 		"arangodb.max_attempts",
 		"arangodb.max_execute_rows",
@@ -214,22 +175,18 @@
 	],
 	//
 	// Optional:
-	//		The connection mode (auth_method "connection"): an ArangoDB connection
-	//		the server holds, its endpoint and a login, a user's password or a
-	//		token ("oneOf": exactly one of the two). The node fetches it when it
-	//		starts, with self.server.credentials('arangodb'), and sends the login
-	//		only to the connection's endpoint; the node's Database name is still
-	//		its own. The user/password and token modes, and every stored pipeline,
-	//		ask for no connection and run as before. "when" names the selector,
-	//		not the password and token: those sit in its branches, and "when"
-	//		reads root settings only.
+	//		The node's ArangoDB connection, which it always takes: its endpoint
+	//		and a login, a user's password or a token, or the No password
+	//		switch for a server with authentication off. The node fetches it
+	//		when it starts, with self.server.credentials('arangodb'), refuses a
+	//		connection holding both or neither (without the switch), and sends
+	//		the login only to the connection's endpoint; the Database name stays
+	//		the node's.
 	//
 	"credentials": {
 		"type": "arangodb",
 		"label": "ArangoDB",
-		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password or a JWT bearer token. The node sends the login only to that endpoint.",
-		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token"],
-		"oneOf": [["password"], ["token"]],
-		"when": { "auth_method": ["connection"] }
+		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password, a JWT bearer token, or No password for a server with authentication off. The node sends the login only to that endpoint.",
+		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token", "arangodb_connection.noLogin"]
 	}
 }

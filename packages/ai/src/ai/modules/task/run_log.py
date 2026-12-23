@@ -47,18 +47,25 @@
 #   * No tokens in paths or log content — identity is projectId.source.runKind.
 # =============================================================================
 
+import copy
 import os
 import re
 import json
+import hashlib
+import logging
 import posixpath
 import stat
 import time
 import shutil
 import asyncio
 import tempfile
+import uuid
 import weakref
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+from rocketlib import extended_length_path
 
 from ai.constants import (
     CONST_LOG_SEGMENT_BYTES,
@@ -67,8 +74,7 @@ from ai.constants import (
     CONST_LOG_SEGMENTS,
     CONST_LOG_CHAPTERS,
     CONST_LOG_EVENT_PAYLOAD_BYTES,
-    CONST_LOG_HISTORY_SECONDS_DEV,
-    CONST_LOG_HISTORY_SECONDS_DEPLOY,
+    CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
     CONST_LOG_READ_MAX_EVENTS,
@@ -80,14 +86,19 @@ from ai.constants import (
     CONST_LOG_KF_OPEN_CEILING,
 )
 
+from rocketride._json_numbers import dumps_json
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
-from ai.account.store import StorageNotFoundError
+from ai.account.store import StorageError, StorageNotFoundError, Store
+from .caller_stamp import TRACE_LEVELS
 from .run_log_seal import ESCAPE, SEAL_STAMP, SEAL_VERSION, TOKEN_END, TOKEN_START, escape_record, is_sealed_record
 from .task_home import _is_link_status, _server_running
+from rocketlib import warning
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
+
+    from .task_control import TaskControl
 
 # =============================================================================
 # CONSTANTS
@@ -117,6 +128,16 @@ _SPOOL_DIR_PREFIX = 'rocketride-log-spool-'
 # sweep deletes it: such a server may be running, and nothing names it.
 _FLAT_SPOOL_STALE_SECONDS = 24 * 60 * 60
 
+# How long a dead server's spool folder that salvage could not finish is kept
+# for a later start to retry. After it the folder is logged and removed, so an
+# error that never clears (a stream whose control file is gone for good) does
+# not keep the folder on disk forever.
+_PRESERVED_SPOOL_MAX_SECONDS = 7 * _FLAT_SPOOL_STALE_SECONDS
+
+# The file salvage leaves in a dead server's spool folder the first time it keeps
+# it: its mtime is when the cap above starts counting (``_kept_since``)
+_KEPT_MARKER = '.salvage-kept'
+
 # This process's spool folder per spool root: root -> (pid that made it, path).
 _PROCESS_SPOOL_DIRS: Dict[str, Tuple[int, str]] = {}
 
@@ -124,6 +145,121 @@ _PROCESS_SPOOL_DIRS: Dict[str, Tuple[int, str]] = {}
 def default_spool_root() -> str:
     """Resolve the spool root directory (env override or system temp)."""
     return os.environ.get(_SPOOL_ROOT_ENV) or tempfile.gettempdir()
+
+
+def _normalize_endpoint_url(raw: Optional[str]) -> str:
+    """Normalize an optional endpoint URL for identity hashing without keeping credentials."""
+    text = (raw or '').strip()
+    if not text:
+        return ''
+    parts = urlsplit(text)
+    if parts.scheme and parts.hostname:
+        host = parts.hostname.lower()
+        port = f':{parts.port}' if parts.port is not None else ''
+        path = parts.path.rstrip('/')
+        return f'{parts.scheme.lower()}://{host}{port}{path}'
+    return text.rstrip('/').lower()
+
+
+def _configured_s3_endpoint(region: str) -> str:
+    """The S3 endpoint boto3 resolves when the store names none, or '' when that is AWS's own.
+
+    The S3 store passes ``endpoint_url=None`` when its credentials name no
+    endpoint, and boto3 then reads one from the environment or the active
+    AWS profile (its ``endpoint_url``, or its ``services`` section). The same
+    resolution is asked for here, with placeholder keys so no credential is
+    looked up or kept, and nothing is sent.
+    """
+    try:
+        import boto3
+
+        client = boto3.session.Session().client(
+            's3', region_name=region, aws_access_key_id='spool-tag', aws_secret_access_key='spool-tag'
+        )
+        resolved = str(client.meta.endpoint_url or '')
+    except Exception:
+        return ''
+    host = (urlsplit(resolved).hostname or '').lower()
+    if not host or host == 'amazonaws.com' or host.endswith('.amazonaws.com'):
+        return ''
+    return _normalize_endpoint_url(resolved)
+
+
+def _canonical_store_namespace(url: str, secret_key: Optional[str] = None) -> str:
+    """Build a credential-free canonical namespace string covering backend endpoint, account, bucket, and root."""
+    from ai.account.store import split_store_target
+
+    low = url.lower()
+    if low.startswith('filesystem://'):
+        return 'filesystem://' + _same_path_key(url[len('filesystem://') :])
+
+    creds: Dict[str, Any] = {}
+    if secret_key and secret_key.strip():
+        try:
+            parsed = json.loads(secret_key)
+            if isinstance(parsed, dict):
+                creds = parsed
+        except ValueError:
+            pass
+
+    if low.startswith('s3://'):
+        bucket, prefix = split_store_target(url[len('s3://') :], allow_legacy_s3=True)
+        bucket = bucket.rsplit('@', 1)[-1]
+        endpoint = _normalize_endpoint_url(
+            creds.get('endpoint') or os.environ.get('AWS_ENDPOINT_URL_S3') or os.environ.get('AWS_ENDPOINT_URL')
+        )
+        if not endpoint:
+            # The endpoint the S3 store's client resolves from the AWS profile, in the region it gives it
+            endpoint = _configured_s3_endpoint(str(creds.get('region') or 'us-east-1'))
+        region = (
+            str(
+                creds.get('region')
+                or os.environ.get('AWS_REGION')
+                or os.environ.get('AWS_DEFAULT_REGION')
+                or 'us-east-1'
+            )
+            .strip()
+            .lower()
+        )
+        return f's3|endpoint={endpoint}|region={region}|bucket={bucket}|prefix={prefix}'
+
+    if low.startswith('azureblob://') or low.startswith('azure://'):
+        path_part = url[len('azureblob://') :] if low.startswith('azureblob://') else url[len('azure://') :]
+        container, prefix = split_store_target(path_part)
+        container = container.rsplit('@', 1)[-1]
+        account_name = str(creds.get('account_name') or '').strip().lower()
+        blob_endpoint = ''
+        endpoint_suffix = ''
+        conn_str = creds.get('connection_string')
+        if isinstance(conn_str, str) and conn_str.strip():
+            kv: Dict[str, str] = {}
+            for item in conn_str.split(';'):
+                if '=' in item:
+                    k, v = item.split('=', 1)
+                    kv[k.strip().lower()] = v.strip()
+            if kv.get('accountname'):
+                account_name = kv['accountname'].lower()
+            if kv.get('blobendpoint'):
+                blob_endpoint = _normalize_endpoint_url(kv['blobendpoint'])
+            if kv.get('endpointsuffix'):
+                endpoint_suffix = kv['endpointsuffix'].lower()
+        return (
+            f'azure|account={account_name}|endpoint={blob_endpoint}|suffix={endpoint_suffix}'
+            f'|container={container}|prefix={prefix}'
+        )
+
+    return _normalize_endpoint_url(url) or url.rstrip('/')
+
+
+def _store_tag() -> Optional[str]:
+    """Short fingerprint of the resolved store namespace (excluding credentials)."""
+    try:
+        url = os.environ.get('RR_STORE_URL') or Store._get_default_storage_url()
+        url = Store._expand_url_path(url)
+        namespace = _canonical_store_namespace(url, os.environ.get('RR_STORE_SECRET_KEY'))
+    except Exception:
+        return None
+    return hashlib.sha256(namespace.encode('utf-8')).hexdigest()[:12]
 
 
 def process_spool_dir(spool_root: Optional[str] = None) -> str:
@@ -152,7 +288,9 @@ def process_spool_dir(spool_root: Optional[str] = None) -> str:
     if made is not None and made[0] == pid:
         return made[1]
     os.makedirs(root, exist_ok=True)
-    path = tempfile.mkdtemp(prefix=f'{_SPOOL_DIR_PREFIX}{pid}-', dir=root)
+    tag = _store_tag()
+    prefix = f'{_SPOOL_DIR_PREFIX}{pid}-s{tag}-' if tag else f'{_SPOOL_DIR_PREFIX}{pid}-'
+    path = tempfile.mkdtemp(prefix=prefix, dir=root)
     _PROCESS_SPOOL_DIRS[root] = (pid, path)
     return path
 
@@ -166,6 +304,8 @@ def process_spool_dir(spool_root: Optional[str] = None) -> str:
 # appears in log paths; the logs land in the user's visible file area):
 #     .logs/{projectId}/{source}.{runKind}.{segmentId:06d}.jsonl
 #     .logs/{projectId}/{source}.{runKind}.json            (control)
+# or, for a stream that cannot have these names, tagged ones (find_log):
+#     .logs/{projectId}/{source}.{runKind}.{tag}.json      (each id cut short)
 # Spool files are FLAT in the server process's spool folder
 # (process_spool_dir) and DO carry the owner's scope id (one folder serves
 # every owner the process runs for):
@@ -183,6 +323,12 @@ def _sanitize(part: str) -> str:
     return re.sub(r'[^A-Za-z0-9_\-]', '_', part or '')
 
 
+# The longest file or folder name a disk takes, in bytes (ids are ASCII by now), and
+# how much of each id a tagged name keeps: short enough that every tagged name fits.
+_NAME_MAX = 255
+_TAGGED_ID_CHARS = 60
+
+
 def _version_segment(version: Optional[int]) -> str:
     """The pinned-version segment of a stream (plan 7.5, C.36): ``.v000012``, or '' for the published version."""
     return '' if version is None else f'.v{int(version):06d}'
@@ -193,19 +339,35 @@ def stream_name(project_id: str, source: str, run_kind: str, version: Optional[i
     return f'{_sanitize(project_id)}.{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}'
 
 
-def control_store_path(project_id: str, source: str, run_kind: str, version: Optional[int] = None) -> str:
+def _store_base(project_id: str, source: str, run_kind: str, version: Optional[int], tag: str) -> str:
+    """What every store name of one stream starts with; with a ``tag`` (``find_log``), the tagged form of it."""
+    folder, name = _sanitize(project_id), _sanitize(source)
+    if tag:
+        folder = folder if len(folder) <= _NAME_MAX else f'{folder[:_TAGGED_ID_CHARS]}.{tag}'
+        name = f'{name[:_TAGGED_ID_CHARS]}.{tag}'
+    return f'.logs/{folder}/{name}.{_sanitize(run_kind)}{_version_segment(version)}'
+
+
+def control_store_path(
+    project_id: str, source: str, run_kind: str, version: Optional[int] = None, tag: str = ''
+) -> str:
     """FileStore-relative path of a stream's control file (per stream)."""
-    return f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}{_version_segment(version)}.json'
+    return f'{_store_base(project_id, source, run_kind, version, tag)}.json'
+
+
+def delete_tombstone_path(
+    project_id: str, source: str, run_kind: str, version: Optional[int] = None, tag: str = ''
+) -> str:
+    """FileStore-relative path of a stream's dot-prefixed delete-all tombstone; tagged like its catalog (find_log)."""
+    folder, name = _store_base(project_id, source, run_kind, version, tag).rsplit('/', 1)
+    return f'{folder}/.{name}.deleted'
 
 
 def segment_store_path(
-    project_id: str, source: str, run_kind: str, segment_id: int, version: Optional[int] = None
+    project_id: str, source: str, run_kind: str, segment_id: int, version: Optional[int] = None, tag: str = ''
 ) -> str:
     """FileStore-relative path of one sealed segment object."""
-    return (
-        f'.logs/{_sanitize(project_id)}/{_sanitize(source)}.{_sanitize(run_kind)}'
-        f'{_version_segment(version)}.{segment_id:06d}.jsonl'
-    )
+    return f'{_store_base(project_id, source, run_kind, version, tag)}.{segment_id:06d}.jsonl'
 
 
 # Spool filename pattern — our runKind token, an optional pinned-version
@@ -214,30 +376,44 @@ def segment_store_path(
 # folder of its own); anchored so the sweep can NEVER touch anything but
 # run-log spool files in the shared temp dir.
 _SPOOL_FILE_RE = re.compile(r'^[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+)*\.(?:dev|deploy)(?:\.v\d{6})?\.\d{6}\.jsonl$')
+_SPOOL_PARTS_RE = re.compile(
+    r'^([A-Za-z0-9_\-]+)\.([A-Za-z0-9_\-]+)\.([A-Za-z0-9_\-]+)\.(dev|deploy)(?:\.v(\d{6}))?\.(\d{6})\.jsonl$'
+)
 
 
-def spool_path(spool_dir: str, scope_id: str, stream: str, segment_id: int) -> str:
+def spool_path(spool_dir: str, scope_id: str, stream: str, segment_id: int, tag: str = '') -> str:
     """Flat local spool file for one segment: '{scopeId}.{stream}.{id}.jsonl' in ``spool_dir``.
 
     The scope id (the owner's kind and id — see scope_paths) qualifies the
     flat name so equal streams in different scopes never collide in one
     folder. ``spool_dir`` is the folder itself: the server process's own
-    (``process_spool_dir``) for every writer and reader of a server.
+    (``process_spool_dir``) for every writer and reader of a server. With a
+    ``tag`` (``find_log``) the ids are cut and the tag follows them. On Windows,
+    where a whole path of 260 characters is refused though each name in it fits,
+    the path is in the form that has no such limit (``extended_length_path``).
     """
-    return os.path.join(spool_dir, f'{_sanitize(scope_id)}.{stream}.{segment_id:06d}.jsonl')
+    scope = _sanitize(scope_id)
+    if tag:
+        project_id, source, rest = stream.split('.', 2)
+        cut = (part[:_TAGGED_ID_CHARS] for part in (scope, project_id, source))
+        name = f'{".".join(cut)}.{tag}.{rest}.{segment_id:06d}.jsonl'
+    else:
+        name = f'{scope}.{stream}.{segment_id:06d}.jsonl'
+    return extended_length_path(os.path.join(spool_dir, name))
 
 
 def scope_paths(owner: str) -> 'tuple[str, str]':
     """The continuum's scope: (store path prefix, scope id) — ONE helper, from the run's OWNER (plan 7.5).
 
     A run's log lives in its OWNER's tree: ``=user/<uid>/`` for a user-owned
-    run (a dev run, a personal @me deploy, a caller's own @public run),
+    run (a pipeline the caller sent, a personal @me deploy, a caller's own @public run),
     ``=team/<tid>/`` for a team-owned one (teammates with monitor rights
     watch and replay it), ``=org/<oid>/`` for an org-owned one (@org, an
     unattended @public run; the org's admins watch it). The prefix is the
     owner's id root (plan 2.5), which the internal identity the writer and
-    the reader act through resolves by id. The dev and deploy continua of
-    one owner are told apart by the run kind already in every stream name.
+    the reader act through resolves by id. A sent pipeline's continuum and a
+    publication's of one owner are told apart by the run kind (``dev`` or
+    ``deploy``) already in every stream name.
 
     The scope id (``<kind>-<id>``) qualifies SPOOL filenames and the writer
     registry so the same stream name in two scopes (Staging vs Production
@@ -260,9 +436,164 @@ def scope_paths(owner: str) -> 'tuple[str, str]':
     return (format_root(decoded.kind, decoded.id, by_id=True) + '/', f'{decoded.kind}-{decoded.id}')
 
 
-def history_seconds(run_kind: str) -> int:
-    """Retention age for a stream by run kind (dev shorter than deploy)."""
-    return CONST_LOG_HISTORY_SECONDS_DEPLOY if run_kind == 'deploy' else CONST_LOG_HISTORY_SECONDS_DEV
+# Which stream each plain spool name went to in this process, and where its catalog is, by the name's lower-case form.
+# Filled only where the spool folder ignores case, so that two streams never write one file, whatever the store thinks
+# of case.
+_SPOOL_HOLDERS: Dict[str, Tuple[str, str]] = {}
+
+
+def _ignores_case(folder: str) -> bool:
+    """Whether ``folder`` lies on a disk that ignores upper and lower case: asked of the disk, not of the system."""
+    parent, name = os.path.split(os.path.abspath(folder))
+    return os.path.exists(os.path.join(parent, name.swapcase()))
+
+
+def log_tag(scope_id: str, project_id: str, source: str) -> str:
+    """The part that sets a tagged name apart: a hash of the exact ids, in letters that survive any disk."""
+    return hashlib.sha256(f'{scope_id}/{project_id}/{source}'.encode('utf-8')).hexdigest()[:16]
+
+
+async def find_log(
+    store: 'FileStore',
+    owner: str,
+    project_id: str,
+    source: str,
+    run_kind: str,
+    version: Optional[int],
+    spool_root: str,
+    *,
+    opening: bool = False,
+) -> Tuple[str, str, Optional[bytes]]:
+    """
+    Decide a stream's file names: the ONE place that does, for its writer and for every read and delete. Only a read
+    of a raw segment while the store cannot be read goes without it (``own_spool_tag``, with the same spool rule).
+
+    A stream has its plain names unless it cannot: a name is over ``_NAME_MAX``, or, on a disk that ignores case,
+    the plain catalog is the one of another stream whose ids differ only by case. It then has tagged names: the
+    start of its ids and a hash of the exact ids. A plain catalog that cannot be read, or names no ids, is this
+    stream's unless it has a tagged one, or another such stream has the name (``_is_held``). A tag follows a dot,
+    which no id holds, so a tagged name is never another stream's plain one. The stream's identity (``stream_name``,
+    ``writer_key``, what its sealed values are bound to) never changes with its file names.
+
+    A writer calls this under the stream's lock, which streams differing only by case share (``stream_lock``), and
+    stores its catalog before it lets go: the next such stream then finds whose the plain name is.
+
+    Args:
+        store: The internal-identity FileStore the stream lives in.
+        owner: The stream's owner (``scope_paths``).
+        project_id: Pipeline project id.
+        source: Source component id.
+        run_kind: 'dev' or 'deploy'.
+        version: The pinned version, or None.
+        spool_root: The folder its spool files are in.
+        opening: True for a writer, which takes its spool name; a reader only asks.
+
+    Returns:
+        ``(store tag, spool tag, stored catalog)``: '' for plain names, None for a stream with no catalog.
+
+    Raises:
+        StorageError: The store failed; only "not found" reads as no catalog.
+    """
+    prefix, scope_id = scope_paths(owner)
+    stream = stream_name(project_id, source, run_kind, version)
+    key, tag = writer_key(scope_id, stream), log_tag(scope_id, project_id, source)
+    path = prefix + control_store_path(project_id, source, run_kind, version)
+    spooled = spool_path(spool_root, scope_id, stream, 0)
+
+    # Step 1: the store names. The segments' are the longest
+    longest = segment_store_path(project_id, source, run_kind, 0, version)
+    fits = all(len(part) <= _NAME_MAX for part in longest.split('/'))
+    raw = await _read_catalog(store, path) if fits else None
+    ours = _is_catalog_of(raw, project_id, source)
+    store_tag = ''
+    if not ours:
+        tagged = await _read_catalog(store, prefix + control_store_path(project_id, source, run_kind, version, tag))
+        held = await _is_held(store, key, raw, spooled)
+        # A run whose catalog the store refused may have left its first file in the spool, under its tagged name
+        waits = raw is None and os.path.exists(spool_path(spool_root, scope_id, stream, 0, tag))
+        if tagged is not None or ours is False or not fits or held or waits:
+            store_tag, raw = tag, tagged
+
+    # Step 2: the spool names, longer than the store's, and on a disk of their own
+    return store_tag, _spool_tag(spool_root, spooled, key, path, store_tag, tag, opening), raw
+
+
+def _spool_tag(spool_root: str, spooled: str, key: str, path: str, store_tag: str, tag: str, opening: bool) -> str:
+    """
+    A stream's spool tag (``find_log``): its store tag, else ``tag`` when its plain spool name is too long or, where the
+    spool folder ignores case, taken by another stream (``_SPOOL_HOLDERS``), else ''. Asks nothing of the store.
+    """
+    spool_tag = store_tag or (tag if len(os.path.basename(spooled)) > _NAME_MAX else '')
+    if not spool_tag and _ignores_case(spool_root):
+        if opening:
+            _SPOOL_HOLDERS.setdefault(spooled.lower(), (key, path))
+        holder, _ = _SPOOL_HOLDERS.get(spooled.lower(), (key, path))
+        spool_tag = '' if holder == key else tag
+    return spool_tag
+
+
+def own_spool_tag(
+    owner: str, project_id: str, source: str, run_kind: str, version: Optional[int], spool_root: str, seg_id: int
+) -> Optional[str]:
+    """
+    The spool tag of a stream's file that waits in the spool, found without the store, for a read while it fails.
+
+    The file can be under one of two names: its tagged one, which is its own alone, or the one ``find_log`` gives it when
+    the store gives it no tag (``_spool_tag``). When only one of them is there, that one is the stream's own.
+
+    Returns:
+        The tag ('' for the plain name), or None when neither is there, or both are and only the store could say which.
+    """
+    _, scope_id = scope_paths(owner)
+    stream = stream_name(project_id, source, run_kind, version)
+    key, tag = writer_key(scope_id, stream), log_tag(scope_id, project_id, source)
+    names = {tag, _spool_tag(spool_root, spool_path(spool_root, scope_id, stream, 0), key, '', '', tag, False)}
+    there = [name for name in names if os.path.exists(spool_path(spool_root, scope_id, stream, seg_id, name))]
+    return there[0] if len(there) == 1 else None
+
+
+async def _read_catalog(store: 'FileStore', path: str) -> Optional[bytes]:
+    """A stored catalog's bytes, or None when there is none; any other failure of the store propagates."""
+    try:
+        return await store.read(path)
+    except StorageNotFoundError:
+        return None
+
+
+async def _is_held(store: 'FileStore', key: str, raw: Optional[bytes], spooled: str) -> bool:
+    """
+    Whether another stream, whose ids differ from ``key``'s only by case, has the plain name, though ``raw`` is silent.
+
+    ``raw`` is the plain catalog as ``key`` finds it: one that names no ids or cannot be read, or None. The other
+    stream is one that is live, or whose first spool file (``spooled``, as ``key`` would name it) still waits to be
+    stored; the second is known only where the spool folder ignores case.
+    It has the name when the same is found under its own spelling. With no catalog under either, what the store makes
+    of case cannot be seen, and the safe answer is yes.
+    """
+    paths = [
+        writer._control_path()
+        for other, writer in WRITERS.items()
+        if other != key and other.lower() == key.lower() and writer.is_live and not writer._store_tag
+    ]
+    holder, path = _SPOOL_HOLDERS.get(spooled.lower(), (key, ''))
+    if holder != key and os.path.exists(spooled):
+        paths.append(path)
+    for path in paths:
+        if await _read_catalog(store, path) == raw:
+            return True
+    return False
+
+
+def _is_catalog_of(raw: Optional[bytes], project_id: str, source: str) -> Optional[bool]:
+    """Whether a stored catalog is this stream's; None when there is none, or it does not say whose it is."""
+    try:
+        control = json.loads(raw or b'')
+        ids = [control.get('projectId'), control.get('source')]
+    except (ValueError, AttributeError):
+        return None
+    if not all(ids):
+        return None
+    return [_sanitize(str(part)) for part in ids] == [_sanitize(project_id), _sanitize(source)]
 
 
 # =============================================================================
@@ -311,6 +642,18 @@ class SegmentLeases:
         _try_remove(path)
 
 
+def _file_sha256(path: str) -> Optional[str]:
+    """The SHA-256 of a file's bytes, in hex; None when the file cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def _try_remove(path: str) -> None:
     """Remove a file, ignoring races where it is already gone."""
     try:
@@ -355,6 +698,10 @@ def stream_lock(key: str) -> asyncio.Lock:
     reference cycle keeps it until a collection): the lock is therefore one
     per loop and stream, never handed to a writer made on another loop.
 
+    Streams whose ids differ only by case share one lock, on every system:
+    on a disk that ignores case they meet on one file name, and the open of
+    one must see the catalog the other stored (``find_log``).
+
     Args:
         key: The stream's registry key (``writer_key``).
 
@@ -367,7 +714,7 @@ def stream_lock(key: str) -> asyncio.Lock:
     except RuntimeError:
         loop = None
     # The stream's lock on that loop, while any writer or delete refers to it; else a new one
-    slot = (loop, key)
+    slot = (loop, key.lower())
     lock = _STREAM_LOCKS.get(slot)
     if lock is None:
         lock = asyncio.Lock()
@@ -424,9 +771,48 @@ def live_writer(
     return writer if writer is not None and (writer.is_live or writer.is_opening) else None
 
 
+def record_moves(control: 'TaskControl', writer: 'Optional[RunLogWriter]') -> None:
+    """
+    Write the version moves ``control`` still owes its run log, when the log is open to take them.
+
+    A move is written at once when a writer of the control's continuum is
+    open, and otherwise when one next opens (``TaskEngine._run_log_for``). It
+    never fails or delays the call that made the move: a record the log
+    refuses is said in the server log instead, as is one still unwritten when
+    the run ends (``TaskServer._unregister_control``).
+
+    Args:
+        control: The run that moved (``unlogged_moves``).
+        writer: The writer of its continuum, or None.
+    """
+    if not control.unlogged_moves or writer is None or not writer.is_live:
+        return
+    moves, control.unlogged_moves = control.unlogged_moves, []
+    for move in moves:
+        try:
+            writer.append_restart(**move)
+        except Exception as e:
+            unrecorded_move(move, e)
+
+
+def unrecorded_move(move: Dict[str, Any], why: Any) -> None:
+    """The server log's line for a version move its run log may not have: who, which run, from and to which version."""
+    warning(
+        f'The run log of {move["controlId"]} may have no record of its move from version {move["fromVersion"]} '
+        f'to version {move["toVersion"]} by {move["user"] or "?"}: {why}'
+    )
+
+
 # =============================================================================
 # GRACEFUL STOP
 # =============================================================================
+
+
+def _warn(message: str) -> None:
+    """Emit a warning to the server log."""
+    from rocketlib import warning
+
+    warning(message)
 
 
 async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, deadline: Optional[float] = None) -> int:
@@ -493,24 +879,34 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # close the chapter in front of them. It gets half the bound: an
             # engine whose teardown never reaches its end_run is sealed after
             # that, as a run still active is
-            if writer.is_ending:
+            stored: Optional[bool] = None
+            if writer.is_ending and not writer.has_pending_flush:
                 try:
-                    return await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
+                    stored = await asyncio.wait_for(asyncio.shield(writer.wait_ended()), timeout / 2)
                 except asyncio.TimeoutError:
                     pass
             # end_run takes the writer's lock, so an end already in flight is
-            # waited for here, and finds the writer closed
-            return await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
-        except Exception:
+            # waited for here, and finds the writer closed (or retries a pending flush)
+            if stored is None or writer.has_pending_flush:
+                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+            if not stored:
+                if writer.has_pending_flush:
+                    await writer._tear_down()
+                detail = getattr(writer, '_last_store_error', None) or 'store write failed'
+                _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {detail}')
+            return stored
+        except Exception as e:
+            _warn(f'Run-log seal at shutdown failed for {writer._stream} (spool kept on disk): {e}')
             return False
 
     # The late ones are cancelled with a sliver of the bound left, and the
     # stop waits for their cancellation no longer than that: a cancelled
     # write's thread may outlive its task, and is abandoned to the exit
     grace = min(_STOP_CANCEL_GRACE_SECONDS, timeout / 10)
-    ending = [asyncio.ensure_future(end(writer)) for writer in registered]
+    ending = {asyncio.ensure_future(end(writer)): writer for writer in registered}
     done, late = await asyncio.wait(ending, timeout=timeout - grace)
     for task in late:
+        _warn(f'Run-log seal at shutdown timed out for {ending[task]._stream} (spool kept on disk)')
         task.cancel()
     if late:
         await asyncio.wait(late, timeout=grace)
@@ -531,84 +927,768 @@ _STOP_SEAL_FLOOR_SECONDS = 2.0
 # =============================================================================
 
 
-def sweep_spool_root(spool_root: Optional[str] = None) -> None:
-    """
-    Delete the spool folders of server processes that are gone, at supervisor startup.
-
-    Recovery is store-side only (the spool is ephemeral in K8s and its
-    contents are unrecoverable state), so what a server process that is gone
-    left is deleted, never salvaged. This prevents disk leaks on long-lived
-    dev machines where — unlike K8s — the filesystem survives restarts.
-
-    The spool root is the SHARED system temp dir by default, and other
-    servers may be running on the machine, so only this is ever touched:
-
-    * a real folder named ``rocketride-log-spool-{pid}-{random}``
-      (``process_spool_dir``) whose pid is no running process's; a running
-      server's folder is left whole, as is a link of that name and, on
-      POSIX, a folder another account owns. A folder named with this
-      process's own pid that is not the one this process made is a dead
-      predecessor's: a restarted container usually gets the same pid back
-      and keeps its temp dir, so that pid proves nothing about the folder;
-    * a file lying directly in the root under the spool file naming
-      (``_SPOOL_FILE_RE``: the layout of a server that has no folder of its
-      own), once it has been unmodified for ``_FLAT_SPOOL_STALE_SECONDS``.
-      Nothing names such a file's server, and a running one appends to its
-      active segment and retries its unsent ones, so a recent file is left.
-
-    A pid is judged in this server's own process namespace: a server running
-    in another container or on another host looks gone, so a spool root must
-    never be shared between containers or hosts.
-
-    Args:
-        spool_root: Override root (tests); defaults to default_spool_root().
-    """
-    # The root may not exist yet (a custom RR_LOG_SPOOL_ROOT): made, so the
-    # writers find it; one that cannot be listed has nothing to sweep
-    root = spool_root or default_spool_root()
-    os.makedirs(root, exist_ok=True)
+def _iter_dead_spool_dirs(root: str) -> List[Tuple[str, str, os.stat_result]]:
+    """Return ``(name, path, lstat)`` for real spool folders in ``root`` owned by this user whose process is gone."""
     try:
         names = os.listdir(root)
     except OSError:
-        names = []
-    # One clock reading for every flat file's age, and the folders this
-    # process made itself: of the folders named with its pid, only those are its own
-    now = time.time()
+        return []
     pid_now = os.getpid()
     own = {_same_path_key(path) for pid, path in _PROCESS_SPOOL_DIRS.values() if pid == pid_now}
+    dead: List[Tuple[str, str, os.stat_result]] = []
     for name in names:
+        if not name.startswith(_SPOOL_DIR_PREFIX):
+            continue
         path = os.path.join(root, name)
         try:
             status = os.lstat(path)
         except OSError:
             continue
-        if name.startswith(_SPOOL_DIR_PREFIX):
-            # A server's folder: removed only when it is a real folder of this
-            # account's whose server process is gone
-            if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+        if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+            continue
+        if hasattr(os, 'getuid') and status.st_uid != os.getuid():
+            continue
+        pid = _spool_dir_pid(name)
+        if pid is None:
+            continue
+        # This pid's folder is this process's only when it made it; any other server's while that one runs
+        if pid == pid_now:
+            if _same_path_key(path) in own:
                 continue
-            if hasattr(os, 'getuid') and status.st_uid != os.getuid():
-                continue
-            pid = _spool_dir_pid(name)
-            if pid is None:
-                continue
-            # This pid's folder is this process's only when it made it; any other server's while that one runs
-            if pid == pid_now:
-                if _same_path_key(path) in own:
-                    continue
-            elif _server_running(pid):
-                continue
-            shutil.rmtree(path, ignore_errors=True)
-        elif _SPOOL_FILE_RE.match(name) and stat.S_ISREG(status.st_mode):
-            # A file in the root itself: its server is unknown, so only its age decides
-            if now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:
-                _try_remove(path)
+        elif _server_running(pid):
+            continue
+        dead.append((name, path, status))
+    dead.sort(key=lambda item: item[2].st_mtime)
+    return dead
 
-    # Legacy cleanup: the previous layout nested everything under a
-    # dedicated subdirectory — remove it wholesale if it still exists.
+
+def _sweep_flat_and_legacy(root: str, now: float) -> None:
+    """Remove stale flat spool files (older than ``_FLAT_SPOOL_STALE_SECONDS``) and the legacy subdir."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for name in names:
+        if not _SPOOL_FILE_RE.match(name):
+            continue
+        path = os.path.join(root, name)
+        try:
+            status = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode) and now - status.st_mtime >= _FLAT_SPOOL_STALE_SECONDS:
+            _try_remove(path)
     legacy = os.path.join(root, 'rocketride-runlog-spool')
     if os.path.isdir(legacy):
         shutil.rmtree(legacy, ignore_errors=True)
+
+
+def sweep_spool_root(spool_root: Optional[str] = None) -> None:
+    """
+    Delete the spool folders of server processes that are gone, plus stale flat spool files.
+
+    Args:
+        spool_root: Override root (tests); defaults to default_spool_root().
+    """
+    root = spool_root or default_spool_root()
+    os.makedirs(root, exist_ok=True)
+    for _name, path, _status in _iter_dead_spool_dirs(root):
+        # Its files' paths may be over Windows' 260 characters (spool_path)
+        shutil.rmtree(extended_length_path(path), ignore_errors=True)
+    _sweep_flat_and_legacy(root, time.time())
+
+
+def _spool_dir_store_tag(name: str) -> Optional[str]:
+    """Extract the 12-hex store tag from ``rocketride-log-spool-{pid}-s{tag}-{random}``, or None."""
+    parts = name[len(_SPOOL_DIR_PREFIX) :].split('-', 2)
+    if len(parts) == 3 and len(parts[1]) == 13 and parts[1].startswith('s'):
+        tag = parts[1][1:]
+        if all(c in '0123456789abcdef' for c in tag):
+            return tag
+    return None
+
+
+def _scan_segment_lines(
+    lines: Iterable[bytes],
+    chapters: Optional[List[Dict[str, Any]]] = None,
+    stream_end: float = 0.0,
+) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Scan JSONL segment lines up to the last complete valid JSON object; returns None if it has no events."""
+    chunks: List[bytes] = []
+    first_seq: Optional[int] = None
+    last_seq = 0
+    start_time: Optional[float] = None
+    end_time = 0.0
+    prev_end = stream_end
+    has_chapter_start = False
+    decoder = SegmentDecoder()
+    for raw_line in lines:
+        if not raw_line.endswith(b'\n'):
+            break
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except (ValueError, UnicodeDecodeError):
+            break
+        if not isinstance(msg, dict):
+            break
+        chunks.append(raw_line)
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            kf_ch = msg.get('chapter') if chapters is not None and not chapters else None
+            if isinstance(kf_ch, dict):
+                bseq, btime = kf_ch.get('beginSeq'), kf_ch.get('beginTime')
+                if (
+                    isinstance(bseq, int)
+                    and not isinstance(bseq, bool)
+                    and isinstance(btime, (int, float))
+                    and not isinstance(btime, bool)
+                ):
+                    chapters.append(
+                        {
+                            'beginTime': float(btime),
+                            'beginSeq': bseq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': kf_ch.get('traceLevel'),
+                        }
+                    )
+            continue
+        msg = decoder.decode(msg)
+        body = msg.get('body') if isinstance(msg.get('body'), dict) else {}
+        seq = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
+        etime = body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
+        valid_seq = isinstance(seq, int) and not isinstance(seq, bool)
+        valid_time = isinstance(etime, (int, float)) and not isinstance(etime, bool)
+        if valid_seq:
+            first_seq = seq if first_seq is None else min(first_seq, seq)
+            last_seq = max(last_seq, seq)
+        et = float(etime) if valid_time else 0.0
+        if valid_time:
+            start_time = et if start_time is None else min(start_time, et)
+            end_time = max(end_time, et)
+        if msg.get('event') == 'apaevt_log_lifecycle':
+            action = body.get('action')
+            if action == 'run-begin':
+                has_chapter_start = True
+                if chapters is not None and valid_seq and valid_time:
+                    stream_last = prev_end or et
+                    for chapter in chapters:
+                        if chapter.get('endTime') is None:
+                            chapter['endTime'] = max(min(stream_last, et), float(chapter.get('beginTime') or 0))
+                            chapter['outcome'] = 'interrupted'
+                    chapters.append(
+                        {
+                            'beginTime': et,
+                            'beginSeq': seq,
+                            'endTime': None,
+                            'outcome': None,
+                            'traceLevel': body.get('traceLevel'),
+                        }
+                    )
+            elif action == 'run-end' and chapters is not None:
+                for chapter in reversed(chapters):
+                    if chapter.get('endTime') is None:
+                        chapter['endTime'] = et if valid_time else (prev_end or end_time)
+                        chapter['outcome'] = body.get('outcome')
+                        if body.get('reason'):
+                            chapter['reason'] = body['reason']
+                        break
+        if valid_time:
+            prev_end = max(prev_end, et)
+    if first_seq is None:
+        return None
+    return b''.join(chunks), first_seq, last_seq, start_time or 0.0, end_time, has_chapter_start
+
+
+def _scan_spool_segment(path: str) -> Optional[Tuple[bytes, int, int, float, float, bool]]:
+    """Read a spool file up to its last complete JSON line; returns None if it has no events."""
+    with open(path, 'rb') as f:
+        return _scan_segment_lines(f)
+
+
+def _extract_segment_lifecycle(
+    data: bytes,
+) -> Tuple[Optional[str], Optional[Dict[str, Any]], List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]]]:
+    """Extract streamId, first run-begin body, and ordered lifecycle events from scanned segment bytes."""
+    stream_id: Optional[str] = None
+    first_run_begin: Optional[Dict[str, Any]] = None
+    events: List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]] = []
+    decoder = SegmentDecoder()
+    for raw_line in data.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(msg, dict):
+            continue
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            kf_sid = msg.get('streamId')
+            if stream_id is None and isinstance(kf_sid, str) and kf_sid:
+                stream_id = kf_sid
+            continue
+        msg = decoder.decode(msg)
+        if msg.get('event') != 'apaevt_log_lifecycle':
+            continue
+        body = msg.get('body')
+        if not isinstance(body, dict):
+            continue
+        action = body.get('action')
+        if action not in ('run-begin', 'run-end'):
+            continue
+        seq_raw = body.get('logSeq') if isinstance(body.get('logSeq'), int) else msg.get('seq')
+        seq = seq_raw if isinstance(seq_raw, int) and not isinstance(seq_raw, bool) else None
+        etime_raw = body.get('eventTime') if isinstance(body.get('eventTime'), (int, float)) else msg.get('eventTime')
+        etime = float(etime_raw) if isinstance(etime_raw, (int, float)) and not isinstance(etime_raw, bool) else None
+        if action == 'run-begin':
+            body_sid = body.get('streamId')
+            if stream_id is None and isinstance(body_sid, str) and body_sid:
+                stream_id = body_sid
+            if first_run_begin is None:
+                first_run_begin = body
+        events.append((action, seq, etime, body))
+    return stream_id, first_run_begin, events
+
+
+def _reconcile_recovered_chapters(
+    control: Dict[str, Any],
+    lifecycle_events: List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
+    seg_end_time: float,
+    seg_last_seq: int,
+) -> None:
+    """Reconcile recovered run-begin and run-end events with ``control['chapters']`` without duplicating chapters."""
+    if not lifecycle_events:
+        return
+    chapters: List[Dict[str, Any]] = control.setdefault('chapters', [])
+    by_begin_seq: Dict[int, Dict[str, Any]] = {}
+    for ch in chapters:
+        if isinstance(ch, dict) and isinstance(ch.get('beginSeq'), int) and not isinstance(ch.get('beginSeq'), bool):
+            by_begin_seq[ch['beginSeq']] = ch
+
+    stream_last = float(control.get('endTime') or 0.0)
+    for action, seq, etime, body in lifecycle_events:
+        if action == 'run-begin':
+            if seq is None:
+                continue
+            begin_time = etime if etime is not None else seg_end_time
+            if seq in by_begin_seq:
+                continue
+            for existing in chapters:
+                if existing.get('endTime') is None and int(existing.get('beginSeq') or 0) < seq:
+                    dangling_end = min(stream_last or begin_time, begin_time)
+                    existing['endTime'] = max(dangling_end, float(existing.get('beginTime') or 0))
+                    existing['outcome'] = 'interrupted'
+            new_ch = {
+                'beginTime': begin_time,
+                'beginSeq': seq,
+                'endTime': None,
+                'outcome': None,
+                'traceLevel': body.get('traceLevel'),
+            }
+            chapters.append(new_ch)
+            by_begin_seq[seq] = new_ch
+            chapters.sort(key=lambda ch: int(ch.get('beginSeq') or 0))
+        elif action == 'run-end':
+            end_seq = seq if seq is not None else seg_last_seq
+            target: Optional[Dict[str, Any]] = None
+            for ch in reversed(chapters):
+                if int(ch.get('beginSeq') or 0) <= end_seq:
+                    target = ch
+                    break
+            if target is not None and target.get('endTime') is None:
+                target['endTime'] = etime if etime is not None else seg_end_time
+                if body.get('outcome') is not None:
+                    target['outcome'] = body['outcome']
+                if body.get('reason'):
+                    target['reason'] = body['reason']
+        if etime is not None:
+            stream_last = max(stream_last, etime)
+
+    del chapters[:-CONST_LOG_CHAPTERS]
+    if chapters:
+        control['completed'] = all(ch.get('endTime') is not None for ch in chapters)
+
+
+async def _read_delete_tombstone(file_store: 'FileStore', tombstone_path: str) -> Tuple[List[str], Optional[float]]:
+    """Read a stream's delete-all tombstone; returns ``(deleted_stream_ids, deleted_at)`` or ``([], None)``."""
+    try:
+        raw = await file_store.read(tombstone_path)
+    except StorageNotFoundError:
+        return [], None
+    try:
+        parsed = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+    except (ValueError, UnicodeDecodeError):
+        return [], None
+    if not isinstance(parsed, dict):
+        return [], None
+    seen: set = set()
+    ids: List[str] = []
+    for sid in parsed.get('deletedStreamIds') or ():
+        if isinstance(sid, str) and sid and sid not in seen:
+            seen.add(sid)
+            ids.append(sid)
+    deleted_at_raw = parsed.get('deletedAt')
+    deleted_at = (
+        float(deleted_at_raw)
+        if isinstance(deleted_at_raw, (int, float)) and not isinstance(deleted_at_raw, bool)
+        else None
+    )
+    return ids, deleted_at
+
+
+def _spool_is_deleted(
+    spool_stream_id: Optional[str],
+    spool_end_time: float,
+    deleted_ids: Any,
+    deleted_at: Optional[float],
+) -> bool:
+    """Return True only when explicit delete-all evidence establishes that this spool was deleted."""
+    if spool_stream_id is not None and spool_stream_id in deleted_ids:
+        return True
+    if spool_stream_id is None and deleted_at is not None and spool_end_time <= deleted_at:
+        return True
+    return False
+
+
+# Streams whose dead-process spool salvage failed in this process: writer key ->
+# the salvage's arguments. A writer that opens one of these streams retries the
+# salvage first; while it still fails, the writer keeps clear of the kept
+# segments' ids and logSeqs (``_hold_unsalvaged_ids``), so a later salvage can
+# still upload them and never mistakes them for segments already stored.
+_UNSALVAGED: Dict[str, Tuple[str, str, str, str, str, Optional[int], List[Tuple[int, str]], Any]] = {}
+
+
+def _unsalvaged_key(owner: str, project_id: str, source: str, run_kind: str, version: Optional[int]) -> Optional[str]:
+    """The writer key of a salvaged stream, or None when its owner names no scope."""
+    try:
+        _scope_prefix, scope_id = scope_paths(owner)
+    except ValueError:
+        return None
+    return writer_key(scope_id, stream_name(project_id, source, run_kind, version))
+
+
+async def _salvage_stream(
+    owner: str,
+    ident: str,
+    project_id: str,
+    source: str,
+    run_kind: str,
+    version: Optional[int],
+    files: List[Tuple[int, str]],
+    store_factory: Optional[Callable[[str], 'FileStore']],
+) -> bool:
+    """Upload one stream's dead-process spool segments and advance its control file."""
+    key = _unsalvaged_key(owner, project_id, source, run_kind, version)
+    if key is None:
+        for _seg_id, path in files:
+            _try_remove(path)
+        return True
+    async with stream_lock(key):
+        if WRITERS.get(key) is not None:
+            _salvage_log().info(
+                'run-log recovery: %s/%s.%s.%s has a live writer; spool kept for the next start',
+                owner,
+                project_id,
+                source,
+                run_kind,
+            )
+            return False
+        return await _salvage_stream_locked(owner, ident, project_id, source, run_kind, version, files, store_factory)
+
+
+def _salvage_log() -> logging.Logger:
+    """The logger salvage reports a kept spool on."""
+    return logging.getLogger(__name__)
+
+
+async def _salvage_stream_locked(
+    owner: str,
+    ident: str,
+    project_id: str,
+    source: str,
+    run_kind: str,
+    version: Optional[int],
+    files: List[Tuple[int, str]],
+    store_factory: Optional[Callable[[str], 'FileStore']],
+) -> bool:
+    """The body of ``_salvage_stream``, run under the stream's lock by it or by a writer's open."""
+    scope_prefix, _scope_id = scope_paths(owner)
+    try:
+        if store_factory is not None:
+            file_store = store_factory(ident)
+        else:
+            from ai.account import RequestContext
+
+            file_store = Store.file_store(RequestContext.internal('run-log-recovery'), client_id=ident)
+        # The stream's store names are the ones its writer would use (find_log): plain, or tagged
+        spool_dir = os.path.dirname(files[0][1]) if files else default_spool_root()
+        store_tag, _spool_tag, raw = await find_log(file_store, owner, project_id, source, run_kind, version, spool_dir)
+        ctrl_path = scope_prefix + control_store_path(project_id, source, run_kind, version, store_tag)
+        tombstone_path = scope_prefix + delete_tombstone_path(project_id, source, run_kind, version, store_tag)
+        deleted_ids, deleted_at = await _read_delete_tombstone(file_store, tombstone_path)
+    except Exception as exc:
+        _salvage_log().warning(
+            'run-log recovery: could not open the store or read the control or delete tombstone for '
+            '%s/%s.%s.%s; spool kept: %s',
+            owner,
+            project_id,
+            source,
+            run_kind,
+            exc,
+        )
+        return False
+
+    control: Optional[Dict[str, Any]] = None
+    control_missing = raw is None
+
+    if not control_missing:
+        try:
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('run-log recovery: unreadable control for %s: %s', ctrl_path, exc)
+            return False
+        if not isinstance(control, dict):
+            logging.getLogger(__name__).warning('run-log recovery: non-object control for %s', ctrl_path)
+            return False
+        if 'segments' not in control:
+            control['segments'] = []
+        if not isinstance(control['segments'], list):
+            logging.getLogger(__name__).warning('run-log recovery: malformed segments field in %s', ctrl_path)
+            return False
+        try:
+            for seg in control['segments']:
+                if not isinstance(seg, dict):
+                    raise TypeError('segment entry must be an object')
+                int(seg['id'])
+        except (KeyError, TypeError, ValueError) as exc:
+            logging.getLogger(__name__).warning('run-log recovery: malformed segment entry in %s: %s', ctrl_path, exc)
+            return False
+
+    # Scan all spool files first so we can check stream incarnation, deletion evidence,
+    # and uncommitted first-run recovery without prematurely discarding live spools.
+    scanned_files: List[
+        Tuple[
+            int,
+            str,
+            bytes,
+            int,
+            int,
+            float,
+            float,
+            bool,
+            Optional[str],
+            Optional[Dict[str, Any]],
+            List[Tuple[str, Optional[int], Optional[float], Dict[str, Any]]],
+        ]
+    ] = []
+    for seg_id, path in sorted(files):
+        try:
+            scanned = _scan_spool_segment(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logging.getLogger(__name__).warning('run-log recovery: unreadable spool %s: %s', path, exc)
+            return False
+        if scanned is None:
+            _try_remove(path)
+            continue
+        data, first_seq, last_seq, start_time, end_time, has_chapter_start = scanned
+        spool_stream_id, first_run_begin, lifecycle_events = _extract_segment_lifecycle(data)
+        if _spool_is_deleted(spool_stream_id, end_time, deleted_ids, deleted_at):
+            _try_remove(path)
+            continue
+        scanned_files.append(
+            (
+                seg_id,
+                path,
+                data,
+                first_seq,
+                last_seq,
+                start_time,
+                end_time,
+                has_chapter_start,
+                spool_stream_id,
+                first_run_begin,
+                lifecycle_events,
+            )
+        )
+
+    if not scanned_files:
+        return True
+
+    if control is None:
+        # Missing control with no deletion evidence: only recover when the spool
+        # establishes an uncommitted first run (segment 0 with run-begin); otherwise preserve.
+        first = scanned_files[0]
+        if first[0] != 0 or first[9] is None:
+            _salvage_log().warning(
+                'run-log recovery: control %s is missing and the spool holds no first run '
+                '(segment 0 with its run-begin); spool kept',
+                ctrl_path,
+            )
+            return False
+        first_begin = first[9]
+        control = {
+            'schemaVer': int(first_begin.get('schemaVer') or LOG_SCHEMA_VERSION),
+            'streamId': first[8] or uuid.uuid4().hex,
+            'projectId': project_id,
+            'source': source,
+            'runKind': run_kind,
+            'owner': owner,
+            'version': version,
+            'orgId': str(first_begin.get('orgId') or ''),
+            'teamId': str(first_begin.get('teamId') or ''),
+            'startTime': None,
+            'endTime': None,
+            'lastSeq': 0,
+            'nextSegmentId': 0,
+            'horizonSeq': 0,
+            'segments': [],
+            'chapters': [],
+            'completed': False,
+        }
+
+    segments = control['segments']
+    by_id: Dict[int, Dict[str, Any]] = {int(seg['id']): seg for seg in segments}
+    control_stream_id = control.get('streamId') if isinstance(control.get('streamId'), str) else None
+
+    for (
+        seg_id,
+        path,
+        data,
+        first_seq,
+        last_seq,
+        start_time,
+        end_time,
+        has_chapter_start,
+        spool_stream_id,
+        _first_run_begin,
+        lifecycle_events,
+    ) in scanned_files:
+        # Never attach a different stream incarnation's spool to a newer stream.
+        if spool_stream_id is not None and control_stream_id is not None and spool_stream_id != control_stream_id:
+            _try_remove(path)
+            continue
+        existing = by_id.get(seg_id)
+        next_seg_id = int(control.get('nextSegmentId', 0))
+        if existing is not None and existing.get('state') == 'uploaded':
+            _try_remove(path)
+            continue
+        pending = control.get('salvagePending')
+        held = isinstance(pending, list) and seg_id in pending
+        if existing is None and seg_id < next_seg_id and not held:
+            _try_remove(path)
+            continue
+        seg_path = scope_prefix + segment_store_path(project_id, source, run_kind, seg_id, version, store_tag)
+        try:
+            await file_store.put_bytes(seg_path, data)
+        except Exception as exc:
+            _salvage_log().warning('run-log recovery: could not upload %s; spool kept: %s', seg_path, exc)
+            return False
+        if held:
+            pending.remove(seg_id)
+            if not pending:
+                control.pop('salvagePending', None)
+        if existing is not None:
+            existing['state'] = 'uploaded'
+            existing['bytes'] = len(data)
+        else:
+            entry = {
+                'startTime': start_time,
+                'endTime': end_time,
+                'chapterStart': has_chapter_start,
+                'seq': first_seq,
+                'id': seg_id,
+                'state': 'uploaded',
+                'bytes': len(data),
+            }
+            segments.append(entry)
+            by_id[seg_id] = entry
+            segments.sort(key=lambda s: int(s.get('id', 0)))
+        control['nextSegmentId'] = max(next_seg_id, seg_id + 1)
+        control['lastSeq'] = max(int(control.get('lastSeq') or 0), last_seq)
+        control['endTime'] = max(float(control.get('endTime') or 0), end_time)
+        if control.get('startTime') is None:
+            control['startTime'] = start_time
+        active = control.get('active')
+        if isinstance(active, dict) and int(active.get('id', -1)) == seg_id:
+            control.pop('active', None)
+        _reconcile_recovered_chapters(control, lifecycle_events, end_time, last_seq)
+        try:
+            await file_store.put_bytes(
+                ctrl_path, dumps_json(control, separators=(',', ':'), default=str).encode('utf-8')
+            )
+        except Exception as exc:
+            _salvage_log().warning('run-log recovery: could not write control %s; spool kept: %s', ctrl_path, exc)
+            return False
+        _try_remove(path)
+    return True
+
+
+def _hold_unsalvaged_ids(control: Dict[str, Any], files: List[Tuple[int, str]]) -> None:
+    """Keep a writer's ``control`` clear of the segment ids and logSeqs a kept, unsalvaged spool holds.
+
+    The writer's next segment id moves past the kept ones, and they are listed
+    under ``salvagePending`` so a later salvage uploads them instead of
+    discarding them as ids below ``nextSegmentId``. Its logSeq floor moves past
+    the kept segments' last event, so no two stored events share a logSeq.
+    """
+    held: List[int] = []
+    last_seq = int(control.get('lastSeq') or 0)
+    for seg_id, path in files:
+        try:
+            scanned = _scan_spool_segment(path)
+        except OSError:
+            continue
+        if scanned is None:
+            continue
+        held.append(seg_id)
+        last_seq = max(last_seq, scanned[2])
+    if not held:
+        return
+    pending = control.get('salvagePending')
+    pending = [int(i) for i in pending] if isinstance(pending, list) else []
+    control['salvagePending'] = sorted(set(pending) | set(held))
+    control['nextSegmentId'] = max(int(control.get('nextSegmentId', 0)), max(held) + 1)
+    control['lastSeq'] = last_seq
+
+
+def _kept_since(path: str, now: float) -> float:
+    """When salvage first kept the spool folder ``path`` unsalvaged: its marker's mtime, the marker made now if none.
+
+    The marker (``_KEPT_MARKER``) is never written again, so its mtime stays the time of the first failed salvage;
+    ``_SPOOL_PARTS_RE`` does not match its name, so salvage never takes it for a segment. A marker that cannot be
+    made or read counts as made now: the folder is kept rather than removed on a guess.
+    """
+    marker = os.path.join(path, _KEPT_MARKER)
+    try:
+        return os.lstat(marker).st_mtime
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return now
+    try:
+        with open(marker, 'x', encoding='utf-8'):
+            pass
+        return os.lstat(marker).st_mtime
+    except OSError:
+        return now
+
+
+def _spool_dir_mtime(path: str, fallback: float) -> float:
+    """Newest ``st_mtime`` inside ``path`` (recursively), falling back to ``fallback``."""
+    newest = fallback
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        estat = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if estat.st_mtime > newest:
+                        newest = estat.st_mtime
+                    if stat.S_ISDIR(estat.st_mode) and not _is_link_status(estat):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+    return newest
+
+
+async def recover_spool_root(
+    spool_root: Optional[str] = None,
+    *,
+    store_factory: Optional[Callable[[str], 'FileStore']] = None,
+) -> None:
+    """
+    Salvage dead-process spool folders belonging to this store into durable storage, then sweep leftovers.
+
+    Dead folders tagged for a different store (shared temp dir) are left untouched until stale so
+    their own server can recover them on restart.
+    """
+    root = spool_root or default_spool_root()
+    os.makedirs(root, exist_ok=True)
+    now = time.time()
+    my_tag = _store_tag()
+    for name, path, status in _iter_dead_spool_dirs(root):
+        folder_tag = _spool_dir_store_tag(name)
+        if folder_tag is None:
+            shutil.rmtree(extended_length_path(path), ignore_errors=True)
+            continue
+        if folder_tag != my_tag:
+            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+                shutil.rmtree(extended_length_path(path), ignore_errors=True)
+            continue
+        grouped: Dict[Tuple[str, str, str, str, str, Optional[int]], List[Tuple[int, str]]] = {}
+        try:
+            entries = os.listdir(path)
+        except OSError:
+            continue
+        for fname in entries:
+            m = _SPOOL_PARTS_RE.match(fname)
+            if not m:
+                continue
+            fpath = os.path.join(path, fname)
+            try:
+                fstat = os.lstat(fpath)
+            except OSError:
+                continue
+            if not stat.S_ISREG(fstat.st_mode) or _is_link_status(fstat):
+                continue
+            scope_id, project_id, source, run_kind, ver_str, seg_str = m.groups()
+            kind, _, ident = scope_id.partition('-')
+            if kind not in ('user', 'team', 'org') or not ident:
+                continue
+            version = int(ver_str) if ver_str else None
+            grouped.setdefault((f'={kind}/{ident}', ident, project_id, source, run_kind, version), []).append(
+                (int(seg_str), fpath)
+            )
+        preserved = False
+        for (owner, ident, project_id, source, run_kind, version), files in grouped.items():
+            salvaged = False
+            try:
+                salvaged = await _salvage_stream(
+                    owner, ident, project_id, source, run_kind, version, files, store_factory
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    'run-log recovery: failed to salvage %s/%s.%s.%s: %s', owner, project_id, source, run_kind, exc
+                )
+            key = _unsalvaged_key(owner, project_id, source, run_kind, version)
+            if salvaged:
+                if key is not None:
+                    _UNSALVAGED.pop(key, None)
+                continue
+            preserved = True
+            if key is not None:
+                _UNSALVAGED[key] = (owner, ident, project_id, source, run_kind, version, files, store_factory)
+        if preserved:
+            # The cap counts from when salvage first kept the folder, not from the dead server's last write
+            kept_for = now - _kept_since(path, now)
+            if kept_for >= _PRESERVED_SPOOL_MAX_SECONDS:
+                logging.getLogger(__name__).warning(
+                    'run-log recovery: removing spool folder %s, kept unsalvaged for %.0f days; its segments are lost',
+                    path,
+                    kept_for / 86400,
+                )
+                shutil.rmtree(extended_length_path(path), ignore_errors=True)
+            continue
+        # Nothing in it is kept any more: neither is the folder
+        _try_remove(os.path.join(path, _KEPT_MARKER))
+        try:
+            os.rmdir(path)
+        except OSError:
+            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
+                shutil.rmtree(extended_length_path(path), ignore_errors=True)
+    _sweep_flat_and_legacy(root, now)
 
 
 def _same_path_key(path: str) -> str:
@@ -719,7 +1799,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
     Returns:
         The original message if within the cap, else a truncated copy.
     """
-    line = json.dumps(message, separators=(',', ':'), default=str)
+    line = dumps_json(message, separators=(',', ':'), default=str)
     if len(line) <= max_bytes:
         return message
 
@@ -758,7 +1838,7 @@ def truncate_event(message: Dict[str, Any], max_bytes: int = CONST_LOG_EVENT_PAY
             if isinstance(body.get(name), str):
                 body[name] = _cut_message(body[name], sealed)
     clipped['__truncated'] = True
-    if isinstance(body, dict) and len(json.dumps(clipped, separators=(',', ':'), default=str)) > max_bytes:
+    if isinstance(body, dict) and len(dumps_json(clipped, separators=(',', ':'), default=str)) > max_bytes:
         if status:
             # A status is a reader's whole snapshot: it keeps its counts and state, losing its largest fields only
             _shrink_status(clipped, max_bytes, sealed)
@@ -793,7 +1873,7 @@ def _shrink_status(clipped: Dict[str, Any], max_bytes: int, sealed: bool) -> Non
 
     def size(value: Any) -> int:
         """The serialized length of ``value``, as the line will hold it."""
-        return len(json.dumps(value, separators=(',', ':'), default=str))
+        return len(dumps_json(value, separators=(',', ':'), default=str))
 
     # Every text field at most as long as a status message, the identity's short ones untouched by it
     for name, value in list(body.items()):
@@ -825,6 +1905,7 @@ _IDENTITY_FIELDS = (
     'op',
     'pipeId',
     'traceId',
+    'traceLevel',
     'component',
     'componentId',
     'pipes',
@@ -883,7 +1964,7 @@ def _bound_messages(messages: List[Any], budget: int, sealed: bool) -> List[Any]
         # Each message at its capped length, counted as the line will hold it (escapes included)
         if isinstance(item, str):
             item = _cut_message(item, sealed)
-        size = len(json.dumps(item, separators=(',', ':'), default=str)) + 1
+        size = len(dumps_json(item, separators=(',', ':'), default=str)) + 1
         if kept and used + size > budget:
             break
         kept.append(item)
@@ -1011,6 +2092,11 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        # Closed, but its final upload or catalog write failed: kept registered with
+        # its worker alive so reads see its spool and the worker retries once the store recovers.
+        self._pending_flush = False
+        self._pending_since: Optional[float] = None
+        self._last_store_error: Optional[str] = None
 
         # Identity-derived names/paths. STORAGE scope is the OWNER's tree,
         # NOT the ledger team's: a team-owned deploy lives in the team tree
@@ -1020,6 +2106,9 @@ class RunLogWriter:
         self._scope_prefix, self._scope_id = scope_paths(owner)
         self._stream = stream_name(project_id, source, run_kind, version)
         self._spool_root = spool_root or process_spool_dir()
+        # How its files are named ('' = plainly): looked up with the catalog (find_log)
+        self._store_tag = ''
+        self._spool_tag = ''
 
         # Control state (authoritative in-memory; persisted to the store).
         self._control: Dict[str, Any] = {}
@@ -1035,6 +2124,7 @@ class RunLogWriter:
         # Status sampling + lifecycle.
         self._last_status_logged = 0.0
         self._open = False
+        self._pending_prev: Optional['RunLogWriter'] = None
         # The stream's lock, shared with every other writer of the stream in
         # this process: an open waits here for the previous writer's close.
         # Resolved at first use (``_lock``), on the loop the writer runs on
@@ -1073,16 +2163,18 @@ class RunLogWriter:
 
     def _spool_path(self, seg_id: int) -> str:
         """Flat spool file for one of this stream's segments (scope-qualified)."""
-        return spool_path(self._spool_root, self._scope_id, self._stream, seg_id)
+        return spool_path(self._spool_root, self._scope_id, self._stream, seg_id, self._spool_tag)
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
+        return self._scope_prefix + control_store_path(
+            self._project_id, self._source, self._run_kind, self._version, self._store_tag
+        )
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
         return self._scope_prefix + segment_store_path(
-            self._project_id, self._source, self._run_kind, seg_id, self._version
+            self._project_id, self._source, self._run_kind, seg_id, self._version, self._store_tag
         )
 
     # =========================================================================
@@ -1093,6 +2185,11 @@ class RunLogWriter:
     def is_live(self) -> bool:
         """Whether this writer is open (between ``open`` and ``end_run``)."""
         return self._open
+
+    @property
+    def has_pending_flush(self) -> bool:
+        """Whether this writer closed with an undrained upload or unpersisted control."""
+        return self._pending_flush
 
     @property
     def is_opening(self) -> bool:
@@ -1202,21 +2299,26 @@ class RunLogWriter:
             trace_level: The run's pipeline trace level.
         """
         # Announce the open BEFORE anything awaits: from here a joining engine
-        # finds this writer in the registry and waits for it
+        # finds this writer in the registry and waits for it. Keep the prior
+        # writer linked on _pending_prev until ownership transfers under the
+        # stream lock so a concurrent delete-all still finds and invalidates it.
         key = self.key
+        prev = WRITERS.get(key)
+        self._pending_prev = prev if (prev is not None and prev is not self) else None
         self._opening = True
         self._opened.clear()
         WRITERS[key] = self
         try:
-            await self._open_stream(trigger, user, pipeline_hash, trace_level)
+            await self._open_stream(trigger, user, pipeline_hash, trace_level, prev)
         except BaseException:
-            self._abandon_open(key)
+            self._abandon_open(key, prev)
             raise
         finally:
+            self._pending_prev = None
             self._opening = False
             self._opened.set()
 
-    def _abandon_open(self, key: str) -> None:
+    def _abandon_open(self, key: str, prev: Optional['RunLogWriter'] = None) -> None:
         """
         Undo a failed or cancelled ``open``: nothing it set up survives, and the writer reports not open.
 
@@ -1227,10 +2329,15 @@ class RunLogWriter:
 
         Args:
             key: This writer's registry key.
+            prev: Previous registered writer to restore if it still holds a pending flush or is still ending.
         """
         self._open = False
+        self._pending_prev = None
         if WRITERS.get(key) is self:
-            WRITERS.pop(key, None)
+            if prev is not None and prev is not self and (prev.has_pending_flush or not prev._ended.is_set()):
+                WRITERS[key] = prev
+            else:
+                WRITERS.pop(key, None)
         worker = self._worker
         if worker is not None:
             worker.cancel()
@@ -1243,7 +2350,14 @@ class RunLogWriter:
                 pass
             self._active_file = None
 
-    async def _open_stream(self, trigger: str, user: str, pipeline_hash: str, trace_level: str) -> None:
+    async def _open_stream(
+        self,
+        trigger: str,
+        user: str,
+        pipeline_hash: str,
+        trace_level: str,
+        prev: Optional['RunLogWriter'] = None,
+    ) -> None:
         """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
@@ -1251,7 +2365,36 @@ class RunLogWriter:
             os.makedirs(self._spool_root, exist_ok=True)
 
             # ---- Load or initialize the control file -----------------------
-            self._control = await self._load_control()
+            # Adopt an unpersisted predecessor in the same spool root instead of
+            # reading a stale stored catalog that would reuse segment ids and logSeqs.
+            adopting = (
+                prev is not None
+                and prev is not self
+                and prev.has_pending_flush
+                and prev._spool_root == self._spool_root
+            )
+            if adopting:
+                # Its predecessor's file names too: the catalog adopted is under them (find_log)
+                self._store_tag, self._spool_tag = prev._store_tag, prev._spool_tag
+                self._control = await self._reconcile_control(copy.deepcopy(prev._control), prev._upload_queue)
+            else:
+                # A dead server's spool of this stream that the startup salvage
+                # could not finish: retry it before reading the catalog, so the
+                # catalog this open reads already lists those segments
+                unsalvaged = _UNSALVAGED.get(self.key)
+                if unsalvaged is not None:
+                    try:
+                        retried = await _salvage_stream_locked(*unsalvaged)
+                    except Exception as exc:
+                        self._debug(f'run-log {self._stream}: salvage retry failed ({exc})')
+                        retried = False
+                    if retried:
+                        _UNSALVAGED.pop(self.key, None)
+                self._control = await self._load_control()
+                unsalvaged = _UNSALVAGED.get(self.key)
+                if unsalvaged is not None:
+                    # Still kept: this run's segments and logSeqs start past it
+                    _hold_unsalvaged_ids(self._control, unsalvaged[6])
 
             # Retention counts stored bytes: a segment listed without its
             # size is measured now, before this run's first seal needs it
@@ -1272,10 +2415,13 @@ class RunLogWriter:
                 self._raise_seq_floor(last_seq + 1)
 
             # ---- Run-begin marker (doubles as chapter header) --------------
+            if not self._control.get('streamId'):
+                self._control['streamId'] = uuid.uuid4().hex
             begin = self._stamp(
                 _lifecycle_event(
                     'run-begin',
                     schemaVer=LOG_SCHEMA_VERSION,
+                    streamId=self._control['streamId'],
                     projectId=self._project_id,
                     source=self._source,
                     runKind=self._run_kind,
@@ -1315,7 +2461,9 @@ class RunLogWriter:
                     'endTime': None,
                     'outcome': None,
                     # Whether THIS run recorded traces — None/'none' lets the
-                    # UI say "tracing was off" instead of "no data yet".
+                    # UI say "tracing was off" instead of "no data yet". The
+                    # level the run starts with; a request traced in more
+                    # detail raises it (_raise_trace_level)
                     'traceLevel': trace_level,
                 }
             )
@@ -1328,70 +2476,161 @@ class RunLogWriter:
             # The stream's live writer (delete coordination + L5 live-tail
             # composition): registered at the start of open, confirmed here
             WRITERS[writer_key(self._scope_id, self._stream)] = self
+            self._pending_prev = None
+            if adopting:
+                prev._pending_flush = False
+                if prev._worker is not None:
+                    prev._worker.cancel()
+                    prev._worker = None
 
             # Background worker: backstop seal + upload drain + retention.
             self._worker = asyncio.create_task(self._worker_loop())
+
+    def _empty_control(self) -> Dict[str, Any]:
+        """Return a fresh, empty control dict for this stream."""
+        return {
+            'schemaVer': LOG_SCHEMA_VERSION,
+            'streamId': uuid.uuid4().hex,
+            'projectId': self._project_id,
+            'source': self._source,
+            'runKind': self._run_kind,
+            # The owner whose tree holds the stream (plan 7.5) and the
+            # pinned version of a pinned run's stream (C.36)
+            'owner': self._owner,
+            'version': self._version,
+            # Secret/billing provenance: which org+team context the
+            # stream's runs resolved under (B14) — auditable after an
+            # org switch changes what a re-run would resolve.
+            'orgId': self._org_id,
+            'teamId': self._team_id,
+            'startTime': None,
+            'endTime': None,
+            'lastSeq': 0,
+            'nextSegmentId': 0,
+            'horizonSeq': 0,
+            'segments': [],
+            'chapters': [],
+            'completed': True,
+        }
+
+    async def _rebuild_control(self, reason: str) -> Dict[str, Any]:
+        """Rebuild the catalog from stored segments so a corrupt control never overwrites history."""
+        ctrl_path = self._control_path()
+        directory = posixpath.dirname(ctrl_path)
+        base = posixpath.basename(ctrl_path)[: -len('.json')]
+        seg_re = re.compile(re.escape(base) + r'\.(\d{6,})\.jsonl')
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            seg_ids: List[int] = []
+        else:
+            matches = (seg_re.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+            seg_ids = sorted(int(match.group(1)) for match in matches if match)
+
+        segments: List[Dict[str, Any]] = []
+        chapters: List[Dict[str, Any]] = []
+        next_seg_id = 0
+        last_seq = 0
+        start_time: Optional[float] = None
+        end_time: Optional[float] = None
+        for seg_id in seg_ids:
+            next_seg_id = max(next_seg_id, seg_id + 1)
+            try:
+                raw_seg = await self._store.read(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                continue
+            raw_bytes = raw_seg.encode('utf-8') if isinstance(raw_seg, str) else bytes(raw_seg)
+            scanned = _scan_segment_lines(raw_bytes.splitlines(keepends=True), chapters, end_time or 0.0)
+            if scanned is None:
+                continue
+            _data, first_seq, seg_last_seq, seg_start, seg_end, has_chapter_start = scanned
+            segments.append(
+                {
+                    'startTime': seg_start,
+                    'endTime': seg_end,
+                    'chapterStart': has_chapter_start,
+                    'seq': first_seq,
+                    'id': seg_id,
+                    'state': 'uploaded',
+                    'bytes': len(raw_bytes),
+                }
+            )
+            last_seq = max(last_seq, seg_last_seq)
+            start_time = seg_start if start_time is None else min(start_time, seg_start)
+            end_time = seg_end if end_time is None else max(end_time, seg_end)
+
+        del chapters[:-CONST_LOG_CHAPTERS]
+        control = self._empty_control()
+        control['segments'] = segments
+        control['chapters'] = chapters
+        control['nextSegmentId'] = next_seg_id
+        control['lastSeq'] = last_seq
+        control['startTime'] = start_time
+        control['endTime'] = end_time
+        control['horizonSeq'] = segments[0]['seq'] if segments and segments[0]['id'] > 0 else 0
+        control['completed'] = not chapters or all(ch.get('endTime') is not None for ch in chapters)
+        msg = (
+            f'Run-log control for {self._stream} is unreadable ({reason}); '
+            f'rebuilt {len(segments)} segment(s), {len(chapters)} chapter(s), nextSegmentId={next_seg_id}'
+        )
+        _warn(msg)
+        self._debug(msg)
+        return control
 
     async def _load_control(self) -> Dict[str, Any]:
         """
         Load the stream's control file from the store, or initialize one.
 
         'spooled' entries from a previous process are dropped (their spool
-        died with the container — the accepted loss window); 'uploaded'
-        entries are trusted (the ordering invariant guarantees the object
-        landed before the state flipped).
+        died with the container — the accepted loss window), unless the store
+        holds them whole, or does not answer for them (they stay listed);
+        'uploaded' entries are trusted (the ordering invariant guarantees the
+        object landed before the state flipped).
+
+        How the stream's files are named is decided with it (``find_log``),
+        before the first of them is touched.
         """
-        try:
-            raw = await self._store.read(self._control_path())
-        except StorageNotFoundError:
-            raw = None
+        self._store_tag, self._spool_tag, raw = await find_log(
+            self._store,
+            self._owner,
+            self._project_id,
+            self._source,
+            self._run_kind,
+            self._version,
+            self._spool_root,
+            opening=True,
+        )
+        if raw is None:
+            return self._empty_control()
         # A failed read (anything but not-found) propagates: starting fresh
         # here would write an empty control over the stored history.
         try:
-            control = (
-                json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
-                if raw is not None
-                else None
-            )
-        except Exception:
-            # Unreadable control: rebuildable state, start fresh. The segment
-            # objects it listed stay in the store unlisted: nothing sweeps the
-            # store, and the fresh catalog numbers from 0 again, so its uploads
-            # replace the lowest of them and the rest are never read or removed
-            control = None
-        if control is None:
-            # First run of this stream.
-            return {
-                'schemaVer': LOG_SCHEMA_VERSION,
-                'projectId': self._project_id,
-                'source': self._source,
-                'runKind': self._run_kind,
-                # The owner whose tree holds the stream (plan 7.5) and the
-                # pinned version of a pinned run's stream (C.36)
-                'owner': self._owner,
-                'version': self._version,
-                # Secret/billing provenance: which org+team context the
-                # stream's runs resolved under (B14) — auditable after an
-                # org switch changes what a re-run would resolve.
-                'orgId': self._org_id,
-                'teamId': self._team_id,
-                'startTime': None,
-                'endTime': None,
-                'lastSeq': 0,
-                'nextSegmentId': 0,
-                'horizonSeq': 0,
-                'segments': [],
-                'chapters': [],
-                'completed': True,
-            }
+            control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+        except (ValueError, UnicodeDecodeError) as e:
+            return await self._rebuild_control(str(e))
+        if not isinstance(control, dict):
+            return await self._rebuild_control(f'expected JSON object, got {type(control).__name__}')
 
+        return await self._reconcile_control(control)
+
+    async def _reconcile_control(
+        self, control: Dict[str, Any], extra_queued: Optional[List[int]] = None
+    ) -> Dict[str, Any]:
+        """Keep uploaded entries and spooled entries whose local file still exists; queue them for upload."""
         # One rule for same-process reopen AND cross-container recovery:
         # trust the filesystem. 'uploaded' entries are always kept (the
         # ordering invariant guarantees the object landed). 'spooled'
         # entries are kept — and re-queued for upload — when their spool
-        # file still exists (same-process continue); dropped when it died
-        # with a previous container (the accepted loss window). The active
-        # descriptor follows the same rule.
+        # file still exists (same-process continue). One whose spool file
+        # died with a previous container is kept as 'uploaded' when the
+        # store has it, whole (its upload landed, the catalog that would
+        # have said so was never stored); else it is dropped (the accepted
+        # loss window). One the store fails to answer for stays listed as
+        # spooled, not queued (nothing here to upload): readers serve it from
+        # the store, and the next open asks again. Dropping it would leave a
+        # stored segment unreadable; stopping the open would leave the run
+        # unlogged, and every later one while the store keeps failing for it.
+        # The active descriptor follows the same rule.
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
@@ -1402,17 +2641,54 @@ class RunLogWriter:
             if os.path.exists(seg_spool):
                 kept.append(seg)
                 self._upload_queue.append(int(seg['id']))
+                continue
+            try:
+                stored = await self._stored_whole(seg)
+            except Exception as e:
+                self._debug(
+                    f'run-log {self._stream}: segment {seg["id"]} kept as spooled, the store did not answer: {e}'
+                )
+                kept.append(seg)
+                continue
+            if stored:
+                seg['state'] = 'uploaded'
+                kept.append(seg)
             else:
                 lost += 1
         control['segments'] = kept
         if lost:
             self._debug(f'run-log {self._stream}: dropped {lost} spooled segment(s) lost with a previous process')
+        if extra_queued:
+            for seg_id in extra_queued:
+                if seg_id not in self._upload_queue and os.path.exists(self._spool_path(seg_id)):
+                    self._upload_queue.append(seg_id)
 
         active = control.get('active')
         if active is not None:
             if not os.path.exists(self._spool_path(int(active.get('id', 0)))):
                 control.pop('active', None)
         return control
+
+    async def _stored_whole(self, seg: Dict[str, Any]) -> bool:
+        """
+        Whether the store holds a segment the catalog lists as spooled, byte for byte as its seal recorded it.
+
+        Its upload landed and the catalog that would have listed it as stored did not (``_drain_uploads`` keeps the
+        spool copy then, and the server went before it tried again). The object is under this stream's own name, which
+        the catalog decided (``find_log``); its size and SHA-256 tell it from one an earlier history left under the
+        same number. An entry without both recorded, or an object that is not there, counts as not stored.
+
+        Raises:
+            StorageError: The store failed to answer: whether it holds the segment is not known.
+        """
+        size, digest = seg.get('bytes'), seg.get('sha256')
+        if not isinstance(size, int) or not isinstance(digest, str):
+            return False
+        try:
+            raw = await self._store.read(self._segment_path(int(seg['id'])))
+        except StorageNotFoundError:
+            return False
+        return len(raw) == size and hashlib.sha256(raw).hexdigest() == digest
 
     async def _measure_segments(self) -> None:
         """
@@ -1497,7 +2773,18 @@ class RunLogWriter:
                     return
             self._last_status_logged = now
 
+        self._raise_trace_level(message.get('body') or {})
         self._append_event(truncate_event(message))
+
+    def _raise_trace_level(self, body: Dict[str, Any]) -> None:
+        """The run's chapter says the level the run was started with, or a higher one a request in it was recorded at."""
+        chapters = self._control.get('chapters')
+        if (
+            chapters
+            and body.get('traceId')
+            and _level_rank(body.get('traceLevel')) > _level_rank(chapters[-1].get('traceLevel'))
+        ):
+            chapters[-1]['traceLevel'] = body['traceLevel']
 
     @property
     def seal_scope(self) -> Tuple[str, str]:
@@ -1508,6 +2795,17 @@ class RunLogWriter:
         continuum's own key, so a span opens only in its own org's continuum.
         """
         return self._org_id, writer_key(self._scope_id, self._stream)
+
+    def append_restart(self, **fields: Any) -> None:
+        """
+        Append a ``restart`` marker: the run was put on another version and its chapter goes on.
+
+        Args:
+            **fields: Who, which run, from and to which version (never tokens or credentials).
+        """
+        # Another engine may number events of this continuum too: the marker's seq comes after all it was offered
+        self._raise_seq_floor(self.last_offered_seq + 1)
+        self._append_event(self._stamp(_lifecycle_event('restart', **fields)))
 
     def _append_event(self, message: Dict[str, Any]) -> None:
         """
@@ -1582,7 +2880,7 @@ class RunLogWriter:
         if self._active_bytes == 0:
             # The keyframe is the state built from sealed records: stamped as one, so it is read the same way
             line = (
-                json.dumps({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
+                dumps_json({**self._keyframe_dict(), SEAL_STAMP: SEAL_VERSION}, separators=(',', ':'), default=str)
                 + '\n'
             )
             self._active_file.write(line)
@@ -1590,6 +2888,17 @@ class RunLogWriter:
             # After the first keyframe this process writes, its state IS the
             # continuous truth again.
             self._kf_complete = True
+
+        # A live reader reads this writer's catalog: one that names no active segment (a delete-all discarded it)
+        # names this one at once, not from the next control write on
+        if self._control.get('active') is None:
+            self._control['active'] = {
+                'id': seg_id,
+                'startTime': self._active_start_time,
+                'endTime': self._control.get('endTime'),
+                'chapterStart': self._active_has_chapter_start,
+                'seq': self._active_start_seq,
+            }
 
     def _track(self, message: Dict[str, Any]) -> None:
         """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
@@ -1604,7 +2913,7 @@ class RunLogWriter:
         # The codec may have rebuilt the record (a status delta): the stamp rides the line as written
         if isinstance(message, dict) and message.get(SEAL_STAMP) != SEAL_VERSION:
             message = {**message, SEAL_STAMP: SEAL_VERSION}
-        line = json.dumps(message, separators=(',', ':'), default=str) + '\n'
+        line = dumps_json(message, separators=(',', ':'), default=str) + '\n'
         self._active_file.write(line)
         self._active_bytes += len(line)
 
@@ -1653,6 +2962,7 @@ class RunLogWriter:
         return {
             'type': 'keyframe',
             'ver': LOG_SCHEMA_VERSION,
+            'streamId': self._control.get('streamId'),
             'complete': self._kf_complete,
             'partial': partial,
             'chapter': self._kf_chapter,
@@ -1835,6 +3145,9 @@ class RunLogWriter:
             size = os.path.getsize(self._active_path)
         except OSError:
             size = self._active_bytes
+        # And what it holds: a later server tells the stored copy from
+        # another object under the same number by it (_stored_whole)
+        digest = _file_sha256(self._active_path)
 
         # Control entry — the agreed shape (+ id/state ledger fields, and the
         # segment's size in bytes).
@@ -1847,6 +3160,7 @@ class RunLogWriter:
                 'id': seg_id,
                 'state': 'spooled',
                 'bytes': size,
+                'sha256': digest,
             }
         )
         self._active_path = None
@@ -1858,6 +3172,24 @@ class RunLogWriter:
         self._upload_queue.append(seg_id)
         self._apply_retention()
 
+    def _discard_active_segment(self) -> Optional[str]:
+        """Close and reset the open active segment before delete-all removes its spool file."""
+        active = self._active_file
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
+            self._active_file = None
+        path = self._active_path
+        self._active_path = None
+        self._active_bytes = 0
+        self._active_start_time = None
+        self._active_start_seq = None
+        self._active_has_chapter_start = False
+        self._upload_queue.clear()
+        return path
+
     def _apply_retention(self) -> None:
         """
         Evict the oldest segments: past the byte budget, older than the history age, or past the catalog's length.
@@ -1868,7 +3200,8 @@ class RunLogWriter:
         stream of many small runs keeps them all; a run larger than the
         budget keeps its newest segments, and the newest sealed segment is
         never evicted for its size. A segment whose ``endTime`` is older
-        than the stream's history age goes whatever the stream holds, and
+        than the history age (``CONST_LOG_HISTORY_SECONDS``, 30 days for
+        every run) goes whatever the stream holds, and
         the oldest goes while the catalog lists more than
         ``CONST_LOG_SEGMENTS``.
 
@@ -1883,7 +3216,7 @@ class RunLogWriter:
         ``truncatedAtSeq``.
         """
         segments: List[Dict[str, Any]] = self._control.get('segments', [])
-        cutoff = time.time() - history_seconds(self._run_kind)
+        cutoff = time.time() - CONST_LOG_HISTORY_SECONDS
         retained = sum(int(seg.get('bytes') or 0) for seg in segments)
         evicted_any = False
 
@@ -1965,6 +3298,7 @@ class RunLogWriter:
                     await self._store.put_bytes(self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
+                    self._last_store_error = str(e)
                     self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
@@ -2015,20 +3349,50 @@ class RunLogWriter:
             return True
         return False
 
+    async def _flush_pending(self) -> bool:
+        """Drain queued uploads and persist the control file; return True when both succeed."""
+        drained = await self._drain_uploads()
+        published = await self._write_control()
+        # A drain stopped by a catalog write that failed: the catalog, stored now,
+        # lists what it uploaded; finishing the drain lets the spool copies go.
+        if published and not drained:
+            drained = await self._drain_uploads()
+        return drained and published
+
     async def _worker_loop(self) -> None:
         """Background worker: backstop seal, upload drain, control flush."""
         try:
-            while self._open:
+            while self._open or self._pending_flush:
                 await asyncio.sleep(_WORKER_INTERVAL_SECONDS)
                 async with self._lock:
+                    if not self._open and not self._pending_flush:
+                        return
+                    if self._pending_flush:
+                        current = WRITERS.get(self.key)
+                        if current is not self and not (current is not None and current.is_opening):
+                            return
+                        if (
+                            self._pending_since is not None
+                            and time.monotonic() - self._pending_since >= CONST_LOG_HISTORY_SECONDS
+                        ):
+                            return
                     if not self._maybe_backstop_seal() and self._active_file is not None:
                         self._active_file.flush()
-                    await self._drain_uploads()
-                    await self._write_control()
+                    flushed = await self._flush_pending()
+                    if self._pending_flush and flushed:
+                        self._durable = True
+                        return
         except asyncio.CancelledError:
             return
         except Exception as e:
             self._debug(f'run-log {self._stream}: worker error: {e}')
+        finally:
+            if self._worker is asyncio.current_task():
+                self._worker = None
+            if not self._open and self._pending_flush:
+                self._pending_flush = False
+                if WRITERS.get(self.key) is self:
+                    WRITERS.pop(self.key, None)
 
     # =========================================================================
     # RUN END / CLOSE
@@ -2065,12 +3429,40 @@ class RunLogWriter:
         # cancel, the writer is closed and deregistered without its last
         # upload, and its stream's next open closes the chapter as interrupted
         closed = False
+        finished = False
         try:
             async with self._lock:
                 if not self._open:
+                    if self._pending_flush:
+                        closed = True
+                        self._last_store_error = None
+                        if await self._flush_pending():
+                            self._durable = True
+                            self._pending_flush = False
+                        finished = True
                     return self._durable
                 closed = True
                 self._durable = await self._close_run(outcome, exit_message, reason)
+                finished = True
+                current = WRITERS.get(self.key)
+                if (
+                    not self._durable
+                    and self._worker is not None
+                    and not self._worker.done()
+                    and (current is self or (current is not None and current.is_opening))
+                ):
+                    self._pending_flush = True
+                    self._pending_since = time.monotonic()
+                    self._stamp = None
+                    self._raise_seq_floor = None
+                    self._debug = lambda _msg: None
+                    self._kf_prev_status = None
+                    self._kf_open.clear()
+                    self._kf_docs.clear()
+                    self._kf_closed.clear()
+                    self._kf_console.clear()
+                    self._kf_by_pipe.clear()
+                    self._kf_chapter = None
         finally:
             if closed:
                 # A close that failed before it closed the writer (writing the
@@ -2080,7 +3472,12 @@ class RunLogWriter:
                 if self._open:
                     self._open = False
                     self._close_spool_handle()
-                await self._tear_down()
+                if finished and self._pending_flush:
+                    # Keep the writer registered and its worker alive to retry;
+                    # signal _ended so wait_ended() callers do not block on recovery.
+                    self._ended.set()
+                else:
+                    await self._tear_down()
         return self._durable
 
     async def _close_run(self, outcome: str, exit_message: str, reason: 'str | None') -> bool:
@@ -2118,16 +3515,9 @@ class RunLogWriter:
         # Seal (closes the handle, records the 'spooled' control entry,
         # queues the upload) and push it to the store NOW — the reader
         # serves the finished run from durable segments, no active tail.
+        self._last_store_error = None
         self._seal_active()
-        drained = await self._drain_uploads()
-        published = await self._write_control()
-        # A drain stopped by a catalog write that failed: the final catalog,
-        # stored now, lists what it uploaded; finishing the drain lets the
-        # spool copies go. A transient catalog failure never leaves a stored
-        # segment listed as only spooled
-        if published and not drained:
-            drained = await self._drain_uploads()
-        return drained and published
+        return await self._flush_pending()
 
     def _close_spool_handle(self) -> None:
         """Close the active spool file's handle, leaving the file on disk."""
@@ -2141,6 +3531,7 @@ class RunLogWriter:
 
     async def _tear_down(self) -> None:
         """Stop the closed writer's worker and drop its registration (``end_run``, after the lock)."""
+        self._pending_flush = False
         if self._worker:
             self._worker.cancel()
             try:
@@ -2160,7 +3551,7 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
-    async def _write_control(self) -> bool:
+    async def _write_control(self, control: Optional[Dict[str, Any]] = None) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
 
@@ -2173,25 +3564,27 @@ class RunLogWriter:
         # Runs force-seal at end_run, so after a run finishes there is no
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
+        target = self._control if control is None else control
         if self._active_path is not None:
-            self._control['active'] = {
-                'id': int(self._control.get('nextSegmentId', 0)),
+            target['active'] = {
+                'id': int(target.get('nextSegmentId', 0)),
                 'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
+                'endTime': target.get('endTime'),
                 'chapterStart': self._active_has_chapter_start,
                 'seq': self._active_start_seq,
             }
         else:
-            self._control.pop('active', None)
+            target.pop('active', None)
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
             await self._store.put_bytes(
                 self._control_path(),
-                json.dumps(self._control, separators=(',', ':'), default=str).encode('utf-8'),
+                dumps_json(target, separators=(',', ':'), default=str).encode('utf-8'),
             )
             return True
         except Exception as e:
+            self._last_store_error = str(e)
             self._debug(f'run-log {self._stream}: control write failed: {e}')
             return False
 
@@ -2251,19 +3644,24 @@ class RunLogReader:
         self._scope_prefix, self._scope_id = scope_paths(owner)
         self._stream = stream_name(project_id, source, run_kind, version)
         self._spool_root = spool_root or process_spool_dir()
+        # How its files are named ('' = plainly): looked up with the catalog (find_log)
+        self._store_tag = ''
+        self._spool_tag = ''
 
     def _spool_path(self, seg_id: int) -> str:
         """Flat spool file for one of this stream's segments (scope-qualified)."""
-        return spool_path(self._spool_root, self._scope_id, self._stream, seg_id)
+        return spool_path(self._spool_root, self._scope_id, self._stream, seg_id, self._spool_tag)
 
     def _control_path(self) -> str:
         """Store path of this stream's control file (scope prefix applied)."""
-        return self._scope_prefix + control_store_path(self._project_id, self._source, self._run_kind, self._version)
+        return self._scope_prefix + control_store_path(
+            self._project_id, self._source, self._run_kind, self._version, self._store_tag
+        )
 
     def _segment_path(self, seg_id: int) -> str:
         """Store path of one sealed segment (scope prefix applied)."""
         return self._scope_prefix + segment_store_path(
-            self._project_id, self._source, self._run_kind, seg_id, self._version
+            self._project_id, self._source, self._run_kind, seg_id, self._version, self._store_tag
         )
 
     # -------------------------------------------------------------------------
@@ -2282,15 +3680,17 @@ class RunLogReader:
             FileNotFoundError: If the stream has no control (never logged).
         """
         writer = WRITERS.get(writer_key(self._scope_id, self._stream))
-        if writer is not None and writer.is_live:
+        if writer is not None and (writer.is_live or writer.has_pending_flush):
+            self._store_tag, self._spool_tag = writer._store_tag, writer._spool_tag
             return writer._control
         # No live writer (or one still opening, whose catalog is not loaded
         # yet): the persisted copy is the stream's history
-        try:
-            raw = await self._store.read(self._control_path())
-        except StorageNotFoundError as exc:
+        self._store_tag, self._spool_tag, raw = await find_log(
+            self._store, self._owner, self._project_id, self._source, self._run_kind, self._version, self._spool_root
+        )
+        if raw is None:
             # Only a missing control means never logged; a failed read propagates.
-            raise FileNotFoundError(f'No run log for stream {self._stream}') from exc
+            raise FileNotFoundError(f'No run log for stream {self._stream}')
         return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
 
     async def pinned_versions(self) -> List[int]:
@@ -2299,15 +3699,19 @@ class RunLogReader:
 
         A pinned run's continuum sits beside the published version's, its
         control file named with the version's segment (``control_store_path``);
-        this lists that directory by name, without reading any file.
+        this lists that directory by name, without reading any file. On a disk
+        that ignores case a version listed here can be another stream's
+        (``find_log``): its own reader then finds no log.
 
         Returns:
             The versions; empty when none was logged (or nothing was).
         """
-        # Step 1: the directory and the base name every control file of this source and run kind starts with
-        published = control_store_path(self._project_id, self._source, self._run_kind)
-        directory = self._scope_prefix + posixpath.dirname(published)
-        pinned = re.compile(re.escape(posixpath.basename(published)[: -len('.json')]) + r'\.v(\d{6})\.json')
+        # Step 1: the directory, and the two names a control file of this source and run kind can start with
+        identity = (self._project_id, self._source, self._run_kind)
+        tagged = control_store_path(*identity, tag=log_tag(self._scope_id, self._project_id, self._source))
+        directory = self._scope_prefix + posixpath.dirname(tagged)
+        bases = (posixpath.basename(path)[: -len('.json')] for path in (control_store_path(*identity), tagged))
+        pinned = re.compile(f'(?:{"|".join(map(re.escape, bases))})' + r'\.v(\d{6})\.json')
 
         # Step 2: the names that are a pinned version's control file
         try:
@@ -2315,7 +3719,7 @@ class RunLogReader:
         except StorageNotFoundError:
             return []
         matches = (pinned.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
-        return sorted(int(match.group(1)) for match in matches if match)
+        return sorted({int(match.group(1)) for match in matches if match})
 
     async def chapters(self) -> Dict[str, Any]:
         """
@@ -2371,6 +3775,11 @@ class RunLogReader:
                 }
             )
         return segments
+
+    @classmethod
+    def _lists(cls, control: Dict[str, Any], seg_id: int) -> bool:
+        """Whether the catalog lists the segment, sealed or active."""
+        return any(int(seg['id']) == seg_id for seg in cls._routable_segments(control))
 
     # -------------------------------------------------------------------------
     # RANGED READ
@@ -2679,7 +4088,9 @@ class RunLogReader:
             'final'.
 
         Raises:
-            FileNotFoundError: When the segment exists in neither location.
+            FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
+            ValueError: When it is not in the spool, and the log's stored catalog is damaged.
+            StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
         """
         limit = int(max_bytes) if max_bytes else CONST_LOG_SEGMENT_FETCH_BYTES
         limit = max(1, min(limit, CONST_LOG_SEGMENT_FETCH_BYTES))
@@ -2717,8 +4128,25 @@ class RunLogReader:
         fallback. Mirrors _read_segment_lines but WITHOUT any line handling.
 
         Raises:
-            FileNotFoundError: When the segment exists in neither location.
+            FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
+            ValueError: When it is not in the spool, and the log's stored catalog is damaged.
+            StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
         """
+        # Found with the catalog: how this stream's files are named
+        try:
+            control = await self._load_control()
+        except (FileNotFoundError, ValueError):
+            # The store took no catalog of the run, or holds a damaged one: the names are found all the same
+            control = {}
+        except StorageError:
+            # The store cannot be read: a file in the spool is served when it can only be this stream's
+            tag = own_spool_tag(
+                self._owner, self._project_id, self._source, self._run_kind, self._version, self._spool_root, seg_id
+            )
+            if tag is None:
+                raise
+            self._spool_tag, control = tag, {}
+
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
             LEASES.acquire(local_path)
@@ -2730,9 +4158,17 @@ class RunLogReader:
             finally:
                 LEASES.release(local_path)
 
+        # In the spool these names are this stream's alone. In the store another one, whose catalog could not be
+        # stored, may have left segments under them: there only those the catalog lists are this stream's
+        if not self._lists(control, seg_id):
+            # It may have been stored, and have left the spool, since the catalog was read
+            control = await self._load_control()
+        if not self._lists(control, seg_id):
+            raise FileNotFoundError(f'segment {seg_id} is not in the log {self._stream}')
         try:
             raw = await self._store.read(self._segment_path(seg_id))
-        except Exception as e:
+        except StorageNotFoundError as e:
+            # Only a missing file is a missing segment: any other failure of the store is raised as it is
             raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from e
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
 
@@ -2762,11 +4198,13 @@ class RunLogReader:
         """
         key = writer_key(self._scope_id, self._stream)
         async with stream_lock(key):
-            # Read under the lock: a writer still opening has not read its
-            # catalog (its open waits for this lock), and one closed has stored
-            # its last, so only a live writer's catalog is newer than the store's
+            # Read under the lock: a writer still opening waits for this lock,
+            # so walk its _pending_prev chain to reach any pending predecessor
+            # before the replacement can adopt its unpersisted catalog/queue.
             writer = WRITERS.get(key)
-            if writer is not None and writer.is_live:
+            while writer is not None and not (writer.is_live or writer.has_pending_flush):
+                writer = getattr(writer, '_pending_prev', None)
+            if writer is not None and (writer.is_live or writer.has_pending_flush):
                 return await self._delete_locked(writer._control, before_time, delete_all, writer)
             control = await self._load_control()
             return await self._delete_locked(control, before_time, delete_all, None)
@@ -2779,6 +4217,8 @@ class RunLogReader:
         writer: Optional['RunLogWriter'],
     ) -> Dict[str, Any]:
         """Perform the delete against a held control state (see delete())."""
+        if writer is not None:
+            self._store_tag, self._spool_tag = writer._store_tag, writer._spool_tag
         segments: List[Dict[str, Any]] = control.get('segments', [])
         to_drop: List[Dict[str, Any]] = []
 
@@ -2787,56 +4227,156 @@ class RunLogReader:
         elif before_time is not None:
             to_drop = [seg for seg in segments if (seg.get('endTime') or 0) < before_time]
 
+        async def _persist_control(state: Optional[Dict[str, Any]] = None) -> None:
+            if writer is not None:
+                if not await writer._write_control(state):
+                    detail = writer._last_store_error or 'control write failed'
+                    raise StorageError(f'Failed to write run-log control for {self._stream}: {detail}')
+                return
+            await self._store.put_bytes(
+                self._control_path(),
+                dumps_json(control if state is None else state, separators=(',', ':'), default=str).encode('utf-8'),
+            )
+
+        def _apply_dropped(
+            target: Dict[str, Any], dropped_segs: List[Dict[str, Any]], chapter_cutoff: Optional[float]
+        ) -> None:
+            dropped_ids = {int(seg['id']) for seg in dropped_segs}
+            for seg in dropped_segs:
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            target['segments'] = [seg for seg in target.get('segments', []) if int(seg['id']) not in dropped_ids]
+            # The horizon is the first seq still held, as retention sets it
+            # (RunLogWriter._apply_retention): a read from inside the dropped range
+            # is told where the kept events begin
+            if dropped_segs and target['segments']:
+                first_held = int(target['segments'][0].get('seq') or 0)
+                target['horizonSeq'] = max(int(target.get('horizonSeq', 0)), first_held)
+            if chapter_cutoff is not None:
+                target['chapters'] = [
+                    ch for ch in target.get('chapters', []) if (ch.get('endTime') or time.time()) >= chapter_cutoff
+                ]
+            target['startTime'] = target['segments'][0].get('startTime') if target['segments'] else None
+
+        # Delete uploaded store objects (and the control file for delete_all) before
+        # dropping local spools or tearing down a pending-flush writer, so a store
+        # refusal leaves both the catalog and unuploaded spool data intact.
+        dropped: List[Dict[str, Any]] = []
+        first_error: Optional[Exception] = None
         for seg in to_drop:
+            if seg.get('state') != 'uploaded':
+                continue
             seg_id = int(seg['id'])
-            if seg.get('state') == 'uploaded':
-                try:
-                    await self._store.delete(self._segment_path(seg_id))
-                except Exception:
-                    pass
+            try:
+                await self._store.delete(self._segment_path(seg_id))
+            except StorageNotFoundError:
+                pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing segment {seg_id}: {exc}')
+                first_error = exc
+                break
             LEASES.delete(self._spool_path(seg_id))
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), int(seg.get('seq') or 0))
+            dropped.append(seg)
 
-        control['segments'] = [seg for seg in segments if seg not in to_drop]
-        # The horizon is the first seq still held, as retention sets it
-        # (RunLogWriter._apply_retention): a read from inside the dropped range
-        # is told where the kept events begin
-        if to_drop and control['segments']:
-            first_held = int(control['segments'][0].get('seq') or 0)
-            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), first_held)
+        if first_error is None and delete_all:
+            # Record explicit delete-all evidence before removing the control file so
+            # startup recovery distinguishes deleted streams from never-published first runs
+            # and never attaches deleted history to a new stream incarnation.
+            tombstone_path = self._scope_prefix + delete_tombstone_path(
+                self._project_id, self._source, self._run_kind, self._version, self._store_tag
+            )
+            try:
+                prior_ids, _prior_at = await _read_delete_tombstone(self._store, tombstone_path)
+                deleted_ids = list(prior_ids)
+                old_sid = control.get('streamId')
+                if isinstance(old_sid, str) and old_sid and old_sid not in prior_ids:
+                    deleted_ids.append(old_sid)
+                tombstone_payload = {
+                    'deletedStreamIds': deleted_ids,
+                    'deletedAt': time.time(),
+                }
+                await self._store.put_bytes(
+                    tombstone_path,
+                    dumps_json(tombstone_payload, separators=(',', ':')).encode('utf-8'),
+                )
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed writing delete tombstone: {exc}')
+                first_error = exc
 
-        if delete_all:
-            control['chapters'] = []
-            control['startTime'] = None
+        if first_error is None and delete_all:
             try:
                 await self._store.delete(self._control_path())
-            except Exception:
+            except StorageNotFoundError:
                 pass
-            # A live writer keeps running: its next control write recreates a
-            # fresh-but-empty ledger for the ongoing run.
-        else:
-            cutoff = before_time or 0
-            control['chapters'] = [
-                ch for ch in control.get('chapters', []) if (ch.get('endTime') or time.time()) >= cutoff
-            ]
-            control['startTime'] = control['segments'][0].get('startTime') if control['segments'] else None
-            if writer is not None:
-                await writer._write_control()
-            else:
-                try:
-                    await self._store.put_bytes(
-                        self._control_path(),
-                        json.dumps(control, separators=(',', ':'), default=str).encode('utf-8'),
-                    )
-                except Exception:
-                    pass
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed removing control file: {exc}')
+                first_error = exc
 
+        if first_error is not None:
+            if dropped:
+                _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                try:
+                    await _persist_control()
+                except Exception as exc:
+                    _warn(f'Run-log delete of {self._stream} failed updating control file after partial delete: {exc}')
+            raise first_error
+
+        if delete_all:
+            active_spool_path: Optional[str] = None
+            if writer is not None and writer.is_live:
+                active_spool_path = writer._discard_active_segment()
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
+            active = control.pop('active', None)
+            if isinstance(active, dict) and active.get('id') is not None:
+                LEASES.delete(self._spool_path(int(active['id'])))
+            if active_spool_path is not None:
+                LEASES.delete(active_spool_path)
+            _apply_dropped(control, to_drop, None)
+            control['chapters'] = []
+            control['startTime'] = None
+            if writer is not None and writer.has_pending_flush:
+                writer._pending_flush = False
+                writer._upload_queue.clear()
+                await writer._tear_down()
+            elif writer is not None and writer.is_live:
+                # A live writer keeps running under a fresh stream incarnation and segment id so
+                # later appends open a fresh spool file and keyframe under the new streamId.
+                if active is not None or active_spool_path is not None:
+                    control['nextSegmentId'] = int(control.get('nextSegmentId', 0)) + 1
+                control['streamId'] = uuid.uuid4().hex
+        else:
+            candidate = dict(control)
+            _apply_dropped(candidate, to_drop, before_time or 0)
+            try:
+                await _persist_control(candidate)
+            except Exception as exc:
+                _warn(f'Run-log delete of {self._stream} failed writing control file: {exc}')
+                if dropped:
+                    _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
+                raise
+            _apply_dropped(control, to_drop, before_time or 0)
+            for seg in to_drop:
+                if seg.get('state') != 'uploaded':
+                    LEASES.delete(self._spool_path(int(seg['id'])))
+
+        # A live writer keeps running, and keeps its file names: its
+        # fresh-but-empty ledger is stored before the lock is let go, so no
+        # other stream finds the names free meanwhile (find_log)
+        if delete_all and writer is not None and writer.is_live:
+            await writer._write_control()
         return {'deletedSegments': len(to_drop)}
 
 
 # =============================================================================
 # INTERNAL HELPERS
 # =============================================================================
+
+
+def _level_rank(level: Any) -> int:
+    """Where a trace level stands, from the least detailed; a word that is none of them counts as the least."""
+    name = str(level).lower()
+    return TRACE_LEVELS.index(name) if name in TRACE_LEVELS else 0
 
 
 def _lifecycle_event(action: str, **fields: Any) -> Dict[str, Any]:

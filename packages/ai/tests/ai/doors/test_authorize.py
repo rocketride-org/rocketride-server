@@ -115,7 +115,7 @@ class _Task:
 
 
 #: A person's control (Dave's Play), a team deployment's, and Alice's own run with no caller.
-DAVE_PLAY = SimpleNamespace(owner_type='user', owner_id='dave', control_id='ctl-dave', key='=control/d', rung='spec')
+DAVE_PLAY = SimpleNamespace(owner_type='user', owner_id='dave', control_id='ctl-dave', key='=control/d', rung='me')
 TEAM_RUN = SimpleNamespace(owner_type='team', owner_id='team-dev', control_id='ctl-team', key='=control/t', rung='team')
 ALICE_RUN = SimpleNamespace(owner_type='user', owner_id='alice', control_id='ctl-alice', key='=control/a', rung='me')
 
@@ -399,7 +399,7 @@ async def test_the_audit_entry_carries_ids_and_words_only():
         'actor_user_id': '',
         'door': 'files',
         'control_id': 'ctl-1',
-        'rung': '@spec',
+        'rung': '@me',
         'limits': DELEGATED,
         'owner_kind': 'user',
         'owner_id': 'alice',
@@ -416,7 +416,7 @@ async def test_the_audit_entry_carries_ids_and_words_only():
                 'id': 'team-dev',
                 'how': 'named_team',
                 'control_id': 'ctl-1',
-                'rung': '@spec',
+                'rung': '@me',
             },
             'why': {'reason': 'not_team_member'},
         }

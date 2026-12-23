@@ -85,26 +85,28 @@ are addressed by name, so there is no per-run key to copy. See
 
 ### How do I set up credentials for an integration node?
 
-Call the `list_integrations` MCP tool bare for the status of every
-integration, and with a `name` for its detail: a node that runs on a connection
-says whether you have one and where to add it; a node that takes its secret in
-its own setting (`set on the node`) names each secret setting by title and
-path. `list_integrations` returns no secret values (a pipeline you send to
-`validate_pipeline` can still hold a secret setting), and nothing fills a
-`${...}` placeholder in a pipeline. See
+A node that reaches an outside service names a connection in its config
+(`"connection": "<name>"`), and you, your home team or your workspace add a
+connection of its type by that name in Settings > Agent Connections; see
+[Agent Connections](/concepts/how-agents-run#agent-connections). Call the
+`list_integrations` MCP tool bare for the status of every integration, and with
+a `name` for its detail: it gives the type's standard name (`connectionName`),
+whether that name finds a connection for you, and where to add one. It returns
+no secret values, and nothing fills a `${...}` placeholder in a pipeline. See
 [its reference entry](/connect/mcp/http/tools#list_integrations).
 
 ### Why are my replayed traces empty?
 
-The run started with `pipelineTraceLevel: 'none'`: chapters and console
-output survive, traces don't. Start with `summary` (or `full` when
+The run started with `pipelineTraceLevel: 'none'`, and no request in it asked
+for a level of its own: chapters and console output survive, traces don't.
+Start with `summary` (or `full` when
 debugging). See [run logs](/clients/python/logs) and the
 [MCP replay tools](/connect/mcp/http/tools#replay-past-runs).
 
 ### How long are run logs kept?
 
-7 days for dev runs, 30 days for deployments, on a bounded log ring,
-evicted earlier under storage pressure. See [run logs](/clients/python/logs).
+30 days for every run, on a bounded log ring, evicted earlier under storage
+pressure. See [run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 

@@ -207,14 +207,55 @@ inline static bool graphNextLinkMalformed(
            !page.has_string_field(U_STRING_T("@odata.nextLink"));
 }
 
+/// A part of a URL (its scheme or host) in lower case, for comparing without
+/// case
+inline static Text graphLower(const utility::string_t &part) noexcept {
+    Text lower(part);
+    lower.lowerCase();
+    return lower;
+}
+
+/// The port a URL names, or its scheme's own when it names none: 443 for
+/// https, 80 for http
+inline static int graphPort(const web::uri &uri) noexcept {
+    if (uri.port() > 0) return uri.port();
+    const Text scheme = graphLower(uri.scheme());
+    if (scheme == "https") return 443;
+    if (scheme == "http") return 80;
+    return -1;
+}
+
+/// A URL's origin, scheme://host:port, for an error: never its user info,
+/// path or query, which may carry a credential
+inline static Text graphOrigin(const web::uri &uri) noexcept {
+    return _ts(graphLower(uri.scheme()), "://", graphLower(uri.host()), ":",
+               graphPort(uri));
+}
+
+/// Whether two URLs share an origin: the same scheme and host, each compared
+/// without case, and the same port
+inline static bool graphSameOrigin(const web::uri &one,
+                                   const web::uri &other) noexcept {
+    return graphLower(one.scheme()) == graphLower(other.scheme()) &&
+           graphLower(one.host()) == graphLower(other.host()) &&
+           graphPort(one) == graphPort(other);
+}
+
 /// A client on a URL Graph handed back (a next page's link, a download or an
 /// upload link): an absolute http(s) URL that parses, checked before cpprest
 /// is given it, since it throws on one that does not and every caller is
 /// noexcept. The error names what the link was, never the link: a download
-/// or upload link carries its own credential
+/// or upload link carries its own credential.
+///
+/// With an origin, the link must be on it, or no client is built. A next
+/// page's link is requested with the access token, so it is held to the
+/// Graph origin the node's own requests use: a link on another scheme, host
+/// or port is refused, and the error names the link's origin, never its path
+/// or query
 inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
     const utility::string_t &link, TextView what,
-    const http_client_config &config = http_client_config()) noexcept {
+    const http_client_config &config = http_client_config(),
+    const web::uri *origin = nullptr) noexcept {
     try {
         if (link.empty() || !web::uri::validate(link))
             return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
@@ -225,6 +266,12 @@ inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
             uri.host().empty())
             return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
                          "that is not an http(s) URL");
+        if (origin && !graphSameOrigin(uri, *origin))
+            return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
+                         "on", graphOrigin(uri), "and not on",
+                         graphOrigin(*origin),
+                         "- it is not followed, so the access token is not "
+                         "sent there");
         return std::make_shared<http_client>(uri, config);
     } catch (...) {
         return APERR(Ec::InvalidUrl, "Microsoft Graph handed back", what,
@@ -382,29 +429,34 @@ inline static bool isTerminalFailure(const Error &failed) noexcept {
 }
 
 struct MsConfig {
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		The node's own tenant setting: the directory this source reads,
+    ///		which keys the endpoint's state (getConfigSubKey). It is never
+    ///		where the app signs in: the connection's tenant is, and a
+    ///		connection for another tenant is refused
+    //-------------------------------------------------------------------------
     Text m_tenantId;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		The app registration, as the connection holds it: the tenant the
+    ///		app belongs to, where it signs in, and its client id and secret
+    //-------------------------------------------------------------------------
+    Text m_connectionTenant;
     Text m_clientId;
     Text m_clientSecret;
     time_t m_expires_at;
 
     //-------------------------------------------------------------------------
     /// @details
-    ///		WHERE THE APP REGISTRATION CAME FROM. False is the node's own
-    ///		settings, which is what every stored pipeline has and the default
-    ///		the form writes; true is a connection, fetched by the endpoint
-    ///		with the engine's credential call
-    //-------------------------------------------------------------------------
-    bool m_fromConnection = false;
-
-    //-------------------------------------------------------------------------
-    /// @details
     ///		GUARDS THE APP REGISTRATION ABOVE, because one MsConfig is SHARED:
     ///		createClient hands every client of an endpoint the same config, and
     ///		each client has its own token lock, so that lock serialises nothing
-    ///		between them. In connection mode the endpoint's fetch WRITES the
-    ///		client id and secret while another client may be reading them to
-    ///		sign in, which is a data race on two Text members - a torn read at
-    ///		best, a freed buffer at worst.
+    ///		between them. The endpoint's fetch from its connection WRITES the
+    ///		tenant, client id and secret while another client may be reading
+    ///		them to sign in, which is a data race on Text members - a torn read
+    ///		at best, a freed buffer at worst.
     ///
     ///		So the fetch assigns under this lock and the sign-in copies out
     ///		under it. The order is always fetch-then-sign-in, never the
@@ -415,8 +467,8 @@ struct MsConfig {
 
     //-------------------------------------------------------------------------
     /// @details
-    ///		FETCHES THE CONNECTION AGAIN, set by the endpoint in connection
-    ///		mode and empty otherwise.
+    ///		FETCHES THE CONNECTION AGAIN, set by the endpoint when it is
+    ///		configured and emptied when it ends.
     ///
     ///		The sign-in calls it before it takes the token lock, so a secret
     ///		rotated between two sign-ins is picked up, and so that the
@@ -447,8 +499,9 @@ struct MsConfig {
     ///		Boolean
     //-------------------------------------------------------------------------
     bool isValid() {
-        // The application signs in as itself: tenant, client and secret
-        return !m_tenantId.empty() && !m_clientId.empty() &&
+        // The application signs in as itself, at its connection's tenant,
+        // with its client id and secret
+        return !m_connectionTenant.empty() && !m_clientId.empty() &&
                !m_clientSecret.empty();
     }
 };
@@ -484,13 +537,13 @@ private:
     /// @details
     ///		status code of the response
     //-------------------------------------------------------------------------
-    web::http::status_code m_statusCode;
+    web::http::status_code m_statusCode{};
 
     //-------------------------------------------------------------------------
     /// @details
     ///		specifies if the request is delta or full
     //-------------------------------------------------------------------------
-    bool m_isDelta;
+    bool m_isDelta{};
 
     //-------------------------------------------------------------------------
     /// @details
@@ -564,6 +617,19 @@ public:
 
 protected:
     http_client_config getHttpConfig() { return m_msConfig->m_http_config; }
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		A client on a next page's link Graph handed back, carrying the
+    ///		access token: only on the origin of this node's own Graph client,
+    ///		refused on any other (graphClient)
+    ///	@param[in]	link
+    ///		The @odata.nextLink as Graph wrote it
+    ///	@returns
+    ///		The client, or the refusal
+    //-------------------------------------------------------------------------
+    ErrorOr<std::shared_ptr<http_client>> nextPageClient(
+        const utility::string_t &link) noexcept;
 
     // Template function to extract data from an HTTP response and handle errors
     template <typename T, typename F>

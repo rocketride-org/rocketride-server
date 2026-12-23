@@ -9,6 +9,7 @@ so the test writes nothing into the source tree.
 import asyncio
 import contextlib
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -216,11 +217,12 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
 
     client = await _connect(server['uri'], on_event)
     try:
-        # Its own run on its own engine, never an earlier test's control. use()
+        # Its own run on its own engine (isolated: the engine's own status and
+        # output reach its caller), never an earlier test's control. use()
         # answers once the run confirmed running, so the text below always
         # reaches a running task
         pipeline = _pipeline(server['provider'])
-        started = await client.use(pipeline=pipeline)
+        started = await client.use(pipeline=pipeline, args=['--isolated'])
         assert started['converged'] == 'started', started
         token = started['token']
         await client.add_monitor({'token': token}, ['output'])
@@ -281,13 +283,13 @@ def _dump_lines(lines):
             ['Application caught unhandled SEH exception: 0xc0000005'],
             ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
         ),
-        # abort: on Windows the engine's abort handler reports it itself. Elsewhere abort() raises SIGABRT
-        # again once the handler returns, racing the engine's signal listener thread that writes >EXIT:
-        # Linux raises it at once, so the server reads the signal; macOS waits 10 ms, so the engine mostly wins
+        # abort: on Windows the engine's abort handler reports it itself. Elsewhere the signal handler
+        # holds the crashing thread until the listener drains OutputSink and writes >EXIT*Crash, so the
+        # engine reports the full signal line rather than racing abort()'s SIG_DFL re-raise.
         (
             'abort',
             ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
-            ['Application received system signal: SIGABRT: Abnormal termination (6)', 'SIGABRT (code 6)'],
+            ['Application received system signal: SIGABRT: Abnormal termination (6)'],
         ),
         # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
         # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
@@ -356,12 +358,40 @@ async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
     """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
     client = await _connect(server['uri'], None)
     try:
-        # A folder the engine's own folder lacks; no space, which the server would split on
+        # A folder the engine's own folder lacks; no space, which the server would split on. Isolated, so the
+        # run's own arguments reach its engine
         with pytest.raises(RuntimeError) as stopped:
-            await client.use(pipeline=_pipeline(server['provider']), args=['--log.file=missing/task.log'])
+            await client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--log.file=missing/task.log'])
         assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
     finally:
         await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
+    """Verify --log.file writes engine logs to the file while monitor protocol frames stay on stdout (R14-C02-08-b1)."""
+    log_file = tmp_path / 'engine.log'
+    # pipeline_arg_tokens runs shlex.split only when ' ' is in the arg; quoting a
+    # space-free Windows path leaves literal single quotes in argv.
+    log_arg = f'--log.file={log_file}'
+    if ' ' in log_arg:
+        log_arg = shlex.quote(log_arg)
+    client = await _connect(server['uri'], None)
+    try:
+        run = await asyncio.wait_for(
+            client.use(pipeline=_pipeline(server['provider']), args=[log_arg]),
+            timeout=30,
+        )
+        await client.terminate(run['token'])
+    finally:
+        await client.disconnect()
+    assert log_file.exists(), server['log'].read_text(errors='replace')
+    contents = log_file.read_text(errors='replace')
+    assert contents.strip(), 'Expected engine logs to be written to --log.file'
+    for line in contents.splitlines():
+        assert not line.startswith(('>JOB*', '>SVC*', '>CHN*', '>EXIT*')), (
+            f'Protocol frame leaked to log file: {line!r}'
+        )
 
 
 @pytest.mark.asyncio

@@ -6,8 +6,8 @@
 /**
  * Account module shared sub-components, constants, and helper functions.
  *
- * These small presentational primitives (Btn, Badge, Avatar, Modal, etc.)
- * are used across all AccountView tab panels. Keeping them in a single
+ * These small presentational primitives (Badge, Avatar, PermGrid,
+ * PersonRow) are used across the account panels. Keeping them in a single
  * file avoids circular imports and makes it easy to find every reusable piece.
  *
  * All styles delegate to commonStyles where possible; only account-specific
@@ -16,7 +16,9 @@
 
 import React from 'react';
 import type { CSSProperties } from 'react';
+import { showToast } from '../../../components/toast/Toast';
 import { commonStyles } from '../../../themes/styles';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 
 // =============================================================================
 // HELPERS
@@ -76,25 +78,6 @@ export function parseWireDate(iso: string): Date {
 	return new Date(trimmed);
 }
 
-/**
- * Converts an ISO timestamp (or null) into a human-readable relative time
- * string such as "Just now", "5m ago", "3h ago", or "2d ago". Parses through
- * {@link parseWireDate}, so zone-less UTC wire values read correctly.
- *
- * @param iso - An ISO 8601 date string, or null / undefined for never.
- * @returns A concise relative time string.
- */
-export function relativeTime(iso: string | null): string {
-	if (!iso) return 'Never';
-	const diff = Date.now() - parseWireDate(iso).getTime();
-	const m = Math.floor(diff / 60000);
-	if (m < 1) return 'Just now';
-	if (m < 60) return `${m}m ago`;
-	const h = Math.floor(m / 60);
-	if (h < 24) return `${h}h ago`;
-	return `${Math.floor(h / 24)}d ago`;
-}
-
 // =============================================================================
 // CONSTANTS
 // =============================================================================
@@ -131,50 +114,8 @@ export const PERMS = [
 	{ key: 'team.admin', desc: 'Manage team members' },
 ];
 
-/**
- * Predefined expiry duration options for API key creation.
- * `days: null` represents "no expiry".
- */
-export const EXPIRY_OPTS = [
-	{ label: '30 days', days: 30 },
-	{ label: '90 days', days: 90 },
-	{ label: '1 year', days: 365 },
-	{ label: 'No expiry', days: null },
-];
-
-// =============================================================================
-// ELEMENT STYLES
-// =============================================================================
-
-/**
- * Account-specific layout tokens that have no common equivalent.
- * All generic styles (card, button, input, badge, etc.) come from commonStyles.
- */
-export const S = {
-	// ── Row list layout ──────────────────────────────────────────────────────
-	/** Vertical flex container that stacks row items without gaps. */
-	rowList: { display: 'flex', flexDirection: 'column' as const } as CSSProperties,
-	/** A single data row with horizontal layout, gap, padding, and a bottom border. */
-	rowItem: { display: 'flex', alignItems: 'center', gap: 11, padding: '11px 18px', borderBottom: '1px solid var(--rr-border)', transition: 'background 0.1s' } as CSSProperties,
-	/** Flex-growing info column inside a row item. */
-	rowInfo: { flex: 1, minWidth: 0 } as CSSProperties,
-	/** Primary text label within a row item. */
-	rowName: { fontSize: 12, fontWeight: 500, color: 'var(--rr-text-primary)', marginBottom: 2 } as CSSProperties,
-	/** Right-aligned action button cluster inside a row item. */
-	rowActions: { display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 } as CSSProperties,
-
-	// ── Form fields ──────────────────────────────────────────────────────────
-	/** Two-column grid layout for side-by-side form fields. */
-	fieldRow: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 } as CSSProperties,
-	/** Single form field wrapper with bottom margin. */
-	field: { marginBottom: 14 } as CSSProperties,
-	/** Uppercase label above a form field — delegates to commonStyles. */
-	fieldLabel: { ...commonStyles.labelUppercase, marginBottom: 6 } as CSSProperties,
-
-	// ── Permissions ──────────────────────────────────────────────────────────
-	/** Wrapping flex row for permission pills. */
-	perms: { display: 'flex', flexWrap: 'wrap' as const, gap: 3, marginTop: 4 } as CSSProperties,
-};
+/** The permissions a person or key gets on a team unless someone picks others. */
+export const DEFAULT_TEAM_PERMS = ['task.control', 'task.monitor'];
 
 // =============================================================================
 // BADGE
@@ -203,35 +144,6 @@ export const Badge: React.FC<{ variant: 'active' | 'admin' | 'member' | 'pending
 		{children}
 	</span>
 );
-
-// =============================================================================
-// PERM PILL
-// =============================================================================
-
-/**
- * Renders a single permission string as a compact colored pill.
- * "admin" and wildcard "*" permissions use the brand orange; all others use blue.
- *
- * @param perm - The permission key string to display.
- */
-export const PermPill: React.FC<{ perm: string }> = ({ perm }) => {
-	// Distinguish elevated permissions (admin/*) from standard capability flags.
-	const isAdmin = perm === 'team.admin' || perm === 'org.admin' || perm === '*';
-	return (
-		<span
-			style={{
-				...commonStyles.badge,
-				padding: '1px 6px',
-				borderRadius: 3,
-				color: isAdmin ? 'var(--rr-brand)' : 'var(--rr-color-info)',
-				border: `1px solid ${isAdmin ? 'var(--rr-brand)' : 'var(--rr-color-info)'}`,
-				background: 'var(--rr-bg-surface-alt)',
-			}}
-		>
-			{PERM_DISPLAY[perm] ?? perm}
-		</span>
-	);
-};
 
 // =============================================================================
 // AVATAR
@@ -264,144 +176,72 @@ export const Avatar: React.FC<{ name: string; email?: string; size?: number; squ
 );
 
 // =============================================================================
-// ROW ICON
-// =============================================================================
-
-/**
- * A small square icon container used at the leading edge of a row item.
- * Wraps any inline content (emoji, SVG, text) in a consistent sized box.
- *
- * @param children - Icon content (emoji, SVG, or text).
- */
-export const RowIcon: React.FC<{ children: React.ReactNode }> = ({ children }) => <div style={{ ...commonStyles.iconBox, width: 28, height: 28, borderRadius: 6, background: 'var(--rr-bg-surface-alt)', border: '1px solid var(--rr-border)', fontSize: 13 }}>{children}</div>;
-
-// =============================================================================
-// MODAL SHELL
-// =============================================================================
-
-/**
- * A reusable overlay modal shell with a title bar, scrollable body, and
- * footer action row. Uses commonStyles.modalOverlay for the backdrop.
- *
- * @param title    - Text shown in the modal header.
- * @param onClose  - Called when the user clicks the close button.
- * @param footer   - Action buttons rendered in the modal footer.
- * @param children - Body content rendered inside the modal.
- */
-export const Modal: React.FC<{ title: string; onClose: () => void; footer: React.ReactNode; children: React.ReactNode }> = ({ title, onClose, footer, children }) => (
-	/* Backdrop is inert: dismissal is deliberate-only (close button / footer
-	   actions) per the 2026-07-08 design decision — outside clicks must NOT close. */
-	<div style={commonStyles.modalOverlay}>
-		<div style={commonStyles.modalDialog}>
-			<div style={commonStyles.modalHeader}>
-				<span style={{ fontSize: 14, fontWeight: 700, color: 'var(--rr-text-primary)' }}>{title}</span>
-				<button
-					onClick={onClose}
-					style={{
-						...commonStyles.buttonSecondary,
-						border: 'none',
-						background: 'transparent',
-						padding: 0,
-						fontSize: 17,
-						lineHeight: 1,
-						color: 'var(--rr-text-secondary)',
-					}}
-				>
-					&#x2715;
-				</button>
-			</div>
-			<div style={commonStyles.modalBody}>{children}</div>
-			<div style={commonStyles.modalFooter}>{footer}</div>
-		</div>
-	</div>
-);
-
-// =============================================================================
 // PERM CHECKBOX GRID
 // =============================================================================
 
 /**
- * An interactive 2-column grid of permission checkboxes.
- * Clicking a cell toggles the corresponding permission key in the `value` array.
+ * The permissions as the shell's multi-select ToggleGroup, one per known
+ * permission, each with the permission's display name as its tooltip.
  *
  * @param value    - The currently selected permission keys.
  * @param onChange - Called with the updated array after each toggle.
+ * @param autoFocus - Focus the grid when it opens.
  */
-export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void }> = ({ value, onChange }) => {
-	/** Toggles a single permission key in or out of the selection array. */
-	const toggle = (key: string) => {
-		const next = value.includes(key) ? value.filter((p) => p !== key) : [...value, key];
-		onChange(next);
-	};
-	return (
-		<div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-			{PERMS.map(({ key, desc }) => {
-				const checked = value.includes(key);
-				// Admin permission uses orange highlight; capability flags use blue.
-				const isAdmin = key === 'team.admin';
-				const accent = isAdmin ? 'var(--rr-brand)' : 'var(--rr-color-info)';
-				return (
-					<div
-						key={key}
-						onClick={() => toggle(key)}
-						style={{
-							display: 'flex',
-							alignItems: 'center',
-							gap: 7,
-							padding: '7px 9px',
-							background: checked ? 'var(--rr-bg-list-active)' : 'var(--rr-bg-surface-alt)',
-							border: `1px solid ${checked ? accent : 'var(--rr-border)'}`,
-							borderRadius: 5,
-							cursor: 'pointer',
-							transition: 'border-color 0.12s',
-						}}
-					>
-						{/* Custom checkbox square */}
-						<div
-							style={{
-								width: 13,
-								height: 13,
-								borderRadius: 3,
-								flexShrink: 0,
-								display: 'flex',
-								alignItems: 'center',
-								justifyContent: 'center',
-								fontSize: 9,
-								border: `1px solid ${checked ? accent : 'var(--rr-border-input)'}`,
-								background: checked ? accent : 'var(--rr-bg-input)',
-								color: 'var(--rr-fg-button)',
-							}}
-						>
-							{checked && '\u2713'}
-						</div>
-						<div>
-							<div style={{ fontSize: 11, fontWeight: 500, color: checked ? 'var(--rr-fg-button)' : 'var(--rr-text-primary)' }}>{PERM_DISPLAY[key] || key}</div>
-							<div style={{ fontSize: 10, color: checked ? 'var(--rr-fg-button)' : 'var(--rr-text-secondary)', opacity: checked ? 0.8 : 1 }}>{desc}</div>
-						</div>
-					</div>
-				);
-			})}
+export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void; autoFocus?: boolean }> = ({ value, onChange, autoFocus }) => (
+	<ToggleGroup
+		multi
+		wrap
+		autoFocus={autoFocus}
+		aria-label="Permissions"
+		options={PERMS.map(({ key, desc }) => ({ id: key, label: desc, title: PERM_DISPLAY[key] ?? key }))}
+		values={value}
+		onToggle={(key) => onChange(value.includes(key) ? value.filter((p) => p !== key) : [...value, key])}
+	/>
+);
+
+// =============================================================================
+// PERSON ROW
+// =============================================================================
+
+/** One person: initials, name with "(you)" and a role pill, the email under it, then what is on the right. */
+export const PersonRow: React.FC<{ name: string; email?: string; you?: boolean; role?: string; invited?: boolean; children?: React.ReactNode }> = ({ name, email, you, role, invited, children }) => (
+	<div className="rr-set-person">
+		<span className={`rr-set-av${invited ? ' is-invited' : ''}`} aria-hidden="true">
+			{initials(name, email ?? '')}
+		</span>
+		<div className="rr-set-pmain">
+			<div className="rr-set-pname">
+				<span>{name || email}</span>
+				{you && <span className="rr-set-you">(you)</span>}
+				{role && <span className="rr-set-role">{role}</span>}
+			</div>
+			{email && <span className="rr-set-mail">{email}</span>}
 		</div>
-	);
-};
-
-// =============================================================================
-// EXPIRY SELECTOR
-// =============================================================================
-
-/**
- * A segmented control for selecting an API key expiry duration.
- * Uses commonStyles.toggleButton pattern for consistent toggle styling.
- *
- * @param value    - Currently selected duration in days, or null for no expiry.
- * @param onChange - Called with the newly selected duration.
- */
-export const ExpiryOpts: React.FC<{ value: number | null; onChange: (v: number | null) => void }> = ({ value, onChange }) => (
-	<div style={commonStyles.toggleGroup}>
-		{EXPIRY_OPTS.map(({ label, days }) => (
-			<button type="button" key={label} onClick={() => onChange(days)} style={commonStyles.toggleButton(value === days)}>
-				{label}
-			</button>
-		))}
+		{children}
 	</div>
 );
+
+// =============================================================================
+// ATTEMPT
+// =============================================================================
+
+/** What a failed change says when the server gave no reason. */
+export const CHANGE_FAILED = 'That could not be changed. Try again.';
+
+/**
+ * Runs a change and says how it went.
+ *
+ * @param action - The change.
+ * @param done - The toast after it.
+ * @returns True when it went.
+ */
+export async function attempt(action: () => Promise<unknown>, done: string): Promise<boolean> {
+	try {
+		await action();
+		if (done) showToast(done);
+		return true;
+	} catch (err) {
+		showToast(err instanceof Error && err.message ? err.message : CHANGE_FAILED);
+		return false;
+	}
+}
