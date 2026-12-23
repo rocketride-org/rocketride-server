@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { Identity, type IdentityMode } from './identity.ts';
 import { appReporter, clearTelemetryOnSignOut, getReporter, initTelemetryHost, knownSignedOutForTests, loadTransportForTests, markTelemetrySignedIn, resetTelemetryHostForTests, setPageActive, setTelemetryIdentity, shellReporter, telemetryAppStamp, dropTelemetryHold, peekQueuedCaptures, trackConsentShown } from './host.ts';
 import { HOLD_STORAGE_KEY } from './sdkQueue.ts';
-import { consentStore, withdrawConsent } from './consentState.ts';
+import { consentStore, watchConsentStorage, withdrawConsent } from './consentState.ts';
 import { resetDevGateForTests } from '../util/devGate.ts';
 
 /** Run `fn` with the given globals installed, restoring the originals after. */
@@ -426,6 +426,21 @@ test('a withdrawal before the transport chunk is in removes the held events and 
 		assert.equal(peekQueuedCaptures().length, 1, 'the event itself still goes out, without storage');
 	});
 	resetTelemetryHostForTests();
+});
+
+test('a page restored by Back keeps an unsaved no, and asks again after an unsaved yes', async (t) => {
+	t.after(() => consentStore.reload());
+	const on: Record<string, (e: { persisted: boolean }) => void> = {};
+	await withGlobals({ window: { addEventListener: (type: string, fn: (e: { persisted: boolean }) => void) => { on[type] = fn; } } }, () => {
+		watchConsentStorage();
+		// no storage here: each choice lives in this page alone
+		consentStore.decide('rejected');
+		on.pageshow({ persisted: true });
+		assert.equal(consentStore.state(), 'rejected');
+		consentStore.decide('accepted');
+		on.pageshow({ persisted: true });
+		assert.equal(consentStore.state(), 'undecided');
+	});
 });
 
 test('without a privacy signal a disabled boot leaves PostHog storage alone', async () => {

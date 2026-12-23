@@ -117,8 +117,8 @@ export function watchConsentStorage(): void {
 		}
 	});
 	window.addEventListener('pageshow', (e) => {
-		// A choice storage could not hold lives in this page alone: there is nothing newer to read
-		if (e.persisted && !consentStore.hasUnsavedDecision()) {
+		// A no that storage could not hold stands; an unsaved yes does not, as a later page may have taken it back
+		if (e.persisted && !(consentStore.hasUnsavedDecision() && getConsentState() === 'rejected')) {
 			consentStore.reload();
 		}
 	});
