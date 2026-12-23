@@ -125,6 +125,7 @@ describe('locateFailure', () => {
 			['MATCH (n) /* c */ RETRUN n', "Invalid input 'RETRUN': expected end of input, errCtx: MATCH (n) /* c */ RETRUN n, pos 9", 'RETRUN', 1, 19],
 			['MATCH (n) // c\nRETRUN n', "Invalid input 'RETRUN': expected end of input, errCtx: MATCH (n) // c RETRUN n, pos 9", 'RETRUN', 2, 1],
 			['RETURN 1 >>> 2', 'Invalid input GreaterThan, errCtx: RETURN 1 >>> 2, pos 10', '>', 1, 11],
+			['RETURN CASE 1 END', 'Invalid input, errCtx: RETURN CASE 1 END, pos 13', 'END', 1, 15],
 			['MATCH (n {name: "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"})\nRETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n {name: "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"}) RETURN n LIMITT 5, pos 45', 'LIMITT', 2, 10],
 			['MATCH (n {name: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}"}) RETURN n LIMITT 5', 'Unexpected clause following RETURN, errCtx: MATCH (n {name: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}"}) RETURN n LIMITT 5, pos 45', 'LIMITT', 1, 39],
 			["RETURN 'errCtx: x, pos 3' LIMITT 5", "Unexpected clause following RETURN, errCtx: RETURN 'errCtx: x, pos 3' LIMITT 5, pos 25", 'LIMITT', 1, 27],
@@ -142,9 +143,11 @@ describe('locateFailure', () => {
 		assert.deepEqual([unfinished?.start, unfinished?.caret], [9, 10]);
 	});
 
-	it('marks nothing for a FalkorDB 6 offset that stops after the fault, or for another engine', () => {
+	it('marks nothing for a FalkorDB 6 offset that is not just before the fault, or for another engine', () => {
 		assert.equal(locateFailure('MATCH (n) RETURN n SKIP "a" LIMIT 5', 'SKIP specified value of invalid type, must be a positive integer, errCtx: MATCH (n) RETURN n SKIP "a" LIMIT 5, pos 27', 'falkordb'), null);
 		assert.equal(locateFailure('MATCH (n) WITH n.name RETURN 1', 'WITH clause projections must be aliased, errCtx: MATCH (n) WITH n.name RETURN 1, pos 21', 'falkordb'), null);
+		// This one counts to the string's opening quote.
+		assert.equal(locateFailure('MATCH (n) RETURN "\\u12" x', 'Invalid unicode escape: \\u12 at pos: 17', 'falkordb'), null);
 		assert.equal(locateFailure('MATCH (n) RETURN foo(n)', "Unknown function 'foo'", 'falkordb'), null);
 		assert.equal(locateFailure('RETRUN 1', "Invalid input 'RETRUN': expected end of input, errCtx: RETRUN 1, pos 0", 'neo4j'), null);
 	});

@@ -35,9 +35,14 @@
 //             one-based.
 //             6.x: `Unexpected clause following RETURN, errCtx: ..., pos 25`, or
 //             `Invalid input at pos: 9 at char @`: a zero-based count of UTF-8
-//             bytes into the query (not into `errCtx:`, which may be cut), at
-//             the end of the last token read, so the fault is the next token.
-//             Its other sentences stop after the fault, and are not read.
+//             bytes into the text FalkorDB received (not into `errCtx:`, which
+//             may be cut), at the refused character or at the end of the last
+//             token read, so the fault is the next token. That text is the
+//             query: the editor sends no params, which would put a
+//             `CYPHER name=value ` header before it.
+//             Its other sentences are not read: they stop after the fault
+//             (`SKIP specified value ...`), count to the start of the string
+//             (`Invalid unicode escape ...`), or name no position.
 //
 // A text without its engine's form names no position, and nothing is marked.
 // =============================================================================
@@ -65,7 +70,7 @@ const AGE_POSITION = /\bline (\d+):(\d+)\b/;
 const FALKORDB_POSITION = /\bline: (\d+), column: (\d+), offset: \d+/;
 
 /** FalkorDB 6.x: the byte offset is the first or the second group. */
-const FALKORDB_OFFSET = /^Invalid input at pos: (\d+) at char |^(?:Invalid input |Unexpected clause )[\s\S]*, pos (\d+)$/;
+const FALKORDB_OFFSET = /^Invalid input at pos: (\d+) at char |^(?:Invalid input|Unexpected clause)[\s\S]*, pos (\d+)/;
 
 /** What FalkorDB steps over between tokens (it refuses other blanks, such as U+00A0). */
 const FALKORDB_GAP = /^(?:[ \t\r\n]|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/;
