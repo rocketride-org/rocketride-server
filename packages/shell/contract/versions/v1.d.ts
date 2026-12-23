@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T23:56:37.581Z
-// Source commit: 015726f5df7d6aa4f813aa1695cd8f5145cd807f
+// Generated:     2026-12-23T07:28:11.161Z
+// Source commit: 7e22c1c564cfba9ada793250eba710d3d7928e23
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -5190,6 +5190,28 @@ export interface TASK_STATUS {
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
     /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
+    /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
      * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
@@ -8464,7 +8486,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
      * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
-     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
      * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
@@ -19117,8 +19139,6 @@ interface ChatSnapshot {
     readonly returned: ChatTurnView["returned"];
     /** The running turn's waiting cards, oldest first; [] when none. */
     readonly asks: readonly ChatAskView[];
-    /** When the running turn began (epoch ms); absent while idle. */
-    readonly startedAt?: number;
 }
 /** One chat's rows and its single turn slot. */
 export declare class TurnController {
@@ -19189,8 +19209,6 @@ export interface ChatMessage {
      * body is not drawn falls back to its `text`.
      */
     body?: ChatMessageBody;
-    /** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
-    elapsedMs?: number;
 }
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
 export interface ChatCard {
@@ -19228,16 +19246,6 @@ export interface ChatMessageBody {
 }
 /** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
 export type ChatMessageBodyRenderer = (message: ChatMessage) => React$1.ReactNode;
-/** How ChatView draws the thread: 'bubbles' (the default, bordered bubbles) or 'transcript' (plain prose with an avatar column). */
-export type ChatVariant = "bubbles" | "transcript";
-/**
- * Draws the avatar beside an agent segment (the rows after a user row) in the transcript look. Called once per
- * segment, with the segment's first row; `isLatest` is true only for the thread's last segment, the one that holds
- * the running turn (its first row may be a status row, or the turn's opening user row when nothing has come back yet).
- */
-export type ChatAvatarRenderer = (message: ChatMessage, at: {
-    isLatest: boolean;
-}) => React$1.ReactNode;
 /** Props for the top-level ChatView component. */
 export interface IChatViewProps {
     /** Current message list managed by the host via useChatMessages. */
@@ -19267,14 +19275,8 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
-    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. The transcript look asks it for every row, with or without a body; null keeps the text. */
+    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
     renderBody?: ChatMessageBodyRenderer;
-    /** How the thread is drawn; default 'bubbles' (see {@link ChatVariant}). */
-    variant?: ChatVariant;
-    /** Draws the avatar of each agent segment; transcript look only (see {@link ChatAvatarRenderer}). */
-    renderAvatar?: ChatAvatarRenderer;
-    /** Draws a row's card in place of the stock one, in any look; null keeps the stock card. */
-    renderCard?: ChatMessageBodyRenderer;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -19307,8 +19309,6 @@ export interface ChatAskCard {
     readonly detail?: string;
     /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
     readonly alwaysLabel?: string;
-    /** What the request will call if allowed, one line each ("GET api.github.com/repos"). Drawn in the transcript look. */
-    readonly calls?: readonly string[];
 }
 /** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
 export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
@@ -19373,8 +19373,6 @@ interface ChatTurnView {
         get(): string;
         set(text: string): void;
     };
-    /** When the running turn began (epoch ms); absent while idle. */
-    readonly startedAt?: number;
 }
 export interface TextResult {
     text: string;
@@ -19389,9 +19387,7 @@ export interface TextResult {
  *   input (reserved for future attachments); `controlsRow` makes the composer
  *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
- *   the links and buttons of a row's card; `renderBody` draws a row's host body;
- *   `variant="transcript"` draws plain prose with an avatar column (`renderAvatar`, once per agent
- *   segment); `renderCard` draws a row's card in place of the stock one.
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -19409,12 +19405,6 @@ interface MessageListProps {
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
-    /** How the thread is drawn; default 'bubbles'. */
-    variant?: ChatVariant;
-    /** Draws each agent segment's avatar; transcript look only. */
-    renderAvatar?: ChatAvatarRenderer;
-    /** Draws a row's card in place of RowCard (any look); null keeps RowCard. Called for every row drawn on its own except user rows. */
-    renderCard?: ChatMessageBodyRenderer;
 }
 /**
  * Renders the scrollable message thread with scroll-locked autoscroll.
@@ -19443,8 +19433,6 @@ export interface ChatInputFieldProps {
     turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
-    /** `transcript` (with a `controlsRow`) draws the box as a card on the page, without the band behind it. */
-    variant?: ChatVariant;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
     hint?: React$1.ReactNode;
     /**

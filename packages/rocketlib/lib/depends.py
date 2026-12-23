@@ -55,6 +55,7 @@ Two modes of operation:
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import importlib.metadata
@@ -117,7 +118,7 @@ LIB_REQUIREMENTS_GLOBS = ['rocketlib/requirement*.txt']
 # of every requirements file. See the "Hook files" section below.
 HOOKS_GLOBS = [
     '_depends_hooks.py',
-    'nodes/**/_depends_hooks.py',
+    'nodes/core/**/_depends_hooks.py',
     'ai/**/_depends_hooks.py',
 ]
 
@@ -171,6 +172,10 @@ class InputsUnsettled(RuntimeError):
     files. It says nothing about whether the set resolves: the caller starts
     again (``_constraints_when_settled``).
     """
+
+
+class _NetworkError(RuntimeError):
+    """uv could not reach a package index (matched against raw uv output before tail truncation)."""
 
 
 #: How often, and how far apart, a compile whose input files changed under it is started again
@@ -1146,7 +1151,7 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
         return []
     seen.add(key)
     try:
-        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
             raw = f.read().replace('\\\n', '').splitlines()
     except OSError:
         return []
@@ -1300,7 +1305,7 @@ def _combine_requirements(file_paths: list[str], output_path: str):
         for path in file_paths:
             out.write(f'# Source: {path}\n')
             base_dir = os.path.dirname(os.path.abspath(path))
-            with open(path, 'r', encoding='utf-8') as inp:
+            with open(path, 'r', encoding='utf-8-sig') as inp:
                 for line in inp.read().splitlines():
                     out.write(_absolute_include(line, base_dir) + '\n')
             out.write('\n')
@@ -1311,6 +1316,30 @@ _COMPILE_FAILED = 'Failed to compile constraints: '
 
 #: Before the failure a step met from the wheel cache alone, in the message of one that failed again with the network
 _FROM_CACHE_ALONE = 'from the wheel cache alone: '
+
+
+#: Lower-case substrings in uv output that indicate an unreachable package index rather than a missing package or conflict
+_NETWORK_ERROR_MARKERS = (
+    'failed to fetch:',
+    'error sending request for url',
+    'failed to download',
+    'network is unreachable',
+    'connection refused',
+    'no route to host',
+    'dns error',
+    'failed to lookup address',
+)
+
+
+def _is_offline() -> bool:
+    """Whether ``UV_OFFLINE`` is currently set to a truthy value."""
+    return os.environ.get('UV_OFFLINE', '').strip().lower() not in ('', '0', 'false')
+
+
+def _is_network_error(output: str) -> bool:
+    """Whether uv error text indicates a failed network fetch rather than a resolution conflict or missing package."""
+    lower = output.lower()
+    return any(marker in lower for marker in _NETWORK_ERROR_MARKERS)
 
 
 def _go_online(why: str) -> bool:
@@ -1329,11 +1358,132 @@ def _go_online(why: str) -> bool:
         True when the process was offline and is not any more: the caller runs its step again. False when
         it was not offline, so the failure stands.
     """
-    if os.environ.get('UV_OFFLINE', '').strip().lower() in ('', '0', 'false'):
+    if not _is_offline():
         return False
     del os.environ['UV_OFFLINE']
     debug(f'  {why}; trying again with the network')
     updateProgress('Downloading what the wheel cache lacks...')
+    return True
+
+
+def _resolve_from_installed(
+    constraints_path: str,
+    combined_path: str,
+    overrides_path: str,
+    base_path: str,
+    require_pinned: bool,
+) -> bool:
+    """Write ``constraints_path`` directly from installed distributions when every dependency is already satisfied.
+
+    Returns True only when ``combined_path`` contains plain PEP 508 requirements (no options, direct URLs,
+    or unexpanded variables), no requirement in its transitive closure is touched by ``overrides_path``, and
+    every distribution (plus requested extras and active transitive dependencies) is installed in
+    ``target_dir()`` or the engine's ``site-packages`` at a version matching ``base_path`` (and already
+    pinned there when ``require_pinned`` is True). Any other case returns False so uv resolves as usual.
+    """
+    if not os.path.isfile(combined_path) or not os.path.isfile(base_path):
+        return False
+    try:
+        from packaging.markers import default_environment
+        from packaging.requirements import InvalidRequirement, Requirement
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        return False
+
+    def _plain_lines(path: str) -> Optional[list[str]]:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw_lines = f.read().replace('\\\n', '').splitlines()
+        parsed: list[str] = []
+        for raw in raw_lines:
+            normalized = _normalize_line(raw)
+            if normalized is None:
+                continue
+            line = _expand_env(normalized)
+            if line.startswith('-') or '${' in line:
+                return None
+            parsed.append(line)
+        return parsed
+
+    try:
+        options, base_pins = _read_pins(base_path)
+        pinned: dict[str, Optional[str]] = {}
+        for name, version, line in base_pins:
+            pinned[name] = None if ';' in line else version
+
+        override_names: set[str] = set()
+        if overrides_path and os.path.exists(overrides_path):
+            override_lines = _plain_lines(overrides_path)
+            if override_lines is None:
+                return False
+            override_names.update(_distribution_name(Requirement(line).name) for line in override_lines)
+
+        combined_lines = _plain_lines(combined_path)
+        if combined_lines is None:
+            return False
+        queue: list[tuple[Requirement, str]] = [(Requirement(line), '') for line in combined_lines]
+    except (OSError, UnicodeDecodeError, InvalidRequirement):
+        return False
+
+    if not queue:
+        return False
+
+    search_paths = [p for p in (target_dir(), _get_site_packages()) if p and os.path.isdir(p)]
+    dists: dict[str, importlib.metadata.Distribution] = {}
+    for folder in search_paths:
+        for dist in importlib.metadata.distributions(path=[folder]):
+            try:
+                dist_name = dist.metadata['Name']
+            except Exception:  # noqa: BLE001
+                continue
+            if dist_name:
+                dists.setdefault(_distribution_name(dist_name), dist)
+
+    env = default_environment()
+    resolved: dict[str, str] = {}
+    visited: set[tuple[str, str]] = set()
+    try:
+        while queue:
+            req, active_extra = queue.pop(0)
+            if req.marker is not None and not req.marker.evaluate({**env, 'extra': active_extra}):
+                continue
+            name = _distribution_name(req.name)
+            if req.url or name in override_names:
+                return False
+            dist = dists.get(name)
+            if dist is None:
+                return False
+            installed_ver = Version(dist.version)
+            if name in pinned:
+                if pinned[name] is None or installed_ver != Version(pinned[name]):
+                    return False
+            elif require_pinned:
+                return False
+            if not req.specifier.contains(installed_ver, prereleases=True if name in pinned else None):
+                return False
+            resolved[name] = pinned.get(name) or dist.version
+            provided_extras = {_distribution_name(e) for e in (dist.metadata.get_all('Provides-Extra') or ())}
+            wanted_extras = {_distribution_name(e) for e in req.extras}
+            if not wanted_extras.issubset(provided_extras):
+                return False
+            for ext in ('', *sorted(wanted_extras)):
+                if (name, ext) in visited:
+                    continue
+                visited.add((name, ext))
+                for raw_dep in dist.requires or ():
+                    queue.append((Requirement(raw_dep), ext))
+    except (InvalidRequirement, InvalidVersion, TypeError, ValueError):
+        return False
+
+    tmp = constraints_path + '.installed'
+    try:
+        lines = list(options) + [f'{name}=={resolved[name]}' for name in sorted(resolved)]
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + ('\n' if lines else ''))
+        os.replace(tmp, constraints_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        return False
     return True
 
 
@@ -1366,6 +1516,12 @@ def _compile_constraints(
     Raises:
         RuntimeError: The resolve failed; the message is ``Failed to compile constraints: <resolver tail>``.
     """
+    if base_path and _resolve_from_installed(
+        constraints_path, combined_path, overrides_path, base_path, require_pinned=True
+    ):
+        debug(f'Constraints satisfied by installed packages: {constraints_path}')
+        return
+
     if not _uv_available():
         raise RuntimeError('uv executable not found')
 
@@ -1395,9 +1551,10 @@ def _compile_constraints(
     args.extend(_write_excludes_args(excludes or [], exe_dir, excludes_path))
     debug(f'Compile: {args}')
 
-    def compile_once() -> subprocess.CompletedProcess:
+    def compile_once(offline: bool = False) -> subprocess.CompletedProcess:
+        cmd = args + ['--offline'] if offline else args
         return subprocess.run(
-            args,
+            cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -1407,13 +1564,51 @@ def _compile_constraints(
             cwd=exe_dir,
         )
 
+    def _fallback_to_installed(reason: str) -> bool:
+        if (
+            base_path
+            and not excludes
+            and _resolve_from_installed(
+                constraints_path, combined_path, overrides_path, base_path, require_pinned=False
+            )
+        ):
+            debug(f'Constraints resolved {reason} from installed packages: {constraints_path}')
+            return True
+        return False
+
     try:
         result = compile_once()
-        # From the wheel cache first; what it cannot resolve is resolved again with the network
-        offline_tail = None
-        if result.returncode != 0 and _go_online('the constraints could not be compiled from the wheel cache'):
-            offline_tail = _resolver_tail(result.stderr)
-            result = compile_once()
+        if result.returncode != 0:
+            offline_tail = None
+            if _is_offline():
+                if _fallback_to_installed('offline'):
+                    return
+                # From the wheel cache first; what it cannot resolve is resolved again with the network
+                if _go_online('the constraints could not be compiled from the wheel cache'):
+                    offline_tail = _resolver_tail(result.stderr)
+                    result = compile_once()
+            elif _is_network_error(result.stderr):
+                # Index unreachable while online: fall back to uv's local cache, then installed packages
+                if compile_once(offline=True).returncode == 0:
+                    debug(f'Constraints compiled from cache while index unreachable: {constraints_path}')
+                    return
+                if _fallback_to_installed('while index unreachable'):
+                    return
+
+            if result.returncode != 0:
+                tail = _resolver_tail(result.stderr)
+                if offline_tail and offline_tail != tail:
+                    # Both failures: the second alone says only that there is no network
+                    tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'
+                debug(f'Compiling constraints failed, resolver output: {result.stderr}')
+                if not attempt:
+                    error(f'{_COMPILE_FAILED}{tail}')
+                # Only a failure with no answer from the wheel cache is the network's: when the cache-only
+                # compile failed first, its retry with the network failing too says nothing about the conflict,
+                # and the caller's joint resolve (from the cache again) must still be tried
+                network = offline_tail is None and _is_network_error(result.stderr)
+                exc_cls = _NetworkError if network else RuntimeError
+                raise exc_cls(f'{_COMPILE_FAILED}{tail}')
     finally:
         # One that cannot be removed is only left behind (the next compile writes over it): raised here,
         # it would take the place of the compile's own result
@@ -1422,16 +1617,6 @@ def _compile_constraints(
                 os.remove(excludes_path)
         except OSError as e:
             debug(f'  Could not remove {excludes_path}: {e}')
-
-    if result.returncode != 0:
-        tail = _resolver_tail(result.stderr)
-        if offline_tail and offline_tail != tail:
-            # Both failures: the second alone says only that there is no network
-            tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'
-        debug(f'Compiling constraints failed, resolver output: {result.stderr}')
-        if not attempt:
-            error(f'{_COMPILE_FAILED}{tail}')
-        raise RuntimeError(f'{_COMPILE_FAILED}{tail}')
 
     debug(f'Constraints compiled: {constraints_path}')
 
@@ -1697,6 +1882,10 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
                         )
                         debug('  The nodes resolve under the base constraints')
                     except RuntimeError as e:
+                        if isinstance(e, _NetworkError):
+                            if _env_dir is not None:
+                                error(str(e))
+                            raise
                         if _env_dir is None:
                             _refuse_unresolved(e, node_files, override_files, base_path)
                         # A run with a folder of its own installs before it imports anything, so it may hold
@@ -2150,7 +2339,7 @@ def _requirements_closure(requirements_path: str) -> list[str]:
             # errors='replace' because this decode only feeds directive
             # scanning: the digest is taken from the bytes in _file_digest, so a
             # non-UTF-8 requirements file must not fail the node it belongs to.
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
                 # A trailing backslash continues the line, as in pip and uv.
                 lines = f.read().replace('\\\n', '').splitlines()
         except OSError:
@@ -2424,7 +2613,7 @@ def _install_requirements(requirements_path: str, constraints_path: str):
     debug(f'Installing requirements from: {requirements_path}')
 
     # Skip empty requirements files (comments/blanks only) to avoid uv warnings
-    with open(requirements_path, 'r', encoding='utf-8') as f:
+    with open(requirements_path, 'r', encoding='utf-8-sig') as f:
         has_deps = any(line.strip() and not line.strip().startswith('#') for line in f)
     if not has_deps:
         debug(f'  Empty requirements file, skipping: {requirements_path}')
@@ -2528,7 +2717,7 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     debug(f'Installed: {requirements_path}')
 
 
-def _run_uv_install(uv_args: list[str], exe_dir: str, what: str) -> None:
+def _run_uv_install(uv_args: list[str], exe_dir: str, what: str, *, log_error: bool = True) -> None:
     """
     Run one ``uv pip install``, its output streamed to the client as progress.
 
@@ -2564,8 +2753,10 @@ def _run_uv_install(uv_args: list[str], exe_dir: str, what: str) -> None:
         # The last lines of the output, made safe to show; the full text only in the debug trace
         tail = _resolver_tail(output_text)
         debug(f'Installation failed, installer output: {output_text}')
-        error(f'Installation failed: {tail}')
-        raise RuntimeError(f'Failed to install {what}: {tail}')
+        if log_error:
+            error(f'Installation failed: {tail}')
+        exc_cls = _NetworkError if _is_network_error(output_text) else RuntimeError
+        raise exc_cls(f'Failed to install {what}: {tail}')
 
 
 # ---------------------------------------------------------------------------
@@ -2764,7 +2955,7 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
     Raises:
         RuntimeError: The resolve or the install failed, or an exclude hook refused.
     """
-    with open(requirements_path, 'r', encoding='utf-8') as f:
+    with open(requirements_path, 'r', encoding='utf-8-sig') as f:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
             return
@@ -2818,15 +3009,24 @@ def _install_node_pins(scope_path: str, target: str) -> None:
 
     what = "the run's node packages"
     try:
-        _run_uv_install(uv_args, exe_dir, what)
+        _run_uv_install(uv_args, exe_dir, what, log_error=False)
     except RuntimeError as offline_error:
         # From the wheel cache first; what it lacks is downloaded
-        if not _go_online(f'{what} could not be installed from the wheel cache'):
+        if _go_online(f'{what} could not be installed from the wheel cache'):
+            try:
+                _run_uv_install(uv_args, exe_dir, what)
+            except RuntimeError as e:
+                raise RuntimeError(f'{e} | {_FROM_CACHE_ALONE}{offline_error}') from e
+        elif isinstance(offline_error, _NetworkError) and not _is_offline():
+            debug(f'  {what} failed to reach the index; trying the wheel cache offline')
+            try:
+                _run_uv_install(uv_args + ['--offline'], exe_dir, what, log_error=False)
+            except RuntimeError:
+                error(f'Installation failed: {offline_error}')
+                raise offline_error from None
+        else:
+            error(f'Installation failed: {offline_error}')
             raise
-        try:
-            _run_uv_install(uv_args, exe_dir, what)
-        except RuntimeError as e:
-            raise RuntimeError(f'{e} | {_FROM_CACHE_ALONE}{offline_error}') from e
 
     # Let Python find the packages just installed
     importlib.invalidate_caches()

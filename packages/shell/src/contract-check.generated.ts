@@ -16,6 +16,7 @@
 import type { ShellApiShape } from './api';
 import type { ShellApiV0 } from '../contract/versions/v0';
 import type { ShellApiV1 } from '../contract/versions/v1';
+import type { ShellApiV2 } from '../contract/versions/v2';
 import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v0';
 import type { CredentialScope as Current_CredentialScope } from './api';
 import type { CredentialStatus as Frozen_CredentialStatus } from '../contract/versions/v0';
@@ -1136,9 +1137,9 @@ import type { ITaskStatus as Frozen_ITaskStatus } from '../contract/versions/v0'
 import type { ITaskStatus as Current_ITaskStatus } from './api';
 import type { IFlowData as Frozen_IFlowData } from '../contract/versions/v0';
 import type { IFlowData as Current_IFlowData } from './api';
-import type { ChatVariant as Frozen_ChatVariant } from '../contract/versions/v1';
+import type { ChatVariant as Frozen_ChatVariant } from '../contract/versions/v2';
 import type { ChatVariant as Current_ChatVariant } from './api';
-import type { ChatAvatarRenderer as Frozen_ChatAvatarRenderer } from '../contract/versions/v1';
+import type { ChatAvatarRenderer as Frozen_ChatAvatarRenderer } from '../contract/versions/v2';
 import type { ChatAvatarRenderer as Current_ChatAvatarRenderer } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
@@ -1146,6 +1147,8 @@ const _floor_v0: ShellApiV0 = {} as ShellApiShape;
 void _floor_v0;
 const _floor_v1: ShellApiV1 = {} as ShellApiShape;
 void _floor_v1;
+const _floor_v2: ShellApiV2 = {} as ShellApiShape;
+void _floor_v2;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):

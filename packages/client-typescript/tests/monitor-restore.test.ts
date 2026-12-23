@@ -959,7 +959,7 @@ describe('a refused monitor restore (R403)', () => {
 		await flushLifecycleMicrotasks(20);
 		const [summaryRequest, opsRequest] = lifecycleRequests('rrext_monitor', socket).slice(2, 4);
 		expect(summaryRequest.message.arguments?.types).toEqual(['output', 'summary']);
-		expect(opsRequest.message.arguments?.types).toEqual(['output', 'summary', 'OPS']);
+		expect(opsRequest.message.arguments?.types).toEqual(['output', 'summary', 'ops']);
 
 		// The server refuses OPS on this key; the summary add stands
 		socket.respond(summaryRequest.message, {});

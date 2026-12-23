@@ -464,7 +464,11 @@ standalone catalog nodes.
    Node code that learned another live call's id on the same engine (a log
    line, a module-level variable, shared memory) could act as that call on
    every door. Never log, store or hand on a request id, and never keep one
-   call's state where another call's code can read it.
+   call's state where another call's code can read it. The same boundary holds
+   for several runs of one user on the same private engine (keyed by shape
+   and that user), such as pipelines they sent: they share one Python process
+   and WebSocket channel, so do not run untrusted node code alongside a run of
+   theirs holding secrets.
 
    **The database, vector and graph doors.** Three doors reach the managed
    database RocketRide keeps for each organization, team and person: one
@@ -993,8 +997,11 @@ contract above. In order:
    with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
-   `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
-   from `self.settings`; `self.config` refuses it.
+   `IGlobal` and `self.settings` in `IInstance`. Both are read-only properties
+   on the base classes: remove any 1.x class attributes (`config = None`,
+   `settings = None`) that would shadow them, and remove assignments such as
+   `self.config = ...` or `self.config = None` in `beginGlobal`/`endGlobal`.
+   A `param`-flagged key is read from `self.settings`; `self.config` refuses it.
 4. **Validation.** Delete the `OPEN_MODE.CONFIG` guards and move semantic
    checks into an import-light `IValidator.py`. Heavy imports may move to the
    top of `IGlobal.py` and `IInstance.py`.

@@ -51,6 +51,7 @@ Usage::
 import os
 import secrets
 import signal
+import socket
 import sys
 import threading
 import urllib.parse
@@ -72,6 +73,8 @@ from rocketride import CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
 from ai.constants import CONST_DEFAULT_WEB_PORT, CONST_DEFAULT_WEB_HOST, CONST_WEB_WS_MAX_SIZE
 from ai.web import exception, error, Result
 from ai.account import account, AccountInfo, Reporter
+from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired_task_token
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
 from .middleware import AuthMiddleware
@@ -84,6 +87,7 @@ from .denied import (
 )
 
 __all__ = ['WebServer', 'AccountInfo']
+
 
 # Remove event loop - use default which should be ProactorEventLoop
 # # Check if running on Windows
@@ -234,6 +238,14 @@ def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], A
         # Step 2: the sockets exist; a startup that bound none has nothing to publish
         if getattr(server, 'servers', None):
             on_bound()
+
+        # Step 3: uvicorn skips "Uvicorn running on" when given pre-bound sockets
+        # (assuming a worker manager already logged it); log it here once started
+        sockets = kwargs.get('sockets') if 'sockets' in kwargs else (args[0] if args else None)
+        if sockets and getattr(server, 'started', False):
+            log_started = getattr(server, '_log_started_message', None)
+            if callable(log_started):
+                log_started(sockets)
 
     return startup_then_publish
 
@@ -678,6 +690,8 @@ class WebServer:
             except PermissionError as e:
                 # Authenticator explicitly denied access (known-bad credential)
                 debug(f'auth: PermissionError from authenticator: {str(e)}')
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Authentication failed')
             except Exception as e:
                 # Authenticator raised an unexpected error — treat as a bad-request failure
@@ -689,7 +703,17 @@ class WebServer:
             account_info = await self.account.authenticate(authorization)
             if not account_info:
                 # Built-in authenticator also rejected the credential
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Invalid authorization provided')
+            if (
+                isinstance(account_info, tuple)
+                and len(account_info) == 2
+                and account_info[0] == 401
+                and is_retired_task_token(authorization)
+                and account_info[1] != CLIENT_KEY_ONLY_MESSAGE
+            ):
+                return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
             return account_info
         except Exception as e:
             # Built-in authenticator raised an unexpected error
@@ -805,10 +829,11 @@ class WebServer:
             Returns:
                 Response with 401 status and formatted error message
             """
+            text_message = CONST_OTHER_TEXT if message == RETIRED_TASK_TOKEN_AUTH_MESSAGE else CONST_ACCESS_DENIED_TEXT
             result = _format_error(
                 message,
                 error_code=401,
-                text_message=CONST_ACCESS_DENIED_TEXT,
+                text_message=text_message,
                 html_message=CONST_ACCESS_DENIED_HTML,
             )
             # _format_error hands back a bare (code, message) tuple when the
@@ -1335,7 +1360,7 @@ class WebServer:
         # Start the Uvicorn server
         self.server.run()
 
-    async def serve(self):
+    async def serve(self, sockets: Optional[List[socket.socket]] = None):
         """
         Start the FastAPI server with the pre-configured Uvicorn instance.
 
@@ -1361,4 +1386,7 @@ class WebServer:
         print(logo)
 
         # Start the Uvicorn server; this coroutine blocks until the server exits
-        await self.server.serve()
+        if sockets is not None:
+            await self.server.serve(sockets=sockets)
+        else:
+            await self.server.serve()

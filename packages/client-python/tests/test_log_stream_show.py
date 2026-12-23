@@ -2026,3 +2026,37 @@ def test_a_scoped_and_pinned_streams_monitor_key_names_its_audience_and_its_vers
         personal.close_event_stream()
 
     asyncio.run(body())
+
+
+def test_get_chapters_rejects_after_close_without_issuing_rpcs():
+    async def body():
+        # Cold closed session: no chapters RPC sent
+        cold_client = _recorded_run()
+        cold = LogEventStream(cold_client, PROJECT, SOURCE)
+        cold.close_event_stream()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await cold.get_chapters()
+        assert cold_client.read_log == []
+
+        # Warm closed session: cached timeline does not bypass closed guard
+        warm_client = _recorded_run()
+        warm = LogEventStream(warm_client, PROJECT, SOURCE)
+        assert len(await warm.get_chapters()) == 1
+        warm.close_event_stream()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await warm.get_chapters()
+        assert warm_client.read_log == ['chapters']
+
+        # Close during an in-flight refresh: late reply does not populate _timeline and call rejects
+        inflight_client = _recorded_run()
+        release = inflight_client.stall()
+        inflight = LogEventStream(inflight_client, PROJECT, SOURCE)
+        task = asyncio.ensure_future(inflight.get_chapters())
+        await _stalled(inflight_client, task)
+        inflight.close_event_stream()
+        release.set()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await task
+        assert inflight._timeline is None
+
+    asyncio.run(body())

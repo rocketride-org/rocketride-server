@@ -56,6 +56,7 @@ Architecture:
   server process's own session (``release_profiler``)
 """
 
+import asyncio
 from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
@@ -127,7 +128,8 @@ class CProfileCommands(DAPConn):
         Refuse to profile an engine whose profile would expose other holders' work.
 
         An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
-        ``internal`` may profile any control on any engine. Anyone else may
+        ``internal`` may profile the server process itself (direct mode, no
+        engine: ``key`` None) or any control on any engine. Anyone else may
         profile only a private engine whose key names them (``hash...:userId``,
         not shared): their isolated run's, or the engine of a self-driven
         source they own. An engine keyed by a team or an org serves more than
@@ -138,10 +140,11 @@ class CProfileCommands(DAPConn):
             shared: True when that engine is shared.
 
         Raises:
-            PermissionError: The engine is shared, or its key names someone
-                else; ``required`` names what was needed.
+            PermissionError: There is no engine (direct server-process
+                profiling without ``sys.admin`` / ``internal``), the engine is
+                shared, or its key names someone else; ``required`` names what was needed.
         """
-        # Step 1: operators may profile any engine
+        # Step 1: operators may profile any engine (including the server process)
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         if 'sys.admin' in sys_perms or 'internal' in sys_perms:
             return
@@ -265,6 +268,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target, starts=True)
 
         # Direct mode — profile the local process
+        self._check_profile_access(None, True)
         session = args.get('session', None)
         result = profiler.start(self._owner_id(), session)
         return self.build_response(request, body=result)
@@ -296,6 +300,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target, stops=True)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.stop(self._owner_id())
         return self.build_response(request, body=result)
 
@@ -325,6 +330,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.status()
         return self.build_response(request, body=result)
 
@@ -354,6 +360,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.report()
         return self.build_response(request, body=result)
 
@@ -388,10 +395,12 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode — build the tree from the local profiler's stored stats
+        self._check_profile_access(None, True)
         max_depth = args.get('max_depth', 50)
         min_pct = args.get('min_pct', 0.1)
         include_system = args.get('include_system', True)
-        result = profiler.report_tree(
+        result = await asyncio.to_thread(
+            profiler.report_tree,
             max_depth=max_depth,
             min_pct=min_pct,
             include_system=include_system,
@@ -426,6 +435,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.threads()
         return self.build_response(request, body=result)
 

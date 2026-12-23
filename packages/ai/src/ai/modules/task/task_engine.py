@@ -118,6 +118,7 @@ from ai.common.server_env import (
     media_ffmpeg_timeout,
     oauth_broker_url,
 )
+from ai.common.utils.outbound import carries_userinfo as _carries_userinfo
 from hosting import MODEL_SERVER_FLAG
 from rocketride.core.constants import STREAM_EVENT
 from ai.modules.task import node_store
@@ -738,39 +739,6 @@ CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
         'FTP_PROXY',
     }
 )
-
-
-def _carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
-    """
-    Whether any URL in a variable's value may carry userinfo (``user:password@``).
-
-    Each item (the value split on whitespace and on commas, a uv ``name=``
-    prefix taken off) counts when the text after its ``://``, or, with
-    ``schemeless``, the whole item when it names no scheme (a proxy), holds an
-    ``@`` ANYWHERE. A password may hold a raw ``/``, ``?`` or ``#`` that a
-    lenient parser reads past (``http://u:p/a?b#c@host/``), so an authority
-    cannot be cut at the first of them, and an ``@`` in a path cannot be told
-    from one ending userinfo. A path that needs one writes it ``%40``.
-
-    Args:
-        value: The variable's value: one URL, or several.
-        schemeless: Count an item without ``://`` too (the URL-valued names,
-            ``CONST_SUBPROCESS_ENV_URL_NAMES``); False for any other variable,
-            whose value may hold an ``@`` that is no URL's (an address).
-
-    Returns:
-        True when an item holds an ``@`` after its scheme.
-    """
-    for item in value.replace(',', ' ').split():
-        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
-        name, equals, rest = item.partition('=')
-        if equals and name and not any(stop in name for stop in ':/@'):
-            item = rest
-        # Step 2: the text after the scheme, or the whole item without one
-        scheme, separator, after = item.partition('://')
-        if '@' in (after if separator else scheme if schemeless else ''):
-            return True
-    return False
 
 
 def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
@@ -1529,6 +1497,19 @@ CONST_ENGINE_ENV_REFUSALS = (
     ),
 )
 
+# Variables set in the engine's own environment that a node no longer reads and
+# must warn about at start/validate (R483). Checked on the server process's
+# environment because the subprocess allowlist (R427) strips them before task
+# launch. Each row: node module, variable, why.
+CONST_ENGINE_ENV_WARNINGS = (
+    (
+        'nodes.db_firestore',
+        'FIRESTORE_EMULATOR_HOST',
+        "FIRESTORE_EMULATOR_HOST is set in this engine's environment: it does not reroute Firestore, "
+        'which reaches Firestore with the connection chosen for it (Settings > Agent Connections)',
+    ),
+)
+
 #: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py. The engine
 #: does not import the node; a test pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it
 #: names another endpoint: the node cannot see which endpoint its connection names, so while the variable names a
@@ -1664,6 +1645,25 @@ def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
 
 
+def _component_node(component: Dict[str, Any], get_service: Callable[[str], Any]) -> Tuple[str, str, str]:
+    """
+    The provider, display label and lowercased node path of one pipeline component.
+
+    The lookup ``engine_env_violation`` and ``engine_env_warnings`` both key their rows by.
+
+    Args:
+        component: One entry of the spec's ``components``.
+        get_service: The service definition lookup.
+
+    Returns:
+        ``(provider, label, path)``: ``path`` is empty when the provider is unknown or has none.
+    """
+    provider = str(component.get('provider') or '')
+    label = component.get('name') or component.get('id') or provider
+    service = get_service(provider) if provider else None
+    return provider, label, str((service or {}).get('path') or '').lower()
+
+
 def engine_env_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
@@ -1686,10 +1686,7 @@ def engine_env_violation(
         The first refusal, naming the component, or None.
     """
     for component in pipeline.get('components', []) or []:
-        provider = str(component.get('provider') or '')
-        label = component.get('name') or component.get('id') or provider
-        service = get_service(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
+        provider, label, path = _component_node(component, get_service)
 
         for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
             if path != node_path or not str(environ.get(variable) or '').strip():
@@ -1698,6 +1695,45 @@ def engine_env_violation(
                 continue
             return f'Node "{label}" ({provider}): {sentence}'
     return None
+
+
+def engine_env_warnings(
+    pipeline: Dict[str, Any],
+    get_service: Optional[Callable[[str], Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Warnings for retired environment variables set on the engine process that nodes in ``pipeline`` ignore (R483).
+
+    Args:
+        pipeline: The pipeline spec.
+        get_service: Service definition lookup (default: ``_service_of``).
+        environ: The engine process's environment (default: ``os.environ``).
+
+    Returns:
+        List of ``{'id': component_id, 'message': ...}`` entries, never containing variable values.
+    """
+    env = os.environ if environ is None else environ
+    active = [row for row in CONST_ENGINE_ENV_WARNINGS if str(env.get(row[1]) or '').strip()]
+    if not active:
+        return []
+    components = pipeline.get('components')
+    if not isinstance(components, list):
+        return []
+    service_fn = _service_of if get_service is None else get_service
+    warnings_out: List[Dict[str, str]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        provider, label, path = _component_node(component, service_fn)
+
+        for node_path, _variable, sentence in active:
+            if path != node_path:
+                continue
+            warnings_out.append(
+                {'id': str(component.get('id') or provider), 'message': f'Node "{label}" ({provider}): {sentence}'}
+            )
+    return warnings_out
 
 
 def _development_layout() -> bool:
@@ -2519,6 +2555,9 @@ class TaskEngine(DAPBase):
         # BEFORE the first frame goes out, so a node's self.state and
         # self.files resolve their scope from the open on (plan 5.7)
         self._bindings: Dict[str, AdmittedBinding] = {}
+        self._in_flight: int = 0
+        self._in_flight_zero: Optional[asyncio.Event] = None
+        self._drain_aborted: bool = False
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -3391,6 +3430,13 @@ class TaskEngine(DAPBase):
                 # A reply that cannot be read (a stream, a file): answer now, not at the task's timeout
                 self.debug_message(f'Channel request {message.get("command")} failed: {e}')
                 response = client.build_error(message, 'internal error')
+        # Release the slot before awaiting _send so a peer gating on
+        # CONST_CHANNEL_MAX_INFLIGHT cannot receive the reply while _send yields
+        # (e.g. drain under backpressure) and race its own reply; the task's
+        # done_callback remains as fallback if cancelled before reaching here.
+        current = asyncio.current_task()
+        if current is not None:
+            client._handlers.discard(current)
         try:
             await client._send(response)
         except Exception as e:
@@ -3417,10 +3463,29 @@ class TaskEngine(DAPBase):
         Raises:
             RuntimeError: If task is terminating or connection fails
         """
-        # Prevent operations during termination (activity is recorded on the
-        # control the request came through, by the caller)
+        # Prevent new operations during termination; while gracefully draining (STOPPING
+        # before _is_terminating), allow validated continuation frames for admitted bindings
+        # so open streams can send their final write/close and settle their in-flight bracket.
         if self._is_terminating:
             raise RuntimeError('Task is terminating, cannot process data requests')
+        if getattr(self, 'state', None) is EngineState.STOPPING:
+            args_check = data.get('arguments') if isinstance(data, dict) else None
+            subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
+            pipe_id = args_check.get('pipeId') if isinstance(args_check, dict) else None
+            stamp_check = args_check.get('_caller') if isinstance(args_check, dict) else None
+            cid = stamp_check.get('correlationId') if isinstance(stamp_check, dict) else None
+            bindings = getattr(self, '_bindings', None)
+            is_continuation = (
+                not getattr(self, '_drain_aborted', False)
+                and subcommand in ('write', 'write_stream', 'close', 'cancel')
+                and pipe_id is not None
+                and isinstance(cid, str)
+                and bool(cid)
+                and isinstance(bindings, dict)
+                and cid in bindings
+            )
+            if not is_continuation:
+                raise RuntimeError('Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
@@ -3766,11 +3831,19 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
+        self._in_flight = getattr(self, '_in_flight', 0) + 1
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.clear()
         # The status carries the requests in flight: its next broadcast shows this one
         self._status_updated = True
         try:
             yield
         finally:
+            self._in_flight = max(0, getattr(self, '_in_flight', 1) - 1)
+            zero = getattr(self, '_in_flight_zero', None)
+            if self._in_flight == 0 and zero is not None:
+                zero.set()
             if metrics is not None:
                 metrics.request_ended(control_key)
             self._status_updated = True
@@ -4132,6 +4205,10 @@ class TaskEngine(DAPBase):
         """
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
+        self._drain_aborted = True
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.set()
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
@@ -6951,6 +7028,7 @@ class TaskEngine(DAPBase):
             # of a dormant restart never alias the previous launch's (plan 7.4)
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
+            self._drain_aborted = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -6989,6 +7067,11 @@ class TaskEngine(DAPBase):
 
             # Mark the start time
             self._status.startTime = time.time()
+
+            for env_warn in engine_env_warnings(checked):
+                self._status.warnings.append(cap_status_message(env_warn['message']))
+                if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
+                    self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
             # The engine fills no config itself: each control's config reaches
             # it on a binding's open (_caller.config, from caller_config), and,
@@ -7267,7 +7350,7 @@ class TaskEngine(DAPBase):
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
-    async def stop_task(self, reason: str = 'user') -> None:
+    async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
         Initiate graceful task termination with resource cleanup.
 
@@ -7281,7 +7364,15 @@ class TaskEngine(DAPBase):
             reason: WHY the stop happens — 'user' (explicit request) or
                 'ttl' (the run window elapsed). Drives the recorded run
                 outcome: a ttl expiry is a successful run, not a cancel.
+            graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
+                for in-flight requests to finish before signalling the subprocess.
         """
+        if not graceful:
+            self._drain_aborted = True
+            zero = getattr(self, '_in_flight_zero', None)
+            if zero is not None:
+                zero.set()
+
         try:
             # Prevent race conditions
             async with self._termination_lock:
@@ -7293,6 +7384,45 @@ class TaskEngine(DAPBase):
                     self.state = EngineState.STOPPING
                 self._stop_count += 1
                 self._stop_reason = reason
+
+                # Let requests already in flight finish and return their answers
+                # before SIGTERM tears their pipe down mid-node. Non-graceful
+                # stops (operator, revoked credential) skip or wake the drain.
+                # Every stop still sends SIGTERM with the full cancel-wait grace
+                # window so the engine runs its end hooks, writes its final
+                # metrics snapshot, and (on k8s) receives the pod delete SIGTERM
+                # before kill() closes attach stdin.
+                if (
+                    graceful
+                    and not self._is_terminating
+                    and not getattr(self, '_drain_aborted', False)
+                    and engine is not None
+                    and engine.returncode is None
+                    and getattr(self, '_in_flight', 0) > 0
+                ):
+                    zero = getattr(self, '_in_flight_zero', None)
+                    if zero is None:
+                        zero = asyncio.Event()
+                        self._in_flight_zero = zero
+                    self.debug_message(f'Waiting for {self._in_flight} in-flight request(s) before termination')
+                    loop = asyncio.get_running_loop()
+                    drain_deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+                    try:
+                        while getattr(self, '_in_flight', 0) > 0 and not getattr(self, '_drain_aborted', False):
+                            remaining = drain_deadline - loop.time()
+                            if remaining <= 0:
+                                break
+                            zero.clear()
+                            await asyncio.wait_for(zero.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        pass
+                    except asyncio.CancelledError:
+                        self._is_terminating = True
+                        if engine is not None and engine.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                engine.terminate()
+                        raise
+
                 self._is_terminating = True
 
                 self._cancel_launching()
@@ -7310,7 +7440,6 @@ class TaskEngine(DAPBase):
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                             self.debug_message('Subprocess terminated gracefully')
-
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')

@@ -74,8 +74,8 @@ from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..task_origin import require_restart_origin, run_origin
 from ..engine_key import key_owner
-from ..task_control import RESOLVE_ATTACH
-from ..types import require_session
+from ..task_control import RESOLVE_ATTACH, is_control_id
+from ..types import NotAControlId, TaskError, require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -204,6 +204,11 @@ class TaskCommands(DAPConn):
             # can neither spoof a deploy run nor pick the team, org or user it
             # is billed under or whose team layer it runs with
             trusted = getattr(self, '_trusted_attribution', None)
+
+            # Defense in depth: an internal caller that re-dispatches to on_execute without
+            # going through TaskConn.on_receive still cannot run execute for a scoped key.
+            if trusted is None and getattr(info, 'endpoints', None) is not None:
+                raise PermissionError('Command not permitted for an API key with an endpoints scope')
 
             # A deployment run never names an app's pipe (R252): its artifact is the pipe
             by_reference = None
@@ -388,7 +393,13 @@ class TaskCommands(DAPConn):
         try:
             control_id = self.get_token_slot(request)
 
-            # The control by its id, re-checked against the caller with task.control
+            # Preflight endpoints-scoped keys before control lookup so a reduced
+            # endpoint key cannot probe control ids. Unscoped credentials rely on
+            # get_control -> _verify_control, which keeps an owner able to stop
+            # their own user-owned run even after switching to an org without
+            # task.control (control_by_id still hides unknown vs foreign ids).
+            if getattr(self._account_info, 'endpoints', None) is not None:
+                self.verify_permission('task.control')
             control = self.get_control(request, 'task.control')
 
             # Log the termination request
@@ -440,7 +451,18 @@ class TaskCommands(DAPConn):
             # finds the control by its id and requires task.control on that
             # run (sys.admin bypasses). A dev-team check alone let any
             # task.control holder restart other teams' tasks.
-            control = self.get_control(request, 'task.control')
+            try:
+                control = self.get_control(request, 'task.control')
+            except NotAControlId as exc:
+                if not is_control_id(self.get_token_slot(request)):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        'restart() requires the control id (=control/<32 hex>) in token: '
+                        'read it with get_task_token(project_id, source) / getTaskToken({ projectId, source }) '
+                        'or reuse the token returned by use()',
+                        field='token',
+                    ) from exc
+                raise
 
             # A run takes a new pipeline only from where it was sent from: an app's from that app
             require_restart_origin(control, request.get('arguments') or {})

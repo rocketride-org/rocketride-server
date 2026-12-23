@@ -242,8 +242,13 @@ async def _list_running_pipelines(client, tasks, args: Dict[str, Any]) -> dict:
             'list_running_pipelines timed out waiting for the engine',
             'retry list_running_pipelines',
         )
-    running = running or []
-    return {'ok': True, 'tasks': running, 'count': len(running)}
+    # `rrext_get_tasks` includes the unredacted `pipeline` spec (which can hold
+    # inline node secrets) whenever the caller may read source; strip it here so
+    # secret values never transit MCP (callers/widget expect only task metadata).
+    rows = [
+        {k: v for k, v in row.items() if k != 'pipeline'} if isinstance(row, dict) else row for row in (running or [])
+    ]
+    return {'ok': True, 'tasks': rows, 'count': len(rows)}
 
 
 def register(registry: ToolRegistry) -> None:
