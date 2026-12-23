@@ -41,6 +41,7 @@ import shutil
 import tempfile
 
 import pytest
+from rocketlib import extended_length_path
 
 import ai.modules.task.run_log as run_log
 from ai.constants import CONST_LOG_HISTORY_SECONDS
@@ -922,7 +923,8 @@ def test_the_continuum_is_named_by_the_stable_identity_never_the_control_id():
     assert stream_name(PROJECT, SOURCE, KIND) == 'proj-1.chat_1.dev'
     assert control_store_path(PROJECT, SOURCE, KIND) == '.logs/proj-1/chat_1.dev.json'
     assert segment_store_path(PROJECT, SOURCE, KIND, 7) == '.logs/proj-1/chat_1.dev.000007.jsonl'
-    assert spool_path('/spool', CLIENT, STREAM, 7) == os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    spooled = os.path.join('/spool', 'user-1.proj-1.chat_1.dev.000007.jsonl')
+    assert spool_path('/spool', CLIENT, STREAM, 7) == extended_length_path(spooled)
     # Nothing in the writer's signature takes a control id: the identity is (owner, project, source, kind)
     import inspect
 
@@ -1812,7 +1814,7 @@ async def test_a_server_spools_under_a_folder_of_its_own_that_its_reader_reads(i
 
     # The active segment is in this server's folder, not beside other servers' files in the root
     folder = os.path.dirname(writer._spool_path(0))
-    assert os.path.dirname(folder) == str(tmp_path)
+    assert os.path.dirname(folder) == extended_length_path(str(tmp_path))
     assert os.path.basename(folder).startswith(f'rocketride-log-spool-{os.getpid()}-')
     assert os.listdir(folder) == [f'{SCOPE_ID}.{STREAM}.000000.jsonl']
 
@@ -2166,3 +2168,32 @@ async def test_a_keyframe_bounds_folded_status_and_aligns_delta_base(istore, spo
     assert decoded_statuses[-1]['errors'] == ['after-rollover']
     assert decoded_statuses[-1]['completedCount'] == 2
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_version_move_is_one_restart_marker_in_the_chapter_it_happens_in(istore, spool_root):
+    """R01-C11-03-b1. The marker comes after everything offered, names ids and versions only, and starts no chapter."""
+    from types import SimpleNamespace
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    chapter = writer.chapter_begin_seq
+    writer.append({'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0, 'logSeq': 500, 'output': 'x'}})
+    # A status the log samples away went to clients under its number all the same
+    for seq in (501, 502):
+        writer.append({'type': 'event', 'event': 'apaevt_status_update', 'body': {'eventTime': 5000.0, 'logSeq': seq}})
+    assert (writer.last_seq, writer.last_offered_seq) == (501, 502)
+    move = {'user': 'user-1', 'controlId': '=control/1', 'fromVersion': 1, 'toVersion': 2}
+    control = SimpleNamespace(unlogged_moves=[move])
+
+    run_log.record_moves(control, writer)
+    run_log.record_moves(control, writer)
+
+    markers = [e['body'] for e in read_spool_lines(spool_root) if e['body'].get('action') == 'restart']
+    assert [{k: v for k, v in m.items() if k not in ('eventTime', 'logSeq')} for m in markers] == [
+        {'action': 'restart', **move}
+    ]
+    assert markers[0]['logSeq'] == writer.last_seq == 503 and writer.chapter_begin_seq == chapter
+    assert await writer.end_run('ok') is True
+    control_file = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(control_file['chapters']) == 1 and control.unlogged_moves == []

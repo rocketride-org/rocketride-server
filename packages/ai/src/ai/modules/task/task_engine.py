@@ -160,6 +160,7 @@ from .engine_key import (
     stack_order,
     written_config_digest,
 )
+from .component_checks import not_a_source_sentence
 from .interfaces import source_kind
 from .pipeline import (
     _holds_engine_env_macro,
@@ -188,6 +189,10 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # little headroom for the marker fields themselves — an over-cap payload
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
+
+# The engine numbers the request trees it starts itself (a scan's) from here, the server its own from 1
+# (engine-lib store/headers/endpoint.hpp)
+CONST_ENGINE_TRACE_BASE = 1 << 40
 
 # Characters of a failed start's error the engine's line keeps and masks: an
 # error that quotes what a task wrote while it started (at most 4000 characters
@@ -2171,6 +2176,12 @@ class TaskEngine(DAPBase):
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
 
+    # Why this start may fail to load its source, when its node is none (start_task): as the owner reads it, and as
+    # the holders of a shared engine do; and what the engine said when it could not, which the sentence stands for
+    _not_a_source: Optional[str] = None
+    _node_no_source: Optional[str] = None
+    _engine_said: Optional[str] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -3481,7 +3492,7 @@ class TaskEngine(DAPBase):
             # A coded refusal (a cancelled request, for one) keeps its code
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
-                raise TaskError(code, message)
+                raise TaskError(code, message, from_engine=True)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
@@ -4494,7 +4505,7 @@ class TaskEngine(DAPBase):
                 'apaevt_engine_end',
                 {
                     'outcome': outcome,
-                    'exitMessage': self._status.exitMessage or '',
+                    'exitMessage': self._engine_said or self._status.exitMessage or '',
                     'reason': stop_reason,
                     **({'signal': self._crash} if self._crash else {}),
                 },
@@ -4931,6 +4942,7 @@ class TaskEngine(DAPBase):
         # control's run log, then delivered opener first. Every append happens
         # before the first await so no other engine's stamp interleaves
         deliveries = []
+        trace_level = self._level_of_tree(body.get('traceId')) if isinstance(body, dict) else None
         # Controls of one continuum share one writer: the stream records each
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
@@ -4945,9 +4957,12 @@ class TaskEngine(DAPBase):
             copy = {**body, 'controlId': key} if isinstance(body, dict) else body
             writer = writers.get(key)
             if isinstance(copy, dict):
-                self._stamp_control_identity(key, copy)
+                self._stamp_control_identity(key, copy, ended=event_name == 'apaevt_task' and action == 'end')
                 if late:
                     copy['late'] = True
+                # The level its request ran at: one run serves requests at several
+                if trace_level:
+                    copy['traceLevel'] = trace_level
                 if event_name == 'apaevt_status_update':
                     copy = self._project_status(key, copy)
                 # The engine names components by stack index; this control's
@@ -5088,7 +5103,7 @@ class TaskEngine(DAPBase):
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
-    def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
+    def _stamp_control_identity(self, key: str, body: Dict[str, Any], *, ended: bool = False) -> None:
         """
         Stamp the receiving control's identity on its copy of an event.
 
@@ -5100,6 +5115,7 @@ class TaskEngine(DAPBase):
         Args:
             key: The receiving control's registry key.
             body: The control's copy of the body, updated in place.
+            ended: The event says the run ended: it names the version that did (``TaskControl.ended_body``).
         """
         try:
             control = self._server.control_by_key(key)
@@ -5110,6 +5126,8 @@ class TaskEngine(DAPBase):
         # The control's full address, rung and version: what a client matches
         # the run to its own pipeline by (project and source are not unique)
         body.update(control.run_identity())
+        if ended:
+            body.update(control.ended_body(body))
         body['runKind'] = control.run_kind or body.get('runKind')
         if control.teamId:
             body['teamId'] = control.teamId
@@ -5331,6 +5349,25 @@ class TaskEngine(DAPBase):
         if not self.shared or type & (EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK) or event_name == 'apaevt_status_update':
             return holders
         return []
+
+    def _level_of_tree(self, trace_id: Any) -> Optional[str]:
+        """
+        The trace level the request of a pipe-tagged event ran at.
+
+        Args:
+            trace_id: The event's wire traceId.
+
+        Returns:
+            The level its owner's request was claimed with; for a tree the engine started itself (a scan's), the
+            level the engine was started with; None for a request that is no longer known, and for no tree.
+        """
+        owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
+        if owner is not None:
+            return owner.trace_level or None
+        number = self._own_trace(trace_id)
+        if number is not None and number >= CONST_ENGINE_TRACE_BASE:
+            return self._pipelineTraceLevel or 'none'
+        return None
 
     async def _emit_ops(self, event_name: str, body: Any) -> None:
         """
@@ -5569,7 +5606,8 @@ class TaskEngine(DAPBase):
         if self._crash:
             return SHARED_EXIT_CRASHED
         if self._start_failed or self.state is EngineState.FAILED:
-            return SHARED_EXIT_START_FAILED
+            # A node that is no source is the same in every holder's pipeline; the component's id is each holder's own
+            return self._node_no_source if self._engine_said and self._node_no_source else SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -5599,6 +5637,29 @@ class TaskEngine(DAPBase):
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
+        """
+        The run-log writer of the control ``key``, opened on first use (``_find_run_log``).
+
+        The version moves the control made while its log was closed are written to it first
+        (``run_log.record_moves``).
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The writer, or None (``_find_run_log``).
+        """
+        writer = await self._find_run_log(key)
+        if writer is not None:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                control = None
+            if getattr(control, 'unlogged_moves', None):
+                run_log.record_moves(control, writer)
+        return writer
+
+    async def _find_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
         The run-log writer of the control ``key``, opened on first use.
 
@@ -6142,6 +6203,11 @@ class TaskEngine(DAPBase):
             # A line the teardown reports goes by the stop that teardown read (R219)
             stop_reason = self._settling_stop[0] if self._settling_stop else self._stop_reason
             if stop_reason is None:
+                # A node that is no source mostly has no endpoint to load: the engine says so as a Python import error
+                # or a missing factory, and the run says which component is at fault. Any other failure keeps its text
+                if self._not_a_source and 'iendpoint' in str(exit_message).lower():
+                    self.debug_message(f'The source could not be loaded: {exit_message}')
+                    self._engine_said, exit_message = exit_message, self._not_a_source
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True
@@ -6911,6 +6977,10 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            components = (self._pipeline or {}).get('components')
+            self._not_a_source = not_a_source_sentence(self.source, components)
+            self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
+            self._engine_said = None
             self._gave_up = False
             self._stop_reason = None
             self._ended_stop = None
