@@ -1824,7 +1824,9 @@ async def test_claim_the_store_kept_despite_an_error_is_built_not_failed_as_inte
     """A claim write that raised after the store kept it is built as that attempt on the recheck.
 
     The row then reads ``building`` at the last attempt with this worker's owner record, but that attempt
-    never ran: it must not be stamped ``failed`` as an interrupted build.
+    never ran: it must not be stamped ``failed`` as an interrupted build. Nor is its harvest marker probed: a
+    store error on that read would defer the recheck and drop the claim, and the look after it would fail
+    the build as interrupted.
     """
     rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': app_build._MAX_ATTEMPTS - 1})
     rail.install(monkeypatch)
@@ -1844,6 +1846,19 @@ async def test_claim_the_store_kept_despite_an_error_is_built_not_failed_as_inte
 
     monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
 
+    store = Store.instance()._store
+    real_read_file = store.read_file
+    marker_reads = {'count': 0}
+
+    async def read_file_marker_fails_once(path, *args, **kwargs):
+        if path.endswith('.harvest-complete.json'):
+            marker_reads['count'] += 1
+            if marker_reads['count'] == 1:
+                raise RuntimeError('transient store outage')
+        return await real_read_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(store, 'read_file', read_file_marker_fails_once)
+
     worker = AppBuildWorker(server=None)
     key = ('org1', 'acme.brandy', 1)
     assert await worker._run_job(*key) is False
@@ -1851,13 +1866,18 @@ async def test_claim_the_store_kept_despite_an_error_is_built_not_failed_as_inte
     assert rail.entry['metadata']['build']['status'] == 'building'
     assert key in worker._deferred_rechecks
 
-    worker._deferred_rechecks.clear()
-    assert await worker._run_job(*key) is False
+    # The second look would meet the failing marker read; a third look follows if it deferred
+    for _ in range(2):
+        worker._deferred_rechecks.clear()
+        assert await worker._run_job(*key) is False
+        if key not in worker._deferred_rechecks:
+            break
     assert fake.calls
     final = rail.stamps[-1]
     assert final['status'] == 'ok'
     assert final['attempt'] == app_build._MAX_ATTEMPTS
     assert worker._unconfirmed_claims == {}
+    assert marker_reads['count'] == 0
 
 
 def _reaped_pid() -> int:

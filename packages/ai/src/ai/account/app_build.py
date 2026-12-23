@@ -1420,20 +1420,23 @@ class AppBuildWorker:
             return False
         prior_attempt = int(prior.get('attempt') or 0)
         prior_owner = prior.get('owner') if isinstance(prior.get('owner'), dict) else {}
-        if (
+        claim_never_ran = (
             unconfirmed_claim is not None
             and prior.get('status') == 'building'
             and prior_owner.get('workerId') == self._worker_id
             and prior.get('startedAt') == unconfirmed_claim
-        ):
+        )
+        if claim_never_ran:
             # The store kept this worker's unconfirmed claim, and its attempt never ran: build it again
             # as that attempt rather than count it as interrupted
             prior_attempt = max(0, prior_attempt - 1)
         content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
         harvested: Optional[bool] = False
         # Whatever phase the row names: the harvest stamp may not have landed while the harvest itself completed.
-        # The marker names the attempt (and its claim) that wrote it, so an older attempt's marker never matches
-        if prior.get('status') == 'building' and prior_attempt >= 1:
+        # The marker names the attempt (and its claim) that wrote it, so an older attempt's marker never matches.
+        # A claim that never ran harvested nothing, so it is not probed: a probe error would defer the build and
+        # drop the claim this worker knows never ran, and the next look would then fail it as interrupted
+        if prior.get('status') == 'building' and prior_attempt >= 1 and not claim_never_ran:
             harvested = await self._has_harvested_artifact(content_root, prior_attempt, prior.get('startedAt'))
         if harvested is None:
             # The store could not say whether the harvest completed: leave the row 'building' and look
