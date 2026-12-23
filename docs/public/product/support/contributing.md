@@ -150,8 +150,9 @@ A node is a directory under `nodes/src/nodes/<name>/` with an `IInstance.py`
 (required), an optional `IGlobal.py`, a `services.json` whose `path` is
 `nodes.<name>`, and a `requirements.txt`. The `__init__.py` holds only the
 license header: the engine imports each class from its own file. Test it
-with `./builder nodes:test --pytest-pattern=<name>` (a pytest `-k` expression); the
-repository's static checks still run after the node tests. The full contract is in
+with `./builder nodes:test --nodes=<name>` (that node's tests, plus the tests that
+belong to no node and the static checks), or `--pytest-pattern=<expr>` for a pytest
+`-k` expression. The full contract is in
 [Adding a new node](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/development/nodes/index.md#adding-a-new-node)
 and [Testing nodes](https://github.com/rocketride-org/rocketride-server/blob/develop/docs/development/nodes/testing.md).
 A node you keep on your own engine exists only there; RocketRide Cloud loads
