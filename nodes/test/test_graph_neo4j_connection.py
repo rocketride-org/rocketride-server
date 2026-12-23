@@ -139,6 +139,7 @@ def test_the_settings_are_the_database_and_the_query_settings_at_the_root():
         'graph_neo4j.max_attempts',
         'graph_neo4j.allow_execute',
         'graph_neo4j.max_execute_rows',
+        'graph_neo4j.extra_read_procedures',
     ]
 
 
