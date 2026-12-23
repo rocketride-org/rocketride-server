@@ -200,34 +200,108 @@ def test_exchanges_saved_at_once_are_all_kept(state):
     assert all(q['content'][1:] == a['content'][1:] for q, a in zip(turns[::2], turns[1::2]))
 
 
-def test_on_redis_the_conversation_expires_with_its_session(monkeypatch):
+class _Interrupted:
+    """``target``, with ``between`` run once just before its method ``name`` is called for the first time."""
+
+    def __init__(self, target, name, between):
+        self._target, self._name, self._between = target, name, between
+
+    def __getattr__(self, name):
+        if name == self._name and self._between is not None:
+            between, self._between = self._between, None
+            between()
+        return getattr(self._target, name)
+
+
+def test_a_conversation_used_as_it_is_about_to_be_replaced_is_kept(state):
+    store = PersistentMemoryStore(StateBackend(state))
+    for i in range(MAX_STATE_SESSIONS):
+        store.append_turns(f's{i}', 'q', 'a')
+
+    # s0 is chosen as the oldest; before its lock is taken, another call adds to it
+    late = StateBackend(_Interrupted(state, 'lock', lambda: store.append_turns('s0', 'again', 'a')))
+    late.replace_oldest('new')
+
+    assert len(store.load_turns('s0')) == 4
+    assert 'new' in store.list_sessions()
+    assert store.load_turns('s1') == []
+
+
+def test_new_conversations_started_at_once_when_full_are_all_saved(state):
+    store = PersistentMemoryStore(StateBackend(state))
+    for i in range(MAX_STATE_SESSIONS):
+        store.append_turns(f'old{i}', 'q', 'a')
+    with ThreadPoolExecutor(8) as pool:
+        saves = [pool.submit(copy_context().run, store.append_turns, f'new{i}', 'q', 'a') for i in range(8)]
+        for save in saves:
+            save.result()
+    assert all(store.load_turns(f'new{i}') for i in range(8))
+    assert len(store.list_sessions()) == MAX_STATE_SESSIONS
+
+
+@pytest.fixture
+def redis_server(monkeypatch):
+    """One fake Redis server every backend of the test connects to."""
     server = FakeRedis()
     redis = ModuleType('redis')
     redis.Redis = lambda **kwargs: server
     monkeypatch.setitem(sys.modules, 'redis', redis)
+    return server
+
+
+META = 'rr:memory:s1:__meta__'
+
+
+def _turns_keys(server):
+    return [key for key in server._lists if ':__turns__' in key]
+
+
+def test_on_redis_the_conversation_expires_with_its_session(redis_server):
     store = PersistentMemoryStore(RedisBackend(), session_ttl_hours=1)
     store.append_turns('s1', 'q', 'a')
-    assert 0 < server.pttl('rr:memory:s1:__turns__') <= 3_600_000
+    (turns_key,) = _turns_keys(redis_server)
+    assert 0 < redis_server.pttl(turns_key) <= 3_600_000
 
 
-def test_on_redis_an_exchange_is_not_lost_when_the_session_expires_as_it_is_saved(monkeypatch):
-    server = FakeRedis()
-    redis = ModuleType('redis')
-    redis.Redis = lambda **kwargs: server
-    monkeypatch.setitem(sys.modules, 'redis', redis)
-    backend = RedisBackend()
-    store = PersistentMemoryStore(backend, session_ttl_hours=1)
-    store.append_turns('s1', 'old', 'a')
-    check = backend._require_live_session
+@pytest.mark.parametrize('step', ['pipeline', 'delete'], ids=['before-the-save', 'before-the-cleanup'])
+@pytest.mark.parametrize('recreated', [True, False], ids=['recreated', 'expired'])
+def test_on_redis_no_exchange_is_lost_when_the_session_expires_during_a_save(redis_server, step, recreated):
+    """Replica A saves as the session expires; replica B starts it again at either point of A's save."""
+    a, b = (PersistentMemoryStore(RedisBackend(), session_ttl_hours=1) for _ in range(2))
+    a.append_turns('s1', 'old', '-')
 
-    def expires_right_after(session_id):
-        answer = check(session_id)
-        monkeypatch.setattr(backend, '_require_live_session', check)
-        server.delete('rr:memory:s1:__meta__')
-        return answer
+    def restart():
+        redis_server.delete(META)
+        if recreated:
+            b.append_turns('s1', 'from b', '-')
 
-    monkeypatch.setattr(backend, '_require_live_session', expires_right_after)
-    store.append_turns('s1', 'new', 'b')
+    if step == 'delete':
+        # A must find the session gone to reach its cleanup: it expires before A saves
+        a.backend._client = _Interrupted(
+            _Interrupted(redis_server, 'pipeline', lambda: redis_server.delete(META)), 'delete', restart
+        )
+    else:
+        a.backend._client = _Interrupted(redis_server, 'pipeline', restart)
+    a.append_turns('s1', 'from a', '-')
 
-    # A new session holds it, once, and nothing of the expired one
-    assert [turn['content'] for turn in store.load_turns('s1')] == ['new', 'b']
+    asked = [turn['content'] for turn in b.load_turns('s1') if turn['role'] == 'user']
+    assert asked == (['from b', 'from a'] if recreated else ['from a'])
+    # B's session is still listed, and nothing of the expired one is left to be read
+    assert b.list_sessions() == ['s1']
+    assert b.delete_session('s1')['ok'] and b.load_turns('s1') == []
+
+
+def test_on_redis_two_replicas_starting_a_conversation_at_once_share_it(redis_server):
+    a, b = (PersistentMemoryStore(RedisBackend(), session_ttl_hours=1) for _ in range(2))
+    # A finds no session; before it creates one, B does and saves
+    a.backend._client = _Interrupted(redis_server, 'pipeline', lambda: b.append_turns('s1', 'from b', '-'))
+    a.append_turns('s1', 'from a', '-')
+    assert [turn['content'] for turn in a.load_turns('s1')] == ['from b', '-', 'from a', '-']
+
+
+def test_on_redis_a_session_created_before_conversations_were_kept_can_hold_one(redis_server):
+    store = PersistentMemoryStore(RedisBackend())
+    store.create_session('s1')
+    del redis_server._hashes[META]['turns']
+    store.append_turns('s1', 'q', 'a')
+    assert [turn['content'] for turn in store.load_turns('s1')] == ['q', 'a']

@@ -58,7 +58,7 @@ in **Agent description** so the parent knows when to delegate; it calls
 | ---------- | -------- | ------------------------------------------------------- |
 | `llm`      | yes      | LLM the agent reasons with                              |
 | `tool`     | no       | Tools available to the agent during its reasoning loop  |
-| `conversation` | no   | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the agent sees the earlier questions and answers of the call's `session_id`. |
+| `conversation` | no   | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the agent sees the earlier questions and answers of the call's `session_id`, unless the caller sends its own history. Not used while it runs as another agent's tool. |
 
 Without tools the node still works — it becomes a single-shot question
 answerer. Tools are what make the ReAct loop worth using.

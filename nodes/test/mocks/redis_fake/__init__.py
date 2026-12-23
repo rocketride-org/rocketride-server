@@ -143,6 +143,12 @@ class FakeRedis:
         self._hashes.setdefault(key, {}).update(mapping or {})
         return len(mapping or {})
 
+    def hsetnx(self, key, field, value):
+        if field in self._hashes.setdefault(key, {}):
+            return 0
+        self._hashes[key][field] = value
+        return 1
+
     def hget(self, key, field):
         return self._hashes.get(key, {}).get(field)
 

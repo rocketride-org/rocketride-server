@@ -23,10 +23,16 @@ framework code.
 | [`agent_deepagent`](/nodes/agent_deepagent) | A Deep Agents loop, with optional `agent_deepagent_subagent` nodes | No | Yes | Yes |
 | `agent_deepagent_subagent` | A specialist the Deep Agent can delegate to; not runnable alone | No | Yes | No |
 
-Only `agent_rocketride` has a memory port. No agent node keeps anything between
-questions. `agent_rocketride`'s memory holds tool results while it answers one.
+The Memory port is `agent_rocketride`'s alone. It holds tool results while the
+agent answers one question.
 When the run ends it tries to delete them; a delete that fails is logged and
-leaves that result in the memory node. See [How agents run](/concepts/how-agents-run).
+leaves that result in the memory node.
+
+Between questions an agent keeps nothing by itself. Every node here except the two
+subagents has an optional `conversation` connection: with a
+[`memory_persistent`](/nodes/memory_persistent) node on it and a `session_id` sent
+with each question, the agent sees that session's earlier questions and answers.
+See [How agents run](/concepts/how-agents-run).
 
 ## CrewAI
 
