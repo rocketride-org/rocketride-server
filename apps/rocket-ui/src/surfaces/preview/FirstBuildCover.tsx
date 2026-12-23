@@ -40,11 +40,16 @@ function useBuildingChat(on: boolean, appId: string) {
 		() => (on && docs ? sessionBeside(docs.getState(), appId) : undefined)
 	);
 	const [controller, setController] = useState<AgentSession['chat']>();
+	const [unloaded, setUnloaded] = useState(false);
 	useEffect(() => {
 		setController(undefined);
+		setUnloaded(false);
 		if (!sessionId) return;
 		let live = true;
-		AgentSession.getSession(sessionId).then((loaded) => live && setController(loaded.chat), nothing);
+		AgentSession.getSession(sessionId).then(
+			(loaded) => live && setController(loaded.chat),
+			() => live && setUnloaded(true)
+		);
 		return () => {
 			live = false;
 		};
@@ -55,6 +60,7 @@ function useBuildingChat(on: boolean, appId: string) {
 		running: !!chat && chat.phase !== 'idle',
 		asking: !!chat && chat.asks.length > 0,
 		unread: !!sessionId && !chat,
+		unloaded,
 		startedAt: chat?.startedAt,
 	};
 }
@@ -219,6 +225,7 @@ const COPY: Record<FirstBuildView, { title: (name: string) => string; text?: str
 	stopped: { title: () => 'Nothing to show yet', text: 'The agent stopped before the first version. Tell it to carry on in the chat.', mascot: 'idle' },
 	empty: { title: (name) => `${name} is empty`, text: 'Tell the agent what to build.', mascot: 'ready' },
 	unread: { title: (name) => name, mascot: 'ready' },
+	unloaded: { title: () => "The chat didn't load", text: 'Reload the page to try again.', mascot: 'stuck' },
 };
 
 const Stars: React.FC<{ layer: 'far' | 'near' }> = ({ layer }) => <div className={`rr-first-stars ${layer}`}>{[0, 50].flatMap((tile) => STARS[layer].map(([x, y]) => <span key={`${tile}-${x}`} style={{ position: 'absolute', left: `${tile + x / 2}%`, top: `${y}%`, width: layer === 'near' ? 3 : 2, height: layer === 'near' ? 3 : 2, borderRadius: '50%', background: 'var(--rr-text-secondary)', opacity: layer === 'near' ? 0.55 : 0.35 }} />))}</div>;
@@ -325,7 +332,7 @@ export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name, o
 						Start a chat
 					</Button>
 				)}
-				{(view === 'empty' || view === 'stopped') && !leaving && (
+				{(view === 'empty' || view === 'stopped' || view === 'unloaded') && !leaving && (
 					<Button variant="ghost" small onClick={build.show}>
 						Show it anyway
 					</Button>

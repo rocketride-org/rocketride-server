@@ -54,6 +54,8 @@ export interface HiddenPreview {
 	readonly session: WebDevSession;
 	/** The offscreen iframe; the app page reads the preview's window through it. */
 	readonly frame: HTMLIFrameElement;
+	/** What the app focused by itself, since the keyboard is taken back from it (keepKeyboard). */
+	focused(): Element | null;
 	/** Removes the iframe and ends the session. A second call does nothing. */
 	dispose(): void;
 }
@@ -94,7 +96,7 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 	let onMessage: ((e: MessageEvent) => void) | undefined;
 	let disposed = false;
 	// step: nobody can be at an offscreen app, so it never holds the keyboard
-	const { stop: stopKeeping } = keepKeyboard(window, () => frame);
+	const { stop: stopKeeping, held: focused } = keepKeyboard(window, () => frame);
 
 	const dispose = (): void => {
 		if (disposed) return;
@@ -162,7 +164,7 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 		signal?.addEventListener('abort', onAbort, { once: true });
 		boot().then(() => {
 			stopWaiting();
-			if (!disposed) resolve({ session, frame, dispose });
+			if (!disposed) resolve({ session, frame, focused, dispose });
 		}, fail);
 	});
 }

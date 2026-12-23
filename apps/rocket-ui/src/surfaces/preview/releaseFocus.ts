@@ -11,6 +11,8 @@
 export interface KeyboardKeeper {
 	/** Listens inside the app too: call with each document the preview loads (same-origin). */
 	watch(app: Window | null): void;
+	/** What the app had focused when the keyboard was last taken back: taking it clears the app's own `activeElement`. */
+	held(): Element | null;
 	stop(): void;
 }
 
@@ -29,6 +31,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 	const { signal } = off;
 	let last: Element | null = doc.activeElement;
 	let inApp = false;
+	let held: Element | null = null;
 	const onFocus = (): void => {
 		if (doc.activeElement?.tagName === 'IFRAME') return;
 		last = doc.activeElement;
@@ -42,6 +45,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 		// step: after the event, once the browser has finished moving the focus
 		win.setTimeout(() => {
 			if (doc.activeElement !== taken || inApp) return;
+			held = taken.contentDocument?.activeElement ?? null;
 			(last as HTMLElement | null)?.focus?.({ preventScroll: true });
 			// only when nothing took it: a blur also clears what is focused inside the app
 			if (doc.activeElement === taken) taken.blur();
@@ -60,6 +64,7 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 				/* the browser's own error page is another origin: nothing in it takes the keyboard */
 			}
 		},
+		held: () => held,
 		stop: () => off.abort(),
 	};
 }

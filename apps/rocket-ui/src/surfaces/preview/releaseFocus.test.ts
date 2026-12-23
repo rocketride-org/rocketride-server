@@ -17,7 +17,8 @@ test('an app that takes the keyboard by itself gives it back; one the person is 
 	const on: Record<string, (e: unknown) => void> = {};
 	const listen = { addEventListener: (type: string, fn: (e: unknown) => void) => (on[type] = fn) };
 	const chat = { tagName: 'TEXTAREA', focus: () => (doc.activeElement = chat) };
-	const frame = { tagName: 'IFRAME', blur: () => undefined };
+	const search = { tagName: 'INPUT' };
+	const frame = { tagName: 'IFRAME', blur: () => undefined, contentDocument: { activeElement: search } };
 	const doc: { activeElement: unknown } = { ...listen, activeElement: chat };
 	const win = { ...listen, document: doc, setTimeout: (fn: () => void) => fn() };
 	const inside: typeof on = {};
@@ -29,6 +30,7 @@ test('an app that takes the keyboard by itself gives it back; one the person is 
 		return doc.activeElement === frame;
 	};
 	assert.equal(takes(), false, 'back to the chat');
+	assert.equal(keeper.held(), search, "the app's own focus is remembered");
 	on.keydown({ key: 'Tab' });
 	assert.equal(takes(), true, 'Tab moves in');
 	on.keydown({ key: 'a' });

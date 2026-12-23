@@ -58,11 +58,11 @@ const styles: Record<string, CSSProperties> = {
 };
 
 /** Writes the theme's current values of the --rr-* tokens a page uses into it: they do not reach a sandboxed document by themselves.
- * First in the head, so a page's own values win. */
+ * Right after the doctype, which is the start of the head whether or not the page writes its tags, so a page's own values win. */
 function withTheme(html: string): string {
 	const theme = getComputedStyle(document.documentElement);
 	const values = [...new Set(html.match(/--rr-[\w-]+/g))].map((token) => [token, theme.getPropertyValue(token).trim()]).filter(([, value]) => value);
-	return values.length ? html.replace(/<head\b[^>]*>/i, (head) => `${head}<style>:root{${values.map((pair) => pair.join(':')).join(';')}}</style>`) : html;
+	return values.length ? html.replace(/^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype[^>]*>)?/i, (start) => `${start}<style>:root{${values.map((pair) => pair.join(':')).join(';')}}</style>`) : html;
 }
 
 /**

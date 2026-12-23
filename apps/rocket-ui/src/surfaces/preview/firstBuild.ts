@@ -16,14 +16,15 @@ export const STARTER_MARK = 'Edit src/App.tsx and save';
  * - stopped: the agent ended its turn with the starter page still there
  * - empty: nobody asked for anything yet
  * - unread: its conversation is still loading, so nothing is said about it
+ * - unloaded: its conversation could not be loaded
  */
-export type FirstBuildView = 'working' | 'needs-you' | 'held' | 'failed' | 'stopped' | 'empty' | 'unread';
+export type FirstBuildView = 'working' | 'needs-you' | 'held' | 'failed' | 'stopped' | 'empty' | 'unread' | 'unloaded';
 
 /** What to show over the app; null shows the app. A half-written version that builds stays covered until the turn ends. */
-export function firstBuildView(o: { starter: boolean; running: boolean; asking: boolean; talked: boolean; unread?: boolean; watch: WatchStatus['state'] }): FirstBuildView | null {
+export function firstBuildView(o: { starter: boolean; running: boolean; asking: boolean; talked: boolean; unread?: boolean; unloaded?: boolean; watch: WatchStatus['state'] }): FirstBuildView | null {
 	if (o.asking) return 'needs-you';
 	if (o.running) return 'working';
-	if (o.starter && o.unread) return 'unread';
+	if (o.starter && o.unread) return o.unloaded ? 'unloaded' : 'unread';
 	if (o.starter) return o.talked ? 'stopped' : 'empty';
 	// idle: nothing is building, so there is nothing to wait for
 	if (o.watch === 'ok' || o.watch === 'idle') return null;

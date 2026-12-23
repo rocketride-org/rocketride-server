@@ -278,7 +278,12 @@ class HostedPage implements AppPage {
 
 	/** The element an action aims at, or why there is none. A key with no ref goes where the page has put its focus, as a person's would. */
 	private aim(doc: Document, action: ElementAction): Element | string {
-		if (!action.ref) return doc.activeElement ?? doc.documentElement;
+		if (!action.ref) {
+			const now = doc.activeElement;
+			if (now && now !== doc.body) return now;
+			const held = this.hidden.focused();
+			return held?.isConnected && held.ownerDocument === doc ? held : (now ?? doc.documentElement);
+		}
 		const el = this.refs.find(action.ref, doc);
 		if (el === 'gone') return PAGE_TEXT.refGone(action.ref);
 		if (el === 'unknown') return PAGE_TEXT.refUnknown(action.ref);
