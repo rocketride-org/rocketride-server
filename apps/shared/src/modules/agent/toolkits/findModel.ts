@@ -158,14 +158,13 @@ export class FindModelToolkit extends AgentToolkit {
 		if (model) {
 			if (!/^[\w.-]+(\/[\w.-]+)?$/.test(model) || model.includes('..')) throw new Error('model must be an id such as "facebook/detr-resnet-50".');
 			const facts = factsOf((await (await fetchPublic(`${API}/${model}`)).json()) as HubModel);
-			const card = await fetchPublic(`https://huggingface.co/${model}/raw/main/README.md`).then(
-				(r) => r.text(),
-				() => ''
-			);
-			const config = (await fetchPublic(`https://huggingface.co/${model}/raw/main/config.json`).then(
-				(r) => r.json(),
-				() => null
-			)) as { id2label?: Record<string, string> } | null;
+			// the card and the config are extras: one that is missing or unreadable leaves the facts standing
+			const card = await fetchPublic(`https://huggingface.co/${model}/raw/main/README.md`)
+				.then((r) => r.text())
+				.catch(() => '');
+			const config = (await fetchPublic(`https://huggingface.co/${model}/raw/main/config.json`)
+				.then((r) => r.json())
+				.catch(() => null)) as { id2label?: Record<string, string> } | null;
 			const known = Object.values(config?.id2label ?? {}).map(String);
 			// a label may list several names for one answer ("tabby, tabby cat")
 			const labels = known.flatMap((label) => [label, ...label.split(',')]).map(plain);

@@ -33,6 +33,6 @@
 | Model refused or unknown | Take the model from the LLM node's getService list. |
 | It runs, the result is empty | The last node before the response got nothing. Check that the source lane fits the input: text goes to `text`, files go to `tags`, chat goes to `questions`. An image, audio or video file goes to `image`, `audio` or `video` when a node takes that lane from the source, and to `tags` otherwise: both are right. |
 | The file uploaded, but nothing came of it | A tick means it arrived. Read the log for a failed file. |
-| "larger than 1048576 bytes" | One request to a built-in store, or one result from it, is over 1 MiB. If the error says "result", ask for fewer rows or leave the embeddings out. If it says "request", the write is too big: see RAG_HELP.md. |
+| "larger than 16777216 bytes" | One request to a built-in store, or one result from it, is over 16 MiB. If the error says "result", ask for fewer rows or leave the embeddings out. If it says "request", one chunk or row alone is too big: use a smaller `strlen`. |
 
 Fix the cause you can see in the error or log. If neither shows one, say what you checked and what you don't know.
