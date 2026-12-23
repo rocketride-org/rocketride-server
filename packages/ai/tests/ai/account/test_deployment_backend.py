@@ -2566,7 +2566,12 @@ class TestFailIncompleteDeploys:
 
         monkeypatch.setattr(db_mod, '_UPLOAD_LEASE_TTL', 0.3)
         monkeypatch.setattr(oss_mod, '_RECOVERY_RECHECK_MARGIN', 0.05)
-        content = await self._crashed_upload(backend, store, 'rocketride.killed', time.time() + 0.3)
+        # The clock stands still until the lease is meant to have lapsed: a runner that spends 0.3 s writing the
+        # upload and running the first pass (a slow store on macOS) would otherwise see it lapsed already (#3531).
+        # The recheck task's sleeps still run on the event loop's clock, so the later pass comes round as before
+        clock = [time.time()]
+        monkeypatch.setattr(db_mod.time, 'time', lambda: clock[0])
+        content = await self._crashed_upload(backend, store, 'rocketride.killed', clock[0] + 0.3)
         account = Account.__new__(Account)
         account._deployments_backend = backend
 
@@ -2574,6 +2579,8 @@ class TestFailIncompleteDeploys:
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'private'
         assert account._recovery_recheck_task is not None
 
+        # A pass that comes round before this finds the lease live still and is looked at again a TTL later
+        clock[0] += 1.0
         await asyncio.wait_for(account._recovery_recheck_task, 5)
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'failed'
         with pytest.raises(StorageNotFoundError):
