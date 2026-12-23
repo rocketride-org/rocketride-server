@@ -59,6 +59,7 @@ import time
 import shutil
 import asyncio
 import tempfile
+import threading
 import uuid
 import weakref
 from collections import deque
@@ -614,6 +615,7 @@ class SegmentLeases:
 
     def __init__(self) -> None:
         """Initialize empty lease and deferred-delete tables."""
+        self._lock = threading.Lock()
         # path -> active lease count
         self._leases: Dict[str, int] = {}
         # paths whose delete was requested while leased
@@ -621,24 +623,30 @@ class SegmentLeases:
 
     def acquire(self, path: str) -> None:
         """Take a read lease on ``path``."""
-        self._leases[path] = self._leases.get(path, 0) + 1
+        with self._lock:
+            self._leases[path] = self._leases.get(path, 0) + 1
 
     def release(self, path: str) -> None:
         """Drop a read lease; execute a deferred delete at refcount zero."""
-        count = self._leases.get(path, 0) - 1
-        if count > 0:
-            self._leases[path] = count
-            return
-        self._leases.pop(path, None)
-        if path in self._pending_delete:
-            self._pending_delete.discard(path)
+        remove_now = False
+        with self._lock:
+            count = self._leases.get(path, 0) - 1
+            if count > 0:
+                self._leases[path] = count
+                return
+            self._leases.pop(path, None)
+            if path in self._pending_delete:
+                self._pending_delete.discard(path)
+                remove_now = True
+        if remove_now:
             _try_remove(path)
 
     def delete(self, path: str) -> None:
         """Delete ``path`` now, or defer until its last lease drops."""
-        if self._leases.get(path, 0) > 0:
-            self._pending_delete.add(path)
-            return
+        with self._lock:
+            if self._leases.get(path, 0) > 0:
+                self._pending_delete.add(path)
+                return
         _try_remove(path)
 
 
@@ -2123,6 +2131,7 @@ class RunLogWriter:
 
         # Status sampling + lifecycle.
         self._last_status_logged = 0.0
+        self._last_counts_logged = 0.0
         self._open = False
         self._pending_prev: Optional['RunLogWriter'] = None
         # The stream's lock, shared with every other writer of the stream in
@@ -2762,6 +2771,11 @@ class RunLogWriter:
 
         event_type = message.get('event', '')
 
+        # Internal subprocess billing metrics (>MET*) are server-only telemetry
+        # with no run-log readers; never persist them (R14-C07-03-b1).
+        if event_type == 'apaevt_status_metrics':
+            return
+
         # Status snapshots are sampled: at most one per interval keeps coarse
         # post-hoc metrics without bloating the log. The task's FINAL zeroed
         # snapshot (body.final) always lands — it is the stream's last word
@@ -2772,6 +2786,11 @@ class RunLogWriter:
                 if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
             self._last_status_logged = now
+        elif event_type == 'apaevt_status_counts':
+            now = (message.get('body') or {}).get('eventTime') or time.time()
+            if now - self._last_counts_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
+                return
+            self._last_counts_logged = now
 
         self._raise_trace_level(message.get('body') or {})
         self._append_event(truncate_event(message))
@@ -4113,10 +4132,14 @@ class RunLogReader:
 
         next_offset = offset + len(chunk)
         final = next_offset >= size
+        if view is not None:
+            data = await asyncio.to_thread(view, raw, offset, next_offset)
+        else:
+            data = chunk.decode('utf-8')
         return {
             'segment': seg_id,
             'offset': offset,
-            'data': view(raw, offset, next_offset) if view is not None else chunk.decode('utf-8'),
+            'data': data,
             'size': size,
             'nextOffset': None if final else next_offset,
             'final': final,
@@ -4124,8 +4147,8 @@ class RunLogReader:
 
     async def _segment_bytes(self, seg_id: int) -> bytes:
         """
-        Read one segment's raw bytes — spool first (lease-guarded), store
-        fallback. Mirrors _read_segment_lines but WITHOUT any line handling.
+        Read one segment's raw bytes — spool first (lease-guarded, read in a worker thread),
+        store fallback. Mirrors _read_segment_lines but WITHOUT any line handling.
 
         Raises:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
@@ -4149,14 +4172,29 @@ class RunLogReader:
 
         local_path = self._spool_path(seg_id)
         if os.path.exists(local_path):
+            loop = asyncio.get_running_loop()
+
+            def _read_leased() -> bytes:
+                try:
+                    with open(local_path, 'rb') as f:
+                        return f.read()
+                finally:
+                    try:
+                        loop.call_soon_threadsafe(LEASES.release, local_path)
+                    except RuntimeError:
+                        LEASES.release(local_path)
+
             LEASES.acquire(local_path)
             try:
-                with open(local_path, 'rb') as f:
-                    return f.read()
+                fut = loop.run_in_executor(None, _read_leased)
+            except BaseException:
+                LEASES.release(local_path)
+                raise
+            fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+            try:
+                return await asyncio.shield(fut)
             except OSError:
                 pass  # fall through to the store copy
-            finally:
-                LEASES.release(local_path)
 
         # In the spool these names are this stream's alone. In the store another one, whose catalog could not be
         # stored, may have left segments under them: there only those the catalog lists are this stream's
