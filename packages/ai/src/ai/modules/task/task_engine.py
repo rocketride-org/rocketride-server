@@ -160,6 +160,7 @@ from .engine_key import (
     stack_order,
     written_config_digest,
 )
+from .component_checks import not_a_source_sentence
 from .interfaces import source_kind
 from .pipeline import (
     _holds_engine_env_macro,
@@ -188,6 +189,10 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # little headroom for the marker fields themselves — an over-cap payload
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
+
+# The engine numbers the request trees it starts itself (a scan's) from here, the server its own from 1
+# (engine-lib store/headers/endpoint.hpp)
+CONST_ENGINE_TRACE_BASE = 1 << 40
 
 # Characters of a failed start's error the engine's line keeps and masks: an
 # error that quotes what a task wrote while it started (at most 4000 characters
@@ -2171,6 +2176,12 @@ class TaskEngine(DAPBase):
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
 
+    # Why this start may fail to load its source, when its node is none (start_task): as the owner reads it, and as
+    # the holders of a shared engine do; and what the engine said when it could not, which the sentence stands for
+    _not_a_source: Optional[str] = None
+    _node_no_source: Optional[str] = None
+    _engine_said: Optional[str] = None
+
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
 
@@ -2473,6 +2484,11 @@ class TaskEngine(DAPBase):
         # the engine from aging at all; its own ttl, the run window, still
         # ends it
         self._holds: Dict[str, bool] = {}
+
+        # Per-control status notes emitted inside a request binding (stamped with traceId),
+        # kept separate from engine-level source notes in self._status.notes so one control
+        # cannot leak into or wipe another control's (or engine-level) notes (R14-C01-18-b2).
+        self._control_notes: Dict[str, List[Any]] = {}
 
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
@@ -3479,7 +3495,7 @@ class TaskEngine(DAPBase):
             # A coded refusal (a cancelled request, for one) keeps its code
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
-                raise TaskError(code, message)
+                raise TaskError(code, message, from_engine=True)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
@@ -4470,7 +4486,11 @@ class TaskEngine(DAPBase):
         if self.shared:
             await self._emit_ops(
                 'apaevt_engine_end',
-                {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
+                {
+                    'outcome': outcome,
+                    'exitMessage': self._engine_said or self._status.exitMessage or '',
+                    'reason': stop_reason,
+                },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
             # bounded: a failed start waits for this teardown while it holds its key's start lock, so a history
@@ -4605,6 +4625,38 @@ class TaskEngine(DAPBase):
         """
         metrics = self._task_metrics
         return metrics.control_in_flight(control_key) if metrics is not None else 0
+
+    def notes_for_control(self, control_key: str, base_notes: List[Any]) -> List[Any]:
+        """Merge engine-level notes with per-control notes emitted inside ``control_key``'s requests."""
+        own = self._control_notes.get(control_key)
+        if not own:
+            return base_notes
+        # Keyed per-control notes override matching nodeIds in base_notes; unkeyed
+        # per-control notes append alongside engine-level unkeyed source notes
+        # (Endpoint URL / Discord / Telegram) rather than replacing them.
+        keyed_own: Dict[str, Any] = {}
+        unkeyed_own: List[Any] = []
+        for note in own:
+            nid = _note_node_id(note)
+            if nid is None:
+                unkeyed_own.append(note)
+            else:
+                keyed_own.setdefault(nid, note)
+        merged: List[Any] = []
+        placed: set = set()
+        for note in base_notes:
+            nid = _note_node_id(note)
+            if nid is not None and nid in keyed_own:
+                if nid not in placed:
+                    merged.append(keyed_own[nid])
+                    placed.add(nid)
+            else:
+                merged.append(note)
+        for nid, note in keyed_own.items():
+            if nid not in placed:
+                merged.append(note)
+        merged.extend(unkeyed_own)
+        return merged
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
@@ -4904,6 +4956,7 @@ class TaskEngine(DAPBase):
         # control's run log, then delivered opener first. Every append happens
         # before the first await so no other engine's stamp interleaves
         deliveries = []
+        trace_level = self._level_of_tree(body.get('traceId')) if isinstance(body, dict) else None
         # Controls of one continuum share one writer: the stream records each
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
@@ -4918,9 +4971,12 @@ class TaskEngine(DAPBase):
             copy = {**body, 'controlId': key} if isinstance(body, dict) else body
             writer = writers.get(key)
             if isinstance(copy, dict):
-                self._stamp_control_identity(key, copy)
+                self._stamp_control_identity(key, copy, ended=event_name == 'apaevt_task' and action == 'end')
                 if late:
                     copy['late'] = True
+                # The level its request ran at: one run serves requests at several
+                if trace_level:
+                    copy['traceLevel'] = trace_level
                 if event_name == 'apaevt_status_update':
                     copy = self._project_status(key, copy)
                 # The engine names components by stack index; this control's
@@ -5058,7 +5114,7 @@ class TaskEngine(DAPBase):
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
-    def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
+    def _stamp_control_identity(self, key: str, body: Dict[str, Any], *, ended: bool = False) -> None:
         """
         Stamp the receiving control's identity on its copy of an event.
 
@@ -5070,6 +5126,7 @@ class TaskEngine(DAPBase):
         Args:
             key: The receiving control's registry key.
             body: The control's copy of the body, updated in place.
+            ended: The event says the run ended: it names the version that did (``TaskControl.ended_body``).
         """
         try:
             control = self._server.control_by_key(key)
@@ -5080,6 +5137,8 @@ class TaskEngine(DAPBase):
         # The control's full address, rung and version: what a client matches
         # the run to its own pipeline by (project and source are not unique)
         body.update(control.run_identity())
+        if ended:
+            body.update(control.ended_body(body))
         body['runKind'] = control.run_kind or body.get('runKind')
         if control.teamId:
             body['teamId'] = control.teamId
@@ -5226,6 +5285,10 @@ class TaskEngine(DAPBase):
         # it below, but the engine's own (its status, its lifecycle, its
         # output) describe an engine that is no longer the control's
         holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        # Status notes are platform-only on a shared engine even when stamped
+        # with a request traceId (TaskControl.project_status scrubs notes to []).
+        if self.shared and event_name == 'apaevt_status_user':
+            return []
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
             # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
@@ -5234,7 +5297,12 @@ class TaskEngine(DAPBase):
                 return [(owner.control_key, owner.conn_id, owner.late)]
             # Step 2: an unknown or released tree: on a private engine every
             # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops
+            # record); on a shared one it is nobody's and goes to ops.
+            # Traced status notes without an active owner only fall back on a
+            # self-driven private engine (single holder) so a released control's
+            # late note never leaks into a sibling control's detail stream or log.
+            if event_name == 'apaevt_status_user':
+                return holders if (not self.shared and self.self_driven and len(holders) == 1) else []
             return holders if not self.shared else []
         # Step 3: engine-level. A private engine's output is its owner's. On a
         # shared engine only the status (projected per holder) and the task
@@ -5243,6 +5311,25 @@ class TaskEngine(DAPBase):
         if not self.shared or type & (EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK) or event_name == 'apaevt_status_update':
             return holders
         return []
+
+    def _level_of_tree(self, trace_id: Any) -> Optional[str]:
+        """
+        The trace level the request of a pipe-tagged event ran at.
+
+        Args:
+            trace_id: The event's wire traceId.
+
+        Returns:
+            The level its owner's request was claimed with; for a tree the engine started itself (a scan's), the
+            level the engine was started with; None for a request that is no longer known, and for no tree.
+        """
+        owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
+        if owner is not None:
+            return owner.trace_level or None
+        number = self._own_trace(trace_id)
+        if number is not None and number >= CONST_ENGINE_TRACE_BASE:
+            return self._pipelineTraceLevel or 'none'
+        return None
 
     async def _emit_ops(self, event_name: str, body: Any) -> None:
         """
@@ -5448,7 +5535,8 @@ class TaskEngine(DAPBase):
         if self._crash:
             return SHARED_EXIT_CRASHED
         if self._start_failed or self.state is EngineState.FAILED:
-            return SHARED_EXIT_START_FAILED
+            # A node that is no source is the same in every holder's pipeline; the component's id is each holder's own
+            return self._node_no_source if self._engine_said and self._node_no_source else SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -5475,9 +5563,35 @@ class TaskEngine(DAPBase):
             tokens=self.control_tokens(key) if self.shared else None,
             advisory=control.own_advisory(),
             in_flight=self.control_in_flight(key) if self.shared else None,
+            notes=self.notes_for_control(key, body['notes'])
+            if not self.shared and isinstance(body.get('notes'), list)
+            else None,
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
+        """
+        The run-log writer of the control ``key``, opened on first use (``_find_run_log``).
+
+        The version moves the control made while its log was closed are written to it first
+        (``run_log.record_moves``).
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The writer, or None (``_find_run_log``).
+        """
+        writer = await self._find_run_log(key)
+        if writer is not None:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                control = None
+            if getattr(control, 'unlogged_moves', None):
+                run_log.record_moves(control, writer)
+        return writer
+
+    async def _find_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
         The run-log writer of the control ``key``, opened on first use.
 
@@ -5868,16 +5982,43 @@ class TaskEngine(DAPBase):
         # Handle user notes
         elif event_type == 'apaevt_status_user':
             notes = body.get('notes', [])
+            incoming = list(notes) if isinstance(notes, list) else []
+            trace_id = body.get('traceId')
+            if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+                wire_trace_id: Optional[str] = self.trace_ref(trace_id)
+            elif isinstance(trace_id, str) and trace_id:
+                wire_trace_id = trace_id
+            else:
+                wire_trace_id = None
 
-            # The notes are stored AS EMITTED, placeholders intact: {token} /
-            # {address}, {project_id} and {source} name a CONTROL's identity,
-            # and one engine may serve several controls (a private engine of
-            # one owner with two addresses of identical content; a shared one
-            # scrubs notes altogether). TaskControl.project_status expands
-            # them with each holder's own address (plan 7.5). Every node
-            # writes this one slot, so a message merges by nodeId
-            # (merge_status_notes) instead of replacing the list.
-            self._status.notes = merge_status_notes(self._status.notes or [], list(notes) if notes else [])
+            if wire_trace_id is not None:
+                if self.shared:
+                    return
+                # Stamped note from inside a request binding: scope exclusively to the owning
+                # control so one control never leaks into or wipes another's (or engine-level) notes.
+                owners = getattr(self._server, 'trace_owners', None)
+                owner = owners.owner(wire_trace_id) if owners is not None else None
+                target_key: Optional[str] = None
+                if owner is not None:
+                    if owner.control_key in self._holds:
+                        target_key = owner.control_key
+                elif getattr(self, 'self_driven', False):
+                    # Self-driven sources (scans, listeners) own their engine exclusively
+                    # and call getPipe() directly without a trace_owners claim.
+                    running = [key for key in self._holds if self._runs_here(key)]
+                    if len(running) == 1:
+                        target_key = running[0]
+                if target_key is not None:
+                    merged = merge_status_notes(self._control_notes.get(target_key, []), incoming)
+                    if merged:
+                        self._control_notes[target_key] = merged
+                    else:
+                        self._control_notes.pop(target_key, None)
+            else:
+                # Engine-level notes (e.g. webhook/discord/telegram source startup/shutdown).
+                # Stored AS EMITTED, placeholders intact; TaskControl.project_status expands
+                # them per holder and merges any per-control notes on top.
+                self._status.notes = merge_status_notes(self._status.notes or [], incoming)
 
         # Handle info data from >INF* output
         elif event_type == 'apaevt_status_info':
@@ -6021,6 +6162,11 @@ class TaskEngine(DAPBase):
             # A line the teardown reports goes by the stop that teardown read (R219)
             stop_reason = self._settling_stop[0] if self._settling_stop else self._stop_reason
             if stop_reason is None:
+                # A node that is no source mostly has no endpoint to load: the engine says so as a Python import error
+                # or a missing factory, and the run says which component is at fault. Any other failure keeps its text
+                if self._not_a_source and 'iendpoint' in str(exit_message).lower():
+                    self.debug_message(f'The source could not be loaded: {exit_message}')
+                    self._engine_said, exit_message = exit_message, self._not_a_source
                 self._status.exitCode = exit_code
                 self._status.exitMessage = exit_message
             self._exit_event_seen = True
@@ -6496,6 +6642,7 @@ class TaskEngine(DAPBase):
         # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        self._control_notes.pop(control_key, None)
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
@@ -6648,6 +6795,7 @@ class TaskEngine(DAPBase):
         self._status.errors = []
         self._status.warnings = []
         self._status.notes = []
+        self._control_notes.clear()
         self._status.currentObject = ''
         self._status.currentSize = 0
         self._status.totalSize = 0
@@ -6790,6 +6938,10 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            components = (self._pipeline or {}).get('components')
+            self._not_a_source = not_a_source_sentence(self.source, components)
+            self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
+            self._engine_said = None
             self._gave_up = False
             self._stop_reason = None
             self._ended_stop = None
