@@ -181,6 +181,55 @@ assert nested.toDict() == {'k': []}, nested.toDict()
     }));
 }
 
+TEST_CASE("python::IJson remove and insert refuse wrapped or out-of-range indices") {
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        py::exec(R"(
+from engLib import IJson
+
+def assert_oob(fn):
+    try:
+        fn()
+    except ValueError as e:
+        assert 'list index out of range' in str(e), str(e)
+    else:
+        raise AssertionError('expected ValueError: list index out of range')
+
+for bad in (-1, -(2**64), 3, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 2, 2**64 - 1, 2**64):
+    j = IJson([10, 20, 30])
+    assert_oob(lambda b=bad: j.remove(b))
+    assert j.toDict() == [10, 20, 30], (bad, j.toDict())
+
+for bad in (-1, -(2**64), 3, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 2, 2**64 - 1, 2**64):
+    j = IJson([10, 20])
+    assert_oob(lambda b=bad: j.insert(b, 'y'))
+    assert j.toDict() == [10, 20], (bad, j.toDict())
+
+# Valid insert at 0 and size() still work
+j = IJson([10, 20])
+j.insert(0, 5)
+j.insert(3, 30)
+assert j.toDict() == [5, 10, 20, 30], j.toDict()
+
+# contains must not truncate or leak OverflowError on large ints
+c = IJson([1])
+assert 1 in c
+for big in (2**32 + 1, 2**100, -(2**100)):
+    assert big not in c, big
+)");
+
+        // Null stays null when insert index is out of range; 0 promotes it to an array
+        json::Value nullVal;
+        py::object wrapped = py::cast(engine::python::IJson(&nullVal));
+        REQUIRE_THROWS_AS(wrapped.attr("insert")(py::int_(uint64_t{1} << 32), "y"),
+                          py::error_already_set);
+        REQUIRE(nullVal.isNull());
+        wrapped.attr("insert")(0, "ok");
+        REQUIRE(nullVal.isArray());
+        REQUIRE(nullVal.size() == 1u);
+        return {};
+    }));
+}
+
 TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
     engine::python::LockPython lock;
 

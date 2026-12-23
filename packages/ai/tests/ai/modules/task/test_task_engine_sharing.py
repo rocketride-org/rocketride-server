@@ -195,7 +195,7 @@ def engines(monkeypatch):
         self.state = EngineState.STARTING
         self._confirm_running()
 
-    async def stop(self, reason='user'):
+    async def stop(self, reason='user', graceful=False):
         stopped.append((self, reason))
         self._stop_reason = reason
         self.state = EngineState.STOPPED
@@ -1383,7 +1383,7 @@ async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_control
     """
     gate = asyncio.Event()
 
-    async def held_stop(self, reason='user'):
+    async def held_stop(self, reason='user', graceful=False):
         engines.append((self, reason))
         self._stop_reason = reason
         self.state = EngineState.STOPPING
@@ -2184,7 +2184,7 @@ async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engin
     crashed = control.task
     await _crash(crashed)
     await real_sleep(0)
-    assert len(ts._engine_restarts[crashed.engine_key]) == 1 and len(ts._restart_tasks) == 1
+    assert len(ts._engine_restarts[control.key]) == 1 and len(ts._restart_tasks) == 1
 
     # 1. Async death in STARTING after start_task() returns
     async def start_without_running(self):
@@ -2200,7 +2200,7 @@ async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engin
     await _crash(restarted, exit_code=1)
     await real_sleep(0)
     assert control.task is crashed and control.dormant
-    assert len(ts._engine_restarts[crashed.engine_key]) == 2 and len(ts._restart_tasks) == 1
+    assert len(ts._engine_restarts[control.key]) == 2 and len(ts._restart_tasks) == 1
 
     # 2. Synchronous start_task() failure that invokes _terminated() before re-raising
     async def sync_fail_after_terminated(self):
@@ -2215,7 +2215,7 @@ async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engin
     await asyncio.gather(*second_tasks)
     await real_sleep(0)
     assert control.task is crashed and control.dormant
-    assert len(ts._engine_restarts[crashed.engine_key]) == 3 and len(ts._restart_tasks) == 1
+    assert len(ts._engine_restarts[control.key]) == 3 and len(ts._restart_tasks) == 1
     assert slept == [5, 10, 20]
     for t in list(ts._restart_tasks):
         t.cancel()
@@ -4010,7 +4010,103 @@ async def test_a_crashed_listener_restarts_with_backoff_up_to_the_hourly_cap(cat
 
     # An hour later the budget is back and the backoff starts over
     clock.advance(3601)
-    assert ts._listener_restart_delay(listener.task.engine_key) == 5.0
+    assert ts._listener_restart_delay(listener.key) == 5.0
+
+
+@pytest.mark.asyncio
+async def test_same_shape_listeners_have_independent_restart_budgets(catalog, engines, clock, restarts):
+    """One listener exhausting its hourly cap never blocks a same-shape listener; aging holds are not charged."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a', ttl=0)
+    for _ in range(5):
+        await _crash(first.task)
+        await _settle(ts)
+    await _crash(first.task)
+    await _settle(ts)
+    assert first.dormant and first.engine_state == 'stopped'
+
+    # A second listener on the same shape (same engine key) gets its own fresh 5 s restart
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a', ttl=0)
+    assert second.task.engine_key == first.task.engine_key
+    await _crash(second.task)
+    await _settle(ts)
+    assert second.engine_state == 'running' and not second.dormant
+    assert restarts.slept == [5.0, 10.0, 20.0, 40.0, 80.0, 5.0]
+
+    # An aging holder sharing the engine is never charged a restart slot
+    caller = await _start(ts, _pipeline(project_id='proj-r'), user='user-a', ttl=3600)
+    assert caller.task is second.task
+    await _crash(second.task)
+    await _settle(ts)
+    assert restarts.slept[-1] == 10.0 and caller.key not in ts._engine_restarts
+
+    # Unregistering a listener drops its restart history
+    await ts.stop_task(first.key)
+    assert first.key not in ts._engine_restarts
+
+
+@pytest.mark.asyncio
+async def test_capped_listener_does_not_piggyback_on_shared_live_engine_restart(catalog, engines, clock, restarts):
+    """A capped listener sharing a live engine stays dormant when an uncapped peer restarts it."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a', ttl=0)
+    for _ in range(5):
+        await _crash(first.task)
+        await _settle(ts)
+    assert len(ts._engine_restarts[first.key]) == 5 and not first.dormant
+
+    # Second listener joins the same live engine (first is 5/5, second is 0/5)
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a', ttl=0)
+    shared = first.task
+    assert second.task is shared
+
+    await _crash(shared)
+    await _settle(ts)
+    assert restarts.slept == [5.0, 10.0, 20.0, 40.0, 80.0, 5.0]
+    assert second.task is not shared and second.engine_state == 'running' and not second.dormant
+    assert first.task is shared and first.dormant and first.engine_state == 'stopped'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['stop', 'age'])
+async def test_capped_listener_does_not_restart_when_claiming_peer_leaves_during_backoff(
+    catalog, engines, clock, restarts, action
+):
+    """If the only claiming peer stops or turns aging mid-backoff, capped and aging holders stay dormant."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a', ttl=0)
+    for _ in range(5):
+        await _crash(first.task)
+        await _settle(ts)
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a', ttl=0)
+    caller = await _start(ts, _pipeline(project_id='proj-r'), user='user-a', ttl=3600)
+    shared = first.task
+    assert second.task is shared and caller.task is shared
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated_sleep(seconds):
+        restarts.slept.append(seconds)
+        entered.set()
+        await release.wait()
+
+    task_server.asyncio.sleep = gated_sleep
+    await _crash(shared)
+    await entered.wait()
+    if action == 'stop':
+        await ts.stop_task(second.key)
+    else:
+        second.ttl = 3600
+        shared.acquire(second.key, 3600, second.ages_engine)
+    assert not shared.ages
+    release.set()
+    await _settle(ts)
+
+    assert first.task is shared and first.dormant and first.engine_state == 'stopped'
+    assert caller.task is shared and caller.dormant
+    if action == 'age':
+        assert second.task is shared and second.dormant
 
 
 @pytest.mark.asyncio
