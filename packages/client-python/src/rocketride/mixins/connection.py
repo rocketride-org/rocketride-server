@@ -185,7 +185,7 @@ class ConnectionMixin(DAPClient):
     #: The ``Authorization`` the open socket's handshake carried, and the userToken that key earned on it.
     _handshake_auth: Optional[str] = None
     _handshake_token: Optional[str] = None
-    #: ``connect()``'s credential, for the socket its ``attach()`` opens.
+    #: The key ``connect()``'s login sends, for the socket its ``attach()`` opens.
     _connect_credential: Optional[str] = None
 
     def __init__(self, persist: bool = False, max_retry_time: Optional[float] = None, **kwargs):
@@ -675,7 +675,7 @@ class ConnectionMixin(DAPClient):
         # call opens. Cancelled before connecting, not after, so the window is this method's own.
         self._clear_reconnect_timer()
         # The handshake carries the key the next login() sends, so that login keeps this socket. A key held
-        # from another address, or refused here, does not ride: then only connect()'s own credential does
+        # from another address, or refused here, does not ride: then only the key connect() sends does
         if moved:
             self._key_elsewhere = True
         if self._authenticated:
@@ -763,7 +763,8 @@ class ConnectionMixin(DAPClient):
                     self._set_uri(normalised)
                     self._key_elsewhere = True
 
-            # Ensure attached
+            # Ensure attached. A detach the caller asks for from here on cancels this login
+            detaches = self._detach_requests
             if not self.is_attached():
                 await self._internal_attach(timeout)
         except BaseException:
@@ -795,6 +796,8 @@ class ConnectionMixin(DAPClient):
                 await self._internal_logout()
             except Exception:
                 pass
+            if self._detach_requested_since(detaches):
+                raise ConnectionError('Disconnected by request')
         if not (unchanged and self._authenticated):
             self._set_auth(resolved)
             self._login_credential = resolved
@@ -808,15 +811,17 @@ class ConnectionMixin(DAPClient):
             and not (self._handshake_token and self._apikey == self._handshake_token)
         ):
             await self.detach()
-            await self._internal_attach(timeout)
+            detaches += 1  # that detach was this login's own
+            if not self._detach_requested_since(detaches):
+                await self._internal_attach(timeout)
 
         # Already authenticated with same credential → no-op
         if self._authenticated:
             self._desired_state = 'authenticated'
             return self._connect_result or {}  # type: ignore[return-value]
 
-        # A later login() set its own key while this one waited: that login signs in, not this one
-        if self._apikey != resolved:
+        # A later login() set its own key while this one waited (that login signs in, not this one), or a detach came
+        if self._apikey != resolved or self._detach_requested_since(detaches):
             raise ConnectionError('Disconnected by request')
 
         self._desired_state = 'authenticated'
@@ -882,7 +887,7 @@ class ConnectionMixin(DAPClient):
         """
         self._current_reconnect_delay = 0.25
         # The socket attach() opens carries the key login() is about to send on its handshake
-        self._connect_credential = credential
+        self._connect_credential = None if getattr(self, '_public', False) else self._login_key(credential)
         try:
             await self.attach(timeout=timeout)
         finally:

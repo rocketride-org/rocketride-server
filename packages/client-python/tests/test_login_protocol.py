@@ -375,6 +375,10 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
             # Past the 250 ms reconnect delay, so a reconnect that logs in has had its chance to
             await asyncio.sleep(0.75)
             await client.detach()
+            # A connect() is a login: its one socket carries the key it sends
+            with pytest.raises(AuthenticationException, match='Invalid API key'):
+                await client.connect()
+            await client.detach()
 
     loop = asyncio.new_event_loop()
     try:
@@ -382,10 +386,11 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
     finally:
         loop.close()
 
-    # One auth in all, and the reconnect's handshake carries no key
+    # The reconnect's handshake carries no key
     assert [(socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
         ({'Authorization': 'Bearer rr_bad'}, ['rr_bad']),
         (None, []),
+        ({'Authorization': 'Bearer rr_bad'}, ['rr_bad']),
     ]
 
 
