@@ -76,7 +76,7 @@ import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
 import { Button } from '../components/button/Button';
 import { Card } from '../components/card/Card';
 import { Checkbox } from '../components/checkbox/Checkbox';
-import { InputField } from '../components/input-field/InputField';
+import { FIELD_RING_CLASS, InputField } from '../components/input-field/InputField';
 import { SelectMenu } from '../components/select-menu/SelectMenu';
 import type { ISelectMenuOption } from '../components/select-menu/SelectMenu';
 import { useShellLook, useWorkspace } from '../components/workspace/WorkspaceContext';
@@ -892,7 +892,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 				{/* Narrow: the nav is one dropdown above the section, which takes the full width */}
 				{narrow && (
 					<nav className="rr-set-bar" aria-label={NAV_LABEL}>
-						<select value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
+						<select className={FIELD_RING_CLASS} value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
 							{query && (
 								<option value="" disabled>
 									Search results
