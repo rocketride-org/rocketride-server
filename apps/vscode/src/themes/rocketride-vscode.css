@@ -35,7 +35,8 @@
 
 	--rr-bg-default: var(--vscode-editor-background, #ffffff);
 	--rr-bg-paper: var(--vscode-editor-background, #ffffff);
-	--rr-bg-surface: var(--vscode-editor-background);
+	--rr-bg-card: var(--vscode-editor-background, #ffffff);
+	--rr-bg-panel: var(--vscode-editor-background, #ffffff);
 	--rr-bg-surface-alt: var(--vscode-editor-background, #fafafa);
 
 	/* ================================================================== */
@@ -107,6 +108,9 @@
 	--rr-color-warning: var(--vscode-editorWarning-foreground, #e8b931);
 	--rr-color-info: var(--vscode-editorInfo-foreground, #3182ce);
 	--rr-color-success: var(--vscode-editorGutter-addedBackground, #229954);
+	--rr-scm-added: var(--vscode-gitDecoration-addedResourceForeground, var(--rr-color-success));
+	--rr-scm-modified: var(--vscode-gitDecoration-modifiedResourceForeground, var(--rr-color-warning));
+	--rr-scm-deleted: var(--vscode-gitDecoration-deletedResourceForeground, var(--rr-color-error));
 
 	/* ================================================================== */
 	/* Borders                                                             */
@@ -207,6 +211,31 @@
 	--rr-chart-orange: #e67a2e;
 	--rr-chart-red: #c92a2a;
 
+	/* Numbered series for categorical charts with many series (flame graph,
+	   per-model lines): index n takes --rr-chart-(n mod 20 + 1). These are the
+	   light-mode values, dark and saturated, 4.5:1 or more on the page; the
+	   dark-mode set (same hues, bright) is in the vscode-dark block below. */
+	--rr-chart-1: #005b9f;
+	--rr-chart-2: #8b4500;
+	--rr-chart-3: #00626b;
+	--rr-chart-4: #1b6600;
+	--rr-chart-5: #bc0089;
+	--rr-chart-6: #6f5200;
+	--rr-chart-7: #980ed6;
+	--rr-chart-8: #cc0020;
+	--rr-chart-9: #5633f1;
+	--rr-chart-10: #006453;
+	--rr-chart-11: #2125dd;
+	--rr-chart-12: #644000;
+	--rr-chart-13: #00514f;
+	--rr-chart-14: #4e4700;
+	--rr-chart-15: #004e63;
+	--rr-chart-16: #005331;
+	--rr-chart-17: #960097;
+	--rr-chart-18: #833000;
+	--rr-chart-19: #6e00c9;
+	--rr-chart-20: #a80051;
+
 	/* ================================================================== */
 	/* Annotations                                                         */
 	/* ================================================================== */
@@ -231,6 +260,28 @@ body[data-vscode-theme-kind='vscode-dark'],
 body[data-vscode-theme-kind='vscode-high-contrast'] {
 	--rr-icon-color: #ffffff;
 	--icon-color: #ffffff;
+
+	/* Chart series, dark mode: the light set's hues, bright and saturated. */
+	--rr-chart-1: #74b9ff;
+	--rr-chart-2: #ff9c53;
+	--rr-chart-3: #00c8d8;
+	--rr-chart-4: #41d000;
+	--rr-chart-5: #ff90d1;
+	--rr-chart-6: #e3ac00;
+	--rr-chart-7: #d69dff;
+	--rr-chart-8: #ff9991;
+	--rr-chart-9: #a8aeff;
+	--rr-chart-10: #00ccaa;
+	--rr-chart-11: #a3bcff;
+	--rr-chart-12: #ffad26;
+	--rr-chart-13: #00d4d2;
+	--rr-chart-14: #d1c000;
+	--rr-chart-15: #19cfff;
+	--rr-chart-16: #00da89;
+	--rr-chart-17: #ff9dfc;
+	--rr-chart-18: #ffaa88;
+	--rr-chart-19: #c9b2ff;
+	--rr-chart-20: #ffa4bc;
 }
 
 body[data-vscode-theme-kind='vscode-light'],

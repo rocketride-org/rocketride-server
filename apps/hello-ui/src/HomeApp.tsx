@@ -25,7 +25,7 @@
 // =============================================================================
 //
 // The OSS landing page: top-bar chrome (logo, GitHub stars, Discord, theme
-// toggle, auth button) around the SHARED desktop page (shell's DesktopView —
+// toggle, auth button) around the SHARED desktop page (shared's DesktopView —
 // greeting, rotating quote, app-card grid with the version switcher).
 //
 // Modes (driven by identity prop):
@@ -42,27 +42,21 @@
 
 import React, { useMemo, useState, type CSSProperties } from 'react';
 import { getShellApi, AppLayout } from 'shell';
-import type { ShellAppProps, AppManifestEntry, DesktopViewProps, DesktopFirstUse } from 'shell';
+import type { ShellAppProps } from 'shell';
 import { CatalogPicker } from 'shared/components/catalog/CatalogPicker';
+import { DesktopView } from 'shared/components/desktop';
+import type { DesktopFirstUse } from 'shared/components/desktop';
 import GitHubStars from './GitHubStars';
 
 // =============================================================================
 // SHELL CONTRACT ACCESSOR
 // =============================================================================
 //
-// Runtime shell access (hooks, connection manager, the shared desktop) flows
-// through the single curated contract accessor rather than named value
-// imports from shell. DesktopView postdates older shell
-// contracts: `shell` is a shared module with `import: null`, so against an
-// older host the member is simply undefined — probe it guarded (an unguarded
-// destructure of a missing member is the exact pattern that once took this
-// page down in production).
+// Runtime shell access (hooks, connection manager) flows through the single
+// curated contract accessor rather than named value imports from shell. The
+// Desktop and the Catalog are shared's, compiled into this bundle.
 const shellApi = getShellApi();
 const { useWorkspace, useSubscriptions, ConnectionManager } = shellApi;
-const DesktopView: React.FC<DesktopViewProps> | null =
-	typeof (shellApi as { DesktopView?: unknown }).DesktopView === 'function'
-		? (shellApi as unknown as { DesktopView: React.FC<DesktopViewProps> }).DesktopView
-		: null;
 
 // =============================================================================
 // CONSTANTS
@@ -170,30 +164,6 @@ const styles = {
 	linkBtnActive: {
 		borderColor: 'var(--rr-brand)',
 		color: 'var(--rr-brand)',
-	} as CSSProperties,
-
-	/** Fallback row (pre-v7 host without DesktopView). */
-	fallbackRow: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 12,
-		padding: '10px 14px',
-		borderRadius: 8,
-		backgroundColor: 'var(--rr-bg-paper)',
-		marginBottom: 8,
-	} as CSSProperties,
-
-	/** Fallback launch button. */
-	fallbackBtn: {
-		marginLeft: 'auto',
-		padding: '5px 14px',
-		borderRadius: 6,
-		border: 'none',
-		backgroundColor: 'var(--rr-brand)',
-		color: '#fff',
-		fontSize: 13,
-		fontWeight: 600,
-		cursor: 'pointer',
 	} as CSSProperties,
 
 	/** Sign In button. */
@@ -366,11 +336,6 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 		[identity, desktopApps, appManifest],
 	);
 
-	/** Launch an app by switching to it in the workspace (fallback path). */
-	const handleLaunch = (app: Pick<AppManifestEntry, 'id'>) => {
-		cm.emit('shell:switchApp', { appId: app.id });
-	};
-
 	return (
 		// One-column app (no sidebar) with the status bar on.
 		<AppLayout showStatus>
@@ -444,7 +409,7 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 						<p style={styles.catalogSubtitle}>Add apps and agents to your desktop.</p>
 						<CatalogPicker identity={identity} shell="oss" excludeIds={EXCLUDED} />
 					</div>
-				) : DesktopView ? (
+				) : (
 					<DesktopView
 						apps={apps}
 						greetingOverride={!identity ? 'Welcome to RocketRide' : undefined}
@@ -454,18 +419,6 @@ const HomeApp: React.FC<ShellAppProps> = ({ identity }) => {
 						// first visit gets the tour; the signed-out landing grid has neither.
 						{...(identity ? { onAddApps: () => setPage('catalog'), firstUse: FIRST_USE } : {})}
 					/>
-				) : (
-					// Degraded fallback for a pre-v7 host: a minimal name+launch
-					// list — never a crash.
-					<div style={{ width: '100%', maxWidth: 1080, margin: '0 auto' }}>
-						{apps.map((app) => (
-							<div key={app.id} style={styles.fallbackRow}>
-								<span style={{ fontWeight: 600, color: 'var(--rr-text-primary)' }}>{app.name}</span>
-								<span style={{ fontSize: 13, color: 'var(--rr-text-secondary)' }}>{app.description}</span>
-								<button style={styles.fallbackBtn} onClick={() => handleLaunch(app)}>Open</button>
-							</div>
-						))}
-					</div>
 				)}
 			</div>
 		</div>
