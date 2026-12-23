@@ -333,7 +333,7 @@ def test_a_database_that_takes_too_long_is_answered_with_a_sentence(store, monke
     assert tools.project({})['success'] is True
 
 
-@pytest.mark.parametrize('tool', ['sample', 'project'])
+@pytest.mark.parametrize('tool', ['sample', 'project', 'purge'])
 def test_an_older_server_is_refused_with_a_sentence(monkeypatch, tool):
     """Its channel has no such command and answers before any door does; the engine raises that as a ChannelError."""
     import asyncio
@@ -344,8 +344,9 @@ def test_an_older_server_is_refused_with_a_sentence(monkeypatch, tool):
     from rocketlib import DoorError
     from rocketlib.doors import NodeVector, setNodeChannel
 
-    older = {name: run for name, run in task_channel._commands.items() if name not in ('vec.sample', 'vec.project')}
-    assert len(older) == len(task_channel._commands) - 2
+    newer = {'vec.sample', 'vec.project', 'vec.purge'}
+    assert newer <= set(task_channel._commands)
+    older = {name: run for name, run in task_channel._commands.items() if name not in newer}
     monkeypatch.setattr(task_channel, '_commands', older)
     client = types.SimpleNamespace(build_error=lambda message, text: {'success': False, 'message': text})
 
@@ -360,17 +361,18 @@ def test_an_older_server_is_refused_with_a_sentence(monkeypatch, tool):
     module = _load(monkeypatch, 'rocketride_vector', 'IValidator', 'rocketride_vector')
     config = {'collection': 'docs', 'score': 0.0, 'similarity': 'cosine', 'hnsw_m': 16, 'hnsw_ef_construction': 64}
     store = module.Store(NodeVector('binding'), config)
+    call = getattr(_tools(store, allow_write=True), tool)
     setNodeChannel(request)
     try:
-        answer = getattr(_tools(store), tool)({})
+        answer = call({'object_ids': ['a']})
     finally:
         setNodeChannel(None)
     sentence = 'the server this pipeline runs on is too old for it; update the server'
     assert answer == {'success': False, 'error': f'{tool}: {sentence}'}
     # Any other failure of the channel is a fault, not an answer
-    store.door = types.SimpleNamespace(sample=_broken, project=_broken)
+    store.door = types.SimpleNamespace(sample=_broken, project=_broken, purge=_broken)
     with pytest.raises(DoorError, match='closed'):
-        getattr(_tools(store), tool)({})
+        call({'object_ids': ['a']})
 
 
 def _broken(*args, **kwargs):

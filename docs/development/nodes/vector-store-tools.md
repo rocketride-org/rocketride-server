@@ -211,7 +211,9 @@ tool is offered only when both flags are the literal
 object's rows. `store_postgres` runs `DELETE ... WHERE objectId = ANY(%s) AND
 isDeleted` and reads the survivors in the same transaction;
 `rocketride_vector` calls the vector door's `purge` operation, which does the
-same on the server.
+same on the server. On a server older than that operation the driver raises
+`NotImplementedError`, whose text the tool returns as its failure; a driver
+raises it only when nothing was removed.
 
 A filtered delete is not enough by itself: the store must also test the filter
 and remove the row in one step. One that first reads the matching IDs and then

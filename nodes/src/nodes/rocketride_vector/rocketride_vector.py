@@ -876,7 +876,7 @@ class Store(DocumentStoreBase):
         Returns:
             The given object IDs that still have chunks afterwards.
         """
-        return list(self.door.purge(self.collection, list(objectIds)).get('kept') or [])
+        return list(self._newer(self.door.purge, object_ids=list(objectIds)).get('kept') or [])
 
     def sampleChunks(self, parent: Optional[str], limit: int, seed: int) -> Dict[str, Any]:
         """Return a seeded sample of the live chunks; see DocumentStoreBase."""
@@ -895,21 +895,32 @@ class Store(DocumentStoreBase):
 
         Raises:
             ValueError: The server refused it, or it was too much for one reply or for the time limit; the
-                text is the server's. Or the server is older than the operation.
+                text is the server's.
         """
         try:
-            return operation(self.collection, **arguments)
+            return self._newer(operation, **arguments)
         except DoorRefused as e:
             raise ValueError(str(e)) from None
         except DoorQueryError as e:
             if e.kind not in ('overflow', 'timeout'):
                 raise
             raise ValueError(str(e)) from None
+
+    def _newer(self, operation: Callable[..., Dict[str, Any]], **arguments: Any) -> Dict[str, Any]:
+        """
+        Run an operation that a server from before it does not have.
+
+        Raises:
+            NotImplementedError: The server is from before it: nothing ran, and the tools return the text.
+        """
+        try:
+            return operation(self.collection, **arguments)
         except DoorError as e:
             # What a server's channel answers to a command it does not have, before any door is asked
             if 'command not allowed' not in str(e):
                 raise
-            raise ValueError('the server this pipeline runs on is too old for it; update the server') from None
+            sentence = 'the server this pipeline runs on is too old for it; update the server'
+            raise NotImplementedError(sentence) from None
 
     def _set_deleted(self, objectIds: List[str], deleted: bool) -> Optional[int]:
         """

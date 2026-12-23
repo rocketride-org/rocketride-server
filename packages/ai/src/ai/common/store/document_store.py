@@ -335,6 +335,7 @@ class DocumentStoreBase(ABC):
 
         Raises:
             ValueError: The store refuses it; the tool returns the text. So does projectChunks.
+            NotImplementedError: The store cannot after all; the tool returns the text.
         """
         raise NotImplementedError(f'{type(self).__name__} does not sample chunks')
 
@@ -360,6 +361,9 @@ class DocumentStoreBase(ABC):
 
         Returns the given object IDs that still have rows afterwards: restored
         or written again in the meantime, or never trashed. An ID never stored is not returned.
+
+        Raises:
+            NotImplementedError: The store cannot after all, and removed nothing; the tool returns the text.
         """
         raise NotImplementedError(f'{type(self).__name__} does not purge the trash')
 
@@ -1770,7 +1774,10 @@ class VectorStoreToolMixin:
         if error is not None:
             return {'success': False, 'error': error}
 
-        stored = set(store.removeTrashed(object_ids))
+        try:
+            stored = set(store.removeTrashed(object_ids))
+        except NotImplementedError as exc:
+            return {'success': False, 'error': f'purge: {exc}'}
         return {'success': True, 'object_ids': object_ids, 'kept': [oid for oid in object_ids if oid in stored]}
 
     @tool_function(
@@ -1962,7 +1969,7 @@ class VectorStoreToolMixin:
                 answer = store.projectChunks(parent, limit, seed)
             else:
                 answer = store.sampleChunks(parent, limit, seed)
-        except ValueError as exc:
+        except (NotImplementedError, ValueError) as exc:
             text = str(exc)
             return {'success': False, 'error': text if text.startswith(f'{tool}: ') else f'{tool}: {text}'}
         return {'success': True, **answer, 'seed': seed}
