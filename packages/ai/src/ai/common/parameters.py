@@ -228,8 +228,8 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 # ==== The map as a caller sees it ================================================
 
-#: The descriptor members a caller is told about a parameter.
-_DESCRIBED = ('type', 'title', 'description', 'enum', 'minimum', 'maximum')
+#: The descriptor members a caller is told about a parameter. ``tool`` says whether an LLM may set it.
+_DESCRIBED = ('type', 'title', 'description', 'enum', 'minimum', 'maximum', 'tool')
 
 
 def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -238,8 +238,10 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
     One entry per public name, in the map's order: the name, the leaf's
     type, title, description, enum and bounds (the node's own params
-    descriptor) and the default, which is what a call gets when it omits the
-    parameter: the component's configured value, else the node's default.
+    descriptor), its ``tool`` flag (whether an LLM may set it; false keeps
+    agents off safety switches and budgets) and the default, which is what a
+    call gets when it omits the parameter: the component's configured value,
+    else the node's default.
     The target (nodeId.configKey) is NOT told: the pipeline's interior is
     the publisher's. A parameter is never credential-shaped (the engine
     refuses the flag on secret, env, oauth2, upload and constant leaves), so
@@ -249,7 +251,7 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         pipeline: The pipeline dict (components, optional parameters).
 
     Returns:
-        [{name, type, title, description, default, enum?, minimum?,
+        [{name, type, title, description, default, tool, enum?, minimum?,
         maximum?, items?}] (``items`` is ``{type}``, a list parameter's
         single-value item type); an entry whose target does not resolve to a
         param-flagged leaf is left out (the map's own validation reports

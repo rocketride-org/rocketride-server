@@ -37,8 +37,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
 import json
+import uuid
 
 import pytest
+from rocketride._pipe_bundle import pipe_readme_stub
 
 import ai.modules.task.commands.cmd_deploy as cmd_mod
 import ai.modules.task.commands.cmd_pipe as pipe_mod
@@ -143,7 +145,7 @@ def account_stub(monkeypatch):
         # A review-ladder server (SaaS): a pipe is born 'private' and walks
         # the ladder to the store, like an app (plan S8).
         review_ladder=True,
-        deployments_publish=AsyncMock(return_value={'version': 3, 'sha256': 'abc'}),
+        deployments_publish=AsyncMock(return_value={'version': 3, 'sha256': 'abc', 'artifactPath': ARTIFACT_PATH}),
         set_artifact_state=AsyncMock(return_value={'version': 3, 'sha256': 'abc', 'state': 'ready'}),
         deployments_deploy=AsyncMock(return_value=dep),
         deployments_set_state=AsyncMock(return_value={**dep, 'state': 'disabled'}),
@@ -152,7 +154,7 @@ def account_stub(monkeypatch):
         deployments_source_config_set=AsyncMock(return_value=dep),
         deployments_list=AsyncMock(return_value=[dep]),
         deployments_get=AsyncMock(return_value=dep),
-        deployments_versions=AsyncMock(return_value=[{'version': 3}]),
+        deployments_versions=AsyncMock(return_value=[{'version': 3, **HAS_README}]),
         # The registry entries the deployment rows point at (their records of what they use)
         deployments_version_entries=AsyncMock(return_value={}),
         # The artifact carries the source components schedule_set/source_config
@@ -170,6 +172,8 @@ def account_stub(monkeypatch):
     # binding so pipe handlers (cmd_pipe) hit the stub too.
     monkeypatch.setattr(cmd_mod, 'account', stub)
     monkeypatch.setattr(pipe_mod, 'account', stub)
+    # The stubbed version's README sits in the run's store, so it may go live (plan 5)
+    asyncio.run(_store_readme(ARTIFACT_PATH, README))
     return stub
 
 
@@ -195,6 +199,31 @@ def _bundle(pipeline, files=None):
         for name, content in (files or {}).items():
             zf.writestr(name, content)
     return buffer.getvalue()
+
+
+# A pipe version goes live only with a real README (plan 5): what the stubs carry so their versions may
+README = '# P\n\nReads an invoice and returns its total.\n'
+WITH_README = {**PIPE, 'store': {'readme': 'README.md'}}
+README_BUNDLE = _bundle(WITH_README, {'README.md': README})
+ARTIFACT_PATH = 'orgs/org-1/files/.deployments/acme.proj-1/v000003-abc.json'
+HAS_README = {'artifactPath': ARTIFACT_PATH, 'metadata': {'manifest': {'readme': 'README.md', 'mode': 'free'}}}
+
+
+async def _store_readme(artifact_path, content):
+    """Store a version's README as the pipe door does, under the home its artifactPath names."""
+    from ai.account.pipe_bundle import read_pipe_bundle, write_pipe_content
+
+    bundle = read_pipe_bundle(_bundle(WITH_README, {'README.md': content}))
+    await write_pipe_content('org-1', 'user-1', {'artifactPath': artifact_path}, bundle, WITH_README['store'])
+
+
+@pytest.fixture
+def any_readme(monkeypatch):
+    """The README rule lets every version through, for tests of something else a deploy does (``TestReadmeRule``)."""
+    from ai.modules.task.commands import cmd_deploy, cmd_pipe
+
+    monkeypatch.setattr(cmd_deploy, 'readme_refusal', lambda _path, _data: None)
+    monkeypatch.setattr(cmd_pipe, 'version_readme_refusal', AsyncMock(return_value=None))
 
 
 # ============================================================================
@@ -266,7 +295,11 @@ class TestPublish:
         }
         written.assert_awaited_once()
         org_id, user_id, entry, bundle, block = written.await_args.args
-        assert (org_id, user_id, entry) == ('org-1', 'user-1', {'version': 3, 'sha256': 'abc'})
+        assert (org_id, user_id, entry) == (
+            'org-1',
+            'user-1',
+            {'version': 3, 'sha256': 'abc', 'artifactPath': ARTIFACT_PATH},
+        )
         assert bundle.entries == ['docs/README.md'] and block == LISTED['store']
         assert resp['body']['artifact']['version'] == 3
 
@@ -630,7 +663,7 @@ class TestPublish:
     @pytest.mark.asyncio
     async def test_publish_and_deploy_in_one_step(self, account_stub):
         conn = _make_conn(_account_info())
-        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+        resp = await conn._deploy_add_pipe({}, {'data': README_BUNDLE, 'deployTo': '=team/team-1'})
         account_stub.deployments_deploy.assert_awaited_once()
         assert resp['body']['deployment']['teamId'] == '=team/team-1'
         assert (resp['body']['deployment']['rung'], resp['body']['deployment']['handle']) == ('team', '@Development')
@@ -692,7 +725,7 @@ class TestPublish:
 
         monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_replaced)
         with pytest.raises(SessionChanged, match='session changed after the version was added, so it was not deployed'):
-            await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+            await conn._deploy_add_pipe({}, {'data': README_BUNDLE, 'deployTo': '=team/team-1'})
 
         # The version, its 'ready' state and its audit row are the deploying session's alone
         assert writers == [('org-1', 'user-1')]
@@ -761,6 +794,9 @@ class TestPipeDoorKeepsToPipes:
 
 #: One recorded use: an Anthropic connection named "Anthropic".
 USE = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'settings': {}, 'platformNode': True}
+
+# A version that records that use, and carries the README a pipe goes live with
+USES_WITH_README = {**HAS_README, 'metadata': {**HAS_README['metadata'], 'uses': [USE]}}
 
 
 class _Ring:
@@ -847,7 +883,7 @@ class TestWhatAVersionUses:
     async def test_publishing_to_a_team_answers_the_uses_its_people_have_no_connection_for(self, account_stub, ring_of):
         ring_of(('user', 'user-1'))
         account_stub.deployments_versions = AsyncMock(
-            return_value=[{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+            return_value=[{'version': 3, 'state': 'private', **USES_WITH_README}]
         )
         conn = _make_conn(_account_info())
 
@@ -861,7 +897,7 @@ class TestWhatAVersionUses:
     async def test_publishing_to_a_team_lacks_nothing_the_team_or_the_workspace_has(self, account_stub, ring_of, held):
         ring_of(held)
         account_stub.deployments_versions = AsyncMock(
-            return_value=[{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+            return_value=[{'version': 3, 'state': 'private', **USES_WITH_README}]
         )
         conn = _make_conn(_account_info())
 
@@ -872,7 +908,7 @@ class TestWhatAVersionUses:
     @pytest.mark.asyncio
     async def test_publishing_a_version_that_records_nothing_answers_neither(self, account_stub, ring_of):
         ring_of()
-        account_stub.deployments_versions = AsyncMock(return_value=[{'version': 3, 'state': 'private'}])
+        account_stub.deployments_versions = AsyncMock(return_value=[{'version': 3, 'state': 'private', **HAS_README}])
         conn = _make_conn(_account_info())
 
         body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
@@ -914,7 +950,7 @@ class TestTheCheckBeforePublishing:
     """``rrext_deploy uses``: what a publish of a version, or of a working copy, to an audience would answer."""
 
     #: The version's record, on a rail of one version
-    RAIL = [{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+    RAIL = [{'version': 3, 'state': 'private', **USES_WITH_README}]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1005,7 +1041,7 @@ class TestTheCheckBeforePublishing:
 
         # The publish stores what the door recorded, and answers from it
         async def stored(org_id, project_id, artifact, actor, comment='', metadata=None, **_):
-            return {'version': 3, 'sha256': 'abc', 'metadata': metadata}
+            return {'version': 3, 'sha256': 'abc', 'artifactPath': ARTIFACT_PATH, 'metadata': metadata}
 
         account_stub.deployments_publish = AsyncMock(side_effect=stored)
         conn = _make_conn(_account_info())
@@ -1013,11 +1049,80 @@ class TestTheCheckBeforePublishing:
         check = await _check(conn, pipeline=PIPE, teamId='=team/team-1')
         account_stub.deployments_publish.assert_not_awaited()
         added = await _asked(
-            conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '=team/team-1'}})
+            conn.on_rrext_deploy(
+                {'arguments': {'subcommand': 'add', 'data': README_BUNDLE, 'deployTo': '=team/team-1'}}
+            )
         )
 
         assert check == {'uses': [USE], 'unavailable': [{**USE, 'reason': 'name_not_found'}]}
         assert check == {'uses': added['artifact']['uses'], 'unavailable': added['unavailable']}
+
+
+# ============================================================================
+# The README rule (plan 5): a pipe version goes live only with a real README
+# ============================================================================
+
+#: What a version's store block names ('' for none) and what that file holds
+README_CASES = {
+    'no README': ('', None),
+    'an empty README': ('README.md', ' \n\r\n'),
+    'the unchanged starter': ('README.md', pipe_readme_stub('Invoice reader')),
+    'a real README': ('README.md', README),
+}
+#: The audience each deploy target names, for a member of team-1
+AUDIENCES = {'@me': user_audience('user-1'), '=team/team-1': team_audience('team-1')}
+
+
+class TestReadmeRule:
+    @staticmethod
+    def _refused(err):
+        """The refusal names the rule and how to fix it."""
+        assert 'README' in str(err.value) and '"readme": "README.md"' in str(err.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('target', AUDIENCES)
+    @pytest.mark.parametrize('case', README_CASES)
+    async def test_add_goes_live_only_with_a_real_readme(self, account_stub, case, target):
+        path, content = README_CASES[case]
+        args = (
+            {'pipeline': PIPE} if not path else {'data': _bundle({**PIPE, 'store': {'readme': path}}, {path: content})}
+        )
+        conn = _make_conn(_account_info())
+        if case == 'a real README':
+            await conn._deploy_add_pipe({}, {**args, 'deployTo': target})
+            assert account_stub.deployments_deploy.await_args.args[1] == AUDIENCES[target]
+            return
+        with pytest.raises(ValueError) as err:
+            await conn._deploy_add_pipe({}, {**args, 'deployTo': target})
+        self._refused(err)
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+        # Without a target it is a draft, which needs no README
+        await conn._deploy_add_pipe({}, args)
+        account_stub.deployments_publish.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('target', AUDIENCES)
+    @pytest.mark.parametrize('case', README_CASES)
+    async def test_deploy_goes_live_only_with_a_real_readme(self, account_stub, case, target):
+        path, content = README_CASES[case]
+        artifact_path = f'orgs/org-1/files/.deployments/acme.proj-1/v000004-{uuid.uuid4().hex[:8]}.json'
+        if content is not None:
+            await _store_readme(artifact_path, content)
+        manifest = {'readme': path, 'mode': 'free'}
+        account_stub.deployments_versions.return_value = [
+            {'version': 4, 'artifactPath': artifact_path, 'metadata': {'manifest': manifest}}
+        ]
+        conn = _make_conn(_account_info())
+        deploy = {'projectId': 'proj-1', 'version': 4, 'teamId': target}
+        if case == 'a real README':
+            await conn._deploy_deploy({}, deploy)
+            assert account_stub.deployments_deploy.await_args.args[1:4] == (AUDIENCES[target], 'acme.proj-1', 4)
+            return
+        with pytest.raises(ValueError) as err:
+            await conn._deploy_deploy({}, deploy)
+        self._refused(err)
+        account_stub.deployments_deploy.assert_not_awaited()
 
 
 class TestDeploy:
@@ -1229,7 +1334,7 @@ class TestReads:
         # can see what is deployed. Only a caller with NO org is refused.
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
-        assert result['body']['rows'] == [{'version': 3}]
+        assert result['body']['rows'] == [{'version': 3, **HAS_README}]
         conn._account_info.organization = None
         with pytest.raises(PermissionError, match='organisation membership'):
             await conn._deploy_versions({}, {'projectId': 'proj-1'})
@@ -1424,7 +1529,7 @@ class TestReads:
         result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
         body = result['body']
         assert set(body) == {'rows', 'total', 'page', 'pageSize'}
-        assert body['rows'] == [{'version': 3}]
+        assert body['rows'] == [{'version': 3, **HAS_README}]
 
     @pytest.mark.asyncio
     async def test_history_paging_is_delegated_to_the_backend(self, account_stub):
@@ -1720,7 +1825,7 @@ class TestPersonalDeploy:
         # the membership here carries ZERO permissions, so any permission
         # path would raise — binding still succeeds into =user/<uid>, and the
         # publisher's dev team is STAMPED as the absolute billing team.
-        account_stub.deployments_versions.return_value = [{'version': 1}]
+        account_stub.deployments_versions.return_value = [{'version': 1, **HAS_README}]
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '@me', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1741,7 +1846,7 @@ class TestPersonalDeploy:
     async def test_team_deploy_stamps_its_own_team(self, account_stub):
         # A team audience is unambiguous — it bills itself, stamped at
         # pointer time so every row carries the one absolute answer.
-        account_stub.deployments_versions.return_value = [{'version': 1}]
+        account_stub.deployments_versions.return_value = [{'version': 1, **HAS_README}]
         conn = _make_conn(_account_info())
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1828,7 +1933,7 @@ class TestPublicDeploy:
     @staticmethod
     def _rail(account_stub, state):
         """The one-version rail the store gate reads, at a review state."""
-        account_stub.deployments_versions.return_value = [{'version': 1, 'state': state}]
+        account_stub.deployments_versions.return_value = [{'version': 1, 'state': state, **HAS_README}]
 
     @pytest.mark.asyncio
     async def test_a_ladder_server_refuses_the_store_an_unapproved_version(self, account_stub):
@@ -1891,7 +1996,12 @@ class TestPublicDeploy:
                 await conn._deploy_deploy({}, dict(self._DEPLOY))
         account_stub.deployments_deploy.assert_not_awaited()
         account_stub.deployments_versions.return_value = [
-            {'version': 1, 'state': 'ready', 'metadata': {'build': {'status': 'ok', 'seeded': True}}}
+            {
+                'version': 1,
+                'state': 'ready',
+                **HAS_README,
+                'metadata': {**HAS_README['metadata'], 'build': {'status': 'ok', 'seeded': True}},
+            }
         ]
         await conn._deploy_deploy({}, dict(self._DEPLOY))
         assert account_stub.deployments_deploy.await_args.args[1] == '@public'
@@ -1935,7 +2045,7 @@ class TestPublicDeploy:
         account_stub.deployments_versions.return_value = [{'version': 3, 'state': 'private'}]
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='not approved for the store yet'):
-            await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '@public'})
+            await conn._deploy_add_pipe({}, {'data': README_BUNDLE, 'deployTo': '@public'})
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -2538,6 +2648,8 @@ def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', versio
         pipeline=ARTIFACT,
         nodes={},
         platform_nodes={},
+        by_reference=None,
+        run_kind='dev',
         version=version,
     )
 
@@ -3052,7 +3164,9 @@ class TestSessionReplacedMidHandler:
 
         conn._require_store_publishable = replaced_then_refused
         with pytest.raises(SessionChanged) as err:
-            await conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '@public'}})
+            await conn.on_rrext_deploy(
+                {'arguments': {'subcommand': 'add', 'data': README_BUNDLE, 'deployTo': '@public'}}
+            )
         assert 'Version 3' not in str(err.value)
         account_stub.deployments_deploy.assert_not_awaited()
 
@@ -3158,7 +3272,7 @@ class TestAnswersGoOnlyToTheSessionThatAsked:
             return []
 
         monkeypatch.setattr(cmd_deploy, 'write_pipe_content', written_then_refreshed)
-        await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'deployTo': '=team/team-1'})
+        await conn._deploy_add_pipe({}, {'data': README_BUNDLE, 'deployTo': '=team/team-1'})
 
         account_stub.deployments_deploy.assert_awaited_once()
         conn.build_response.assert_called_once()

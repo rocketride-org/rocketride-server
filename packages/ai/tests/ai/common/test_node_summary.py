@@ -162,6 +162,7 @@ def test_every_display_field_an_entry_has_rides_its_summary():
         'tile': ['x'],
         'documentation': 'https://example.com',
         'sourceKind': 'request',
+        'permission': 'read',
     }
 
     assert summary_of({**fields, 'params': [], 'sections': []}, None) == fields
@@ -329,3 +330,17 @@ def test_scan_resistant_cache_index_edge_cases():
     assert idx.get(cache, 'ext', 2) is None and idx._keys == []
     cache2 = OrderedDict([('x', 10)])
     assert idx.get(cache2, 'x', 2) == 10 and idx._keys == ['x']
+
+
+def test_a_definitions_permission_rides_the_engines_expansion_into_its_summary():
+    definition = {**_declaring('summary_probe_permission'), 'permission': 'write'}
+
+    assert node_summary.summary_from_definition(definition, None)['permission'] == 'write'
+
+
+def test_a_definition_with_a_permission_the_engine_does_not_know_is_refused():
+    # The seed (seed_nodes.node_summary_of) and an upload (node_deploy.summary_record) both refuse it so
+    definition = {**_declaring('summary_probe_admin'), 'permission': 'admin'}
+
+    with pytest.raises(Exception, match='permission'):
+        node_summary.summary_from_definition(definition, None)

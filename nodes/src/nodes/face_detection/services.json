@@ -2,6 +2,7 @@
 	"title": "Face Detection",
 	"version": "1.0.0",
 	"protocol": "rocketride.face_detection://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["experimental", "debug"],
 	"register": "filter",

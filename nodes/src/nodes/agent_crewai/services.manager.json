@@ -2,6 +2,7 @@
 	"title": "CrewAI Manager",
 	"version": "1.0.0",
 	"protocol": "rocketride.agent_crewai_manager://",
+	"permission": "read",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

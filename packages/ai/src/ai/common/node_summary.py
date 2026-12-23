@@ -55,6 +55,8 @@ SUMMARY_FIELDS = (
     'tile',
     'documentation',
     'sourceKind',
+    # The most the node can do with any settings: read, write or destructive
+    'permission',
 )
 
 #: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes,
