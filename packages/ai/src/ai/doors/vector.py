@@ -846,7 +846,7 @@ class VectorBackend:
                  index={m, efConstruction}
     info         collection, count=False                               {exists, dims, model, metric, setupRows,
                                                                        count (only when asked)}
-    upsert       collection, chunks, model?                            {written, wasTrashed (when any)}
+    upsert       collection, chunks, model?                            {written, wasTrashed}
     search       collection, embedding, limit=10, filter, minScore,    {rows: [row + distance + score]}
                  exactRetryBelow, efSearch, metric, withEmbeddings
     keyword      collection, text, limit=10, offset=0, filter,         {rows: [row]}
@@ -1014,8 +1014,8 @@ class VectorBackend:
         Write chunks in one unit (``addChunks``).
 
         An object whose chunk 0 is in the batch is replaced; any other chunk replaces the rows of its (objectId,
-        chunkId). ``wasTrashed`` names the objects that were in the trash, when there are any; their chunks are
-        written like any other's.
+        chunkId). ``wasTrashed`` names the objects that were in the trash; their chunks are written like any
+        other's. It is always sent, empty when there are none: a door from before it sends no such field.
         """
         # Step 1: the arguments
         collection = _collection(args)
@@ -1026,7 +1026,7 @@ class VectorBackend:
             raise ValueError(f'chunks holds {len(chunks)}; one upsert takes at most {MAX_UPSERT_CHUNKS}')
         model = _optional_str(args, 'model')
         if not chunks:
-            return {'written': 0}
+            return {'written': 0, 'wasTrashed': []}
         with self._unit(write=True) as cur:
             # Step 2: the collection, and its one setup record, read from the database every write
             if not self._exists(cur, collection):
@@ -1049,10 +1049,7 @@ class VectorBackend:
                 cur.execute(self._format('delete_by_chunk_keys', collection), (json.dumps(keys),))
             # Step 6: every chunk is inserted
             self._insert(cur, collection, rows)
-        answer: Dict[str, Any] = {'written': len(rows)}
-        if in_trash:
-            answer['wasTrashed'] = [object_id for object_id in objects if object_id in in_trash]
-        return answer
+        return {'written': len(rows), 'wasTrashed': [object_id for object_id in objects if object_id in in_trash]}
 
     def _search(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """The rows nearest an embedding, nearest first, each with its distance and score."""

@@ -2013,7 +2013,8 @@ class NodeVector(_TransactionDoor):
                 request when None, and nothing is checked.
 
         Returns:
-            ``{written}``, and ``wasTrashed``, the chunks' objects that were in the trash, when there are any.
+            ``{written, wasTrashed}``: ``wasTrashed`` names the chunks' objects that were in the trash. A server
+            from before that field leaves it out.
         """
         arguments: Dict[str, Any] = {'collection': collection, 'chunks': [_chunk_out(chunk) for chunk in chunks]}
         if model is not None:

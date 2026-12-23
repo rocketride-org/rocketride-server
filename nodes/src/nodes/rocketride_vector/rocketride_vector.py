@@ -789,7 +789,8 @@ class Store(DocumentStoreBase):
             checkCollection: Whether to create or check the collection first.
 
         Returns:
-            The batch's objects that were in the trash, as the server's upserts name them.
+            The batch's objects that were in the trash, as the server's upserts name them; None from an
+            older server, whose answer does not say.
 
         Raises:
             ValueError: A document's objectId is the setup record's id.
@@ -810,7 +811,7 @@ class Store(DocumentStoreBase):
         rows = [self._chunk(chunk) for chunk in chunks]
         slices = _upsert_slices([[row] for row in rows])
         if len(slices) == 1:
-            return self.door.upsert(self.collection, slices[0], model=model).get('wasTrashed', [])
+            return self.door.upsert(self.collection, slices[0], model=model).get('wasTrashed')
 
         # Each replaced object's chunk 0s as one unit at its first chunk; moving them can
         # change where the slices fall, so slice again
@@ -818,11 +819,14 @@ class Store(DocumentStoreBase):
 
         # Every slice in one transaction: the whole batch or none of it
         was_trashed: List[str] = []
+        checked = True
         self.door.begin()
         try:
             for part in slices:
                 answer = self.door.upsert(self.collection, part, model=model)
-                was_trashed += [name for name in answer.get('wasTrashed', []) if name not in was_trashed]
+                named = answer.get('wasTrashed')
+                checked = checked and named is not None
+                was_trashed += [name for name in named or [] if name not in was_trashed]
             self.door.commit()
         except BaseException:
             # A failed commit leaves no transaction to roll back; anything else is rolled back here. A rollback
@@ -836,7 +840,7 @@ class Store(DocumentStoreBase):
                     if self.door.in_transaction:
                         self.door.close()
             raise
-        return was_trashed
+        return was_trashed if checked else None
 
     def remove(self, objectIds: List[str]) -> None:
         """
