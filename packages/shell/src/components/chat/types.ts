@@ -46,6 +46,8 @@ export interface ChatMessage {
 	 * body is not drawn falls back to its `text`.
 	 */
 	body?: ChatMessageBody;
+	/** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
+	elapsedMs?: number;
 }
 
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
@@ -78,6 +80,16 @@ export interface ChatMessageBody {
 /** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
 export type ChatMessageBodyRenderer = (message: ChatMessage) => ReactNode;
 
+/** How ChatView draws the thread: 'bubbles' (the default, bordered bubbles) or 'transcript' (plain prose with an avatar column). */
+export type ChatVariant = 'bubbles' | 'transcript';
+
+/**
+ * Draws the avatar beside an agent segment (the rows after a user row) in the transcript look. Called once per
+ * segment, with the segment's first row; `isLatest` is true only for the thread's last segment, the one that holds
+ * the running turn (its first row may be a status row, or the turn's opening user row when nothing has come back yet).
+ */
+export type ChatAvatarRenderer = (message: ChatMessage, at: { isLatest: boolean }) => ReactNode;
+
 // =============================================================================
 // VIEW PROPS
 // =============================================================================
@@ -108,8 +120,14 @@ export interface IChatViewProps {
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
-	/** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
+	/** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. The transcript look asks it for every row, with or without a body; null keeps the text. */
 	renderBody?: ChatMessageBodyRenderer;
+	/** How the thread is drawn; default 'bubbles' (see {@link ChatVariant}). */
+	variant?: ChatVariant;
+	/** Draws the avatar of each agent segment; transcript look only (see {@link ChatAvatarRenderer}). */
+	renderAvatar?: ChatAvatarRenderer;
+	/** Draws a row's card in place of the stock one, in any look; null keeps the stock card. */
+	renderCard?: ChatMessageBodyRenderer;
 }
 
 // =============================================================================
@@ -160,6 +178,8 @@ export interface ChatAskCard {
 	readonly detail?: string;
 	/** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
 	readonly alwaysLabel?: string;
+	/** What the request will call if allowed, one line each ("GET api.github.com/repos"). Drawn in the transcript look. */
+	readonly calls?: readonly string[];
 }
 
 /** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
@@ -231,6 +251,8 @@ export interface ChatTurnView {
 	answerAsk(id: number, answer: Exclude<ChatAskAnswer, 'stopped'>): void;
 	/** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
 	readonly draft?: { get(): string; set(text: string): void };
+	/** When the running turn began (epoch ms); absent while idle. */
+	readonly startedAt?: number;
 }
 
 // =============================================================================

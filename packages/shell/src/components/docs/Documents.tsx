@@ -1009,8 +1009,9 @@ export class Documents {
 				if (idx !== -1) {
 					const newIds = group.editorIds.filter((id) => id !== editorId);
 					let newActiveIdx = group.activeEditorIndex;
-					if (newActiveIdx >= newIds.length) newActiveIdx = Math.max(0, newIds.length - 1);
+					// Shift first, then clamp: clamping an index about to shift moves it twice
 					if (newActiveIdx > idx) newActiveIdx--;
+					if (newActiveIdx >= newIds.length) newActiveIdx = Math.max(0, newIds.length - 1);
 					newGroups[gid] = { ...group, editorIds: newIds, activeEditorIndex: newActiveIdx };
 					// Track if the group is now empty for auto-collapse
 					if (newIds.length === 0) emptyGroupId = gid;
@@ -1314,6 +1315,8 @@ export class Documents {
 				const filtered = group.editorIds.filter((id) => !editorIdsToRemove.includes(id));
 				if (filtered.length !== group.editorIds.length) {
 					let newActiveIdx = group.activeEditorIndex;
+					// The active editor stays the active one when an earlier tab goes
+					newActiveIdx -= group.editorIds.slice(0, newActiveIdx).filter((id) => editorIdsToRemove.includes(id)).length;
 					if (newActiveIdx >= filtered.length) newActiveIdx = Math.max(0, filtered.length - 1);
 					newGroups = { ...newGroups, [gid]: { ...group, editorIds: filtered, activeEditorIndex: newActiveIdx } };
 				}
