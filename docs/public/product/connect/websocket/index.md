@@ -349,8 +349,7 @@ returns the config as submitted, not normalized; a full pipeline gets only its
 
 `structureOnly: true` in the arguments checks the pipeline's structure, wiring,
 settings and the credentials its nodes declare, without looking up the caller's
-connections for each node and without recording what the pipeline needs for the
-Agent Connections screens. Use it to check a pipeline that will run under
+connections for each node. Use it to check a pipeline that will run under
 someone else's connections. It must be a boolean when given; another type is
 refused with `TASK_INVALID_ARGUMENT` naming the field `structureOnly`.
 
