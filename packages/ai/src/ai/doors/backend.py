@@ -117,7 +117,7 @@ KIND_NO_TRANSACTION = 'no_transaction'
 KIND_NO_TRANSACTION_WORK = 'no_transaction_work'
 #: A generated query while the transaction is open (``db_connection.GeneratedQueryInTransactionError``).
 KIND_GENERATED_IN_TRANSACTION = 'generated_in_transaction'
-#: A result over its row cap or MAX_REPLY_BYTES (1 MiB); its unit rolled back.
+#: A result over its row cap or MAX_REPLY_BYTES (16 MiB); its unit rolled back.
 KIND_OVERFLOW = 'overflow'
 #: A statement over its timeout; its unit rolled back.
 KIND_TIMEOUT = 'timeout'
@@ -153,8 +153,15 @@ KINDS = (
 #: Rows a result may hold at most (``DEFAULT_MAX_EXECUTE_ROWS``, C15); a larger ``maxRows`` is an overflow.
 MAX_ROWS = 25000
 
-#: Bytes one door reply holds at most, and one door request: a channel chunk. A larger result is refused in words.
-MAX_REPLY_BYTES = 1024 * 1024
+#: Bytes one door reply holds at most: its body as JSON. A larger result is refused in words.
+MAX_REPLY_BYTES = 16 * 1024 * 1024
+
+#: Bytes one door request holds at most: its arguments as JSON (a binary payload is held to one channel chunk by the
+#: channel itself). A larger request is refused in words and nothing of it runs. A write carries its data in the
+#: request (a vector upsert's chunks with their embeddings, an INSERT's rows): at 1 MiB, the limit before this one, a
+#: batch of about a hundred 1536-dimension chunks was refused whole. The door nodes read this constant and keep
+#: every request they build under it (rocketride_vector's upsert slices, the insert lane's INSERTs).
+MAX_REQUEST_BYTES = 16 * 1024 * 1024
 
 #: Seconds a door operation may run: the database ends its statement there.
 OPERATION_SECONDS = 30.0
@@ -452,6 +459,7 @@ __all__ = [
     'KIND_QUERY',
     'KIND_TIMEOUT',
     'MAX_REPLY_BYTES',
+    'MAX_REQUEST_BYTES',
     'MAX_RESULT_BYTES',
     'OPERATION_SECONDS',
     'MAX_ROWS',

@@ -126,7 +126,7 @@ NO_AGE_EXTENSION = 'the graph database does not have the Apache AGE extension in
 AGE_VERSION_WARNING = 'no Cypher rules for Apache AGE {version}; using the strict AGE {default} rules'
 TIME_OVER = 'the graph operation ran over its timeout of {seconds:g} s and was stopped'
 _TOO_LARGE = (
-    f'The result is larger than {MAX_REPLY_BYTES} bytes (1 MiB), the most one graph door reply holds: nothing of '
+    f'The result is larger than {MAX_REPLY_BYTES} bytes (16 MiB), the most one graph door reply holds: nothing of '
     'it was returned and nothing of it was committed. Ask for fewer rows or smaller values (a LIMIT, or the '
     'properties needed instead of whole nodes, relationships or paths).'
 )

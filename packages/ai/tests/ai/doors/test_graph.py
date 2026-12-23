@@ -575,8 +575,9 @@ def test_a_write_within_the_row_cap_answers_its_rows_and_commits(connect):
 
 # ==== The reply's cap: MAX_REPLY_BYTES =======================================
 
-#: One row's value: a string of 600,000 characters, so two rows pass the 1 MiB cap and one does not
-_HALF = '"' + 'x' * 600_000 + '"'
+#: One row's value: a string of six tenths of the reply's cap, so two rows pass the cap and one does not
+_HALF_CHARS = MAX_REPLY_BYTES * 6 // 10
+_HALF = '"' + 'x' * _HALF_CHARS + '"'
 
 
 @pytest.mark.parametrize('read_only', [True, False])
@@ -587,7 +588,7 @@ def test_a_result_over_the_reply_cap_is_refused_as_an_overflow_and_nothing_is_co
         GraphBackend(TARGET).call('query', {'cypher': cypher, 'readOnly': read_only}, None)
     assert info.value.kind == KIND_OVERFLOW
     # The words name the limit, and nothing of the result is returned or committed
-    assert str(MAX_REPLY_BYTES) in str(info.value) and '1 MiB' in str(info.value)
+    assert str(MAX_REPLY_BYTES) in str(info.value) and '16 MiB' in str(info.value)
     assert made[0].log[-1] == 'ROLLBACK' and 'COMMIT' not in made[0].ops()
 
 
@@ -595,13 +596,14 @@ def test_a_result_within_the_reply_cap_is_answered_whole(connect):
     # The mutation pair of the one above: one such row fits
     connect(('cypher(', [(_HALF,)]))
     body, _ = GraphBackend(TARGET).call('query', {'cypher': READ}, None)
-    assert body['rows'] == [{'name': 'x' * 600_000}]
+    assert body['rows'] == [{'name': 'x' * _HALF_CHARS}]
     assert len(json.dumps(body['rows'], separators=(',', ':'))) <= MAX_REPLY_BYTES
 
 
 def test_a_reply_is_measured_as_it_travels_in_utf8(connect):
-    # 400,000 two-byte characters: 800,000 bytes as UTF-8, so two rows pass the cap though they are 800,000 chars
-    wide = '"' + 'é' * 400_000 + '"'
+    # Two-byte characters, four tenths of the cap of them: eight tenths of it as UTF-8 a row, so two rows pass the
+    # cap though their characters together are under it
+    wide = '"' + 'é' * (MAX_REPLY_BYTES * 4 // 10) + '"'
     connect(('cypher(', [(wide,), (wide,)]))
     with pytest.raises(DoorQueryFailure) as info:
         GraphBackend(TARGET).call('query', {'cypher': READ}, None)
