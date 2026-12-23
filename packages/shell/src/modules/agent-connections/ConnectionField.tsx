@@ -109,7 +109,7 @@ const styles = {
 		flexWrap: 'wrap',
 		gap: 8,
 		fontSize: 12,
-		color: 'var(--rr-error)',
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 };
 

@@ -51,7 +51,7 @@ const SwarmPanel: React.FC<Props> = ({ pipelines }) => {
 					<span style={{ color: 'var(--rr-brand)' }}>&#9679; sending</span>
 					<span style={{ color: 'var(--rr-color-info)' }}>&#9679; starting</span>
 					<span style={{ color: 'var(--rr-color-error)' }}>&#9679; error</span>
-					<span style={{ color: 'var(--rr-chart-purple, #a855f7)' }}>&#9679; stopped</span>
+					<span style={{ color: 'var(--rr-chart-purple)' }}>&#9679; stopped</span>
 				</div>
 			</div>
 			<div style={styles.cardBody}>
