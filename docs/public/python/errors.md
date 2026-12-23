@@ -27,7 +27,7 @@ What the SDK raises, when, and how to catch it.
 
 With a `request_timeout` on the client or a timeout on the call, a request the server does not take and answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. The timeout covers sending the request as well as waiting for its answer, so a server that has stopped reading cannot hold a send past it; a streamed write's frames are held to the client's `request_timeout` the same way. With neither (the default), it waits for an answer.
 
-If the connection is not open within `connect(timeout=<ms>)` (180 seconds by default), `connect()` raises `ConnectionError` with a `Connection timeout after <n>ms` message that names the address it dialled; any other failure to open it reads `Failed to connect to <address>: <reason>`. Neither message, nor the `ValueError` for a URI without a host, includes a `user:password@` from the URI.
+If the connection is not open within `connect(timeout=<ms>)` (180 seconds by default), `connect()` raises `ConnectionError` with a `Connection timeout after <n>ms` message that names the address it dialled; any other failure to open it reads `Failed to connect to <address>: <reason>`. Neither message, nor the `ValueError` for a URI the client cannot read, includes a `user:password@` from the URI; the handshake still sends it, as `Authorization: Basic`.
 
 `disconnect()` waits at most 5 seconds for the server to take and answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can.
 

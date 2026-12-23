@@ -7,6 +7,7 @@ binds ``on_closing``, which fires as soon as the receive loop stops.
 """
 
 import asyncio
+import traceback
 
 import pytest
 
@@ -86,8 +87,19 @@ async def test_disconnect_reports_disconnected_by_request():
     assert heard == [('Disconnected by request', False)]
 
 
-async def test_a_connect_timeout_names_the_address():
-    """A connect that times out names the WebSocket address, as TypeScript does."""
+@pytest.mark.parametrize(
+    'dial, expected',
+    [
+        (
+            None,
+            'Connection timeout after 200ms: no answer from {uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)',
+        ),
+        ('ws://user:s3 cr@t@:1/task/service', 'Failed to connect to ws://:1/task/service: '),
+    ],
+    ids=['timeout', 'no-host'],
+)
+async def test_a_failed_connect_names_the_address(dial, expected):
+    """A connect that times out or fails names the WebSocket address, without a password anywhere, as TypeScript does."""
 
     async def on_client(reader, writer):
         await reader.read()  # until the client hangs up
@@ -97,25 +109,27 @@ async def test_a_connect_timeout_names_the_address():
     uri = f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/task/service'
     try:
         with pytest.raises(ConnectionError) as raised:
-            await TransportWebSocket(uri).connect(timeout=200)
+            await TransportWebSocket(dial or uri).connect(timeout=200)
     finally:
         server.close()
 
-    assert str(raised.value) == (
-        f'Connection timeout after 200ms: no answer from {uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)'
-    )
+    assert str(raised.value).startswith(expected.format(uri=uri))
+    printed = ''.join(traceback.format_exception(raised.value))  # what an uncaught error or logging.exception shows
+    assert 's3' not in printed and 'cr@t' not in printed
 
 
 @pytest.mark.parametrize(
-    'uri, address',
+    'uri, refusal',
     [
-        ('http://user:s3 cr@t@', 'http://'),
-        ('user:s3 cr@t@bad host:5565/?next=http://x', 'bad host:5565/?next=http://x'),
+        ('http://user:s3 cr@t@', "Invalid URI 'http://': missing hostname"),
+        ('user:s3 cr@t@bad host:5565/?next=http://x', "Invalid URI 'bad host:5565/?next=http://x': missing hostname"),
+        ('http://user:S3/cret@:1', "Invalid URI 'http://:1'"),  # urlparse reads S3 as the port and quotes it
     ],
 )
-def test_a_uri_without_a_host_is_refused_without_its_password(uri, address):
-    """The client refuses a URI without a host, quoting it without its user:password@, as TypeScript does."""
+def test_an_unreadable_uri_is_refused_without_its_password(uri, refusal):
+    """The client refuses a URI it cannot read, quoting it without its user:password@, as TypeScript does."""
     with pytest.raises(ValueError) as raised:
         RocketRideClient(uri, auth='rr_KEY', env={})
 
-    assert str(raised.value) == f"Invalid URI '{address}': missing hostname"
+    assert str(raised.value) == refusal
+    assert raised.value.__suppress_context__ or raised.value.__context__ is None  # no parser error in a traceback

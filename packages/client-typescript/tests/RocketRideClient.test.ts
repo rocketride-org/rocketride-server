@@ -2266,6 +2266,7 @@ describe('RocketRideClient URI normalization', () => {
 
 	it('refuses an unreadable ROCKETRIDE_URI on connect, not in the constructor', async () => {
 		const client = new RocketRideClient({ auth: 'test-key', env: { ROCKETRIDE_URI: 'http://bad host:5565' } });
+		client.setEnv({}); // the address the constructor read is the one refused
 		await expect(client.connect()).rejects.toThrow("Invalid URI 'http://bad host:5565'");
 	});
 });
