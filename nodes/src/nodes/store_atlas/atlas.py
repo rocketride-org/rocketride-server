@@ -357,16 +357,17 @@ class Store(DocumentStoreBase):
         }
         return self.collection.distinct('meta.objectId', chunks, collation=_EXACT)
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """Add document chunks to the store.
 
         Args:
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+            reportTrash: Look for the batch's objects in the trash, which costs a request.
 
         Returns:
-            The batch's objects that were in the trash; None when that could not be read.
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         if not chunks:
             return []
@@ -375,7 +376,11 @@ class Store(DocumentStoreBase):
             return None
 
         # The objects in the trash, read before anything is replaced, to report them
-        trashed = self.trashedObjects(chunks, lambda objectIds: self._storedObjects(objectIds, isDeleted=True))
+        trashed = (
+            self.trashedObjects(chunks, lambda objectIds: self._storedObjects(objectIds, isDeleted=True))
+            if reportTrash
+            else None
+        )
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)

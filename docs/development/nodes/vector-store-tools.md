@@ -76,7 +76,7 @@ The contract:
 - `countDocuments` returns the number of documents `listDocuments` would page
   through for the same filter.
 - Without a collection both return empty (`[]`, `0`), not an error.
-- The order of `object_id` is the store's own: characters on Qdrant, the
+- The order of `object_id` is the store's own: characters on Qdrant and Atlas, the
   database's collation on the Postgres drivers.
 - A listing the store cannot serve in reasonable time raises `ValueError` with a
   sentence for the caller, which the tool returns. Qdrant does so above 100,000
@@ -189,11 +189,17 @@ between, so such a driver leaves `supports_purge` off.
 | `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
 | `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
 | `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes |
-| `store_atlas` | yes | yes | yes |
+| `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes |
 | `store_astra` | no: the Data API has no grouping | yes | yes |
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
 A driver not in the table declares none of them.
+
+What `store_atlas` declares takes effect on a collection the node created only
+once #3033 is in: until then the node cannot read back its own setup record, so
+`soft_delete`, `upsert` and `stats` fail after the first write. `store_astra` has
+a similar fault, which #4395 fixes: `upsert` fails after the first write, while
+`soft_delete` and `purge` work.
 
 On `store_weaviate` the word match is not limited to these capabilities, and it
 is a known problem that is not fixed. Every filter the driver sends on

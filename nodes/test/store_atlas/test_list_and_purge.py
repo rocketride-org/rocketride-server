@@ -25,12 +25,21 @@ _NODE_DIR = Path(__file__).resolve().parents[2] / 'src/nodes/store_atlas'
 _URI = os.environ.get('RR_TEST_MONGO_URI')
 
 
+class _Cursor(list):
+    """The result of a find, cut by ``limit``."""
+
+    def limit(self, count):
+        """Keep the first documents."""
+        return _Cursor(self[:count])
+
+
 class _Collection:
     """A MongoDB collection for the operators the driver uses; anything else fails the test."""
 
     def __init__(self):
         """Start without a document."""
         self.rows = {}
+        self.ignores_case = False  # the collection's default collation, which a request without one gets
 
     @staticmethod
     def _value(row, path):
@@ -39,9 +48,19 @@ class _Collection:
             row = row.get(part) if isinstance(row, dict) else None
         return row
 
-    def _find(self, chunks):
+    def _find(self, chunks, collation=None):
         """Return the documents a filter of equality, $in and $ne clauses matches."""
-        tests = {'$in': lambda value, wanted: value in wanted, '$ne': lambda value, wanted: value != wanted}
+        assert collation in (None, {'locale': 'simple'})
+        fold = self.ignores_case and collation is None
+
+        def key(value):
+            """Return what the collation compares."""
+            return value.casefold() if fold and isinstance(value, str) else value
+
+        tests = {
+            '$in': lambda value, wanted: key(value) in [key(item) for item in wanted],
+            '$ne': lambda value, wanted: key(value) != key(wanted),
+        }
         found = []
         for row in self.rows.values():
             for path, clause in chunks.items():
@@ -66,13 +85,21 @@ class _Collection:
 
     def delete_many(self, chunks, collation=None):
         """Delete what the filter matches."""
-        for row in self._find(chunks):
+        for row in self._find(chunks, collation):
             del self.rows[row['_id']]
+
+    def find(self, chunks):
+        """Return the documents the filter matches."""
+        return _Cursor(self._find(chunks))
+
+    def count_documents(self, chunks):
+        """Count the documents the filter matches."""
+        return len(self._find(chunks))
 
     def distinct(self, path, chunks, collation):
         """Return the distinct values, in no useful order."""
         assert collation == {'locale': 'simple'}
-        return list({self._value(row, path) for row in self._find(chunks)})
+        return list({self._value(row, path) for row in self._find(chunks, collation)})
 
     def aggregate(self, pipeline, collation):
         """Run $match, $group, $sort by _id, $skip, $limit and $count."""
@@ -84,7 +111,7 @@ class _Collection:
             'chunk_count': {'$sum': 1},
         }
         groups = {}
-        for row in self._find(match['$match']):
+        for row in self._find(match['$match'], collation):
             meta = row['meta']
             entry = groups.setdefault(meta['objectId'], {'_id': meta['objectId'], 'parent': None, 'chunk_count': 0})
             entry['chunk_count'] += 1
@@ -153,9 +180,9 @@ def _docs(object_id, chunk_ids, parent='/p', deleted=False):
     ]
 
 
-def _write(store, chunks):
+def _write(store, chunks, **options):
     """Write chunks without the collection setup, which needs Atlas for its vector index."""
-    return store.addChunks(chunks, checkCollection=False)
+    return store.addChunks(chunks, checkCollection=False, **options)
 
 
 def _row(object_id, chunk_count, parent='/p'):
@@ -226,9 +253,18 @@ def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
 def test_a_write_names_its_objects_that_were_in_the_trash(store):
     """Only the batch's own trashed objects are named, in batch order; an empty list says nothing was."""
     trash = _docs('a', range(3), deleted=True) + _docs('b', [0], deleted=True) + _docs('b ', [0], deleted=True)
-    assert _write(store, trash + _docs('live', [0])) == []
-    assert _write(store, _docs('live', [1]) + _docs('b', [0]) + _docs('a', [0])) == ['b', 'a']
+    assert _write(store, trash + _docs('live', [0]), reportTrash=True) == []
+    assert _write(store, _docs('live', [1]) + _docs('b', [0]) + _docs('a', [0]), reportTrash=True) == ['b', 'a']
     assert store.listDocuments() == [_row('a', 1), _row('b', 1), _row('live', 2)]
+
+
+def test_a_data_lane_write_does_not_read_the_trash(store, monkeypatch):
+    """The lane has no use for the answer, so it does not pay the request."""
+    _write(store, _docs('a', [0], deleted=True))
+    reads = []
+    monkeypatch.setattr(store, '_storedObjects', lambda *args, **conditions: reads.append(args) or [])
+    assert _write(store, _docs('a', [0])) is None
+    assert reads == []
 
 
 def test_a_failed_trash_read_does_not_fail_the_write(store, monkeypatch):
@@ -240,18 +276,19 @@ def test_a_failed_trash_read_does_not_fail_the_write(store, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(store, '_storedObjects', refuse)
-        assert _write(store, _docs('a', [0])) is None
+        assert _write(store, _docs('a', [0]), reportTrash=True) is None
     assert store.countDocuments() == 1
 
 
 def test_a_collections_own_collation_does_not_loosen_the_match(store):
     """A collection its owner created case-insensitive still lists and purges by the exact ID."""
     if isinstance(store.collection, _Collection):
-        pytest.skip('only a server has a default collation')
-    store.database.create_collection(store.collection_name, collation={'locale': 'en', 'strength': 1})
+        store.collection.ignores_case = True
+    else:
+        store.database.create_collection(store.collection_name, collation={'locale': 'en', 'strength': 1})
     _write(store, _docs('a', [1], deleted=True) + _docs('A', [1], deleted=True))
     assert store.listDocuments(deleted=True) == [_row('A', 1), _row('a', 1)]
-    assert _write(store, _docs('A', [2])) == ['A']
+    assert _write(store, _docs('A', [2]), reportTrash=True) == ['A']
     assert store.removeTrashed(['a']) == []
     assert store.listDocuments(deleted=True) == [_row('A', 1)]
 
@@ -261,3 +298,25 @@ def test_the_driver_offers_listing_and_purge(store):
     assert store.supports_document_listing is True
     assert store.exact_object_match is True
     assert store.supports_purge is True
+
+
+class _SetupRecordUnreadable(Exception):
+    """What the test below did after its first write was refused."""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=_SetupRecordUnreadable,
+    reason='The setup record is stored with its empty fields, which reading it back refuses; #3033 fixes that',
+)
+def test_a_collection_the_node_created_takes_a_second_write_and_a_soft_delete(store):
+    """The tools' own path, which checks the setup record: write, trash, write again, count."""
+    store._createCollection = lambda size: True  # its indexes need Atlas
+    assert store.addChunks(_docs('a', [0]), reportTrash=True) == []
+    try:
+        store.markDeleted(['a'])
+        reported = store.addChunks(_docs('a', [0]), reportTrash=True)
+        counted = store.count_documents()
+    except Exception as exc:
+        raise _SetupRecordUnreadable from exc
+    assert (reported, counted) == (['a'], 2)
