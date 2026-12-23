@@ -834,7 +834,9 @@ interface LoginLifecycleOperation {
 }
 
 export class RocketRideClient extends DAPClient {
-	private _uri!: string;
+	private _uri = '';
+	/** A ROCKETRIDE_URI the constructor could not read: refused by the first dial that names no other address. */
+	private _unreadUri = '';
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
@@ -1100,7 +1102,13 @@ export class RocketRideClient extends DAPClient {
 
 		// Store connection details and environment
 		this._wsPath = config.wsPath;
-		this._setUri(uri);
+		// An unreadable ROCKETRIDE_URI is refused when it is dialled, not here: the caller may pass its own uri
+		try {
+			this._setUri(uri);
+		} catch (e) {
+			if (config.uri) throw e;
+			this._unreadUri = uri;
+		}
 		this._setAuth(auth ?? '');
 		this._env = clientEnv;
 
@@ -1256,8 +1264,19 @@ export class RocketRideClient extends DAPClient {
 			const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
-			return `${httpUrl}${path}`;
+			// Refused here, so nothing is dialled: no host can be picked out of an address URL cannot read. The
+			// message leaves out everything up to the last @ after the scheme, so a password holding a space or an @ goes too.
+			// Only a scheme that opens the address counts: a '://' later on, as in a query, does not move start past the @
+			const start = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.exec(uri)?.[0].length ?? 0;
+			const at = uri.lastIndexOf('@');
+			if (at < start) throw new Error(`Invalid URI '${uri}'`);
+			throw new Error(`Invalid URI '${uri.slice(0, start)}${uri.slice(at + 1)}' (user name and password left out; percent-encode a / ? # or @ in them)`);
 		}
+	}
+
+	/** The WebSocket address to dial: `uri` when given, else the client's own. */
+	private _endpoint(uri?: string): string {
+		return uri ? this._getWebsocketUri(uri) : this._uri || this._getWebsocketUri(this._unreadUri);
 	}
 
 	/**
@@ -1616,7 +1635,7 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private _startForegroundLogin(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
-		const endpoint = options?.uri ? this._getWebsocketUri(options.uri) : this._uri;
+		const endpoint = this._endpoint(options?.uri);
 		let pkce: PkceCredential | undefined;
 		if (credential && typeof credential === 'object') {
 			pkce = {
@@ -1734,7 +1753,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional timeout for the WebSocket handshake.
 	 */
 	async attach(uri?: string, options?: { timeout?: number }): Promise<void> {
-		const endpoint = uri ? this._getWebsocketUri(uri) : this._uri;
+		const endpoint = this._endpoint(uri);
 		this._clearReconnectTimer();
 		const current = this._lifecycleOperation;
 		if ((!current || current.settled) && this._desiredState !== 'detached' && this._transport?.getConnectionInfo() === endpoint && this._transport.isConnected()) {

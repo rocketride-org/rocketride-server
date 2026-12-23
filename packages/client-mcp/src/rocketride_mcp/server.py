@@ -99,7 +99,7 @@ async def run_server() -> None:
     try:
         await _client.connect()
     except Exception as e:
-        raise RuntimeError(f'Failed to connect to RocketRide: {e}') from e
+        raise RuntimeError(f'RocketRide MCP server could not start: {e}') from e
 
     async def on_list_tools(ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         """Return MCP tool descriptors for all running RocketRide pipelines."""

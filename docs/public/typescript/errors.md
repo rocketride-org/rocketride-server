@@ -26,6 +26,8 @@ What the SDK throws, when, and how to catch it.
 
 With a `requestTimeout` on the client or a timeout on the call, a request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. With neither (the default), it waits for an answer. `getTaskStatus()` is the exception: its timeout defaults to 15 seconds, a number in `{ timeout }` replaces that default, and `{ timeout: false }` leaves only the client's `requestTimeout`.
 
+If the connection is not open within `connect(credential, { timeout })` (180 seconds by default), `connect()` throws a `Connection timeout after <n>ms` error that names the address it dialled; any other failure to open it reads `Failed to connect to <address>: <reason>`. Neither message, nor the `Invalid URI` error for an address the URL parser cannot read, includes a `user:password@` from the URI.
+
 `disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; that timeout does not throw, though a failure while closing the connection still can.
 
 ```typescript
