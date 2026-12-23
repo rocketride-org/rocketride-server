@@ -2282,6 +2282,59 @@ async def test_protocol_1_ambiguous_slot_across_controls_is_refused_and_restart_
 
 
 @pytest.mark.asyncio
+async def test_protocol_1_address_frame_is_refused_when_one_of_two_same_slot_controls_ended(
+    catalog, engines, monkeypatch
+):
+    """An address frame never follows the surviving pipe once a sibling control ends server-side."""
+    sent: List[Any] = []
+
+    async def send(self, request):
+        sent.append((self, request['arguments'].get('subcommand')))
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 0, 'traceId': f'1.{id(self)}.1'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='p1'))
+    second = await _start(ts, _pipeline(project_id='p2'))
+    addr = first.address
+    second_engine = second.task
+
+    conn = _data_conn(ts, first)
+    conn._protocol = 1
+    conn._legacy_pipe_controls = {}
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, first, None, False))
+    assert await _opened(ts, conn, token=addr) == 0
+    ts.resolve_target = AsyncMock(return_value=Resolution(None, second, None, False))
+    assert await _opened(ts, conn, token=addr) == 0
+
+    # The first control ends on the server side, not through this caller's close
+    await ts.stop_task(first.key)
+    assert not conn._has_open_pipe(first.control_id, 0, caller_stamp.caller_identity(conn._account_info))
+    assert conn._has_open_pipe(second.control_id, 0, caller_stamp.caller_identity(conn._account_info))
+
+    sent.clear()
+    for subcommand in ('write', 'close'):
+        with pytest.raises(PermissionError, match='send the controlId returned by open'):
+            await _frame(conn, subcommand=subcommand, token=addr, pipeId=0, data=b'meant-for-first')
+    assert [s for engine, s in sent if engine is second_engine] == []
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id, second.control_id]
+
+    # The survivor stays reachable by the controlId its open returned; closing it
+    # that way drops it from the list, and the ended control is no longer offered
+    await _frame(conn, subcommand='write', token=second.control_id, pipeId=0, data=b'by-id')
+    await _frame(conn, subcommand='close', token=second.control_id, pipeId=0)
+    assert [s for engine, s in sent if engine is second_engine] == ['write', 'close']
+    assert conn._legacy_pipe_controls.get((addr, 0)) == [first.control_id]
+
+
+@pytest.mark.asyncio
 async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_removal(catalog, engines, monkeypatch):
     """After revocation removes a protocol-1 address-opened control, follow-up frames still get TASK_ENGINE_UNAVAILABLE."""
     from ai.modules.task.types import TaskError, TaskPermissionDenied

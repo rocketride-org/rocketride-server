@@ -559,9 +559,18 @@ class DataCommands(DAPConn):
             if candidates:
                 caller = caller_stamp.caller_identity(self._account_info)
                 live = [cid for cid in candidates if self._has_open_pipe(cid, pipe_id, caller)]
-                if live:
-                    pipes[(token, pipe_id)] = live
-                else:
+                if live and len(live) < len(candidates):
+                    # A control in the list ended without this caller's close
+                    # (stopped, unpublished, revoked): the close path drops the
+                    # ones the caller closed, so the frame may be meant for the
+                    # ended one and must not follow the surviving pipe. The list
+                    # is kept, so every address frame on the slot is refused
+                    # until the caller closes the survivor by its controlId
+                    raise PermissionError(
+                        f'Pipe {pipe_id} names a pipe on {len(candidates)} controls for {token!r}, '
+                        f'{len(candidates) - len(live)} of them ended: send the controlId returned by open'
+                    )
+                if not live:
                     revoked_map = getattr(self._server, '_connection_revoked_controls', None)
                     revoked = [cid for cid in candidates if cid in revoked_map] if revoked_map is not None else []
                     if len(revoked) == 1:
