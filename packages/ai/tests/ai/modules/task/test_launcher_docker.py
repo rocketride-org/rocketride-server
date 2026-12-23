@@ -1323,7 +1323,7 @@ async def test_a_signal_whose_cli_raises_is_logged(monkeypatch):
 
 async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
     """The error names why ``docker inspect`` failed, not an IPv4 address (#4537)."""
-    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    patch_module_sleep(monkeypatch, dk, instantly())
     cli = FakeCli()
     answer = cli.responses['inspect']
 
