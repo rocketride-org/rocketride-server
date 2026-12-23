@@ -97,6 +97,7 @@ def _control(caller='', *, project=NAME, version=1, audience=f'=team/{TEAM}'):
     """A control that resolved through a deployment, for ``caller`` ('' for a run with no caller)."""
     return SimpleNamespace(
         caller_id=caller,
+        orgId='org-1',
         version=version,
         deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id=project),
     )
@@ -383,6 +384,34 @@ async def test_a_node_that_cannot_start_for_a_request_is_recorded_for_its_publis
     """Before: every call failed and the deployment's failures stayed empty."""
     await _published(backend)
     assert await _record_node_start()(_Account(backend, teams), _control(caller), START_TEXT) is True
+    assert [row['data'] for row in await _rows(backend)] == [
+        {
+            'kind': 'failed_to_start',
+            'sentence': 'A node failed to start for a request',
+            'audience': f'=team/{TEAM}',
+            **fields,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, requester, fields',
+    [
+        # the control's own caller in its org: the node started on the connection the control's start found
+        ('user-pub', {'userId': 'user-pub', 'orgId': 'org-1'}, {'text': START_TEXT}),
+        # the publisher calling their own pipe while acting in a second org: their connection there, not the run's
+        ('user-pub', {'userId': 'user-pub', 'orgId': 'org-2'}, {'startedBy': failures.STARTED_BY_OUTSIDE}),
+        # an org admin sending data to a scheduled or run-now run (no caller): the admin's connection
+        ('', {'userId': 'user-admin', 'orgId': 'org-1'}, {'startedBy': failures.STARTED_BY_OUTSIDE}),
+        # a frame the server sent itself: the control's own
+        ('', {'userId': '', 'orgId': 'org-1'}, {'text': START_TEXT}),
+    ],
+)
+async def test_the_text_is_kept_only_when_the_requests_caller_is_the_controls_own(backend, caller, requester, fields):
+    """The node starts on the request's caller's connection: its text can name that connection's host and user."""
+    await _published(backend)
+    assert await _record_node_start()(_Account(backend, {}), _control(caller), START_TEXT, requester) is True
     assert [row['data'] for row in await _rows(backend)] == [
         {
             'kind': 'failed_to_start',

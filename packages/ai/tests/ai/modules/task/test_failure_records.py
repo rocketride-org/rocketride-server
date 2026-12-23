@@ -130,7 +130,7 @@ def _engine_with(control, monkeypatch):
 
 
 def _caller():
-    return {'controlId': 'ctl-1', 'correlationId': 'req-1'}
+    return {'controlId': 'ctl-1', 'correlationId': 'req-1', 'userId': 'user-1', 'orgId': 'org-1'}
 
 
 @pytest.mark.asyncio
@@ -146,8 +146,10 @@ async def test_a_node_that_cannot_start_for_a_request_is_recorded_and_the_caller
 
     assert len(background) == 1, 'nothing recorded the node that could not start'
     await background[0]
-    _account, got_control, text = recorded.await_args.args
+    _account, got_control, text, requester = recorded.await_args.args
     assert (got_control, text) == (control, START_TEXT)
+    # whose connection the node started on goes with it: the request's caller, as the server stamped it
+    assert (requester['userId'], requester['orgId']) == ('user-1', 'org-1')
 
 
 @pytest.mark.asyncio

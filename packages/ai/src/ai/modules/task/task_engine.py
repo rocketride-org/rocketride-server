@@ -3496,7 +3496,7 @@ class TaskEngine(DAPBase):
         # answer is as it was, and waits for nothing
         failed_start = response.pop('failedStart', None) if isinstance(response, dict) else None
         if isinstance(failed_start, dict):
-            self._record_node_start(frame_control, failed_start, keys)
+            self._record_node_start(frame_control, failed_start, keys, stamp)
 
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
@@ -5549,7 +5549,9 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
 
-    def _record_node_start(self, control_key: Any, failed: Dict[str, Any], keys: List[str]) -> None:
+    def _record_node_start(
+        self, control_key: Any, failed: Dict[str, Any], keys: List[str], stamp: Optional[Dict[str, Any]] = None
+    ) -> None:
         """
         Record, in the background, that a node of a published pipe could not start for a request (best effort).
 
@@ -5557,6 +5559,7 @@ class TaskEngine(DAPBase):
             control_key: The control the request came through, as the server stamped it.
             failed: The engine's mark of the start: ``{node, text}``.
             keys: The controls whose handed-out credentials are masked in the text.
+            stamp: The frame's ``_caller`` stamp: whose connection the node started on.
         """
         try:
             control = self._server.control_by_key(control_key)
@@ -5568,7 +5571,8 @@ class TaskEngine(DAPBase):
 
         text = self._said_to_people(credential_scrub.mask(str(failed.get('text') or ''), keys))
         self._server._in_background(
-            deployment_failures.record_node_start(account, control, text), 'record of a node that could not start'
+            deployment_failures.record_node_start(account, control, text, stamp if isinstance(stamp, dict) else None),
+            'record of a node that could not start',
         )
 
     def holder_exit_text(self, default: str = '') -> str:

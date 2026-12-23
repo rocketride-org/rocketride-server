@@ -230,18 +230,48 @@ async def record(
         _recording.discard(key)
 
 
-async def record_node_start(account: Any, control: Any, text: str) -> bool:
+def _requester_is_control_caller(control: Any, requester: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the request's caller is the control's own caller in the control's org.
+
+    The node started on the request's caller's connection, which is the control's only when they are the same person
+    in the same org (``node_credentials._speaks_for_control``): the same person acting in another org, or anyone
+    sending data to a run with no caller (a schedule, a run-now), is another caller. A frame the server sent itself
+    (no stamp, or one with no user) is the control's own.
+
+    Args:
+        control: The control the request came through.
+        requester: The frame's ``_caller`` stamp (``{userId, orgId, ...}``), or None.
+
+    Returns:
+        True when the request's caller is the control's own.
+    """
+    if not isinstance(requester, dict):
+        return True
+    user_id = str(requester.get('userId') or '')
+    if not user_id:
+        return True
+    org_id = str(requester.get('orgId') or '')
+    return user_id == str(getattr(control, 'caller_id', '') or '') and org_id == str(
+        getattr(control, 'orgId', '') or ''
+    )
+
+
+async def record_node_start(account: Any, control: Any, text: str, requester: Optional[Dict[str, Any]] = None) -> bool:
     """
     Record that a node of a published pipe could not start for a request, while its engine runs on.
 
     The text goes as a failed start's does (``record_engine_end``): only for the publishing side's own run
-    (``publisher_side``), or when ``TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED`` is on; else ``startedBy``. A control with no
+    (``publisher_side``), or when ``TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED`` is on; else ``startedBy``. The node started
+    on the request's caller's connection, so the text also needs that caller to be the control's own caller in its org
+    (``_requester_is_control_caller``): the text can name that connection's host and user. A control with no
     deployment (a development run) records nothing.
 
     Args:
         account: The account module.
         control: The control the request came through.
         text: The node's error, every handed-out credential masked.
+        requester: The frame's ``_caller`` stamp, or None for a frame the server sent itself.
 
     Returns:
         True when a row was written.
@@ -250,7 +280,9 @@ async def record_node_start(account: Any, control: Any, text: str) -> bool:
     if deployment is None:
         return False
     fields: Dict[str, Any] = {}
-    if TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED or await publisher_side(account, control):
+    if TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED or (
+        _requester_is_control_caller(control, requester) and await publisher_side(account, control)
+    ):
         fields['text'] = clip_text(text)
     else:
         fields['startedBy'] = STARTED_BY_OUTSIDE
