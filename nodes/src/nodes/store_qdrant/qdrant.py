@@ -33,7 +33,7 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 # Load what we need
-from typing import List, Callable, Dict, Any, Mapping
+from typing import List, Callable, Dict, Any, Mapping, Tuple
 import sys
 import numpy as np
 from qdrant_client import QdrantClient
@@ -62,6 +62,17 @@ from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 # size of a single request (max_query_limit), so a page is read in requests of
 # this size, following next_page_offset, however large offset + limit is.
 _OBJDIR_SCROLL_PAGE = 1000
+
+# The most documents a listing or a count goes through. An exact facet counts each document with a request of
+# its own on the server, and slows down faster than the collection grows: on a laptop 0.6 s for 50,000
+# documents, 3 s for 100,000, 15 s for 200,000 and 33 s for 300,000.
+_FACET_DOCUMENTS = 100_000
+
+# How long stats waits for the count of the documents, in seconds: it answers without it
+_COUNT_TIMEOUT = 10
+
+# The chunks one read returns when it looks for which of some objects have any
+_OBJECT_PAGE = 100
 
 """
 NOTE: https://qdrant.tech/documentation/concepts/indexing/
@@ -95,6 +106,13 @@ class Store(DocumentStoreBase):
     similarity: str = 'Cosine'
     threshold_search: float = 0.0
     client: QdrantClient | None = None
+
+    # MatchAny and MatchValue compare the whole keyword, so an object ID matches only itself
+    exact_object_match: bool = True
+    supports_purge: bool = True
+
+    # Set once supports_document_listing found that this collection lists, with no cap to outgrow
+    _lists_documents: bool = False
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: QdrantClient):
         """
@@ -428,6 +446,155 @@ class Store(DocumentStoreBase):
         docs = self._convertToDocs(records)
         return docs
 
+    def _requestCap(self, info: types.CollectionInfo | None = None) -> int | None:
+        """
+        Return the most results the collection's strict mode lets one request ask for, or None without a cap.
+        """
+        info = info or self.client.get_collection(collection_name=self.collection)
+        strict = info.config.strict_mode_config
+        return (strict.max_query_limit or None) if strict is not None and strict.enabled else None
+
+    @property
+    def supports_document_listing(self) -> bool:
+        """
+        Whether this collection's documents can be listed in full.
+
+        That needs the facet request (Qdrant 1.12) and the keyword index on meta.objectId this node
+        creates, and no strict-mode cap below what a facet may have to return. Collections made
+        elsewhere can lack either, and stats must keep answering for them.
+        """
+        if self._lists_documents:
+            return True
+        try:
+            if not self._doesCollectionExist():
+                return True
+            info = self.client.get_collection(collection_name=self.collection)
+            cap = self._requestCap(info)
+            if cap is not None and (info.points_count or 0) >= cap:
+                return False
+            self.client.facet(collection_name=self.collection, key='meta.objectId', limit=1)
+            self._lists_documents = cap is None
+            return True
+        except Exception as exc:  # noqa: BLE001 - the client raises its own types, by transport
+            # A server that answered (with a status) refused the facet; any other failure is not about
+            # listing, and the call that follows reports it
+            return getattr(exc, 'status_code', None) is None
+
+    def _documentCounts(self, parent: str | None, deleted: bool, timeout: int | None = None) -> Dict[str, int]:
+        """
+        Count the chunks of each document in one state, active or soft-deleted.
+
+        Args:
+            parent: An exact parent path to filter on, or None for every path.
+            deleted: True counts the chunks in the trash. A missing or null flag counts as active, as in
+                _convertFilter.
+            timeout: Seconds to wait for the count, or None for the client's own timeout.
+
+        Returns:
+            Chunks by object ID, without the store's own control row.
+
+        Raises:
+            ValueError: More documents match than one request can count.
+        """
+        if not self._doesCollectionExist():
+            return {}
+
+        trashed = FieldCondition(key='meta.isDeleted', match=models.MatchValue(value=True))
+        must: List[models.Condition] = [trashed] if deleted else []
+        must_not: List[models.Condition] = [] if deleted else [trashed]
+        must_not.append(FieldCondition(key='meta.objectId', match=models.MatchValue(value=CONTROL_OBJECT_ID)))
+        if parent is not None:
+            must.append(FieldCondition(key='meta.parent', match=models.MatchValue(value=parent)))
+
+        info = self.client.get_collection(collection_name=self.collection)
+        cap = self._requestCap(info)
+        # One more than may be listed, so that an answer of that length means there are too many
+        limit = min(_FACET_DOCUMENTS + 1, cap or _FACET_DOCUMENTS + 1)
+
+        def facet(exact: bool) -> Dict[str, int]:
+            """Count the chunks per object ID; an answer that reaches the limit has left documents out."""
+            hits = self.client.facet(
+                collection_name=self.collection,
+                key='meta.objectId',
+                facet_filter=Filter(must=must, must_not=must_not),
+                limit=limit,
+                exact=exact,
+                timeout=timeout,
+            ).hits
+            if len(hits) >= limit:
+                if limit <= _FACET_DOCUMENTS:
+                    raise ValueError(
+                        f"more documents match than the collection's strict mode lets a request return ({cap})"
+                    )
+                raise ValueError(
+                    f'more than {_FACET_DOCUMENTS:,} documents match, which Qdrant takes too long to count; '
+                    'narrow the listing with an exact parent path'
+                )
+            return {hit.value: hit.count for hit in hits}
+
+        # The fast approximate facet is only asked whether there are too many: its counts can be wrong
+        if (info.points_count or 0) >= limit:
+            facet(exact=False)
+        return facet(exact=True)
+
+    def _pageLimit(self, wanted: int) -> int:
+        """
+        Return the chunks one read may ask for: the number wanted, or the collection's strict-mode cap if lower.
+        """
+        return min(wanted, self._requestCap() or wanted)
+
+    def _parents(self, objectIds: List[str]) -> Dict[str, str]:
+        """
+        Read the parent path of each given object, from any one of its chunks.
+        """
+        parents: Dict[str, str] = {}
+        limit = self._pageLimit(_OBJDIR_SCROLL_PAGE)
+
+        def read(wanted: List[str]) -> List[str]:
+            """Take the parents one page of chunks shows."""
+            page = self._objectPage(wanted, limit=limit)
+            parents.update((meta['objectId'], meta.get('parent')) for meta in page)
+            return [meta['objectId'] for meta in page]
+
+        self.objectsFound(objectIds, read)
+        return parents
+
+    def listDocuments(
+        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+    ) -> List[Dict[str, Any]]:
+        """
+        List documents one by one, ordered by object ID; see DocumentStoreBase.
+
+        The order is that of the IDs' code points, whatever the server.
+        """
+        return self.listDocumentsPage(parent, offset, limit, deleted)[0]
+
+    def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
+        """
+        Count the documents listDocuments pages through for the same filter.
+        """
+        return len(self._documentCounts(parent, deleted, timeout=_COUNT_TIMEOUT))
+
+    def listDocumentsPage(
+        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """
+        Return one page of listDocuments, and how many documents all pages hold.
+
+        A facet has no offset and no order by value, so each page takes the count of every document
+        from the server, one entry per document and not per chunk, and is cut here.
+        """
+        counts = self._documentCounts(parent, deleted)
+        page = sorted(counts)[offset : offset + limit]
+        if not page:
+            return [], len(counts)
+        parents = dict.fromkeys(page, parent) if parent is not None else self._parents(page)
+        rows = [
+            {'object_id': objectId, 'parent': parents.get(objectId), 'chunk_count': counts[objectId]}
+            for objectId in page
+        ]
+        return rows, len(counts)
+
     def getPaths(self, parent: str | None = None, offset: int = 0, limit: int = 1000) -> Dict[str, str]:
         """
         Query and return all the unique parent paths.
@@ -502,7 +669,37 @@ class Store(DocumentStoreBase):
         # And return what we found
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def _objectPage(self, objectIds: List[str], *conditions: models.Condition, limit: int) -> List[Dict[str, Any]]:
+        """
+        Read one page of the chunks of these objects.
+
+        Args:
+            objectIds: The object IDs to look for.
+            conditions: More conditions the chunks must meet.
+            limit: The most chunks to read.
+
+        Returns:
+            The objectId and parent of each chunk read.
+        """
+        records, _ = self.client.scroll(
+            collection_name=self.collection,
+            scroll_filter=Filter(
+                must=[FieldCondition(key='meta.objectId', match=models.MatchAny(any=objectIds)), *conditions]
+            ),
+            limit=limit,
+            with_payload=['meta.objectId', 'meta.parent'],
+            with_vectors=False,
+        )
+        return [record.payload['meta'] for record in records]
+
+    def _trashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Return the object ID of each chunk on one page of these objects' chunks in the trash.
+        """
+        trashed = FieldCondition(key='meta.isDeleted', match=models.MatchValue(value=True))
+        return [meta['objectId'] for meta in self._objectPage(objectIds, trashed, limit=self._pageLimit(_OBJECT_PAGE))]
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """
         Add document chunks to the document store.
 
@@ -510,14 +707,21 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+            reportTrash: Look for the batch's objects in the trash, which costs a request.
+
+        Returns:
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         # If no documents present, get out
         if not len(chunks):
-            return
+            return []
 
         # Create the collection if needed
         if checkCollection and not self.createCollection(chunks):
-            return
+            return None
+
+        # The objects in the trash, read before anything is replaced, to report them
+        trashed = self.trashedObjects(chunks, self._trashed) if reportTrash else None
 
         # Clear the points
         points: List[models.PointStruct] = []
@@ -584,6 +788,7 @@ class Store(DocumentStoreBase):
 
         # Flush any stragglers
         flush()
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """
@@ -600,6 +805,36 @@ class Store(DocumentStoreBase):
         # Delete the points with the given object Id
         self.client.delete(collection_name=self.collection, points_selector=filter_objectId, wait=True)
         return
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete the chunks of the given objects that are still in the trash.
+
+        Qdrant tests the filter and deletes the points in one update of the shard, so on a server without
+        replicas a chunk restored or written live first stays. Replicas may apply a purge and a restore that
+        overlap in different orders, since both go out with Qdrant's default (weak) write ordering.
+
+        Args:
+            objectIds: The object IDs, matched exactly as given.
+
+        Returns:
+            The given object IDs that still have chunks afterwards.
+        """
+        if not self._doesCollectionExist():
+            return []
+
+        # Read before the delete, so that a failure here leaves the trash as it was
+        limit = self._pageLimit(_OBJECT_PAGE)
+        trashed = Filter(
+            must=[
+                FieldCondition(key='meta.objectId', match=models.MatchAny(any=objectIds)),
+                FieldCondition(key='meta.isDeleted', match=models.MatchValue(value=True)),
+            ]
+        )
+        self.client.delete(collection_name=self.collection, points_selector=trashed, wait=True)
+        return self.objectsFound(
+            objectIds, lambda wanted: [meta['objectId'] for meta in self._objectPage(wanted, limit=limit)]
+        )
 
     def markDeleted(self, objectIds: List[str]) -> None:
         """

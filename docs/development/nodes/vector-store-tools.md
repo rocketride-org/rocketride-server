@@ -76,11 +76,18 @@ The contract:
 - `countDocuments` returns the number of documents `listDocuments` would page
   through for the same filter.
 - Without a collection both return empty (`[]`, `0`), not an error.
+- The order of `object_id` is the store's own: characters on Qdrant, the
+  database's collation on the Postgres drivers.
+- A listing the store cannot serve in reasonable time raises `ValueError` with a
+  sentence for the caller, which the tool returns. Qdrant does so above 100,000
+  matching documents.
 
 The `list_documents` tool asks the driver for `limit + 1` rows to derive
 `has_more` from the same read as the page, and `total` from `countDocuments`.
-`stats` adds `document_count` (active documents) on such a driver and reports
-`null` on the others. Only the literal `True` counts as opting in, so a
+Both come through `listDocumentsPage`, which a driver overrides when one request
+answers both, as Qdrant does. `stats` adds `document_count` (active documents) on
+such a driver and reports `null` on the others, and when the count fails: `stats`
+itself does not fail over it. Only the literal `True` counts as opting in, so a
 stand-in object in a test does not advertise the tool by accident. The two
 Postgres drivers implement it with `GROUP BY objectId` and
 `COUNT(DISTINCT objectId)`; other drivers keep their tool surface unchanged
@@ -181,6 +188,7 @@ between, so such a driver leaves `supports_purge` off.
 | `store_postgres`, `rocketride_vector` | yes | yes | yes |
 | `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
 | `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
+| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes |
 | `store_astra` | no: the Data API has no grouping | yes | yes |
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
