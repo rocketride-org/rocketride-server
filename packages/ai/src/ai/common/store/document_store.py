@@ -2,6 +2,7 @@ import json
 import threading
 import uuid
 from abc import abstractmethod, ABC
+from datetime import datetime, timezone
 from typing import List, Callable, Dict, Any, Iterable, Optional, Set, Tuple
 from rocketlib import IInstanceBase, tool_function, warning
 from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType, Answer
@@ -256,6 +257,36 @@ class DocumentStoreBase(ABC):
     # reaches the rows of an object it was not given.
     supports_purge: bool = False
 
+    # Optional capability: addChunks stores the time of its batch with every new chunk, as ingestedAt in the
+    # chunk's metadata (see storedMetadata). Only for a store that takes the field without a change to an
+    # existing table or schema. Chunks written before keep none, and nothing sorts or filters on it. A driver
+    # that leaves this off drops an ingestedAt a document brings along, so it is never stored as its own.
+    records_ingestion_time: bool = False
+
+    @staticmethod
+    def ingestionTime() -> str:
+        """
+        Return this server's time in UTC as ``2026-01-31T09:05:07.123Z``; addChunks takes it once per batch.
+        """
+        return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+    @staticmethod
+    def storedMetadata(metadata: Dict[str, Any], ingestedAt: str) -> Dict[str, Any]:
+        """
+        Return a chunk's metadata as a driver with records_ingestion_time stores it.
+
+        Args:
+            metadata: The chunk's own. An ingestedAt in it, from a document read out of another store or set
+                by a producer, is replaced.
+            ingestedAt: The batch's ingestionTime.
+
+        Returns:
+            A copy that carries the time; the collection's control row as it is, without one.
+        """
+        if metadata.get('objectId') == CONTROL_OBJECT_ID:
+            return metadata
+        return {**metadata, 'ingestedAt': ingestedAt}
+
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
     ) -> List[Dict[str, Any]]:
@@ -265,7 +296,9 @@ class DocumentStoreBase(ABC):
         Each row is ``{'object_id': str, 'parent': str | None, 'chunk_count': int}``.
         ``deleted`` selects active documents (False) or soft-deleted ones (True),
         ``parent`` is an exact filter, and the store's own control row is never
-        listed. ``chunk_count`` counts the chunks in the selected state.
+        listed. ``chunk_count`` counts the chunks in the selected state. A driver
+        with records_ingestion_time adds ``ingested_at``, the time stored with the
+        document's chunk 0 in that state, and leaves the key out where there is none.
         """
         raise NotImplementedError(f'{type(self).__name__} does not list documents')
 
@@ -1707,6 +1740,13 @@ class VectorStoreToolMixin:
                             'object_id': {'type': 'string'},
                             'parent': {'type': ['string', 'null']},
                             'chunk_count': {'type': 'integer', 'description': 'Chunks in the listed state.'},
+                            'ingested_at': {
+                                'type': 'string',
+                                'description': (
+                                    'When the document was last written from its first chunk, in UTC. Left out for a '
+                                    'document written before the store recorded it, and on a store that does not.'
+                                ),
+                            },
                         },
                     },
                 },
@@ -1852,6 +1892,13 @@ class VectorStoreToolMixin:
                             'content': {'type': 'string'},
                             'chunkId': {'type': 'integer'},
                             'metadata': {'type': 'object'},
+                            'ingestedAt': {
+                                'type': 'string',
+                                'description': (
+                                    'When the chunk was written, in UTC. Left out for a chunk written before the store '
+                                    'recorded it, and on a store that does not.'
+                                ),
+                            },
                         },
                     },
                 },
@@ -1959,6 +2006,13 @@ class VectorStoreToolMixin:
                 json.dumps(chunk.get('metadata') or {}, sort_keys=True, default=str),
             )
 
+        # vars() above leaves out what DocMetadata does not declare, so the time is added by name
+        if self._vectordb_store_declares('records_ingestion_time'):
+            for chunk, doc in zip(chunks, docs):
+                ingested_at = getattr(doc.metadata, 'ingestedAt', None)
+                if ingested_at:
+                    chunk['ingestedAt'] = ingested_at
+
         chunks.sort(key=_page_key)
         total = len(chunks)
         page = chunks[offset : offset + limit]
@@ -1991,12 +2045,17 @@ class VectorStoreToolMixin:
                 },
                 'model': {'type': 'string', 'description': 'Embedding model name.'},
                 'vector_size': {'type': 'integer', 'description': 'Embedding vector dimension.'},
+                'records_ingestion_time': {
+                    'type': 'boolean',
+                    'description': 'Whether the store records when a chunk is written; older chunks carry no time.',
+                },
                 'success': {'type': 'boolean'},
             },
         },
         description=(
             'Return statistics about this vector store collection: the row count, the number of active '
-            'documents where the store can tell, the embedding model and the vector size.'
+            'documents where the store can tell, the embedding model, the vector size, and whether the store '
+            'records when a chunk is written.'
         ),
     )
     def stats(self, args):
@@ -2029,4 +2088,5 @@ class VectorStoreToolMixin:
             'document_count': document_count,
             'model': store.modelName,
             'vector_size': store.vectorSize,
+            'records_ingestion_time': self._vectordb_store_declares('records_ingestion_time'),
         }

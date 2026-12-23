@@ -39,6 +39,8 @@ The configured tool-server name defaults to `pinecone`.
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is null on this store. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` cannot be restored. |
 
+Each new chunk is stored with the time it was written: `ingestedAt`, in UTC, taken from the server that runs the node, once for all chunks of one write, in place of any the document brings along. `get` returns it with each chunk, and `stats` says `records_ingestion_time: true`. Chunks written before the node recorded it have none and show none; the time of a chunk that is written again is the new one, and `soft_delete` and `restore` keep it. Nothing sorts or filters on it. It is one more metadata value on each vector, which a Pinecone index takes without a change.
+
 Two functions other stores have are not offered here. `list_documents`: Pinecone cannot group vectors by object ID, so each page would read every vector's metadata. `purge`: Pinecone is eventually consistent, so a read can miss a restore or a write made just before it, and the node could not say which documents a purge kept; Pinecone also does not document whether a filtered delete spares a vector rewritten while it runs. Use `delete`, which removes documents whether or not they are trashed.
 
 `search` requires a bound embedding provider for semantic similarity search. The functions return a failure object when their required input or an embedding cannot be obtained; `get` answers an unknown object ID the same way.

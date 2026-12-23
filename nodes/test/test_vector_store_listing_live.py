@@ -358,7 +358,14 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})
-        assert stats == {'success': True, 'count': 5, 'document_count': 3, 'model': 'test-model', 'vector_size': 3}
+        assert stats == {
+            'success': True,
+            'count': 5,
+            'document_count': 3,
+            'model': 'test-model',
+            'vector_size': 3,
+            'records_ingestion_time': False,
+        }
     finally:
         if reader.client is not None:
             reader.client.close()

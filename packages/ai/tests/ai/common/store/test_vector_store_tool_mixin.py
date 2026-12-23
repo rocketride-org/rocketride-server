@@ -128,6 +128,7 @@ def test_read_tools_ignore_the_write_switch():
         'document_count': None,
         'model': 'test-model',
         'vector_size': 2,
+        'records_ingestion_time': False,
     }
 
 

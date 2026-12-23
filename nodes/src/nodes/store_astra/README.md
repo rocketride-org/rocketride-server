@@ -41,6 +41,8 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 
 `purge` sends one filtered delete per 100 object IDs, for the chunks that have the ID and are in the trash. The Data API removes each chunk only if it has not changed since the filter matched it, so a chunk written live while a purge runs is not lost. A purge that fails part way has removed some of the chunks; call it again for the rest.
 
+Each new chunk is stored with the time it was written: `ingestedAt`, in UTC, taken from the server that runs the node, once for all chunks of one write, in place of any the document brings along. `get` returns it with each chunk, and `stats` says `records_ingestion_time: true`. Chunks written before the node recorded it have none and show none; the time of a chunk that is written again is the new one, and `soft_delete` and `restore` keep it. Nothing sorts or filters on it.
+
 `list_documents`, which some other stores have, is not offered here: the Data API cannot group chunks by document, so each page would read every chunk's metadata.
 
 `search` and an `upsert` without a supplied embedding use the node's bound embedding provider. These calls are on the agent tool channel, not the document lanes. Agents distinguish multiple Astra nodes by their pipeline node IDs.

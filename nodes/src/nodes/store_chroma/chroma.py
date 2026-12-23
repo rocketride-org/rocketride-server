@@ -87,6 +87,7 @@ class Store(DocumentStoreBase):
     # supports_purge stays off: the server runs a filtered delete as a read of the matching record
     # IDs and then a delete by ID, and a chunk written live under its ID in between goes with them.
     exact_object_match: bool = True
+    records_ingestion_time: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -587,6 +588,7 @@ class Store(DocumentStoreBase):
 
         sum_size = 0
         cur_size = 0
+        ingestedAt = self.ingestionTime()
 
         # Each chunk under its key (chunkKeys): a chunk sent again replaces its stored copy
         for chunk, key in zip(chunks, self.chunkKeys(chunks)):
@@ -597,6 +599,7 @@ class Store(DocumentStoreBase):
                 raise Exception('No embedding in document')
 
             metadata = {k: v for k, v in chunk.metadata.toDict().items() if v is not None}
+            metadata = self.storedMetadata(metadata, ingestedAt)
 
             ids.append(str(key))
             embeddings.append(embedding)

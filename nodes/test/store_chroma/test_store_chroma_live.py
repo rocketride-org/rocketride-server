@@ -68,3 +68,28 @@ def test_a_write_names_exactly_the_object_that_was_in_the_trash(store, object_id
     ]
     live = store.get(DocFilter(objectIds=[object_id]))
     assert [(doc.metadata.objectId, doc.metadata.chunkId) for doc in live] == [(object_id, 7)]
+
+
+def test_the_time_of_a_chunk_is_read_back_and_survives_the_trash(store):
+    """Each batch keeps its own time through soft-delete and restore; a chunk of an older node has none."""
+    from ai.common.schema import DocFilter
+
+    times = iter(['control', 't1', 't2'])
+    store.ingestionTime = lambda: next(times)
+    store.addChunks([_doc('a', 0), _doc('a', 1)])
+    store.addChunks([_doc('a', 2)])
+    # What this node wrote before it recorded the time
+    store.ingestionTime = lambda: None
+    store.storedMetadata = lambda metadata, ingestedAt: metadata
+    store.addChunks([_doc('a', 3)])
+
+    def held():
+        """Return the time read back with each chunk ID."""
+        docs = store.get(DocFilter(objectIds=['a']))
+        return {doc.metadata.chunkId: getattr(doc.metadata, 'ingestedAt', None) for doc in docs}
+
+    assert held() == {0: 't1', 1: 't1', 2: 't2', 3: None}
+    store.markDeleted(['a'])
+    assert held() == {}
+    store.markActive(['a'])
+    assert held() == {0: 't1', 1: 't1', 2: 't2', 3: None}

@@ -451,3 +451,27 @@ def test_a_reingest_replaces_an_object_whatever_characters_its_id_holds(open_sto
     assert store.getPaths('/' + object_id) == {'/' + object_id: object_id}
     store.remove([object_id])
     assert store.get(_filter(objectIds=[object_id])) == []
+
+
+def test_the_time_of_a_chunk_is_read_back_and_survives_the_trash(open_store):
+    """Each batch keeps its own time through soft-delete and restore; a chunk of an older node has none."""
+    store = open_store()
+    times = iter(['control', 't1', 't2'])
+    store.ingestionTime = lambda: next(times)
+    store.addChunks([_doc('a', 0), _doc('a', 1)])
+    store.addChunks([_doc('a', 2)])
+    # What this node wrote before it recorded the time
+    store.ingestionTime = lambda: None
+    store.storedMetadata = lambda metadata, ingestedAt: metadata
+    store.addChunks([_doc('a', 3)])
+
+    def held():
+        """Return the time read back with each chunk ID."""
+        docs = store.get(_filter(objectIds=['a']))
+        return {doc.metadata.chunkId: getattr(doc.metadata, 'ingestedAt', None) for doc in docs}
+
+    assert held() == {0: 't1', 1: 't1', 2: 't2', 3: None}
+    store.markDeleted(['a'])
+    assert held() == {}
+    store.markActive(['a'])
+    assert held() == {0: 't1', 1: 't1', 2: 't2', 3: None}

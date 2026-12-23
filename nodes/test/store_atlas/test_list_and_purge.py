@@ -109,12 +109,16 @@ class _Collection:
             '_id': '$meta.objectId',
             'parent': {'$min': '$meta.parent'},
             'chunk_count': {'$sum': 1},
+            'ingested_at': {'$max': {'$cond': [{'$eq': ['$meta.chunkId', 0]}, '$meta.ingestedAt', None]}},
         }
         groups = {}
         for row in self._find(match['$match'], collation):
             meta = row['meta']
-            entry = groups.setdefault(meta['objectId'], {'_id': meta['objectId'], 'parent': None, 'chunk_count': 0})
+            empty = {'_id': meta['objectId'], 'parent': None, 'chunk_count': 0, 'ingested_at': None}
+            entry = groups.setdefault(meta['objectId'], empty)
             entry['chunk_count'] += 1
+            if meta['chunkId'] == 0 and meta.get('ingestedAt'):
+                entry['ingested_at'] = max(entry['ingested_at'] or '', meta['ingestedAt'])
             entry['parent'] = min(filter(None, (entry['parent'], meta['parent'])), default=None)
         rows = list(reversed(groups.values()))
         for stage in stages:
@@ -190,6 +194,11 @@ def _row(object_id, chunk_count, parent='/p'):
     return {'object_id': object_id, 'parent': parent, 'chunk_count': chunk_count}
 
 
+def _untimed(rows):
+    """Drop the ingestion times, which test_store_ingestion_time.py checks."""
+    return [{key: value for key, value in row.items() if key != 'ingested_at'} for row in rows]
+
+
 def test_a_missing_collection_is_empty_and_not_an_error(store):
     """Before the first write there is nothing to list or purge."""
     assert store.listDocuments() == []
@@ -201,7 +210,7 @@ def test_listing_has_one_row_per_document_in_object_id_order(store):
     """Every document appears once with its own parent and count; the control row is in neither list."""
     _write(store, _docs('schema', [0], deleted=True))
     _write(store, _docs('c', [0], parent='/other') + _docs('a', [0]) + _docs('b', range(3)) + _docs('B', [0]))
-    assert store.listDocuments() == [_row('B', 1), _row('a', 1), _row('b', 3), _row('c', 1, '/other')]
+    assert _untimed(store.listDocuments()) == [_row('B', 1), _row('a', 1), _row('b', 3), _row('c', 1, '/other')]
     assert store.countDocuments() == 4
     assert store.listDocuments(deleted=True) == []
     assert store.countDocuments(deleted=True) == 0
@@ -211,7 +220,7 @@ def test_pages_follow_each_other_without_a_gap(store):
     """Pages are cut from one order, and a page past the end is empty."""
     ids = [f'doc-{number:02}' for number in range(25)]
     _write(store, [chunk for object_id in reversed(ids) for chunk in _docs(object_id, [0])])
-    pages = [store.listDocuments(offset=offset, limit=10) for offset in (0, 10, 20, 30)]
+    pages = [_untimed(store.listDocuments(offset=offset, limit=10)) for offset in (0, 10, 20, 30)]
     assert [len(page) for page in pages] == [10, 10, 5, 0]
     assert [row for page in pages for row in page] == [_row(object_id, 1) for object_id in ids]
 
@@ -225,8 +234,8 @@ def test_the_parent_filter_is_the_exact_path(store):
         + _docs('c', [0], parent='/X')
         + _docs('d', [0], parent='/x-y'),
     )
-    assert store.listDocuments(parent='/x') == [_row('b', 1, '/x')]
-    assert store.listDocuments(parent='/x.y') == [_row('a', 1, '/x.y')]
+    assert _untimed(store.listDocuments(parent='/x')) == [_row('b', 1, '/x')]
+    assert _untimed(store.listDocuments(parent='/x.y')) == [_row('a', 1, '/x.y')]
     assert store.countDocuments(parent='/x') == 1
 
 
@@ -234,9 +243,9 @@ def test_a_document_lists_in_each_state_with_the_chunks_it_has_there(store):
     """A document written again without its chunk 0 is live and in the trash, each with its own count."""
     _write(store, _docs('a', [0, 1], deleted=True) + _docs('b', [0]))
     _write(store, _docs('a', [5]))
-    assert store.listDocuments(deleted=True) == [_row('a', 2)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('a', 2)]
     assert store.countDocuments(deleted=True) == 1
-    assert store.listDocuments() == [_row('a', 1), _row('b', 1)]
+    assert _untimed(store.listDocuments()) == [_row('a', 1), _row('b', 1)]
 
 
 def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
@@ -246,8 +255,8 @@ def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
     _write(store, _docs('half', [9]) + _docs('live', [0]))
 
     assert store.removeTrashed(['live', 'gone', 'half', 'never']) == ['live', 'half']
-    assert store.listDocuments(deleted=True) == [_row('Gone', 3), _row('g.ne', 3), _row('gone ', 3)]
-    assert store.listDocuments() == [_row('half', 1), _row('live', 1)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('Gone', 3), _row('g.ne', 3), _row('gone ', 3)]
+    assert _untimed(store.listDocuments()) == [_row('half', 1), _row('live', 1)]
 
 
 def test_a_write_names_its_objects_that_were_in_the_trash(store):
@@ -255,7 +264,7 @@ def test_a_write_names_its_objects_that_were_in_the_trash(store):
     trash = _docs('a', range(3), deleted=True) + _docs('b', [0], deleted=True) + _docs('b ', [0], deleted=True)
     assert _write(store, trash + _docs('live', [0]), reportTrash=True) == []
     assert _write(store, _docs('live', [1]) + _docs('b', [0]) + _docs('a', [0]), reportTrash=True) == ['b', 'a']
-    assert store.listDocuments() == [_row('a', 1), _row('b', 1), _row('live', 2)]
+    assert _untimed(store.listDocuments()) == [_row('a', 1), _row('b', 1), _row('live', 2)]
 
 
 def test_a_data_lane_write_does_not_read_the_trash(store, monkeypatch):
@@ -287,10 +296,10 @@ def test_a_collections_own_collation_does_not_loosen_the_match(store):
     else:
         store.database.create_collection(store.collection_name, collation={'locale': 'en', 'strength': 1})
     _write(store, _docs('a', [1], deleted=True) + _docs('A', [1], deleted=True))
-    assert store.listDocuments(deleted=True) == [_row('A', 1), _row('a', 1)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('A', 1), _row('a', 1)]
     assert _write(store, _docs('A', [2]), reportTrash=True) == ['A']
     assert store.removeTrashed(['a']) == []
-    assert store.listDocuments(deleted=True) == [_row('A', 1)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('A', 1)]
 
 
 def test_the_driver_offers_listing_and_purge(store):
@@ -320,3 +329,19 @@ def test_a_collection_the_node_created_takes_a_second_write_and_a_soft_delete(st
     except Exception as exc:
         raise _SetupRecordUnreadable from exc
     assert (reported, counted) == (['a'], 2)
+
+
+def test_a_listing_shows_when_each_document_was_started(store):
+    """The time of chunk 0 in the listed state; a document without one, or from before, has no such key."""
+    times = iter(['t1', 't2', 't3'])
+    store.ingestionTime = lambda: next(times)
+    _write(store, _docs('a', [0, 1]) + _docs('no-first', [4]) + _docs('old', [0]))
+    _write(store, _docs('a', [2]))  # a later batch of the same document
+    store.collection.update_many({'meta.objectId': {'$in': ['old']}}, {'$set': {'meta.ingestedAt': None}})
+    assert store.listDocuments() == [{**_row('a', 3), 'ingested_at': 't1'}, _row('no-first', 1), _row('old', 1)]
+
+    store.doesCollectionExist = lambda: True  # the setup record this node cannot read back
+    store.markDeleted(['a'])
+    assert store.listDocuments(deleted=True) == [{**_row('a', 3), 'ingested_at': 't1'}]
+    _write(store, _docs('a', [0]))  # written again from its first chunk
+    assert store.listDocuments()[0] == {**_row('a', 1), 'ingested_at': 't3'}

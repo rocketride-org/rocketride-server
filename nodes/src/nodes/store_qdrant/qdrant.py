@@ -110,6 +110,7 @@ class Store(DocumentStoreBase):
     # MatchAny and MatchValue compare the whole keyword, so an object ID matches only itself
     exact_object_match: bool = True
     supports_purge: bool = True
+    records_ingestion_time: bool = True
 
     # Set once supports_document_listing found that this collection lists, with no cap to outgrow
     _lists_documents: bool = False
@@ -559,6 +560,25 @@ class Store(DocumentStoreBase):
         self.objectsFound(objectIds, read)
         return parents
 
+    def _ingestionTimes(self, objectIds: List[str], deleted: bool) -> Dict[str, str]:
+        """
+        Read the time stored with chunk 0, in one state, of each given object that has one.
+        """
+        trashed = FieldCondition(key='meta.isDeleted', match=models.MatchValue(value=True))
+        state = Filter(must=[trashed]) if deleted else Filter(must_not=[trashed])
+        first = FieldCondition(key='meta.chunkId', match=models.MatchValue(value=0))
+        limit = self._pageLimit(_OBJDIR_SCROLL_PAGE)
+        times: Dict[str, str] = {}
+
+        def read(wanted: List[str]) -> List[str]:
+            """Take the times one page of first chunks shows."""
+            page = self._objectPage(wanted, first, state, limit=limit)
+            times.update((meta['objectId'], meta['ingestedAt']) for meta in page if meta.get('ingestedAt'))
+            return [meta['objectId'] for meta in page]
+
+        self.objectsFound(objectIds, read)
+        return times
+
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
     ) -> List[Dict[str, Any]]:
@@ -589,8 +609,14 @@ class Store(DocumentStoreBase):
         if not page:
             return [], len(counts)
         parents = dict.fromkeys(page, parent) if parent is not None else self._parents(page)
+        times = self._ingestionTimes(page, deleted)
         rows = [
-            {'object_id': objectId, 'parent': parents.get(objectId), 'chunk_count': counts[objectId]}
+            {
+                'object_id': objectId,
+                'parent': parents.get(objectId),
+                'chunk_count': counts[objectId],
+                **({'ingested_at': times[objectId]} if objectId in times else {}),
+            }
             for objectId in page
         ]
         return rows, len(counts)
@@ -679,7 +705,7 @@ class Store(DocumentStoreBase):
             limit: The most chunks to read.
 
         Returns:
-            The objectId and parent of each chunk read.
+            The objectId, parent and ingestedAt of each chunk read, each where the chunk has it.
         """
         records, _ = self.client.scroll(
             collection_name=self.collection,
@@ -687,7 +713,7 @@ class Store(DocumentStoreBase):
                 must=[FieldCondition(key='meta.objectId', match=models.MatchAny(any=objectIds)), *conditions]
             ),
             limit=limit,
-            with_payload=['meta.objectId', 'meta.parent'],
+            with_payload=['meta.objectId', 'meta.parent', 'meta.ingestedAt'],
             with_vectors=False,
         )
         return [record.payload['meta'] for record in records]
@@ -764,6 +790,7 @@ class Store(DocumentStoreBase):
 
         sum_size = 0
         cur_size = 0
+        ingestedAt = self.ingestionTime()
         # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
         for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
@@ -775,7 +802,12 @@ class Store(DocumentStoreBase):
 
             # Append the points
             tmp_struct = PointStruct(
-                id=str(key), vector=embedding, payload={'content': chunk.page_content, 'meta': chunk.metadata}
+                id=str(key),
+                vector=embedding,
+                payload={
+                    'content': chunk.page_content,
+                    'meta': self.storedMetadata(chunk.metadata.toDict(), ingestedAt),
+                },
             )
             cur_size = sys.getsizeof(tmp_struct)
             sum_size += cur_size

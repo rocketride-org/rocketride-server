@@ -182,6 +182,7 @@ class Store(DocumentStoreBase):
     # supports_purge stays off: Milvus runs a filtered delete as a read of the matching IDs and then
     # a delete by ID, and a chunk written live under its ID in between is deleted with them.
     exact_object_match: bool = True
+    records_ingestion_time: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -671,6 +672,8 @@ class Store(DocumentStoreBase):
                 raise
             batch = []
 
+        ingestedAt = self.ingestionTime()
+
         # For each document
         for chunk, chunkId in zip(chunks, ids):
             # Get the embedding
@@ -687,7 +690,7 @@ class Store(DocumentStoreBase):
                 # A plain dict without the None fields: pymilvus encodes the JSON field itself, and Doc
                 # rejects a None it reads back for a field such as nodeId (the control row has many).
                 # A chunk without isDeleted is live: default reads match only isDeleted == False.
-                'meta': {'isDeleted': False, **chunk.metadata.toDict()},
+                'meta': {'isDeleted': False, **self.storedMetadata(chunk.metadata.toDict(), ingestedAt)},
             }
 
             batch.append(tmp_struct)

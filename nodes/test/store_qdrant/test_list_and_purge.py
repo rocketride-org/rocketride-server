@@ -94,6 +94,11 @@ def _row(object_id, chunk_count, parent='/p'):
     return {'object_id': object_id, 'parent': parent, 'chunk_count': chunk_count}
 
 
+def _untimed(rows):
+    """Drop the ingestion times, which test_store_ingestion_time.py checks."""
+    return [{key: value for key, value in row.items() if key != 'ingested_at'} for row in rows]
+
+
 def test_a_missing_collection_is_empty_and_not_an_error(store):
     """Before the first write there is nothing to list or purge, and the tools are offered."""
     assert store.supports_document_listing is True
@@ -105,7 +110,7 @@ def test_a_missing_collection_is_empty_and_not_an_error(store):
 def test_listing_has_one_row_per_document_in_object_id_order(store):
     """Every document appears once with its own parent and count; the control row never does."""
     store.addChunks(_docs('c', [0], parent='/other') + _docs('a', [0]) + _docs('b', range(3)) + _docs('B', [0]))
-    assert store.listDocuments() == [_row('B', 1), _row('a', 1), _row('b', 3), _row('c', 1, '/other')]
+    assert _untimed(store.listDocuments()) == [_row('B', 1), _row('a', 1), _row('b', 3), _row('c', 1, '/other')]
     assert store.countDocuments() == 4
     assert store.listDocuments(deleted=True) == []
 
@@ -114,7 +119,7 @@ def test_pages_follow_each_other_without_a_gap(store):
     """Pages are cut from one order, and a page past the end is empty."""
     ids = [f'doc-{number:02}' for number in range(25)]
     store.addChunks([chunk for object_id in reversed(ids) for chunk in _docs(object_id, [0], parent=f'/{object_id}')])
-    pages = [store.listDocuments(offset=offset, limit=10) for offset in (0, 10, 20, 30)]
+    pages = [_untimed(store.listDocuments(offset=offset, limit=10)) for offset in (0, 10, 20, 30)]
     assert [len(page) for page in pages] == [10, 10, 5, 0]
     assert [row for page in pages for row in page] == [_row(object_id, 1, f'/{object_id}') for object_id in ids]
 
@@ -124,7 +129,7 @@ def test_the_parent_filter_is_the_exact_path(store):
     store.addChunks(
         _docs('a', [0], parent='/x/y') + _docs('b', [0], parent='/x') + _docs('c', [0], parent='/X') + _docs('d', [0])
     )
-    assert store.listDocuments(parent='/x') == [_row('b', 1, '/x')]
+    assert _untimed(store.listDocuments(parent='/x')) == [_row('b', 1, '/x')]
     assert store.countDocuments(parent='/x') == 1
 
 
@@ -137,16 +142,16 @@ def test_a_document_lists_in_each_state_with_the_chunks_it_has_there(store):
 
     unflagged = models.Filter(must=[models.FieldCondition(key='meta.objectId', match=models.MatchValue(value='c'))])
     store.client.delete_payload(store.collection, keys=['meta.isDeleted'], points=unflagged, wait=True)
-    assert store.listDocuments(deleted=True) == [_row('a', 2)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('a', 2)]
     assert store.countDocuments(deleted=True) == 1
-    assert store.listDocuments() == [_row('a', 1), _row('b', 1), _row('c', 1)]
+    assert _untimed(store.listDocuments()) == [_row('a', 1), _row('b', 1), _row('c', 1)]
 
 
 def test_parents_are_found_behind_a_document_with_many_chunks(store, monkeypatch):
     """A page of chunks filled by one document does not hide the parents of the others."""
     monkeypatch.setitem(type(store).listDocuments.__globals__, '_OBJDIR_SCROLL_PAGE', 2)
     store.addChunks(_docs('a', range(40), parent='/a') + _docs('b', [0], parent='/b') + _docs('c', [0], parent='/c'))
-    assert store.listDocuments() == [_row('a', 40, '/a'), _row('b', 1, '/b'), _row('c', 1, '/c')]
+    assert _untimed(store.listDocuments()) == [_row('a', 40, '/a'), _row('b', 1, '/b'), _row('c', 1, '/c')]
 
 
 def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
@@ -157,8 +162,8 @@ def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
     store.addChunks(_docs('half', [9]) + _docs('live', [0]))
 
     assert store.removeTrashed(['live', 'gone', 'half', 'never']) == ['live', 'half']
-    assert store.listDocuments(deleted=True) == [_row('Gone', 3), _row('gone ', 3), _row('gone/2', 3)]
-    assert store.listDocuments() == [_row('half', 1), _row('live', 1)]
+    assert _untimed(store.listDocuments(deleted=True)) == [_row('Gone', 3), _row('gone ', 3), _row('gone/2', 3)]
+    assert _untimed(store.listDocuments()) == [_row('half', 1), _row('live', 1)]
     assert store.doesCollectionExist('test-model') is True  # the control row, trashed by design, is still there
 
 
@@ -173,7 +178,7 @@ def test_a_write_names_its_objects_that_were_in_the_trash(store):
     )
     store.markDeleted(['a', 'b', 'b '])
     assert store.addChunks(_docs('live', [1]) + _docs('b', [0]) + _docs('a', [0]), reportTrash=True) == ['b', 'a']
-    assert store.listDocuments() == [_row('a', 1), _row('b', 1), _row('live', 2)]
+    assert _untimed(store.listDocuments()) == [_row('a', 1), _row('b', 1), _row('live', 2)]
 
 
 def test_a_data_lane_write_does_not_read_the_trash(store, monkeypatch):
@@ -255,7 +260,7 @@ def test_a_strict_mode_cap_never_cuts_a_listing_short(store, monkeypatch):
     store.addChunks(_docs('a', [0]) + _docs('b', [0]))
     _strict_mode(store, monkeypatch, 30)
     assert store.supports_document_listing is True
-    assert store.listDocuments() == [_row('a', 1), _row('b', 1)]
+    assert _untimed(store.listDocuments()) == [_row('a', 1), _row('b', 1)]
 
     # With the control row and these two, exactly as many points as the cap; 30 documents then fill it
     store.addChunks([chunk for number in range(27) for chunk in _docs(f'more-{number}', [0])])
@@ -312,7 +317,7 @@ def test_more_documents_than_can_be_counted_are_refused_in_words(store, monkeypa
     assert exact == [False]  # the slow count is not started
     stats = tools.stats({})
     assert (stats['success'], stats['document_count'], stats['count']) == (True, None, 2 * bound + 2)
-    assert tools.list_documents({'parent': '/other'})['documents'] == [_row('one-more', 1, '/other')]
+    assert _untimed(tools.list_documents({'parent': '/other'})['documents']) == [_row('one-more', 1, '/other')]
 
 
 def test_stats_answers_when_the_count_times_out(store, monkeypatch):
@@ -363,7 +368,7 @@ def test_the_tools_list_and_purge_through_the_driver(store):
     tools = _tools(store)
     store.addChunks(_docs('a', [0, 1]) + _docs('b', [0]) + _docs('c', [0]))
     page = tools.list_documents({'limit': 2})
-    assert (page['documents'], page['total'], page['has_more']) == ([_row('a', 2), _row('b', 1)], 3, True)
+    assert (_untimed(page['documents']), page['total'], page['has_more']) == ([_row('a', 2), _row('b', 1)], 3, True)
 
     tools.soft_delete({'object_ids': ['a', 'b']})
     assert tools.list_documents({'deleted': True})['total'] == 2
@@ -375,3 +380,36 @@ def test_the_tools_list_and_purge_through_the_driver(store):
     assert tools.purge({'object_ids': ['a', 'b']}) == {'success': True, 'object_ids': ['a', 'b'], 'kept': ['b']}
     assert tools.list_documents({'deleted': True})['documents'] == []
     assert {'list_documents', 'purge'} <= set(tools._collect_tool_methods())
+
+
+def test_a_listing_shows_when_each_document_was_started(store):
+    """The time of chunk 0 in the listed state; a document without one, or from before, has no such key."""
+    times = iter(['control', 't1', 't2', None, 't3', 't4'])
+    store.ingestionTime = lambda: next(times)
+    store.addChunks(_docs('a', [0, 1]) + _docs('no-first', [4]))
+    store.addChunks(_docs('a', [2]))  # a later batch of the same document
+    store.addChunks(_docs('old', [0]))  # one without a time
+    wanted = [{**_row('a', 3), 'ingested_at': 't1'}, _row('no-first', 1), _row('old', 1)]
+    assert store.listDocuments() == wanted
+    assert store.listDocuments(parent='/p') == wanted
+
+    store.markDeleted(['a'])
+    assert store.listDocuments(deleted=True) == [{**_row('a', 3), 'ingested_at': 't1'}]
+    store.addChunks(_docs('a', [5]))  # live again without a first chunk
+    assert store.listDocuments()[0] == _row('a', 1)
+    store.addChunks(_docs('a', [0]))  # and now written from it
+    assert store.listDocuments()[0] == {**_row('a', 1), 'ingested_at': 't4'}
+
+
+def test_get_returns_the_time_of_each_chunk(store):
+    """The tools read it back from the store, and stats says that the store records it."""
+    times = iter(['control', 't1', 't2'])
+    store.ingestionTime = lambda: next(times)
+    tools = _tools(store)
+    store.addChunks(_docs('a', [0]))
+    store.addChunks(_docs('a', [1]))
+    assert [chunk['ingestedAt'] for chunk in tools.get({'object_id': 'a'})['chunks']] == ['t1', 't2']
+    tools.soft_delete({'object_ids': ['a']})
+    tools.restore({'object_ids': ['a']})
+    assert [chunk['ingestedAt'] for chunk in tools.get({'object_id': 'a'})['chunks']] == ['t1', 't2']
+    assert tools.stats({})['records_ingestion_time'] is True
