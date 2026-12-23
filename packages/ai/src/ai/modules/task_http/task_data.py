@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.common.handshake_gate import handshake_gate
 from ai.constants import CONST_HTTP_UNPACK_WRITE_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -90,6 +91,36 @@ def _refusal(e: Exception) -> Response:
     return JSONResponse(
         content=content.model_dump(exclude_none=True), status_code=413 if isinstance(e, BodyTooLarge) else 400
     )
+
+
+@contextlib.asynccontextmanager
+async def _connected_client(client: RocketRideClient) -> AsyncIterator[RocketRideClient]:
+    """Connect and disconnect ``client`` under the shared loopback handshake gate."""
+    gate = handshake_gate()
+    async with gate:
+        try:
+            await client.connect()
+        except BaseException:
+            # Release the unauthenticated socket before freeing the gate slot.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+    try:
+        yield client
+    finally:
+        acquired = False
+        try:
+            await gate.acquire()
+            acquired = True
+            await client.disconnect()
+        except asyncio.CancelledError:
+            if not acquired:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+            raise
+        finally:
+            if acquired:
+                gate.release()
 
 
 class DataResult(BaseModel):
@@ -1000,7 +1031,6 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
-    client = None
     address = None
 
     try:
@@ -1031,27 +1061,21 @@ async def task_Data(
         )
 
         # Establish connection to the RocketRide service
-        await client.connect()
+        async with _connected_client(client):
+            # The query string's values as the target's parameters declare them
+            params = await _params_of(client, address, pairs)
 
-        # The query string's values as the target's parameters declare them
-        params = await _params_of(client, address, pairs)
+            # Create request processor
+            process = RequestProcessing(client, address, params)
 
-        # Create request processor
-        process = RequestProcessing(client, address, params)
-
-        # Process it
-        result = await process.process(request)
+            # Process it
+            result = await process.process(request)
 
     except Exception as e:
         # A request this door refused itself leaves its line in the server's log, as the server's own refusals do
         refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
         result = _refusal(e)
-
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()
 
     # An answer sent before a body in chunks has all been read (a refusal, a
     # body too large or broken) closes the connection: the server would read

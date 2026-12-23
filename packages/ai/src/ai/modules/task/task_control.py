@@ -995,6 +995,11 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        restart_seq: Monotonic arrival counter bumped before a restart's first
+            await so an earlier restart whose checks finish after a newer one
+            already applied can tell it was superseded (``restart_applied``).
+        restart_applied: Highest ``restart_seq`` whose spec was applied to this
+            control.
         stopping: How many stops are ending the control
             (``TaskServer.stop_task``), set before a stop's first await. While
             it is nonzero a restart, or a submit's values, is refused
@@ -1211,6 +1216,8 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+    restart_seq: int = field(default=0, repr=False, compare=False)
+    restart_applied: int = field(default=0, repr=False, compare=False)
 
     # How many stops (a terminate, an idle expiry) are ending this control:
     # while any is, a restart or a submit's values are refused
@@ -1926,6 +1933,7 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1963,6 +1971,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1980,7 +1990,14 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline

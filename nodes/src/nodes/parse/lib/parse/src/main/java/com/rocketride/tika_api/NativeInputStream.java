@@ -2,72 +2,102 @@ package com.rocketride.tika_api;
 
 import com.rocketride.*;
 import java.io.IOException;
+import java.lang.ref.SoftReference;
+import java.util.ArrayList;
 import java.util.Objects;
 import org.apache.log4j.Logger;
 
 public class NativeInputStream extends java.io.InputStream {
     private static Logger logger = Logger.getLogger(NativeInputStream.class);
 
-    // The buffer's capacity: 8 MB, which is also how far the stream can rewind
-    // (TikaApi.NATIVE_STREAM_REWIND_LIMIT)
-    private static final int BUFFER_SIZE = 1024 * 1024 * 8;
+    // The stream keeps what it read in chunks of 256 KiB each, below the G1GC
+    // humongous threshold, so no read allocates a humongous array
+    // (R14-C07-09-b1)
+    static final int CHUNK_SIZE = 256 * 1024;
 
-    // A closed stream's buffer, kept for the next stream this thread opens. A
-    // document is parsed on one thread and a thread parses one document at a
-    // time, so a stream took a new 8 MB array for every document, 48 KB ones
-    // included. The buffer is TAKEN from here by the stream that uses it and
-    // put back by its close(), so two streams open at once on one thread never
-    // share one: the second finds nothing here and allocates its own
-    private static final ThreadLocal<byte[]> SPARE = new ThreadLocal<byte[]>();
-    private static final byte[] NO_BUFFER = new byte[0];
+    // How far the stream can rewind: the last 8 MiB it read, held as up to 32
+    // chunks. The native side only reads forward (MemoryBuffer::readData), so
+    // this window is all the seeking an input gets; a larger input is spooled
+    // to a temp file first (TikaApi.NATIVE_STREAM_REWIND_LIMIT, kept equal)
+    static final int REWIND_LIMIT = 8 * 1024 * 1024;
+    private static final int MAX_CHUNKS = REWIND_LIMIT / CHUNK_SIZE;
 
-    private long nativeHandle;
-    private byte[] buffer;
+    // Reads from the native stream at an offset into a buffer: TikaApi's JNI
+    // read, or a stand-in in tests. 0 = done, > 0 = bytes read
+    interface Reader {
+        int read(long nativeHandle, long offset, byte[] buffer, int length) throws IOException;
+    }
+
+    // A closed stream's first chunk, kept softly for the next stream this
+    // thread opens so reuse avoids a per-doc allocation while idle threads
+    // remain reclaimable under GC (R14-C07-09-b1). The chunk is TAKEN from
+    // here by the stream that uses it and put back by close(), so two streams
+    // open at once on one thread never share one.
+    private static final ThreadLocal<SoftReference<byte[]>> SPARE = new ThreadLocal<>();
+
+    private final long nativeHandle;
+    private final Reader reader;
     private boolean closed = false;
-    // We should be fine leaving bufferLength & bufferOffset
-    // as int since the max size of buffer should be less than
-    // MAX_INT_VAL (2^31-1)
-    private int bufferLength;
-    private int bufferOffset;
-    private long fileOffset;
+
+    // The window: chunks.get(0) starts at windowStart; every chunk but the
+    // last is full, the last holds lastLength bytes
+    private final ArrayList<byte[]> chunks = new ArrayList<>(MAX_CHUNKS);
+    private int lastLength;
+    private long windowStart;
+    // A chunk ready for the next read, before it joins the window
+    private byte[] free;
+    // Takes a short read when the last chunk has room, to be copied into it
+    private byte[] scratch;
+
+    // The read position, always within [windowStart, windowEnd()]
+    private long position;
     private long markedOffset;
     private long fileLength;
 
     public NativeInputStream(long nativeHandle) {
+        this(nativeHandle, TikaApi::readFromInputStream);
+    }
+
+    NativeInputStream(long nativeHandle, Reader reader) {
         this.nativeHandle = nativeHandle;
-        // This thread's spare buffer, or a new one with a capacity of 8 MB
-        byte[] spare = SPARE.get();
-        if (spare != null) {
+        this.reader = reader;
+        // This thread's spare chunk, or a new one
+        SoftReference<byte[]> ref = SPARE.get();
+        byte[] spare = (ref != null) ? ref.get() : null;
+        if (ref != null)
             SPARE.remove();
-            this.buffer = spare;
-        } else {
-            this.buffer = new byte[BUFFER_SIZE];
-        }
-        this.bufferLength = 0;
-        this.bufferOffset = 0;
-        this.fileOffset = 0;
+        this.free = (spare != null && spare.length == CHUNK_SIZE) ? spare : new byte[CHUNK_SIZE];
+        this.lastLength = 0;
+        this.windowStart = 0;
+        this.position = 0;
         this.markedOffset = -1;
         this.fileLength = -1;
     }
 
+    // The offset within the file just past the window
+    private long windowEnd() {
+        if (chunks.isEmpty())
+            return windowStart;
+        return windowStart + (long)(chunks.size() - 1) * CHUNK_SIZE + lastLength;
+    }
+
     @Override
     public int available() throws IOException {
-        return bufferLength - bufferOffset;
+        return (int)Math.min(windowEnd() - position, (long)Integer.MAX_VALUE);
     }
 
-    // The offset within the file of the start of the buffer
-    private long fileOffsetOfBuffer() {
-        return fileOffset - (long)bufferLength;
-    }
-
-    private void invalidateBuffer() {
-        bufferLength = 0;
-        bufferOffset = 0;
+    // Empty the window, to start again at offset
+    private void restartWindow(long offset) {
+        if (free == null && !chunks.isEmpty())
+            free = chunks.get(0);
+        chunks.clear();
+        lastLength = 0;
+        windowStart = offset;
     }
 
     // Our absolute position within the file
     private long tell() {
-        return fileOffsetOfBuffer() + (long)bufferOffset;
+        return position;
     }
 
     // Move to an absolute position within the file
@@ -76,18 +106,26 @@ public class NativeInputStream extends java.io.InputStream {
         if (fileLength != -1)
             offset = Math.min(offset, fileLength);
 
-        // Is the offset within the currently loaded buffer?
-        if (offset >= fileOffsetOfBuffer() && offset < fileOffset) {
-            // Yes -- just adjust the buffer offset
-            long newOffset = offset - fileOffsetOfBuffer();
-            Core.Assert(newOffset < (long)Integer.MAX_VALUE, "Buffer offset overflow");
-            bufferOffset = (int)(newOffset);
-        }
-        else {
-            // No-- reposition the file offset and invalidate the buffer so we start reading from that new offset
-            fileOffset = offset;
-            invalidateBuffer();
-        }
+        // Outside the window, the next read starts a new one there
+        if (offset < windowStart || offset > windowEnd())
+            restartWindow(offset);
+        position = offset;
+    }
+
+    // The chunk holding the read position, and the position's offset in it
+    private int chunkIndex() {
+        return (int)((position - windowStart) / CHUNK_SIZE);
+    }
+
+    private int chunkOffset() {
+        return (int)((position - windowStart) % CHUNK_SIZE);
+    }
+
+    // Bytes from the read position to the end of its chunk
+    private int chunkAvailable() {
+        int index = chunkIndex();
+        int length = (index == chunks.size() - 1) ? lastLength : CHUNK_SIZE;
+        return length - chunkOffset();
     }
 
     @Override
@@ -96,7 +134,9 @@ public class NativeInputStream extends java.io.InputStream {
             return -1;
 
         // Mask the byte or we get gibberish
-        return buffer[bufferOffset++] & 0xff;
+        byte b = chunks.get(chunkIndex())[chunkOffset()];
+        position++;
+        return b & 0xff;
     }
 
     @Override
@@ -108,48 +148,70 @@ public class NativeInputStream extends java.io.InputStream {
         if (available() == 0 && !readFromNativeStream())
             return -1;
 
-        int bytesRead = Math.min(available(), len);
-        System.arraycopy(buffer, bufferOffset, b, off, bytesRead);
-        bufferOffset += bytesRead;
+        int bytesRead = Math.min(chunkAvailable(), len);
+        System.arraycopy(chunks.get(chunkIndex()), chunkOffset(), b, off, bytesRead);
+        position += bytesRead;
         return bytesRead;
     }
 
     boolean readFromNativeStream() throws IOException {
-        // A closed stream has given its buffer back: it reads nothing more
+        // A closed stream has given its chunks back: it reads nothing more
         if (closed)
             return false;
 
-        // We should have emptied our buffer before reading more
+        // We should have read the whole window before reading more
         Core.Assert(available() == 0, "Reading from native stream prematurely");
 
         // Check whether we've already read to the end of the file
-        if (fileLength != -1 && fileOffset == fileLength)
+        long end = windowEnd();
+        if (fileLength != -1 && end == fileLength)
             return false;
 
-        // Read from the native stream
-        int read = TikaApi.readFromInputStream(nativeHandle, fileOffset, buffer, buffer.length);
-        // A length of -1 indicates an error, but that should be handled within TikaApi.readFromInputStream
-        Core.Assert(read >= 0, "Unexpected result from readFromInputStream");
+        int read;
+        if (!chunks.isEmpty() && lastLength < CHUNK_SIZE) {
+            // The last chunk has room (a short read): fill it up
+            if (scratch == null)
+                scratch = new byte[CHUNK_SIZE];
+            int want = CHUNK_SIZE - lastLength;
+            read = reader.read(nativeHandle, end, scratch, want);
+            Core.Assert(read >= 0 && read <= want, "Unexpected result from readFromInputStream");
+            System.arraycopy(scratch, 0, chunks.get(chunks.size() - 1), lastLength, read);
+            lastLength += read;
+        } else {
+            // A new chunk, the free one if there is one
+            byte[] chunk = (free != null) ? free : new byte[CHUNK_SIZE];
+            free = null;
+            read = reader.read(nativeHandle, end, chunk, CHUNK_SIZE);
+            // A length of -1 indicates an error, but that should be handled within TikaApi.readFromInputStream
+            Core.Assert(read >= 0 && read <= CHUNK_SIZE, "Unexpected result from readFromInputStream");
+            if (read > 0) {
+                // A full window lets its oldest chunk go, to be read into next;
+                // only once there is more to hold, so reading the end of an
+                // input of exactly REWIND_LIMIT keeps all of it
+                if (chunks.size() == MAX_CHUNKS) {
+                    free = chunks.remove(0);
+                    windowStart += CHUNK_SIZE;
+                }
+                chunks.add(chunk);
+                lastLength = read;
+            } else {
+                free = chunk;
+            }
+        }
 
-        if (read > 0) {
-            // Adjust the file offset based on what we read and reset the buffer offset
-            fileOffset += (long)read;
-            bufferLength = read;
-            bufferOffset = 0;
+        if (read > 0)
             return true;
-        }
-        else {
-            // Record the file length so we can avoid invoking JNI again if Tika hops around the file
-            fileLength = fileOffset;
-            return false;
-        }
+
+        // Record the file length so we can avoid invoking JNI again if Tika hops around the file
+        fileLength = end;
+        return false;
     }
 
     @Override
     public long skip(long n) throws IOException {
-        long position = tell();
-        seek(position + n);
-        return tell() - position;
+        long start = tell();
+        seek(start + n);
+        return tell() - start;
     }
 
     @Override
@@ -183,9 +245,9 @@ public class NativeInputStream extends java.io.InputStream {
     }
 
     /**
-     * Ends the stream and keeps its buffer for the next stream this thread
+     * Ends the stream and keeps one chunk for the next stream this thread
      * opens. A closed stream reads as ended: nothing it held is reachable, so
-     * the buffer's next user never shares it. Closing twice does nothing more.
+     * the chunk's next user never shares it. Closing twice does nothing more.
      */
     @Override
     public void close() throws IOException {
@@ -193,13 +255,14 @@ public class NativeInputStream extends java.io.InputStream {
             return;
         closed = true;
 
-        // The buffer goes back only at its full capacity, and only this
-        // stream's own; from here this stream holds none
-        byte[] mine = buffer;
-        buffer = NO_BUFFER;
-        bufferLength = 0;
-        bufferOffset = 0;
-        if (mine.length == BUFFER_SIZE)
-            SPARE.set(mine);
+        // One chunk goes back; from here this stream holds none
+        byte[] mine = (free != null) ? free : (chunks.isEmpty() ? null : chunks.get(0));
+        free = null;
+        scratch = null;
+        chunks.clear();
+        lastLength = 0;
+        windowStart = position;
+        if (mine != null && mine.length == CHUNK_SIZE)
+            SPARE.set(new SoftReference<>(mine));
     }
 }

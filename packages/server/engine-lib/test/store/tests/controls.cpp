@@ -1986,3 +1986,307 @@ TEST_CASE("store::controls") {
     // The global outlives the endpoint in a section that did not disconnect
     global.reset();
 }
+
+TEST_CASE("store::pythonGlobal::initOnlySubmodules") {
+    constexpr const char *kInitNodeType = "init_only_node";
+    constexpr const char *kInitNodePkg = "initonly_test";
+
+    {
+        engine::python::LockPython lock;
+        py::exec(R"PY(
+import importlib.machinery, sys, types
+from rocketlib import IGlobalBase, IValidatorBase
+
+class IGlobal(IGlobalBase):
+    pass
+
+class IValidator(IValidatorBase):
+    pass
+
+pkg = types.ModuleType('initonly_test')
+pkg.__spec__ = importlib.machinery.ModuleSpec('initonly_test', None)
+pkg.__path__ = []
+pkg.IGlobal = IGlobal
+pkg.IValidator = IValidator
+sys.modules['initonly_test'] = pkg
+)PY");
+    }
+    util::Guard cleanPython{[] {}, [&] {
+        engine::python::LockPython lock;
+        auto mods = py::module_::import("sys").attr("modules");
+        for (const char *name : {"initonly_test", "initonly_test.IGlobal",
+                                 "initonly_test.IValidator"}) {
+            if (mods.contains(name)) mods.attr("pop")(name);
+        }
+    }};
+
+    json::Value def = R"({
+        "title": "init_only_node",
+        "protocol": "init_only_node://",
+        "path": "initonly_test",
+        "prefix": "init_only_node",
+        "register": "filter",
+        "node": "python",
+        "classType": ["text"],
+        "capabilities": [],
+        "lanes": {"text": ["text"]},
+        "propertyDefinitions": {},
+        "properties": [],
+        "icon": "data:image/svg+xml;base64,PHN2Zy8+"
+    })"_json;
+    json::Value defs = json::arrayValue;
+    defs.append(def);
+    auto scope = IServices::withCustomServices(defs);
+    REQUIRE_NO_ERROR(scope);
+
+    auto factoryGlobal =
+        Factory::makeFactory<engine::store::filter::python::IFilterGlobal,
+                             IPythonGlobalBase>(kInitNodeType);
+    REQUIRE_NO_ERROR(Factory::registerFactory(factoryGlobal));
+    util::Guard deregister{[] {}, [&] {
+        Factory::deregisterFactory(factoryGlobal);
+    }};
+
+    auto makeEndpoint = [](OPEN_MODE mode) -> ErrorOr<ServiceEndpoint> {
+        json::Value jobConfig = R"({
+            "type": "pipeline",
+            "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
+            "config": {"keystore": "kvsfile://data/keystore.json", "service": {}}
+        })"_json;
+        jobConfig["taskId"] = _ts(Uuid::create());
+        json::Value nullConfig = R"({
+            "key": "rocketride.null://Null",
+            "name": "Null endpoint",
+            "type": "rocketride.null",
+            "mode": "target",
+            "parameters": {}
+        })"_json;
+        return IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = jobConfig,
+             .taskConfig = jobConfig["config"],
+             .serviceConfig = nullConfig,
+             .openMode = mode,
+             .stackOnly = true});
+    };
+
+    json::Value cfg = json::objectValue;
+    const IPipeType pipeType{kInitNodeType, 0, kInitNodeType, kInitNodeType,
+                             cfg};
+
+    SECTION("IGlobal defined only on package fails in PIPELINE mode") {
+        auto endpoint = makeEndpoint(OPEN_MODE::PIPELINE);
+        REQUIRE_NO_ERROR(endpoint);
+        util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+        auto global =
+            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        REQUIRE_NO_ERROR(global);
+        auto ccode = (*global)->beginFilterGlobal();
+        REQUIRE(ccode == Ec::InvalidModule);
+        const Text msg = ccode.message();
+        REQUIRE(msg.contains("IGlobal"));
+        REQUIRE(msg.contains("initonly_test.IGlobal"));
+        REQUIRE(msg.contains("__init__.py"));
+    }
+
+    SECTION("IValidator defined only on package fails in CONFIG mode") {
+        auto endpoint = makeEndpoint(OPEN_MODE::CONFIG);
+        REQUIRE_NO_ERROR(endpoint);
+        util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+        auto global =
+            Factory::make<IServiceFilterGlobal>(_location, pipeType, *endpoint);
+        REQUIRE_NO_ERROR(global);
+        auto ccode = (*global)->validateConfig();
+        REQUIRE(ccode == Ec::InvalidModule);
+        const Text msg = ccode.message();
+        REQUIRE(msg.contains("IValidator"));
+        REQUIRE(msg.contains("initonly_test.IValidator"));
+        REQUIRE(msg.contains("__init__.py"));
+    }
+
+    SECTION("package without IGlobal or IValidator falls back cleanly") {
+        {
+            engine::python::LockPython lock;
+            auto pkg = py::module_::import(kInitNodePkg);
+            py::delattr(pkg, "IGlobal");
+            py::delattr(pkg, "IValidator");
+        }
+
+        {
+            auto endpoint = makeEndpoint(OPEN_MODE::PIPELINE);
+            REQUIRE_NO_ERROR(endpoint);
+            util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+            auto global = Factory::make<IServiceFilterGlobal>(
+                _location, pipeType, *endpoint);
+            REQUIRE_NO_ERROR(global);
+            REQUIRE_NO_ERROR((*global)->beginFilterGlobal());
+            REQUIRE_NO_ERROR((*global)->endFilterGlobal());
+        }
+        {
+            auto endpoint = makeEndpoint(OPEN_MODE::CONFIG);
+            REQUIRE_NO_ERROR(endpoint);
+            util::Guard endEp{[] {}, [&] { (*endpoint)->endEndpoint(); }};
+
+            auto global = Factory::make<IServiceFilterGlobal>(
+                _location, pipeType, *endpoint);
+            REQUIRE_NO_ERROR(global);
+            REQUIRE_NO_ERROR((*global)->validateConfig());
+        }
+    }
+}
+
+TEST_CASE("store::pythonEndpoint::rrNodeFromConfig") {
+    constexpr const char *kEpProvider = "ep_rrnode_test";
+    constexpr const char *kEpPkg = "ep_rrnode_pkg";
+
+    {
+        engine::python::LockPython lock;
+        py::exec(R"PY(
+import importlib.machinery, sys, types
+from rocketlib import IEndpointBase
+
+seen_nodes = []
+
+class IEndpoint(IEndpointBase):
+    def beginEndpoint(self):
+        seen_nodes.append(getattr(self, '_rr_node', None))
+
+pkg = types.ModuleType('ep_rrnode_pkg')
+pkg.__spec__ = importlib.machinery.ModuleSpec('ep_rrnode_pkg', None)
+pkg.__path__ = []
+pkg.seen_nodes = seen_nodes
+sub = types.ModuleType('ep_rrnode_pkg.IEndpoint')
+sub.__spec__ = importlib.machinery.ModuleSpec('ep_rrnode_pkg.IEndpoint', None)
+sub.IEndpoint = IEndpoint
+sys.modules['ep_rrnode_pkg'] = pkg
+sys.modules['ep_rrnode_pkg.IEndpoint'] = sub
+)PY");
+    }
+    util::Guard cleanPython{[] {}, [&] {
+        engine::python::LockPython lock;
+        auto mods = py::module_::import("sys").attr("modules");
+        for (const char *name : {"ep_rrnode_pkg", "ep_rrnode_pkg.IEndpoint"}) {
+            if (mods.contains(name)) mods.attr("pop")(name);
+        }
+    }};
+
+    json::Value defs = R"([{
+        "title": "ep_rrnode_test",
+        "protocol": "ep_rrnode_test://",
+        "path": "ep_rrnode_pkg",
+        "prefix": "ep_rrnode_test",
+        "register": "endpoint",
+        "node": "python",
+        "classType": ["source"],
+        "capabilities": [],
+        "lanes": {},
+        "propertyDefinitions": {},
+        "properties": [],
+        "icon": "data:image/svg+xml;base64,PHN2Zy8+"
+    }])"_json;
+    auto scope = IServices::withCustomServices(defs);
+    REQUIRE_NO_ERROR(scope);
+
+    auto factoryEndpoint =
+        Factory::makeFactory<engine::store::filter::python::IFilterEndpoint,
+                             IPythonEndpointBase>(kEpProvider);
+    REQUIRE_NO_ERROR(Factory::registerFactory(factoryEndpoint));
+    util::Guard deregister{[] {}, [&] {
+        Factory::deregisterFactory(factoryEndpoint);
+    }};
+
+    auto lastSeenNode = [&]() -> std::string {
+        engine::python::LockPython lock;
+        auto list = py::module_::import(kEpPkg).attr("seen_nodes");
+        REQUIRE(py::len(list) > 0);
+        auto last = list[py::int_(py::len(list) - 1)];
+        return last.is_none() ? std::string{} : py::cast<std::string>(last);
+    };
+
+    auto makeJob = []() {
+        json::Value jobConfig = R"({
+            "type": "pipeline",
+            "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",
+            "config": {"keystore": "kvsfile://data/keystore.json", "service": {}}
+        })"_json;
+        jobConfig["taskId"] = _ts(Uuid::create());
+        return jobConfig;
+    };
+
+    auto makeService = []() {
+        return R"({
+            "key": "ep_rrnode_test://src",
+            "name": "ep_rrnode_test",
+            "type": "ep_rrnode_test",
+            "mode": "Source",
+            "parameters": {}
+        })"_json;
+    };
+
+    SECTION("prefers serviceConfig.credential.node over pipeline.source and provider") {
+        auto job = makeJob();
+        job["config"]["pipeline"]["source"] = "other_src";
+        auto svc = makeService();
+        svc["credential"]["node"] = "tg_1";
+
+        auto ep = IServiceEndpoint::getSourceEndpoint(
+            {.jobConfig = job,
+             .taskConfig = job["config"],
+             .serviceConfig = svc,
+             .openMode = OPEN_MODE::SOURCE,
+             .stackOnly = true});
+        REQUIRE_NO_ERROR(ep);
+        util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
+        REQUIRE(lastSeenNode() == "tg_1");
+    }
+
+    SECTION("target endpoint ignores pipeline.source and keeps pipeType.id") {
+        auto job = makeJob();
+        job["config"]["pipeline"]["source"] = "source_1";
+        auto svc = makeService();
+        svc["mode"] = "target";
+
+        auto ep = IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = job,
+             .taskConfig = job["config"],
+             .serviceConfig = svc,
+             .openMode = OPEN_MODE::TARGET,
+             .stackOnly = true});
+        REQUIRE_NO_ERROR(ep);
+        util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
+        REQUIRE(lastSeenNode() == kEpProvider);
+    }
+
+    SECTION("falls back to taskConfig.pipeline.source when credential is absent") {
+        auto job = makeJob();
+        job["config"]["pipeline"]["source"] = "discord_1";
+        auto svc = makeService();
+
+        auto ep = IServiceEndpoint::getSourceEndpoint(
+            {.jobConfig = job,
+             .taskConfig = job["config"],
+             .serviceConfig = svc,
+             .openMode = OPEN_MODE::SOURCE,
+             .stackOnly = true});
+        REQUIRE_NO_ERROR(ep);
+        util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
+        REQUIRE(lastSeenNode() == "discord_1");
+    }
+
+    SECTION("falls back to pipeType.id when neither credential nor pipeline.source is set") {
+        auto job = makeJob();
+        auto svc = makeService();
+
+        auto ep = IServiceEndpoint::getSourceEndpoint(
+            {.jobConfig = job,
+             .taskConfig = job["config"],
+             .serviceConfig = svc,
+             .openMode = OPEN_MODE::SOURCE,
+             .stackOnly = true});
+        REQUIRE_NO_ERROR(ep);
+        util::Guard endEp{[] {}, [&] { (*ep)->endEndpoint(); }};
+        REQUIRE(lastSeenNode() == kEpProvider);
+    }
+}
