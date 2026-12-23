@@ -964,6 +964,60 @@ def test_filesystem_root_replaced_by_file_fails_without_leaking_host_path(tmp_pa
         assert str(tmp_path) not in str(exc.value)
 
 
+# Where NTFS parks a folder deleted while a handle on it is open (POSIX-semantics delete)
+_NTFS_DELETED = Path('/$Extend/$Deleted/00020000001B6070243310E8')
+
+
+def _resolve_root_into_deleted_space(monkeypatch, root: Path) -> None:
+    """Windows' race on any OS: resolving the root returns NTFS's hidden deleted-item path, as a resolve that races the root's delete does."""
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == root:
+            return _NTFS_DELETED
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+
+
+def test_a_root_resolved_into_ntfs_deleted_space_resolves_under_its_parent(tmp_path, monkeypatch):
+    """The root's own name, under its resolved parent, is kept, not the ``$Extend\\$Deleted`` path NTFS reported."""
+    root = tmp_path / 'store'
+    _resolve_root_into_deleted_space(monkeypatch, root)
+
+    assert filesystem_module._resolve_root(root) == filesystem_module._os_path(tmp_path.resolve() / 'store')
+
+
+def test_ntfs_deleted_space_is_told_apart_in_every_spelling():
+    assert filesystem_module._in_ntfs_deleted_space(Path('/$Extend/$Deleted/0002'))
+    assert filesystem_module._in_ntfs_deleted_space('\\\\?\\C:\\$Extend\\$Deleted\\0002')
+    assert filesystem_module._in_ntfs_deleted_space('C:\\$extend\\$deleted\\0002')
+    assert not filesystem_module._in_ntfs_deleted_space('C:\\Users\\$Extend\\$Deleted\\0002')
+    assert not filesystem_module._in_ntfs_deleted_space(Path('/srv/store'))
+
+
+def test_a_root_replaced_by_a_file_mid_resolve_still_says_not_a_directory(tmp_path, monkeypatch):
+    """Windows CI: the resolve that raced the root's delete must not turn "not a directory" into "missing"."""
+    root = tmp_path / 'store'
+    root.mkdir()
+    _resolve_root_into_deleted_space(monkeypatch, root)
+    store = FilesystemStore(f'filesystem://{root.as_posix()}', defer_sweep=True)
+    root.rmdir()
+    root.write_text('not a dir')
+
+    with pytest.raises(StorageError) as exc:
+        asyncio.run(store.write_file('a.txt', 'x'))
+    assert 'not a directory' in str(exc.value).lower()
+    assert str(tmp_path) not in str(exc.value)
+    assert '$deleted' not in str(exc.value).lower()
+
+    # The folder coming back is seen again: the store was not left pointing at the deleted one
+    root.unlink()
+    root.mkdir()
+    asyncio.run(store.write_file('a.txt', 'x'))
+    assert (root / 'a.txt').read_text() == 'x'
+
+
 def test_mkdir_under_root_never_recreates_missing_root(tmp_path):
     """TOCTOU guard: creating nested subdirs cannot create a missing root directory."""
     root = tmp_path / 'missing'

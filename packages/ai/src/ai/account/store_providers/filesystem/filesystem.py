@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Optional
 import fnmatch
 from ...store import (
@@ -934,6 +934,29 @@ def _os_path(path: Path) -> Path:
     return Path('\\\\?\\' + text)
 
 
+def _in_ntfs_deleted_space(path: Path) -> bool:
+    r"""Whether ``path`` names NTFS's hidden home for deleted items still held open (``<volume>\$Extend\$Deleted``)."""
+    parts = PureWindowsPath(str(path)).parts
+    return len(parts) > 2 and parts[1].lower() == '$extend' and parts[2].lower() == '$deleted'
+
+
+def _resolve_root(raw: Path) -> Path:
+    r"""
+    Resolve the store root to its canonical spelling (``_os_path``), never to where NTFS parks a deleted folder.
+
+    Windows deletes with POSIX semantics: a folder removed while a handle on it is open is moved to
+    ``\$Extend\$Deleted\<id>`` until the handle closes. ``resolve()`` opens the path and reads its final name from
+    the handle, so a resolve that races the delete (the start-up sweep resolves the root on its own thread) returns
+    that hidden path. A root cached there would call a file put in its place "missing", not "not a directory", and
+    would never see the folder again if it came back. The root's name is gone by then, so its parent is resolved
+    instead and the name kept as given.
+    """
+    resolved = raw.resolve()
+    if _in_ntfs_deleted_space(resolved) and raw.parent != raw:
+        resolved = _resolve_root(raw.parent) / raw.name
+    return _os_path(resolved)
+
+
 def _run_with_lock(lock_path: Path, shared: bool, fn, filename: str = ''):
     """Acquire ``lock_path``, run ``fn()``, and release/close in one blocking unit.
 
@@ -1075,7 +1098,7 @@ class FilesystemStore(IStore):
                     # The construction-time look at the root first: a root seen then stays established even if it
                     # is gone by now. Bounded, so a look that hangs leaves the decision to the check below
                     self._root_witness.join(_ROOT_WITNESS_WAIT_SECONDS)
-                    resolved = _os_path(self._raw_root.resolve())
+                    resolved = _resolve_root(self._raw_root)
                     try:
                         self._root_established = self._root_established or resolved.is_dir()
                     except OSError:
