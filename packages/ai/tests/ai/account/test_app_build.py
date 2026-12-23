@@ -2282,3 +2282,151 @@ async def test_a_final_attempt_whose_harvest_stamp_raised_recovers_as_ok(monkeyp
     assert len(fake.calls) == calls_before
     assert rail.stamps[-1]['status'] == 'ok'
     assert rail.stamps[-1]['attempt'] == app_build._MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_a_beat_in_flight_renews_the_lease_from_the_owner_it_sent(monkeypatch, build_store, toolchain):
+    """A phase stamp replaces ``build['owner']`` while a beat's write is in flight, and its own write then raises.
+
+    The lease renews from the heartbeat the store got (the beat's), never from the phase stamp's, which
+    never landed: a lease counted from that newer time would let ``_fence`` pass uploads after another
+    worker may take the row.
+    """
+    clock = _FakeClock(monkeypatch)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.01)
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    started = clock.now
+    build: Dict[str, Any] = {
+        'status': 'building',
+        'attempt': 1,
+        'queuedAt': started,
+        'startedAt': started,
+        'phase': 'install',
+        'owner': worker._owner_record(started),
+    }
+    rail = _FakeRail(_app_source_zip(), build)
+    rail.install(monkeypatch)
+    landed = account_singleton.deployments_set_build
+    worker._leases[key] = started
+
+    beat_sent: List[float] = []
+    beat_in_flight = asyncio.Event()
+    release_beat = asyncio.Event()
+
+    async def deployments_set_build(org_id, project_id, version, sent, expect=None):
+        if sent['phase'] == 'install':
+            # The beat: copied during 'install', its write slow
+            beat_sent.append(sent['owner']['heartbeatAt'])
+            beat_in_flight.set()
+            await release_beat.wait()
+            return await landed(org_id, project_id, version, sent, expect=expect)
+        raise RuntimeError('store unreachable')  # the phase stamp's write
+
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+
+    stop = asyncio.Event()
+    clock.advance(10)
+    beat = asyncio.create_task(worker._heartbeat_loop(*key, build, stop))
+    await asyncio.wait_for(beat_in_flight.wait(), timeout=30)
+
+    # The phase stamp, as _build makes it: a new owner record, then the stamp, which waits on the beat's lock
+    clock.advance(10)
+    build['phase'] = 'bundle'
+    build['owner'] = worker._owner_record()
+    phase_stamp = asyncio.create_task(worker._stamp(*key, build))
+    await asyncio.sleep(0)
+    stop.set()
+    release_beat.set()
+
+    assert await phase_stamp is False
+    await beat
+    assert beat_sent == [started + 10]
+    assert rail.entry['metadata']['build']['owner']['heartbeatAt'] == started + 10
+    assert worker._leases[key] == started + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('loser_runs', ['after_the_take', 'after_the_delete'])
+async def test_two_workers_on_the_same_expired_owner_write_one_footer_and_none_after_a_delete(
+    monkeypatch, build_store, toolchain, loser_runs
+):
+    """Two workers that waited on the same expired final-attempt owner read the row before either writes.
+
+    Only the one whose take of the row lands writes the interrupted footer and stamps ``failed``. The
+    other writes no ``build.log``: not over the winner's footer, and not after the version is deleted,
+    where it would recreate the log of a deleted version.
+    """
+    import copy
+    import shutil
+
+    from ai.account.store import StorageError
+
+    rail = _FakeRail(_app_source_zip(), _stale_final_attempt())
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    (home / 'build.log').write_text('saved diagnostics', encoding='utf-8')
+
+    key = ('org1', 'acme.brandy', 1)
+    winner, loser = AppBuildWorker(server=None), AppBuildWorker(server=None)
+    _recorded_rechecks(winner, monkeypatch)
+    _recorded_rechecks(loser, monkeypatch)
+    tasks: Dict[str, Any] = {}
+    loser_read = asyncio.Event()
+    release_loser = asyncio.Event()
+    deleted = {'done': False}
+    log_writes: List[str] = []
+
+    async def deployments_versions(org_id, project_id):
+        row = copy.deepcopy(rail.entry)
+        if asyncio.current_task() is tasks.get('loser'):
+            # The loser has read the row and waits here until the winner has gone on
+            loser_read.set()
+            await release_loser.wait()
+        return [row]
+
+    async def run_loser() -> None:
+        release_loser.set()
+        await asyncio.wait({tasks['loser']})
+
+    landed = account_singleton.deployments_set_build
+
+    async def deployments_set_build(org_id, project_id, version, build, expect=None):
+        if deleted['done']:
+            raise StorageError('acme.brandy v1 is not in the registry')
+        result = await landed(org_id, project_id, version, build, expect=expect)
+        if asyncio.current_task() is tasks.get('winner'):
+            # The winner's first write that lands: its take of the row (without one, its 'failed' stamp)
+            if loser_runs == 'after_the_take' and not release_loser.is_set():
+                await run_loser()
+            if build.get('status') == 'failed':
+                # The version is deleted once its build is no longer 'building'
+                shutil.rmtree(home)
+                deleted['done'] = True
+                if not release_loser.is_set():
+                    await run_loser()
+        return result
+
+    real_write_log = AppBuildWorker._write_log
+
+    async def write_log(self, content_root, log_parts, scrub_roots=None):
+        log_writes.append('winner' if self is winner else 'loser')
+        await real_write_log(self, content_root, log_parts, scrub_roots)
+
+    monkeypatch.setattr(account_singleton, 'deployments_versions', deployments_versions, raising=False)
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
+    monkeypatch.setattr(AppBuildWorker, '_write_log', write_log)
+
+    tasks['loser'] = asyncio.create_task(_guarded(loser, key))
+    await asyncio.wait_for(loser_read.wait(), timeout=30)
+    tasks['winner'] = asyncio.create_task(_guarded(winner, key))
+    await tasks['winner']
+    await tasks['loser']
+
+    assert log_writes == ['winner']
+    assert deleted['done']
+    assert not (home / 'build.log').exists()
+    assert [s['status'] for s in rail.stamps] == ['building', 'failed']
+    assert rail.stamps[0]['owner']['workerId'] == winner._worker_id

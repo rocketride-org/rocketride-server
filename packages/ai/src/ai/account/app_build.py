@@ -1470,26 +1470,49 @@ class AppBuildWorker:
             # terminally instead of rerunning across restarts without bound.
             phase = str(prior.get('phase') or 'build')
             now = time.time()
-            existing_log = await self._read_log(content_root)
-            interrupted = (
-                f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
-            )
-            if existing_log is not None:
-                prior_text = existing_log.rstrip()
-                await self._write_log(
-                    content_root,
-                    [prior_text, interrupted] if prior_text else [interrupted],
-                )
-            failed_build: Dict[str, Any] = {
-                'status': 'failed',
+            # Take the row first, with a write only one worker can land (take_row, as the claim does). Two
+            # workers that waited on the same expired owner wake together: only the one that took the row
+            # writes the footer and stamps 'failed', as its owner. A delete is refused while the row is
+            # 'building', so the footer never lands after the version is gone
+            taken: Dict[str, Any] = {
+                'status': 'building',
                 'attempt': prior_attempt,
                 'queuedAt': prior.get('queuedAt') or now,
                 'startedAt': prior.get('startedAt') or now,
-                'endedAt': now,
                 'phase': phase,
+                'owner': self._owner_record(now),
             }
-            if not await self._stamp(org_id, app_id, version, failed_build, expect=take_row):
+            if not await self._stamp(org_id, app_id, version, taken, expect=take_row):
+                # Not confirmed: the row may be this worker's now or still the dead owner's; either way the
+                # next look finds it 'building' on the last attempt and comes back here
                 return False
+            self._leases[job_key] = now
+            try:
+                existing_log = await self._read_log(content_root)
+                interrupted = (
+                    f'== failed ({phase}) ==\nbuild interrupted after {prior_attempt} attempt(s) (max {_MAX_ATTEMPTS})'
+                )
+                if existing_log is not None:
+                    prior_text = existing_log.rstrip()
+                    # build.log is an artifact of the row's owner: written only while the lease holds
+                    self._fence(org_id, app_id, version)
+                    await self._write_log(
+                        content_root,
+                        [prior_text, interrupted] if prior_text else [interrupted],
+                    )
+                failed_build: Dict[str, Any] = {
+                    'status': 'failed',
+                    'attempt': prior_attempt,
+                    'queuedAt': taken['queuedAt'],
+                    'startedAt': taken['startedAt'],
+                    'endedAt': now,
+                    'phase': phase,
+                }
+                if not await self._stamp(org_id, app_id, version, failed_build):
+                    return False
+            finally:
+                self._leases.pop(job_key, None)
+                self._revoked.discard(job_key)
             self._settled.add(job_key)
             await _BuildFeed(self._server, org_id, app_id, version).status('failed')
             error(
@@ -2028,8 +2051,11 @@ class AppBuildWorker:
         self._fence(org_id, app_id, version)
         if expect is None and key in self._leases:
             expect = {'owner': {'workerId': self._worker_id, 'startedAt': build.get('startedAt')}}
+        # The copy sent is the one the lease renews from: a phase stamp may replace build['owner'] while this
+        # write is in flight, and the store never got that owner's heartbeat
+        submitted = dict(build)
         try:
-            await account.deployments_set_build(org_id, app_id, version, dict(build), expect=expect)
+            await account.deployments_set_build(org_id, app_id, version, submitted, expect=expect)
         except BuildWriteRefused as exc:
             if key in self._leases:
                 self._revoked.add(key)
@@ -2038,13 +2064,13 @@ class AppBuildWorker:
             error(f'[app_build] {app_id} v{version}: build stamp failed: {exc}')
             return False
         renewed = self._leases.get(key)
-        if renewed is None or build.get('status') != 'building':
+        if renewed is None or submitted.get('status') != 'building':
             return True
         if time.time() - renewed >= _OWNER_LEASE_SECONDS:
             # The write landed after another worker could reclaim the row: this job may no longer own it,
             # so its owner record must not renew the lease
             raise _OwnershipLost(f'{app_id} v{version}: a write landed after the owner lease lapsed')
-        owner = build.get('owner')
+        owner = submitted.get('owner')
         if (
             isinstance(owner, dict)
             and owner.get('workerId') == self._worker_id
