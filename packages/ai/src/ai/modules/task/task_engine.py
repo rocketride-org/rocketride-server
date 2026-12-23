@@ -189,6 +189,10 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
+# The engine numbers the request trees it starts itself (a scan's) from here, the server its own from 1
+# (engine-lib store/headers/endpoint.hpp)
+CONST_ENGINE_TRACE_BASE = 1 << 40
+
 # Characters of a failed start's error the engine's line keeps and masks: an
 # error that quotes what a task wrote while it started (at most 4000 characters
 # and a few words) fits whole, unless repr escapes most of those characters as
@@ -3479,7 +3483,7 @@ class TaskEngine(DAPBase):
             # A coded refusal (a cancelled request, for one) keeps its code
             # across the hop, so the client can classify on it
             if isinstance(code, str) and code:
-                raise TaskError(code, message)
+                raise TaskError(code, message, from_engine=True)
             raise RuntimeError(message)
 
         # A successful answer can carry a failure's text too: a close's ``error`` (the object failed) and a tool
@@ -4904,6 +4908,7 @@ class TaskEngine(DAPBase):
         # control's run log, then delivered opener first. Every append happens
         # before the first await so no other engine's stamp interleaves
         deliveries = []
+        trace_level = self._level_of_tree(body.get('traceId')) if isinstance(body, dict) else None
         # Controls of one continuum share one writer: the stream records each
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
@@ -4921,6 +4926,9 @@ class TaskEngine(DAPBase):
                 self._stamp_control_identity(key, copy)
                 if late:
                     copy['late'] = True
+                # The level its request ran at: one run serves requests at several
+                if trace_level:
+                    copy['traceLevel'] = trace_level
                 if event_name == 'apaevt_status_update':
                     copy = self._project_status(key, copy)
                 # The engine names components by stack index; this control's
@@ -5243,6 +5251,25 @@ class TaskEngine(DAPBase):
         if not self.shared or type & (EVENT_TYPE.SUMMARY | EVENT_TYPE.TASK) or event_name == 'apaevt_status_update':
             return holders
         return []
+
+    def _level_of_tree(self, trace_id: Any) -> Optional[str]:
+        """
+        The trace level the request of a pipe-tagged event ran at.
+
+        Args:
+            trace_id: The event's wire traceId.
+
+        Returns:
+            The level its owner's request was claimed with; for a tree the engine started itself (a scan's), the
+            level the engine was started with; None for a request that is no longer known, and for no tree.
+        """
+        owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
+        if owner is not None:
+            return owner.trace_level or None
+        number = self._own_trace(trace_id)
+        if number is not None and number >= CONST_ENGINE_TRACE_BASE:
+            return self._pipelineTraceLevel or 'none'
+        return None
 
     async def _emit_ops(self, event_name: str, body: Any) -> None:
         """
