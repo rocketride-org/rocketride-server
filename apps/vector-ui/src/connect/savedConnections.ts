@@ -45,6 +45,9 @@ const store = createSavedConnectionsStore<SavedVectorConnection>({
 	accept: (conn) => [conn?.id, conn?.name, conn?.address, conn?.storeNodeId].every((field) => typeof field === 'string' && field !== ''),
 });
 
+/** The store itself, for the dev tool's bridge. */
+export { store as savedConnectionsStore };
+
 /** Reads the list from the connected server's user store and takes ownership of it. */
 export const loadSavedConnections = store.load;
 /** Inserts or replaces a connection by id; resolves once the write landed, rejects when it failed. */

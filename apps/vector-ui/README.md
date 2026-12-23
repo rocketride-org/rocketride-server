@@ -35,6 +35,18 @@ to, in `.workspace/rocketride.vector.json`, so it is there after a reload. A
 pipeline published again under another address leaves its connections pointing
 at the old one: edit them and choose the node again.
 
+## As a dev tool
+
+In RocketRide and VS Code the app is also a dev tool: its panel in the
+sidebar lists your saved connections, and a click opens one's Overview in its
+own tab. The list is only read there; add, edit and delete connections in the
+app.
+
+A host can also open the tool on one node of a pipeline, with no saved
+connection: the document key is `<address>/<nodeId>`. The tool shows the node's
+Overview if the pipeline lists it as a store that answers tool calls, and says
+so in one sentence if not. No vector store node offers a button for this yet.
+
 ## Overview
 
 Click a connection to open its Overview: the number of documents (not

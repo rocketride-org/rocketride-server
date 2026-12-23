@@ -62,11 +62,24 @@ interface FailedDelete {
 	message: string;
 }
 
-/** Vector Explorer's sidebar. */
-const VectorSidebar: React.FC = () => {
+/** What a dev-tool host's sidebar does itself. */
+interface ToolSidebar {
+	/** The connection whose document is in front. */
+	activeId: string | null;
+	/** Opens a connection in the host's own document. */
+	onOpen: (conn: SavedVectorConnection) => void;
+}
+
+/**
+ * Vector Explorer's sidebar.
+ *
+ * @param props.tool - Set in a dev-tool host, where the list can only be read.
+ */
+const VectorSidebar: React.FC<{ tool?: ToolSidebar }> = ({ tool }) => {
 	const connections = useSavedConnections();
 	const status = useSavedConnectionsStatus();
-	const activeId = activeConnection.useActiveKey();
+	const ownActiveId = activeConnection.useActiveKey();
+	const activeId = tool ? tool.activeId : ownActiveId;
 	const deletes = useDeletingConnections();
 	// The connection whose delete dialog is open.
 	const [asking, setAsking] = useState<SavedVectorConnection | null>(null);
@@ -109,9 +122,11 @@ const VectorSidebar: React.FC = () => {
 
 	return (
 		<>
-			<div style={styles.navSection}>
-				<SidebarMenu menu={MENU} activeId="" onSelect={() => openConnectionEditor(null)} />
-			</div>
+			{!tool && (
+				<div style={styles.navSection}>
+					<SidebarMenu menu={MENU} activeId="" onSelect={() => openConnectionEditor(null)} />
+				</div>
+			)}
 
 			{otherFailures.length > 0 && (
 				<div style={styles.failures}>
@@ -129,16 +144,17 @@ const VectorSidebar: React.FC = () => {
 					const active = conn.id === activeId;
 					return (
 						<div key={conn.id} style={styles.row(active)}>
-							<button type="button" style={styles.open} title={`${conn.storeNodeId} on ${conn.address}`} aria-current={active || undefined} onClick={() => openConnection(conn)}>
+							<button type="button" style={styles.open} title={`${conn.storeNodeId} on ${conn.address}`} aria-current={active || undefined} onClick={() => (tool ? tool.onOpen(conn) : openConnection(conn))}>
 								<span style={styles.icon}><VectorIcon /></span>
 								<span style={styles.name}>{conn.name}</span>
 							</button>
-							<Button variant="ghost" small iconOnly ariaLabel={`Edit ${conn.name}`} title="Edit connection" onClick={() => openConnectionEditor(conn)}><BxEditAlt size={14} /></Button>
+							{!tool && <Button variant="ghost" small iconOnly ariaLabel={`Edit ${conn.name}`} title="Edit connection" onClick={() => openConnectionEditor(conn)}><BxEditAlt size={14} /></Button>}
 							{/* The store refuses a delete made before the list is loaded, so none is offered then. */}
-							<Button variant="ghost" small iconOnly ariaLabel={`Delete ${conn.name}`} title="Delete connection" disabled={status !== 'ready' || deletes.has(conn.id)} onClick={() => ask(conn)}><BxTrash size={14} /></Button>
+							{!tool && <Button variant="ghost" small iconOnly ariaLabel={`Delete ${conn.name}`} title="Delete connection" disabled={status !== 'ready' || deletes.has(conn.id)} onClick={() => ask(conn)}><BxTrash size={14} /></Button>}
 						</div>
 					);
 				})}
+				{tool && <div style={styles.notice}>Add, edit and delete connections in the Vector Explorer app.</div>}
 			</div>
 
 			{asking && (

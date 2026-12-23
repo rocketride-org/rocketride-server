@@ -158,7 +158,7 @@ def holds_required_permissions(row: Dict[str, Any], sys_perms: Any) -> bool:
 MODE_SUBSCRIPTION = 'subscription'
 
 #: The manifest category of the dev tools (explorer, monitor, playground,
-#: profiler, sql). One of the platform's own dev tools is served only with a
+#: profiler, sql, vector). One of the platform's own dev tools is served only with a
 #: subscription, whatever its mode, unless it also carries
 #: ``CATEGORY_FREE_ON_EVERY_PLAN``: the account layer answers whether the
 #: org's plan includes the dev tools (``AccountBase.has_subscription`` with

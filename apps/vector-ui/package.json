@@ -11,7 +11,8 @@
 		"description": "Connect to the vector stores in your pipelines",
 		"icon": "./src/icon.svg",
 		"categories": [
-			"tools"
+			"tools",
+			"devTool"
 		],
 		"mode": "free",
 		"authenticated": true,
