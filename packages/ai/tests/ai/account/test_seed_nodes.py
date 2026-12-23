@@ -571,3 +571,402 @@ def test_a_row_seeded_in_an_older_shape_is_seeded_again(env):
     newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 3)
     assert newest['metadata']['node']['summary']['protocol'] == 'echo://'
     assert 'services' not in newest['metadata']['node']
+
+
+def test_concurrent_seeds_mint_one_version_per_node_and_reclaim_expired_lock(env, monkeypatch):
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    store_dir, _seed = env
+    # Seed a stale lock on ECHO to prove expired leases from crashed processes are reclaimed via CAS.
+    stale_lock = os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', f'.seed-node-{ECHO}.lock')
+    os.makedirs(os.path.dirname(stale_lock), exist_ok=True)
+    with open(stale_lock, 'w') as handle:
+        json.dump({'token': 'crashed', 'expiresAt': time.time() - 10}, handle)
+
+    real_seed_node = seed_nodes.seed_node
+
+    async def slow_seed_node(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        return await real_seed_node(*args, **kwargs)
+
+    monkeypatch.setattr(seed_nodes, 'seed_node', slow_seed_node)
+
+    async def run_two():
+        Store.reset()
+        a1 = Account.__new__(Account)
+        a2 = Account.__new__(Account)
+        a1._deployments_backend = None
+        a2._deployments_backend = None
+        return await asyncio.gather(
+            a1.seed_nodes_from_manifest('local', SYSTEM_ACTOR),
+            a2.seed_nodes_from_manifest('local', SYSTEM_ACTOR),
+        )
+
+    s1, s2 = asyncio.run(run_two())
+    assert s1['failed'] == 0 and s2['failed'] == 0
+    assert s1['seeded'] + s2['seeded'] == 3
+    for node_id in (MAIL, CAL, ECHO):
+        _raw, meta = _meta(store_dir, node_id)
+        assert [v['version'] for v in meta['versions']] == [1]
+        assert meta['publishes']['@public']['version'] == 1
+        assert not os.path.exists(
+            os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', f'.seed-node-{node_id}.lock')
+        )
+
+
+def test_seed_lock_bounds_long_node_id_and_releases_on_cancel(env, monkeypatch):
+    store_dir, _seed = env
+    Store.reset()
+    long_id = 'rocketride.' + 'a' * 245
+
+    async def run():
+        async with seed_nodes.seed_lock('local', 'node', long_id):
+            locks = [
+                f
+                for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+                if f.endswith('.lock')
+            ]
+            assert len(locks) == 1 and len(locks[0].encode('utf-8')) <= 255
+
+        raw = Store.instance().raw_store()
+        real_write = raw.write_bytes_if_absent
+        started = asyncio.Event()
+        release_write = asyncio.Event()
+
+        async def slow_write(path, data):
+            started.set()
+            await release_write.wait()
+            return await real_write(path, data)
+
+        monkeypatch.setattr(raw, 'write_bytes_if_absent', slow_write)
+
+        async def holder():
+            async with seed_nodes.seed_lock('local', 'node', 'rocketride.cancel_me'):
+                pass
+
+        task = asyncio.create_task(holder())
+        await started.wait()
+        task.cancel()
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not [
+            f
+            for f in os.listdir(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+            if f.endswith('.lock')
+        ]
+
+    asyncio.run(run())
+
+
+def test_seed_lock_renews_while_held_and_fences_lost_lease(env, monkeypatch):
+    """A held seed lease renews past its TTL; a reclaimed lease blocks both mint completion and @public binding."""
+    store_dir, _seed = env
+    Store.reset()
+    # The TTL leaves the heartbeat (every TTL/3) room for a slow CI runner's event-loop stalls;
+    # a tighter TTL let one stall expire the lease before its first renewal.
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.6)
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_POLL', 0.02)
+
+    async def run():
+        raw = Store.instance().raw_store()
+        lock_path = 'orgs/local/files/.deployments/.seed-node-rocketride.renew.lock'
+
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.renew') as lease:
+            first_raw = await raw.read_file(lock_path)
+            first_exp = json.loads(first_raw)['expiresAt']
+            # Sleep past the lease's original expiry; the background heartbeat keeps renewing it.
+            await asyncio.sleep(max(0.0, first_exp - time.time()) + 0.1)
+            second_raw = await raw.read_file(lock_path)
+            second_exp = json.loads(second_raw)['expiresAt']
+            assert second_exp > first_exp
+            await lease.ensure_held()
+
+        # Simulate Seeder A losing its lease to Seeder B mid-write.
+        set_builds: list = []
+        publish_sets: list = []
+
+        class _FakeAccount:
+            def __init__(self):
+                self.public_version = None
+
+            async def deployments_publish(self, org_id, name, artifact, actor, comment='', metadata=None, state=None):
+                return {'version': 1, 'metadata': dict(metadata or {})}
+
+            async def deployments_set_build(self, org_id, name, version, build):
+                set_builds.append((version, build['status']))
+
+            async def publish_get(self, org_id, kind, name, audience):
+                if self.public_version is None:
+                    return None
+                return {'version': self.public_version, 'state': 'enabled'}
+
+            async def publish_set(self, org_id, kind, name, audience, version, snapshot, actor, state='enabled'):
+                self.public_version = version
+                publish_sets.append(version)
+
+        acct = _FakeAccount()
+
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.fenced') as lease_a:
+
+            async def _stalled_write_files(_registered):
+                # Seeder B takes over the lock file while Seeder A is writing.
+                await raw.write_file(
+                    'orgs/local/files/.deployments/.seed-node-rocketride.fenced.lock',
+                    json.dumps({'token': 'peer-b-token', 'expiresAt': time.time() + 60.0}),
+                )
+                acct.public_version = 2
+
+            with pytest.raises(seed_nodes.SeedLeaseLostError):
+                await seed_nodes.mint_seed_version(
+                    acct,
+                    'local',
+                    'rocketride.fenced',
+                    {'kind': 'node'},
+                    {},
+                    {'userId': 'system'},
+                    'digest-1',
+                    _stalled_write_files,
+                    'node',
+                    lease=lease_a,
+                )
+            assert set_builds == []
+
+            with pytest.raises(seed_nodes.SeedLeaseLostError):
+                await seed_nodes.bind_seed_public(
+                    acct, 'local', 'node', 'rocketride.fenced', [], 1, {}, {'userId': 'system'}, lease=lease_a
+                )
+            assert publish_sets == []
+            assert acct.public_version == 2
+
+        # Monotonic guard: even without a lease argument, an older seed v1 never downgrades @public from v2.
+        assert (
+            await seed_nodes.bind_seed_public(
+                acct, 'local', 'node', 'rocketride.fenced', [], 1, {}, {'userId': 'system'}
+            )
+            is False
+        )
+        assert acct.public_version == 2
+
+    asyncio.run(run())
+
+
+def test_a_seeder_paused_after_its_binding_read_leaves_a_newer_seeders_binding(env):
+    """Seeder A reads @public unbound and pauses at its write; B binds v2; A resumes and leaves v2 bound.
+
+    The check runs inside the registry's compare-and-swap write, so A's write
+    retries on B's binding and finds it newer.
+    """
+    _boot()
+    name = 'rocketride.echo'
+
+    def server():
+        account = Account.__new__(Account)
+        account._deployments_backend = None
+        return account
+
+    async def run():
+        seeder_a, seeder_b = server(), server()
+        rows = await seeder_b.deployments_versions('local', name)
+        v1 = max(int(r['version']) for r in rows)
+        artifact = await seeder_b.deployments_artifact('local', name, v1)
+        newer = await seeder_b.deployments_publish(
+            'local', name, artifact, {'userId': 'system'}, comment=seed_nodes.SEED_COMMENT, state='ready'
+        )
+        v2 = int(newer['version'])
+        # Unbind @public so both seeders find it to bind
+        await seeder_b.publish_set_state('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE, 'removed', {'userId': 'x'})
+        assert await seeder_a.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE) is None
+
+        store = Store.instance().raw_store()
+        orig_write = store.write_file_atomic
+        at_write = asyncio.Event()
+        resume = asyncio.Event()
+        paused = False
+        a: asyncio.Task[bool] | None = None
+
+        async def paused_write(path, content, *args, **kwargs):
+            nonlocal paused
+            if not paused and a is not None and asyncio.current_task() is a and path.endswith('/meta.json'):
+                paused = True
+                at_write.set()
+                await resume.wait()
+            return await orig_write(path, content, *args, **kwargs)
+
+        store.write_file_atomic = paused_write
+        try:
+            rows = await seeder_a.deployments_versions('local', name)
+            a = asyncio.create_task(
+                seed_nodes.bind_seed_public(seeder_a, 'local', 'node', name, rows, v1, {}, {'userId': 'a'})
+            )
+            await asyncio.wait_for(at_write.wait(), 5)
+            assert await seed_nodes.bind_seed_public(seeder_b, 'local', 'node', name, rows, v2, {}, {'userId': 'b'})
+            resume.set()
+            assert await asyncio.wait_for(a, 5) is False
+            public = await seeder_b.publish_get('local', 'node', name, seed_nodes.PUBLIC_AUDIENCE)
+            assert int(public['version']) == v2
+        finally:
+            store.write_file_atomic = orig_write
+
+    asyncio.run(run())
+
+
+def test_a_seeder_paused_inside_its_mint_never_marks_it_complete_after_a_newer_mint(env):
+    """Seeder A pauses at its 'ok' write; B mints a newer seed; A's write retries, sees it, and is refused."""
+    _boot()
+    name = 'rocketride.echo'
+
+    def server():
+        account = Account.__new__(Account)
+        account._deployments_backend = None
+        return account
+
+    async def run():
+        seeder_a, seeder_b = server(), server()
+        rows = await seeder_a.deployments_versions('local', name)
+        artifact = await seeder_a.deployments_artifact('local', name, max(int(r['version']) for r in rows))
+        at_ok = asyncio.Event()
+        resume = asyncio.Event()
+
+        class _PausedLease:
+            """Seeder A's lease: held, but A stalls at its second fence, the one on 'ok', after the catalog read."""
+
+            calls = 0
+
+            async def ensure_held(self):
+                type(self).calls += 1
+                if type(self).calls == 2:
+                    at_ok.set()
+                    await resume.wait()
+
+        async def no_files(_registered):
+            return None
+
+        actor = {'userId': 'system'}
+        a = asyncio.create_task(
+            seed_nodes.mint_seed_version(
+                seeder_a, 'local', name, artifact, {}, actor, 'digest-a', no_files, 'node', lease=_PausedLease()
+            )
+        )
+        await asyncio.wait_for(at_ok.wait(), 5)
+        newer = await seed_nodes.mint_seed_version(
+            seeder_b, 'local', name, artifact, {}, actor, 'digest-b', no_files, 'node'
+        )
+        resume.set()
+        with pytest.raises(seed_nodes.SeedLeaseLostError):
+            await asyncio.wait_for(a, 5)
+
+        builds = {
+            int(r['version']): r['metadata']['build']['status']
+            for r in await seeder_b.deployments_versions('local', name)
+        }
+        assert builds[int(newer['version'])] == 'ok'
+        stale = int(newer['version']) - 1
+        assert builds[stale] == 'seeding', 'the paused seeder marked its older mint complete'
+
+    asyncio.run(run())
+
+
+def test_a_newer_seed_that_failed_does_not_block_an_older_mints_ok(env):
+    """Seeder A pauses at its 'ok' write; B's newer seed fails its copy; A still marks its mint 'ok'."""
+    _boot()
+    name = 'rocketride.echo'
+
+    def server():
+        account = Account.__new__(Account)
+        account._deployments_backend = None
+        return account
+
+    async def run():
+        seeder_a, seeder_b = server(), server()
+        rows = await seeder_a.deployments_versions('local', name)
+        artifact = await seeder_a.deployments_artifact('local', name, max(int(r['version']) for r in rows))
+        at_ok = asyncio.Event()
+        resume = asyncio.Event()
+
+        class _PausedLease:
+            """Seeder A's lease: held, but A stalls at its second fence, the one on 'ok'."""
+
+            calls = 0
+
+            async def ensure_held(self):
+                type(self).calls += 1
+                if type(self).calls == 2:
+                    at_ok.set()
+                    await resume.wait()
+
+        async def no_files(_registered):
+            return None
+
+        async def broken_files(_registered):
+            raise RuntimeError('copy failed')
+
+        actor = {'userId': 'system'}
+        a = asyncio.create_task(
+            seed_nodes.mint_seed_version(
+                seeder_a, 'local', name, artifact, {}, actor, 'digest-a', no_files, 'node', lease=_PausedLease()
+            )
+        )
+        await asyncio.wait_for(at_ok.wait(), 5)
+        with pytest.raises(RuntimeError, match='copy failed'):
+            await seed_nodes.mint_seed_version(
+                seeder_b, 'local', name, artifact, {}, actor, 'digest-b', broken_files, 'node'
+            )
+        resume.set()
+        mine = await asyncio.wait_for(a, 5)
+
+        builds = {
+            int(r['version']): r['metadata']['build']['status']
+            for r in await seeder_b.deployments_versions('local', name)
+        }
+        assert builds[int(mine['version'])] == 'ok', 'a failed newer seed blocked the complete mint'
+        assert builds[int(mine['version']) + 1] == 'failed'
+
+    asyncio.run(run())
+
+
+def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
+    """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
+    Store.reset()
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.3)
+
+    async def run():
+        raw = Store.instance().raw_store()
+        lock_path = 'orgs/local/files/.deployments/.seed-node-rocketride.serial.lock'
+        orig_write_if = raw.write_object_if_version
+        renew_started = asyncio.Event()
+        allow_renew_finish = asyncio.Event()
+        gate_next = False
+
+        async def slow_write_if(path, data, expected_version):
+            nonlocal gate_next
+            if gate_next and path == lock_path:
+                gate_next = False
+                renew_started.set()
+                await allow_renew_finish.wait()
+            return await orig_write_if(path, data, expected_version)
+
+        monkeypatch.setattr(raw, 'write_object_if_version', slow_write_if)
+
+        # 1. Concurrent renew() and ensure_held() serialize via the lease lock instead of racing CAS.
+        async with seed_nodes.seed_lock('local', 'node', 'rocketride.serial') as lease:
+            results = await asyncio.gather(lease.renew(), lease.renew(), lease.ensure_held(), lease.renew())
+            assert results == [True, True, None, True]
+            assert lease._lost is False
+
+            # 2. Exit while a background renewal is mid-CAS: release waits for renewal and removes the lock cleanly.
+            gate_next = True
+            await asyncio.wait_for(renew_started.wait(), timeout=2.0)
+
+            async def _release_gate():
+                await asyncio.sleep(0.02)
+                allow_renew_finish.set()
+
+            asyncio.create_task(_release_gate())
+
+        from ai.account.store import StorageNotFoundError
+
+        with pytest.raises(StorageNotFoundError):
+            await raw.read_file(lock_path)
+
+    asyncio.run(run())

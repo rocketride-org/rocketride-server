@@ -234,6 +234,8 @@ def test_versioned_app_file_streams_from_the_versions_dir(monkeypatch):
     assert resp.status_code == 200 and resp.content == b'export {}'
     assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
     assert resp.headers['content-type'].startswith('text/javascript') or 'javascript' in resp.headers['content-type']
+    assert 'content-security-policy' not in resp.headers
+    assert 'content-disposition' not in resp.headers
 
 
 def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
@@ -243,6 +245,45 @@ def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
 
     assert resp.status_code == 200 and resp.content == b'# Doc Brain'
     assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['page.html', 'a.HTM', 'b.xhtml', 'icon.svg', 'c.svgz', 'e.js', 'f.mjs', 'x.xml', 'shot.png.gz', 'README.md'],
+)
+def test_versioned_pipe_active_and_non_raster_files_are_sandboxed_attachments(monkeypatch, name):
+    """Pipe listing files share the shell origin, so active/non-raster types get CSP sandbox and attachment."""
+    client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'<script>alert(1)</script>'})
+    resp = client.get(f'/pipelines/acme.doc/v4/{name}')
+
+    assert resp.status_code == 200
+    assert resp.headers['content-security-policy'] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    assert resp.headers['x-content-type-options'] == 'nosniff'
+    assert resp.headers['content-disposition'] == 'attachment'
+
+
+@pytest.mark.parametrize(
+    ('name', 'media_type'),
+    [
+        ('icon.png', None),
+        ('photo.jpg', None),
+        ('anim.gif', None),
+        ('shot.webp', 'image/webp'),
+        ('hero.avif', 'image/avif'),
+    ],
+)
+def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name, media_type):
+    """Passive raster images stay viewable inline while still carrying sandbox CSP and nosniff."""
+    # Patch types that may be absent from minimal OS mime.types or older stdlib tables.
+    if media_type is not None:
+        monkeypatch.setattr(shell_mod.mimetypes, 'guess_type', lambda _path: (media_type, None))
+    client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'\x89PNG'})
+    resp = client.get(f'/pipelines/acme.doc/v4/{name}')
+
+    assert resp.status_code == 200
+    assert resp.headers['content-security-policy'] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    assert resp.headers['x-content-type-options'] == 'nosniff'
+    assert 'content-disposition' not in resp.headers
 
 
 def test_versioned_miss_is_the_one_404(monkeypatch):

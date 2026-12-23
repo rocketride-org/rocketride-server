@@ -205,6 +205,14 @@ void uninstall() noexcept;
 //-----------------------------------------------------------------------------
 bool installed() noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		The private FILE* bound to the real stdout for monitor protocol
+///		frames (App::outputTag), or nullptr before install(). Stays on real
+///		stdout even when --log.file redirects normal logs to a file.
+//-----------------------------------------------------------------------------
+FILE *protocolStream() noexcept;
+
 #if ROCKETRIDE_PLAT_WIN
 //-----------------------------------------------------------------------------
 /// @details

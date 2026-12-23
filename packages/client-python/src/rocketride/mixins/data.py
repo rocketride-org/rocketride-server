@@ -185,6 +185,8 @@ class DataMixin(DAPClient):
             self._stream_seq = 0
             # One write of the pipe at a time (_one_write); made on first use, in the loop that writes
             self._write_lock: Optional[asyncio.Lock] = None
+            # Background cancel started by a cancelled write_streamed(), so _close_interrupted() does not duplicate it
+            self._pending_cancel: Optional[asyncio.Future] = None
 
         def _one_write(self) -> 'asyncio.Lock':
             """
@@ -394,6 +396,49 @@ class DataMixin(DAPClient):
                 response['message'] = msg
                 raise PipeException(response)
 
+        async def _write_part(self, buffer: bytes, last: bool) -> None:
+            """
+            Write one piece of a streamed write whose whole is not in hand, and wait for its answer.
+
+            ``write_streamed`` cuts a buffer it has. This is for a body read as
+            it arrives (the server's data endpoints): each piece is one
+            acknowledged frame of the pipe's stream, so nothing is kept here,
+            and the piece that ends the streamed write says so (``streamEnd``).
+            A lane that takes one value per write gets the pieces as one value
+            then; any other gets each piece as it comes. A close before the
+            last piece fails, and commits nothing.
+
+            For one writer at a time: another write of the pipe between two
+            pieces would land inside the value. Only for a server that names
+            ``FEATURE_STREAM`` in its ``serverFeatures``.
+
+            Args:
+                buffer: The piece (bytes); empty for an end that comes after the last piece.
+                last: Whether the streamed write ends with this piece.
+
+            Raises:
+                RuntimeError: If the pipe is not opened.
+                PipeException: If the server reports a write failure, for this piece or one before it.
+            """
+            if not self._opened:
+                raise RuntimeError('Pipe not opened')
+            async with self._one_write():
+                arguments = {
+                    'subcommand': 'write',
+                    **self._binding_args(),
+                    'streamSeq': self._stream_seq,
+                    'data': buffer,
+                }
+                if last:
+                    arguments['streamEnd'] = True
+                self._stream_seq += 1
+                request = self._client.build_request('rrext_process', arguments=arguments, token=self._token)
+                response = await self._client.request(request)
+            if self._client.did_fail(response):
+                failed = dict(response)
+                failed['message'] = response.get('message') or 'Failed to write to a data pipe.'
+                raise PipeException(failed)
+
         async def write_streamed(self, buffer: bytes) -> None:
             """
             Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
@@ -503,6 +548,7 @@ class DataMixin(DAPClient):
                     # The caller's task is ending and cannot wait here: the cancel is sent on its own
                     task = asyncio.ensure_future(self._cancel_interrupted())
                     task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                    self._pending_cancel = task
                 else:
                     await self._cancel_interrupted()
                 raise
@@ -515,6 +561,18 @@ class DataMixin(DAPClient):
                 await self.cancel()
             except Exception:
                 pass  # The pipe may already have ended; the stream's own error is what the caller gets
+
+        async def _close_interrupted(self) -> None:
+            """Cancel and close the pipe after a cancelled send; cleanup errors change nothing."""
+            pending, self._pending_cancel = self._pending_cancel, None
+            if pending is not None:
+                await asyncio.gather(pending, return_exceptions=True)
+            else:
+                await self._cancel_interrupted()
+            try:
+                await self.close()
+            except Exception:
+                pass  # Ignore cleanup errors
 
         async def close(self) -> PIPELINE_RESULT:
             """
@@ -930,6 +988,12 @@ class DataMixin(DAPClient):
                 await pipe.write(buffer)
             return await pipe.close()
 
+        except asyncio.CancelledError:
+            # The caller's task is ending and cannot wait here: cancel and close on their own
+            if pipe.is_opened and not pipe._closed:
+                task = asyncio.ensure_future(pipe._close_interrupted())
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            raise
         except Exception:
             # Clean up pipe on any error
             if pipe.is_opened:

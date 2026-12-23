@@ -166,10 +166,8 @@ class FaceDetectorLoader(BaseLoader):
 
         stub_matplotlib_pyplot()
         try:
-            # mediapipe pulls matplotlib, which aborts the engine's FreeType when the
-            # contract-check env imports it directly (no pyplot stub there) — so ignore.
-            from mediapipe.tasks import python as mp_python  # contract-check: ignore
-            from mediapipe.tasks.python import vision as mp_vision  # contract-check: ignore
+            from mediapipe.tasks import python as mp_python
+            from mediapipe.tasks.python import vision as mp_vision
 
             options = mp_vision.FaceDetectorOptions(
                 base_options=mp_python.BaseOptions(model_asset_path=model_path),
@@ -228,7 +226,7 @@ class FaceDetectorLoader(BaseLoader):
     def inference(model: Any, preprocessed: Dict[str, Any], metadata: Optional[Dict] = None, **kwargs) -> Any:
         """Detect the faces of each image, one call at a time on the detector; coordinates in each image's pixels."""
         import numpy as np
-        import mediapipe as mp  # contract-check: ignore — see _build_detector
+        import mediapipe as mp
 
         bundle = model.model_obj if hasattr(model, 'model_obj') else model
         items = []
