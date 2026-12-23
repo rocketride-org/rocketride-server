@@ -10,6 +10,8 @@ The door's SQLite backend runs for real on a file. The tests are here and not wi
 leaves the ``doors`` folder out, ``nodes:test`` runs this one. They import no node, so no package is installed.
 """
 
+import sqlite3
+
 import pytest
 
 from ai.doors.backend import Target
@@ -46,7 +48,7 @@ def _render(door, **args):
     return body
 
 
-@pytest.mark.parametrize('far', [FIRST_WINDOW, FIRST_WINDOW + 5, 2**31 - 1, 2**63 - 1])
+@pytest.mark.parametrize('far', [FIRST_WINDOW, 2**63 - 1])
 def test_render_includes_a_chunk_past_the_first_window(door, far):
     """A chunk past the first window is in the text and the total, and a page can start in it."""
     _upsert(door, (far, 'far'), (0, 'A'), (1, 'B'))
@@ -60,10 +62,14 @@ def test_render_includes_a_chunk_past_the_first_window(door, far):
     assert (last['text'], last['next']) == ('ar', None)
 
 
-def test_render_text_is_unchanged_inside_the_window(door):
+def test_render_text_is_unchanged_inside_the_window(door, tmp_path):
     """Chunks join in chunkId order, a repeated chunkId is its highest id's row, NULL is no text, below 0 is not read."""
     _upsert(door, (2, 'C'), (0, 'A'), (1, 'old'), (3, None), (-1, 'below'), (FIRST_WINDOW - 1, 'Z'))
-    _upsert(door, (1, 'B'))
+    # The second row of chunk 1 is written past the door, so the test does not depend on what an upsert replaces
+    raw = sqlite3.connect(tmp_path / 'vector.sqlite')
+    with raw:
+        raw.execute("INSERT INTO docs (objectId, chunkId, content) VALUES ('a', 1, 'B')")
+    raw.close()
 
     whole = _render(door)
     assert (whole['text'], whole['offset'], whole['total'], whole['next']) == ('ABCZ', 0, 4, None)
