@@ -21,7 +21,7 @@ it. Apps import from the barrel, `shared/explorer`.
 |---|---|
 | `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
 | `endpointFromChoice` | The endpoint of a `PipePicker` choice. |
-| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. `client` is the `tool` and `interfaces` slice of `RocketRideClient`. |
+| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. `client` is the `tool`, `interfaces` and `pipe` slice of `RocketRideClient`. |
 
 Session options: `addressFor(key)` returns the address an endpoint answers on
 now (a revived direct connection gets a new control id); `reviveFor(key)`
@@ -141,6 +141,14 @@ re-announces it. Mount `LiveRegion` once per app. Errors belong in the
 shell's `Banner`, which announces assertively.
 
 `StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
+
+## Sending files
+
+`explorer/pipe/send.ts` sends a file to a pipeline's source:
+`sendFile(client, address, file, params, callbacks, signal?)` streams it over
+one pipe, reports the bytes sent and stops when `signal` is aborted, and `runLimited(items, limit, task)` runs several
+at once. The Playground and Vector Explorer use both. It is not in the barrel: import it by its
+path, `shared/explorer/pipe/send`.
 
 ## Tests
 

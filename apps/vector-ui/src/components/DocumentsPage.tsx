@@ -8,7 +8,8 @@
  * time, beside the folders they were stored under. It reads when it opens (and
  * after a reconnect or an edit), on Previous and Next, on a choice of folder
  * and on Refresh, never on a timer. A click or Enter on a row opens the
- * document's chunks; its box stages the document for the trash.
+ * document's chunks; its box stages the document for the trash. Files are
+ * uploaded above the list.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -25,7 +26,9 @@ import FolderRail from './FolderRail';
 import Page from './Page';
 import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
 import StagedRemovals from './StagedRemovals';
-import { useWriteAccess } from './useWriteAccess';
+import UploadPanel from './UploadPanel';
+import { useUploads } from './useUploads';
+import { useFeeds, useWriteAccess } from './useWriteAccess';
 
 const styles = {
 	body: { display: 'flex', gap: 16, height: '100%' } as CSSProperties,
@@ -42,7 +45,7 @@ const holds = (doc: VectorDocument, words: string): boolean => [doc.parent ?? ''
  *
  * @param props.conn - The saved connection.
  * @param props.turn - The writes so far: another one reads the page and the folders again.
- * @param props.onChanged - Called after documents moved to the trash.
+ * @param props.onChanged - Called after documents moved to the trash, or were uploaded.
  */
 const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged: () => void }> = ({ conn, turn, onChanged }) => {
 	// The path chosen in the rail; undefined for all documents.
@@ -56,6 +59,8 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 	const [opened, setOpened] = useState<VectorDocument | null>(null);
 
 	const { access, ask } = useWriteAccess(conn);
+	const { feeds, askFeeds } = useFeeds(conn);
+	const uploads = useUploads(conn, onChanged);
 	// In the order they were staged. They stay while other pages, folders and tabs are shown.
 	const [staged, setStaged] = useState<VectorDocument[]>([]);
 	const [moving, setMoving] = useState(false);
@@ -64,6 +69,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 
 	useSaid(page, turn, saidOf);
 
+	const known = useMemo(() => new Set([...(page?.documents ?? []).map((doc) => doc.parent ?? ''), ...(folders.page?.paths ?? [])]), [page, folders.page]);
 	const words = filter.trim().toLowerCase();
 	const documents = useMemo(() => (page?.documents ?? []).filter((doc) => holds(doc, words)), [page, words]);
 
@@ -106,7 +112,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 			<EmptyState
 				icon={<VectorIcon />}
 				title="No documents"
-				description="Send files to the source of this pipeline that feeds the store, such as its dropper, then press Refresh."
+				description={feeds && 'sources' in feeds && feeds.sources.length > 0 && access !== 'read-only' ? 'Upload files above.' : 'Send files to the source of this pipeline that feeds the store, such as its dropper, then press Refresh.'}
 			/>
 		);
 	} else if (page) {
@@ -139,7 +145,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 			actions={isConnected && (
 				<>
 					{page && page.total > 0 && <Pager label="Document pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || moving} onGo={go} />}
-					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={() => { again(); folders.again(); ask(); setRefreshed((n) => n + 1); }}>{error ? 'Try again' : 'Refresh'}</Button>
+					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={() => { again(); folders.again(); ask(); askFeeds(); setRefreshed((n) => n + 1); }}>{error ? 'Try again' : 'Refresh'}</Button>
 				</>
 			)}
 		>
@@ -158,6 +164,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 					)}
 					<div style={styles.list}>
 						{error && <Banner variant="error">{error}</Banner>}
+						<UploadPanel feeds={feeds} access={access} uploads={uploads} known={known} />
 						{content}
 						<StagedRemovals conn={conn} staged={staged} access={access} round={turn + refreshed} moving={moving} onMoving={setMoving} onUnstage={unstage} onMoved={moved} onChanged={onChanged} />
 					</div>
