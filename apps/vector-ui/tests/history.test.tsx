@@ -226,6 +226,22 @@ describe('a deleted connection', () => {
 		assert.deepEqual(stored(), { v1: ['One?'] });
 	});
 
+	it('keeps its questions until the delete is written, and for good when that fails', async () => {
+		files[HISTORY] = { v1: [entry('a', 'One?')], v2: [entry('c', 'Three?')] };
+		await open('Copy');
+		const write = hold(`write ${LIST}`);
+		await press('Delete Copy');
+		await press('Delete');
+		assert.deepEqual(stored(), { v1: ['One?'], v2: ['Three?'] }, 'the write is still on its way');
+		await act(() => write.fail(new Error('disk full')));
+		assert.match(text(), /"Copy" could not be deleted: disk full/);
+		assert.deepEqual(questions(), ['Three?']);
+		assert.deepEqual(stored(), { v1: ['One?'], v2: ['Three?'] });
+
+		await press('Delete');
+		assert.deepEqual(stored(), { v1: ['One?'] });
+	});
+
 	for (const [first, second] of [[LIST, HISTORY], [HISTORY, LIST]] as const) {
 		it(`only a deleted connection's go, when ${second} is read last`, async () => {
 			files[HISTORY] = { v1: [entry('a', 'One?')], gone: [entry('c', 'Three?')] };
