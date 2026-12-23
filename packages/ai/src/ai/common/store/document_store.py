@@ -275,6 +275,18 @@ class DocumentStoreBase(ABC):
         """
         raise NotImplementedError(f'{type(self).__name__} does not count documents')
 
+    def listDocumentsPage(
+        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """
+        Return listDocuments and countDocuments for one filter, as the list_documents tool needs them.
+
+        A driver whose one request answers both overrides this. A ValueError, here or in listDocuments,
+        is a listing the store refuses; the tool returns its text.
+        """
+        rows = self.listDocuments(parent=parent, offset=offset, limit=limit, deleted=deleted)
+        return rows, self.countDocuments(parent=parent, deleted=deleted)
+
     def removeTrashed(self, objectIds: List[str]) -> List[str]:
         """
         Delete, in one store operation, the rows of the given objects that are still in the trash.
@@ -1741,8 +1753,10 @@ class VectorStoreToolMixin:
         # One row past the page says whether a page follows; it comes from the
         # same read as the page, so it stays right when the count below and the
         # page disagree under concurrent writes.
-        rows = store.listDocuments(parent=parent, offset=offset, limit=limit + 1, deleted=deleted)
-        total = store.countDocuments(parent=parent, deleted=deleted)
+        try:
+            rows, total = store.listDocumentsPage(parent=parent, offset=offset, limit=limit + 1, deleted=deleted)
+        except ValueError as exc:
+            return {'success': False, 'error': f'list_documents: {exc}'}
         return {
             'success': True,
             'documents': rows[:limit],
@@ -1973,7 +1987,7 @@ class VectorStoreToolMixin:
                 },
                 'document_count': {
                     'type': ['integer', 'null'],
-                    'description': 'Active documents, or null on a store that does not list documents.',
+                    'description': 'Active documents, or null where the store does not or could not count them.',
                 },
                 'model': {'type': 'string', 'description': 'Embedding model name.'},
                 'vector_size': {'type': 'integer', 'description': 'Embedding vector dimension.'},
@@ -2001,7 +2015,13 @@ class VectorStoreToolMixin:
                 # The base refuses a collection without exactly one control row;
                 # stats still answers with the counts and leaves the two empty.
                 warning(f"{self._vectordb_server_name()}.stats: the collection's control row could not be read: {exc}")
-        document_count = store.countDocuments() if self._vectordb_supports_document_listing() else None
+        document_count = None
+        if self._vectordb_supports_document_listing():
+            try:
+                document_count = store.countDocuments()
+            except Exception as exc:  # noqa: BLE001 - by driver
+                # An extra beside the counts below, and the dearest of them: too large a collection must not fail stats
+                warning(f'{self._vectordb_server_name()}.stats: the documents could not be counted: {exc}')
 
         return {
             'success': True,
