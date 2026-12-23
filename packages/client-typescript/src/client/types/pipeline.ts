@@ -262,13 +262,13 @@ export interface PipeInterfaceNode {
  */
 export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
 
-/** One store of a pipeline, as the data of one source reaches it. */
+/** One store node of a pipeline, as the data of one source is wired to it. */
 export interface PipeSourceStore {
 	/** The store's component id. */
 	nodeId: string;
 	/**
 	 * The store's own input lanes that the source's data arrives on:
-	 * `documents` adds to it, `questions` only searches it.
+	 * `documents` is the one for adding, `questions` the one for searching.
 	 */
 	lanes: string[];
 }
@@ -298,12 +298,14 @@ export interface PipeSource {
 	/** The lanes its service declares on `_source`, in its order. */
 	lanes: string[];
 	/**
-	 * The stores that what is sent to it arrives at, through any number of
-	 * nodes, in the pipeline's order; empty when it feeds none, so what is
-	 * sent to it is kept nowhere. A store it reaches only as an agent's tool
-	 * is not listed: that is a call, not its data. Absent when the server
-	 * did not say (one that predates it, or a pipeline it could not follow):
-	 * not known, which is not the same as none.
+	 * The store nodes (catalog classType `store`, the File Store included)
+	 * its data is wired to, through any number of nodes, in the pipeline's
+	 * order. Read from the wiring: no proof that anything was stored, since a
+	 * store can take its input and write nothing. Empty when it is wired to
+	 * none; another node may still keep the data. A store it reaches only as
+	 * an agent's tool is not listed: that is a call, not its data. Absent
+	 * when the server did not say (one that predates it, or a node on the way
+	 * that its catalog cannot describe): not known, not the same as none.
 	 */
 	stores?: PipeSourceStore[];
 }

@@ -51,10 +51,11 @@
 # ``scan``; a service that declares none is a scan, ``source_kind``); ``entry``
 # is how a request reaches it (``tool`` for a source that hosts tools or is
 # one, else ``data``); ``lanes`` are the lanes it declares on ``_source``.
-# ``stores`` is the one fact read from the wiring: the stores what is sent
-# to the source ends up in. A file sent to a source that feeds no store
-# completes like any other and is stored nowhere, with no error to show, so
-# a front end that offers an upload has to know before (``_stores_reached``).
+# ``stores`` is the one fact read from the wiring: the store nodes (catalog
+# classType ``store``) its data is wired to. A file sent to a source that is
+# wired to none completes like any other, with no error to show, so a front
+# end that offers an upload has to know before (``_stores_reached``). It is
+# wiring and no promise: a store can take its input and write nothing.
 # The same kind decides what takes a schedule or a run-now
 # (``schedule_refusal``): never a request source, a listener's schedule only
 # with a run window, and never a component that is no source at all.
@@ -65,7 +66,7 @@
 # engine to walk with leaves ``stores`` out.
 # =============================================================================
 
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from .address import build_address
 
@@ -91,6 +92,9 @@ CONST_TOOL_CLASS_TYPE = 'tool'
 
 #: The classType word of a store (a node that keeps documents).
 CONST_STORE_CLASS_TYPE = 'store'
+
+#: The lane under which a service declares what comes out of it as a source.
+CONST_SOURCE_LANE = '_source'
 
 #: The ways work reaches a source, as a service declares them.
 SOURCE_KINDS = ('request', 'listener', 'scan')
@@ -250,7 +254,7 @@ def _declares_source(component: Mapping[str, Any], entry: Mapping[str, Any]) -> 
     if CONST_SOURCE_CLASS_TYPE in _class_types(entry) or entry.get('sourceKind') in SOURCE_KINDS:
         return True
     lanes = entry.get('lanes')
-    if isinstance(lanes, Mapping) and '_source' in lanes:
+    if isinstance(lanes, Mapping) and CONST_SOURCE_LANE in lanes:
         return True
     config = component.get('config')
     return isinstance(config, Mapping) and str(config.get('mode')).lower() == 'source'
@@ -371,86 +375,96 @@ def _source_lanes(entry: Optional[Mapping[str, Any]]) -> List[str]:
     lanes = entry.get('lanes')
     if not isinstance(lanes, Mapping):
         return []
-    declared = lanes.get('_source')
+    declared = lanes.get(CONST_SOURCE_LANE)
     if not isinstance(declared, (list, tuple)):
         return []
     return [lane for lane in declared if isinstance(lane, str) and lane]
 
 
-async def _store_components(components: Any, lookup: CatalogLookup) -> List[Mapping[str, Any]]:
+def _wiring_of(components: Any) -> Optional[Dict[str, List[Tuple[str, str]]]]:
     """
-    The components of a pipeline that are stores: ``store`` is among their catalog classTypes.
+    The data connections of a pipeline, by the component they leave.
 
     Args:
         components: The pipeline's ``components`` list.
-        lookup: One async catalog lookup, provider -> entry.
 
     Returns:
-        Those with an id and a provider, in the pipeline's order.
+        ``{from: [(lane, to), ...]}``; None when two components have one id,
+        since a connection then does not say which of them it means.
     """
-    stores: List[Mapping[str, Any]] = []
+    wiring: Dict[str, List[Tuple[str, str]]] = {}
+    ids: Set[str] = set()
     for component in components:
-        if not isinstance(component, Mapping) or not component.get('id') or not component.get('provider'):
+        node_id = component.get('id') if isinstance(component, Mapping) else None
+        if not node_id:
             continue
-        if CONST_STORE_CLASS_TYPE in _class_types(await lookup(str(component['provider']))):
-            stores.append(component)
-    return stores
+        if str(node_id) in ids:
+            return None
+        ids.add(str(node_id))
+        for edge in component.get('input') or []:
+            if isinstance(edge, Mapping) and edge.get('from'):
+                wiring.setdefault(str(edge['from']), []).append((str(edge.get('lane') or ''), str(node_id)))
+    return wiring
 
 
 def _stores_reached(
-    pipeline: Mapping[str, Any], source_id: str, stores: List[Mapping[str, Any]]
+    source_id: str,
+    wiring: Mapping[str, List[Tuple[str, str]]],
+    entries: Mapping[str, Optional[Mapping[str, Any]]],
 ) -> Optional[List[Dict[str, Any]]]:
     """
-    The stores that the data sent to one source arrives at, and the lanes it arrives on.
+    The store nodes the data of one source is wired to, and the lanes it arrives on.
 
-    The engine's own walk (``component_checks.reached_ids``) over the data
-    connections alone, on any lane. That walk also takes in every node a
-    member invokes over a control connection, since a start builds those
-    too. A control connection is a call, with arguments of its own: nothing
-    the source is sent goes along it, so a store that is only an agent's
-    tool is not reached. The walk is therefore given the pipeline without
-    its control connections. The lanes are the store's own inputs, so a
-    source that adds to a store (``documents``) is told from one that only
-    searches it (``questions``).
+    Follows lanes, not nodes. A service's ``lanes`` say what comes out for
+    each lane that goes in, so what enters a shared node on ``documents``
+    does not leave it on ``questions``, and two sources that share a node are
+    told apart. (The engine's walk, ``component_checks.reached_ids``, answers
+    another question: which nodes a start builds.) Control connections are
+    not followed: they are calls, with arguments of their own, and nothing
+    the source is sent goes along one.
+
+    Where the catalog does not say what a node on the way does with the data,
+    the answer is not known, and it is never given in part: a node of an
+    unknown provider may be a store, or feed one.
 
     Args:
-        pipeline: The pipeline spec; left as it is.
         source_id: The source component's id.
-        stores: The pipeline's stores (``_store_components``).
+        wiring: The pipeline's data connections (``_wiring_of``).
+        entries: Each component's catalog entry by id, in the pipeline's
+            order; None for a provider the catalog does not know.
 
     Returns:
-        ``[{nodeId, lanes}]`` in the pipeline's order, each lane once in the
-        store's order; or None when the wiring could not be followed (no
-        engine in this process, or a pipeline the engine refuses), which is
-        not the same as reaching none.
+        ``[{nodeId, lanes}]`` in the pipeline's order, the lanes in the order
+        the store declares them; None when it is not known.
     """
-    # Step 1: with no store to look for there is nothing to walk
-    if not stores:
-        return []
-
-    # Step 2: the engine's walk, over the data connections alone. It always holds the source it starts from, so a
-    # set without it is the answer for a pipeline the walk refused
-    from .component_checks import reached_ids
-
-    data_only = [
-        {key: value for key, value in component.items() if key != 'control'}
-        if isinstance(component, Mapping)
-        else component
-        for component in pipeline.get('components') or []
+    arrived: Dict[str, Set[str]] = {}
+    pending = [(source_id, CONST_SOURCE_LANE)]
+    seen = set(pending)
+    while pending:
+        node_id, lane = pending.pop()
+        edges = wiring.get(node_id, [])
+        entry = entries.get(node_id)
+        declared = entry.get('lanes') if isinstance(entry, Mapping) else None
+        declared = declared if isinstance(declared, Mapping) else {}
+        if lane not in declared:
+            # A source without connections sends its data nowhere, whatever it is; any other node took it in already
+            if lane == CONST_SOURCE_LANE and not edges:
+                continue
+            return None
+        if lane != CONST_SOURCE_LANE:
+            arrived.setdefault(node_id, set()).add(lane)
+        leaves_on = {out for outs in declared.values() for out in outs or []}
+        for out, target in edges:
+            if out not in leaves_on:
+                return None
+            if out in (declared[lane] or []) and (target, out) not in seen:
+                seen.add((target, out))
+                pending.append((target, out))
+    return [
+        {'nodeId': node_id, 'lanes': [lane for lane in entry['lanes'] if lane in arrived[node_id]]}
+        for node_id, entry in entries.items()
+        if node_id in arrived and entry and CONST_STORE_CLASS_TYPE in _class_types(entry)
     ]
-    reached = reached_ids({**pipeline, 'components': data_only}, [source_id])
-    if not reached or source_id not in reached:
-        return None
-
-    # Step 3: the lanes on which each reached store is fed by a reached component
-    found: List[Dict[str, Any]] = []
-    for store in stores:
-        if store['id'] not in reached:
-            continue
-        inputs = [edge for edge in store.get('input') or [] if isinstance(edge, Mapping)]
-        lanes = [str(edge.get('lane') or '') for edge in inputs if edge.get('from') in reached]
-        found.append({'nodeId': str(store['id']), 'lanes': list(dict.fromkeys(lanes))})
-    return found
 
 
 async def pipe_sources(
@@ -460,7 +474,7 @@ async def pipe_sources(
     lookup: CatalogLookup,
 ) -> SourceMap:
     """
-    What each source of one pipeline spec is, from its provider's declaration, and the stores it reaches.
+    What each source of one pipeline spec is, from its provider's declaration, and the stores it is wired to.
 
     The same components ``pipe_interfaces`` puts under their own address,
     by the same rule (the catalog's ``source`` classType, or the spec's
@@ -479,11 +493,16 @@ async def pipe_sources(
         title, else the display name; a source whose provider the catalog
         does not know is a ``scan`` entered by ``data`` with no lanes.
         ``stores`` is ``[{nodeId, lanes}]`` (``_stores_reached``), absent when
-        the wiring could not be followed.
+        it is not known.
     """
     sources: SourceMap = {}
     components = pipeline.get('components') or []
-    stores = await _store_components(components, lookup)
+    wiring = _wiring_of(components)
+    entries = {
+        str(component['id']): await lookup(str(component.get('provider') or ''))
+        for component in components
+        if isinstance(component, Mapping) and component.get('id')
+    }
 
     for component in components:
         # Step 1: only addressable source components
@@ -493,7 +512,7 @@ async def pipe_sources(
         provider = str(component.get('provider') or '')
         if not node_id or not provider:
             continue
-        entry = await lookup(provider)
+        entry = entries[node_id]
         class_types = _class_types(entry)
         if not _is_source(component, class_types):
             continue
@@ -511,8 +530,8 @@ async def pipe_sources(
             'lanes': _source_lanes(entry),
         }
 
-        # Step 3: the stores its data arrives at; left out when that is not known, never reported as none
-        reached = _stores_reached(pipeline, node_id, stores)
+        # Step 3: the stores its data is wired to; left out when that is not known, never reported as none
+        reached = None if wiring is None else _stores_reached(node_id, wiring, entries)
         if reached is not None:
             sources[address]['stores'] = reached
 

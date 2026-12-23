@@ -2781,8 +2781,8 @@ export class RocketRideClient extends DAPClient {
 	 * (`acme.docBrain`, the default source). A front end filters with plain
 	 * equality on the classType word: `chat`, `dropper`, `database`.
 	 * `sources` says what each source is (its kind, entry, title and lanes),
-	 * from its service's declaration, by the same address, and which stores
-	 * what is sent to it arrives at (`stores`).
+	 * from its service's declaration, by the same address, and which
+	 * store nodes its data is wired to (`stores`).
 	 *
 	 * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
 	 *                  `submit()`, and the map covers the whole pipe whichever source is named.
