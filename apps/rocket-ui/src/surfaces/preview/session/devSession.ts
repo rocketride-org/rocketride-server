@@ -49,7 +49,7 @@
  *    takes the hot path (single re-import + performReactRefresh) so state
  *    survives.
  *  - The FEEDS: console/errors (preview forwarding + build output) and
- *    watch status ('building' / 'ok' / 'error'+reason) with replayed
+ *    watch status ('building' / 'ok' / 'held' / 'error'+reason) with replayed
  *    backlogs, mirroring the VSCode host's feed contract.
  *  - DEPENDENCIES: package.json deps resolved through the lock map +
  *    fetch-and-rewrite loader; undeclared imports surface as Monaco
@@ -66,6 +66,8 @@ import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
 import { AGENT_ORIGIN, markBuildWrite, onBootCard } from 'shared/modules/agent/toolkits/filesystem';
+import { findAgentHost } from 'shared/modules/agent/host';
+import { agentBootLetThrough } from 'shared/modules/agent/toolkits/approval';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -249,6 +251,16 @@ export function findAgentOpenedSession(view: Workspace['view'], folder: string):
 // and no approved build, such a session builds nothing (HELD_MESSAGE) until a live agent turn's approval
 // reaches it (check_app's catch-up, or a show_view that holds the folder again) or the user's own Reload
 // preview (approveByUser), which builds and makes that builder the user's from then on.
+//
+// Two things let a build from the files go on without asking, and neither runs code no approval let run:
+//  - Nothing new: the folder is exactly as its approved build read it (ApprovedBuild.versions), so the build
+//    links that approved build instead (buildOnce). A new session of the folder (a re-scan's) shows it so.
+//  - The chat's standing approval (AgentOpenedFolder.auto): a live turn's boot approval of the folder that the
+//    settings let through with no card (Auto; never the appUse grant alone, bootLetThrough). It lasts while the
+//    document stays open and the settings still let it through when the build asks; it covers exactly the
+//    versions that approval saw, and later agent writes only as a live turn's approval answers again for them
+//    (extendAutoApproval). Writes carry no chat id (AGENT_ORIGIN is every chat's), so a turn that has ended,
+//    or a later turn of the same chat with no show_view of the folder, never extends it.
 
 /** A build a session let through: each module's emitted, uninstrumented source, and the dependencies it linked against. */
 interface ApprovedBuild {
@@ -264,6 +276,12 @@ interface ApprovedBuild {
 	readonly typeSources: ReadonlyMap<string, string>;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
+	/**
+	 * The folder's versions (folderVersions) the approval saw, moved to the lock file the build wrote right after
+	 * it (settleDeps): a later build from a folder still at them would run nothing new, so it links this build.
+	 * Null for a build no approval gated (a session that asks none).
+	 */
+	readonly versions: ReadonlyMap<string, number> | null;
 }
 
 /** The dependencies a build resolved (resolveDeps), right before its boot card or after its approval, and what they were resolved from. */
@@ -283,6 +301,23 @@ interface AgentOpenedFolder {
 	confirm: () => Promise<void>;
 	/** The folder's last approved build, whichever of its sessions made it. */
 	approved: ApprovedBuild | null;
+	/**
+	 * The chat's standing approval: the folder's versions (folderVersions) a live turn's boot approval let run
+	 * when the settings let it through with no card (bootLetThrough); null until one did. A build from a folder
+	 * still at them asks nothing while the settings still let it through (confirmFiles). The last release drops it.
+	 */
+	auto: ReadonlyMap<string, number> | null;
+}
+
+/**
+ * Whether the approval settings let a boot approval of the agent's code through with no card now, by the
+ * approvals' own rule for it (agentBootLetThrough): Auto does; the appUse grant never covers code the agent
+ * wrote, so Ask with that grant on still asks. The settings are the page's, one for every chat. With no agent
+ * host, or one with no approval settings, nothing is let through.
+ */
+function bootLetThrough(): boolean {
+	const prefs = findAgentHost()?.approvals?.run.read();
+	return prefs !== undefined && agentBootLetThrough(prefs);
 }
 
 /** The agent-opened folders, per workspace view, so another team's same-named folder is never one. */
@@ -309,7 +344,7 @@ export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, 
 	if (record) {
 		record.holds += 1;
 		record.confirm = confirm;
-	} else folders.set(folder, { holds: 1, confirm, approved: null });
+	} else folders.set(folder, { holds: 1, confirm, approved: null, auto: null });
 	let held = true;
 	return () => {
 		if (!held) return;
@@ -339,7 +374,7 @@ export function isAgentOpenedBuilder(view: Workspace['view'], folder: string): b
 /**
  * What a held builder shows when it has no approval to ask for a build from the files, and what a builder
  * the user opened shows once it holds a change the agent wrote (holdsAgentChanges); the preview area offers
- * the Reload preview action beside it.
+ * the Reload preview action beside it. The watch state is then `held` (waiting for the user), not `error`.
  */
 export const HELD_MESSAGE = 'Rocket changed this app. Reload preview to run it.';
 
@@ -372,7 +407,7 @@ const ICON_MAX_CHARS = 128 * 1024;
 
 /** What settled() saw when it resolved. */
 export interface SettleState {
-	/** The watch status then: `error` means the latest build failed. */
+	/** The watch status then: `error` means the latest build failed; `held`, that it waits for the user's Reload preview. */
 	readonly watch: WatchStatus;
 	/** Whether the shell had loaded the latest link's descriptor (React commits next). */
 	readonly loaded: boolean;
@@ -800,7 +835,7 @@ export class WebDevSession {
 	private showHeldForUser(): void {
 		this.unbuilt = true;
 		this.awaiting = true;
-		this.setWatch({ state: 'error', reason: HELD_MESSAGE });
+		this.setWatch({ state: 'held', reason: HELD_MESSAGE });
 	}
 
 	/** Whether a preview realm is attached to a live session, so builds inject and the console and errors feeds are live. */
@@ -822,7 +857,8 @@ export class WebDevSession {
 	/**
 	 * Resolves when the preview shows the latest work: no file change is being adopted, no build runs or
 	 * waits, and the shell has loaded the latest link's descriptor. A hot swap needs no load. A failed
-	 * build loads nothing, so it settles at once with watch `error`.
+	 * build loads nothing, so it settles at once with watch `error`; so does one held for the user's Reload
+	 * preview, with watch `held`.
 	 *
 	 * Reliable right after an agent write: the write queues its change notification before its promise
 	 * resolves, and onFsChange counts the adoption, so the count is up before a later call can ask. The
@@ -853,9 +889,9 @@ export class WebDevSession {
 		});
 	}
 
-	/** Nothing being adopted, nothing building or queued, and the latest link loaded (or the build failed, which loads nothing). */
+	/** Nothing being adopted, nothing building or queued, and the latest link loaded (or the build failed or is held, which loads nothing). */
 	private isSettled(): boolean {
-		return this.adoptions.size === 0 && !this.building && !this.buildQueued && (this.showsLatestLink() || this.watchStatus.state === 'error');
+		return this.adoptions.size === 0 && !this.building && !this.buildQueued && (this.showsLatestLink() || this.watchStatus.state === 'error' || this.watchStatus.state === 'held');
 	}
 
 	/** Whether the shell has loaded the latest link, in the document the preview shows now. */
@@ -1072,6 +1108,35 @@ export class WebDevSession {
 			this.poke();
 		});
 		this.adoptions.add(adoption);
+		// step: the agent's write under the agent's builder may join the chat's standing approval while its turn is live
+		if (this.held && origin === AGENT_ORIGIN) void this.extendAutoApproval();
+	}
+
+	/**
+	 * Has the chat's standing approval of the folder (AgentOpenedFolder.auto) cover the agent's write that just
+	 * landed: while the settings let a boot approval through with no card, and every path that moved since the
+	 * standing approval was last written by the agent, it asks the folder's boot approval again. Only a live turn
+	 * answers it (the turn that ended refuses at once, with no card), so a write joins only when it was made while
+	 * the approving chat's turn ran; once answered, with the folder unchanged and the settings still letting it
+	 * through, the standing approval moves to the folder as it is now. Writes carry no chat id, so this is the
+	 * nearest the builder can tie a write to that chat.
+	 */
+	private async extendAutoApproval(): Promise<void> {
+		const view = this.workspace.view;
+		const record = agentOpenedFolder(view, this.folder);
+		if (!record?.auto || !bootLetThrough()) return;
+		const seen = this.folderVersions();
+		const from = record.auto;
+		for (const path of new Set([...from.keys(), ...seen.keys()])) {
+			if (from.get(path) !== (seen.get(path) ?? view.version(path)) && view.lastWriter(path) !== AGENT_ORIGIN) return;
+		}
+		try {
+			await record.confirm();
+		} catch {
+			return;
+		}
+		if (this.disposed || agentOpenedFolder(view, this.folder) !== record || record.auto !== from || !bootLetThrough() || !this.unchangedSince(seen)) return;
+		record.auto = seen;
 	}
 
 	/**
@@ -1237,7 +1302,9 @@ export class WebDevSession {
 	 * @returns The folder's versions the approval saw, for the build to compare once it has read the files;
 	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
 	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
-	 *   HELD_MESSAGE, and the preview area offers the user's own Reload preview (approveByUser).
+	 *   HELD_MESSAGE with the watch `held`, and the preview area offers the user's own Reload preview (approveByUser).
+	 *   With the folder exactly as the chat's standing approval saw it (AgentOpenedFolder.auto) and the settings
+	 *   still letting it through, nothing is asked: what is read is what that approval let run.
 	 * @param beforeCard - Runs right before the approval shows a card for the folder (onBootCard); not at all
 	 *   when no card shows.
 	 */
@@ -1245,11 +1312,18 @@ export class WebDevSession {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			const seen = this.folderVersions();
-			const confirm = this.nextConfirm ?? agentOpenedFolder(this.workspace.view, this.folder)?.confirm;
+			const record = agentOpenedFolder(this.workspace.view, this.folder);
+			// step: the settings are read again now: a switch to Ask, or the grant withdrawn, ends the standing approval
+			if (this.held && this.nextConfirm === null && record?.auto && bootLetThrough() && this.unchangedSince(record.auto)) {
+				// step: `seen` becomes the standing approval's map, as after a confirmation below, so the build's lock write (settleDeps) moves both
+				record.auto = seen;
+				return seen;
+			}
+			const confirm = this.nextConfirm ?? record?.confirm;
 			if (!confirm) {
 				this.unbuilt = true;
 				this.awaiting = !this.showsAnyLink();
-				this.setWatch({ state: 'error', reason: HELD_MESSAGE });
+				this.setWatch({ state: 'held', reason: HELD_MESSAGE });
 				return null;
 			}
 			const off = beforeCard ? onBootCard(this.workspace.view, `apps/${this.folder}`, beforeCard) : () => undefined;
@@ -1267,7 +1341,13 @@ export class WebDevSession {
 				off();
 			}
 			if (this.disposed) return null;
-			if (this.adoptions.size === 0 && this.unchangedSince(seen)) return seen;
+			if (this.adoptions.size === 0 && this.unchangedSince(seen)) {
+				// step: an approval the settings let through with no card is the chat's standing approval of what it saw;
+				// `seen` is the map the build's lock write moves (settleDeps), so that write stays inside it
+				const now = agentOpenedFolder(this.workspace.view, this.folder);
+				if (this.held && now && bootLetThrough()) now.auto = seen;
+				return seen;
+			}
 		}
 	}
 
@@ -1472,8 +1552,8 @@ export class WebDevSession {
 		// step: a reload of a session that does not re-render on its own links the last approved build, not the models.
 		// A reload queued while the first build waited on its approval, with no approved build yet and that approval
 		// still to ask (the first build reads again), is that build: it asks the same approval before it reads
-		const approved = this.approved;
-		const relink = this.relinkApproved && !(approved === null && this.nextConfirm !== null);
+		let approved = this.approved;
+		let relink = this.relinkApproved && !(approved === null && this.nextConfirm !== null);
 		this.relinkApproved = false;
 		if (relink && !approved) {
 			this.setWatch({ state: 'error', reason: 'The preview reloaded before any approved build of the app linked, so nothing is shown until the next approved check or use builds it.' });
@@ -1483,6 +1563,17 @@ export class WebDevSession {
 		if (!relink && this.heldForUser) {
 			this.showHeldForUser();
 			return;
+		}
+		// step: an agent-opened builder whose folder is exactly as its approved build read it (a re-scan's new session,
+		// a pass queued again) would run nothing new, so it links that build with nothing asked. Nothing unapproved
+		// runs: what is linked is the approved build itself, never the files, so even a change the comparison missed
+		// is not run. A catch-up's build (nextConfirm) still reads the files under its own approval
+		if (!relink && this.held && this.nextConfirm === null && approved?.versions) {
+			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
+			if (this.disposed) return;
+			approved = this.approved;
+			relink = approved !== null && approved.versions !== null && this.unchangedSince(approved.versions, [...approved.sources.keys(), ...approved.typeSources.keys()]);
+			if (relink) this.unbuilt = false;
 		}
 		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
 		// build included; so does a build a catch-up with an approval started (a hidden preview's check)
@@ -1546,7 +1637,7 @@ export class WebDevSession {
 				// again. The models are what was approved, so their imports' types are fetched now (acquireTypesOf)
 				if (!this.adoptsOnItsOwn) {
 					const typeSources = this.openSourceTexts();
-					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources });
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources, versions: confirmed });
 					this.acquireTypesOf(typeSources);
 				}
 			}
