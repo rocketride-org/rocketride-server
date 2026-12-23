@@ -33,7 +33,7 @@ export interface PagePosition {
 /** One list, read page by page. */
 export interface PagedRead<T> {
 	isConnected: boolean;
-	/** The last page read; undefined until one is. It stays while the next is read, and when that fails. */
+	/** The last page read; undefined until one is. It stays while the next is read, and when that fails, unless the failure ends it. */
 	page: T | undefined;
 	/** Why the last read failed, or empty. */
 	error: string;
@@ -52,9 +52,10 @@ export interface PagedRead<T> {
  * a newer request, or after the component is gone, is ignored.
  *
  * @param read - Reads the page at an offset; another function reads again at the same offset, so memoize it.
+ * @param ends - Whether a failure means the page read before no longer holds; the page then goes. Memoize it too.
  * @returns The page and the ways to move.
  */
-export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) => Promise<T>): PagedRead<T> {
+export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) => Promise<T>, ends?: (err: unknown) => boolean): PagedRead<T> {
 	const { client, isConnected } = useShellConnection();
 	// A new object is a new request, also for the same offset.
 	const [request, setRequest] = useState({ offset: 0 });
@@ -75,12 +76,13 @@ export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) =
 			},
 			(err: unknown) => {
 				if (!current) return;
+				if (ends?.(err)) setPage(undefined);
 				setError(err instanceof Error ? err.message : String(err));
 				setReading(false);
 			},
 		);
 		return () => { current = false; };
-	}, [client, isConnected, read, request]);
+	}, [client, isConnected, read, ends, request]);
 
 	const go = useCallback((offset: number) => setRequest({ offset }), []);
 	const again = useCallback(() => setRequest(({ offset }) => ({ offset })), []);

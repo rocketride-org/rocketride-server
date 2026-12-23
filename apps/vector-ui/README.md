@@ -60,11 +60,13 @@ number of chunks. **Previous** and **Next** move through the pages, with the
 rows shown and the total between them, such as `101–200 of 1,234`. Documents in
 the trash are not listed.
 
-The arrow keys move between the rows. A page is read when you open the tab, when you move to it and when you
-press **Refresh**; the tab does not poll. If documents are added or removed
-while you page, a row can show up twice or be passed over: **Refresh** reads the
-page again. If a page cannot be read, the tab shows why, with **Try again**, and
-keeps the rows it had.
+The arrow keys move between the rows. A path or ID that is cut off is whole in
+its tooltip. A page is read when you first open the tab, when you move to it and
+when you press **Refresh**; the tab does not poll, and going to another tab and
+back reads nothing. If documents are added or removed while you page, a row can
+show up twice or be passed over: **Refresh** reads the page again. If a
+page cannot be read, the tab shows why, with **Try again**, and keeps the rows
+it had.
 
 A store that cannot list its documents says so instead.
 
@@ -89,7 +91,10 @@ not hold what you type. It works on the loaded rows only, and says how many of
 them are left: it does not search the store, and another page may hold a match.
 
 Click a row, or press Enter on it, to read the document's chunks: a panel opens
-with their text, 20 to a page, in the order of their numbers. The text is shown
-as the store holds it; HTML and Markdown in it are not drawn. A document that
-was moved to the trash or removed since the page was read says so instead.
-Escape closes the panel.
+with the document's path and ID, and the text of its chunks, 20 to a page, in
+the order of their numbers. The text is shown as the store holds it; HTML and
+Markdown in it are not drawn. If the node refuses, for example because the
+document was moved to the trash or removed meanwhile, the panel shows only what
+the node says. If the call does not get through, it shows why and keeps the
+chunks it had. The node reads 10,000 chunks of a document at most, and the panel
+says when it stopped there. Escape closes the panel.

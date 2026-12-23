@@ -11,6 +11,7 @@
 
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { titleOf } from '../src/components/ChunkDrawer';
 import { getAnnouncement } from 'shared/explorer/a11y/announce';
 import { elementsUnder } from '../../../packages/shell/src/util/testDom';
 import type { FakeElement } from '../../../packages/shell/src/util/testDom';
@@ -31,7 +32,10 @@ const chunksOf = (total: number, more: Record<string, unknown> = {}) => ({ input
 let get: (call: ToolCall) => unknown;
 
 const panel = (): FakeElement | undefined => role('dialog')[0];
-const read = (): string => role('region')[0]!.textContent;
+/** What the drawer reads under the document's path and id. */
+const read = (): string => role('region')[0]!.textContent.slice(whose().length);
+/** The document's path and id. */
+const whose = (): string => role('region')[0]!.firstChild!.textContent;
 const offsets = (): unknown[] => callsOf('get').map((c) => c.input.offset);
 const alerts = (): string[] => role('alert').map((e) => e.textContent);
 /** Opens a document as the keyboard does. */
@@ -49,9 +53,11 @@ describe('a document\'s chunks', () => {
 		assert.deepEqual(callsOf('get'), []);
 		await enter(0);
 		assert.deepEqual(callsOf('get'), [{ address: 'acme.kb', nodeId: 'rrvector_1', tool: 'get', input: { object_id: 'id-a', offset: 0, limit: 20 } }]);
-		assert.equal(panel()!.getAttribute('aria-label'), '/files/a.txt');
+		assert.equal(panel()!.getAttribute('aria-label'), 'a.txt');
+		assert.equal(role('region')[0]!.getAttribute('aria-label'), 'Chunks of /files/a.txt');
+		assert.equal(whose(), '/files/a.txtObject ID: id-a');
 		assert.match(read(), /^Chunk 0id-a text 0\..*Chunk 19id-a text 19\.$/);
-		assert.match(panel()!.textContent, /id-a.*1–20 of 45/);
+		assert.match(panel()!.textContent, /1–20 of 45/);
 		assert.equal(getAnnouncement().text, 'Chunks 1–20 of 45.');
 	});
 
@@ -60,6 +66,7 @@ describe('a document\'s chunks', () => {
 		await click(role('row')[1]!);
 		assert.equal(callsOf('get')[0]!.input.object_id, 'id-b');
 		assert.equal(panel()!.getAttribute('aria-label'), 'id-b');
+		assert.equal(whose(), 'Object ID: id-b');
 	});
 
 	it('Next asks for the next offset, up to the last chunk, and Previous goes back', async () => {
@@ -97,7 +104,14 @@ describe('a document\'s chunks', () => {
 		get = chunksOf(10000, { truncated: true });
 		await openDocuments();
 		await enter(0);
-		assert.match(read(), /only the first 10,000 are shown/);
+		assert.match(read(), /stops at 10,000 chunks of a document, so this one may have more/);
+	});
+
+	it('does not say so of a document read whole', async () => {
+		get = chunksOf(10000);
+		await openDocuments();
+		await enter(0);
+		assert.doesNotMatch(read(), /may have more/);
 	});
 
 	it('Escape closes it and gives the focus back to the row', async () => {
@@ -110,6 +124,20 @@ describe('a document\'s chunks', () => {
 		await act(() => world.page.document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} } as { type: string }));
 		assert.ok(!panel());
 		assert.ok(world.page.document.activeElement === row);
+	});
+});
+
+describe('the title of the drawer', () => {
+	it('is the last part of the path, short enough for the header, with the file\'s ending', () => {
+		assert.equal(titleOf('/mnt/share/finance/Q3_2026_consolidated_financial_statement_final_signed_v2.pdf'), 'Q3_2026_consol…ed_v2.pdf');
+		assert.equal(titleOf('C:\\reports\\a.txt'), 'a.txt');
+		assert.equal(titleOf('/files/docs/'), 'docs');
+		assert.equal(titleOf('x'.repeat(24)), 'x'.repeat(24));
+	});
+
+	it('is short for a path of slashes and does not cut a character in two', () => {
+		assert.equal(titleOf('/'.repeat(300)), `${'/'.repeat(14)}…${'/'.repeat(9)}`);
+		assert.equal(titleOf('😀'.repeat(30)), `${'😀'.repeat(14)}…${'😀'.repeat(9)}`);
 	});
 });
 
@@ -148,6 +176,28 @@ describe('chunks that do not arrive', () => {
 		await press('Try again');
 		assert.deepEqual(offsets(), [0, 20, 20]);
 		assert.match(read(), /^Chunk 20/);
+	});
+
+	it('drops the chunks when the node refuses the next read, and they do not come back with a later failure', async () => {
+		await openDocuments();
+		await enter(0);
+		get = () => ({ success: false, error: 'it is in the trash' });
+		await press('Next');
+		assert.equal(read(), 'it is in the trash');
+		assert.equal(buttons('Next').length, 1, 'only the documents behind it still page');
+		assert.ok(world.page.document.activeElement === role('region')[0], 'the focus stays in the panel');
+		get = () => { throw new Error('connection lost'); };
+		await press('Try again');
+		assert.equal(read(), 'connection lost');
+	});
+
+	it('drops them too when the node\'s tools were turned off, and leaves the focus on the button pressed', async () => {
+		await openDocuments();
+		await enter(0);
+		get = () => { throw new Error('No handler found for tool "get" on node "rrvector_1"'); };
+		await press('Refresh');
+		assert.doesNotMatch(read(), /Chunk/);
+		assert.ok(world.page.document.activeElement === buttons('Try again').at(-1));
 	});
 
 	it('says Loading until they land, and that a page past the end holds none', async () => {
