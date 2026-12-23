@@ -70,8 +70,8 @@ its users typically want, so don't assume:
 | MCP server tools | `summary` | Assistants need replayable content to debug |
 | VS Code extension | `full` | Interactive debugging wants everything |
 
-A run recorded with `none` still has chapters and console output — but its
-traces are empty, which is the most common "why can't I replay this?" answer.
+A run whose chapter says `none` still has its chapter and console output — but its
+traces are usually empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 

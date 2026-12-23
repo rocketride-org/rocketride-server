@@ -308,12 +308,25 @@ Error IFilterInstance::close() noexcept {
         ccode = global->endObjectMetrics(pipeId, *object) || ccode;
     }
 
-    // Trace the object end for this binding - the response rides along
-    // from SUMMARY up
-    json::Value trace;
-    if (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY && object->response)
-        trace = object->response();
-    emitTrace("END", name, trace);
+    // Trace the object end for this binding - failed/cancelled objects
+    // report their error instead of a response the caller never received;
+    // otherwise the response rides along from SUMMARY up
+    if (traceLevel >= PIPELINE_TRACE_LEVEL::METADATA) {
+        json::Value trace;
+        const bool closeFailed = ccode && ccode.code() != Ec::PreventDefault;
+        if (object->objectFailed() || closeFailed) {
+            Error err =
+                object->objectFailed() ? object->completionCode() : ccode;
+            trace["result"] = err.code() == Ec::Cancelled ? "cancelled"
+                              : err.code() == Ec::Skipped ? "skipped"
+                                                          : "error";
+            trace["error"] = err.message();
+            trace["code"] = err.code().message().c_str();
+        } else if (traceLevel >= PIPELINE_TRACE_LEVEL::SUMMARY
+                   && object->response)
+            trace = object->response();
+        emitTrace("END", name, trace);
+    }
 
     return ccode;
 }

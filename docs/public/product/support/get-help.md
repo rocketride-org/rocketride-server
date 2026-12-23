@@ -97,8 +97,9 @@ no secret values, and nothing fills a `${...}` placeholder in a pipeline. See
 
 ### Why are my replayed traces empty?
 
-The run started with `pipelineTraceLevel: 'none'`: chapters and console
-output survive, traces don't. Start with `summary` (or `full` when
+The run started with `pipelineTraceLevel: 'none'`, and no request in it asked
+for a level of its own: chapters and console output survive, traces don't.
+Start with `summary` (or `full` when
 debugging). See [run logs](/clients/python/logs) and the
 [MCP replay tools](/connect/mcp/http/tools#replay-past-runs).
 

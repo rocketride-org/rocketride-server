@@ -48,6 +48,10 @@ def _no_rail_nodes(monkeypatch):
     monkeypatch.setattr(cmd_misc.node_store, 'resolve', resolve)
 
 
+#: A source for a pipeline whose test is about another of its nodes
+_HOOK = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {}}
+
+
 def _make_conn(*, account_info=None, server=None, connection_id=1):
     """Build a MiscCommands instance with __init__ bypassed."""
     conn = MiscCommands.__new__(MiscCommands)
@@ -504,7 +508,8 @@ async def test_on_rrext_validate_wraps_config_in_pipeline_envelope(monkeypatch):
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': config}})
 
     assert set(captured.keys()) == {'pipeline'}
-    assert captured['pipeline']['components'] == [{'id': 'webhook_1'}]
+    # A component without a config goes with the empty one a start gives it
+    assert captured['pipeline']['components'] == [{'id': 'webhook_1', 'config': {}}]
     assert captured['pipeline']['project_id'] == 'p1'
     assert captured['pipeline']['version'] == 1
 
@@ -532,7 +537,7 @@ async def test_on_rrext_validate_does_not_double_wrap_enveloped_config(monkeypat
 
     assert set(captured.keys()) == {'pipeline'}
     assert 'pipeline' not in captured['pipeline']
-    assert captured['pipeline']['components'] == [{'id': 'webhook_1'}]
+    assert captured['pipeline']['components'] == [{'id': 'webhook_1', 'config': {}}]
     assert captured['pipeline']['version'] == 1
 
 
@@ -621,7 +626,7 @@ async def test_on_rrext_validate_leaves_a_full_pipeline_alone(monkeypatch):
     )
 
     conn = _make_conn()
-    components = [{'id': 'webhook_1'}, {'id': 'llm_gemini_1'}]
+    components = [{'id': 'webhook_1', 'config': {}}, {'id': 'llm_gemini_1', 'config': {}}]
     await MiscCommands.on_rrext_validate(
         conn, {'arguments': {'pipeline': {'schema': 2, 'version': 1, 'components': components}}}
     )
@@ -2080,8 +2085,8 @@ async def test_on_rrext_validate_by_reference_answers_a_credential_error_without
     loaded = {
         'schema': 2,
         'name': 'P',
-        'source': 'db_1',
-        'components': [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'name': 'DB', 'config': {}}],
+        'source': 'hook_1',
+        'components': [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'name': 'DB', 'config': {}}, _HOOK],
     }
 
     async def resolve(conn, args):
@@ -2482,7 +2487,7 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
             conn._account_info = _user('user-2')
 
     connections.hook = signed_in_again
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2522,7 +2527,7 @@ async def test_on_rrext_validate_answers_the_keyring_across_a_refresh_but_not_ac
             conn._account_info = after
 
     connections.hook = refreshed
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2550,7 +2555,7 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
         return found
 
     monkeypatch.setattr(cmd_misc, 'check_credentials', checked_then_signed_in_again)
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2600,7 +2605,7 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_m
             conn._account_info = session(['team-2', 'team-1'])
 
     connections.hook = refreshed
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2625,7 +2630,7 @@ async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keep
             raise OSError('the keyring file at /secret/path cannot be read')
 
     connections.hook = silent
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': _three()}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [*_three(), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -2654,7 +2659,7 @@ async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another
         return await checked(*args, **kwargs)
 
     monkeypatch.setattr(cmd_misc, 'check_credentials', replaced_then_checked)
-    pipeline = {'schema': 2, 'source': 'short_1', 'components': [_qdrant('short_1', 'absent')]}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [_qdrant('short_1', 'absent'), _HOOK]}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -3075,8 +3080,22 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypatch):
-    """Validate refuses rocketride.tool_pipe as top-level source while allowing it as an inline tool."""
+    """Validate refuses rocketride.tool_pipe as top-level source, once, while allowing it as an inline tool.
+
+    The source a run is validated for is refused as no source (``not_a_source_sentence``, the sentence publish and a
+    start give too); the Pipeline Tool's own entry (``source_endpoint_problems``) is not added beside it.
+    """
     tool_pipe = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'tool_description': 'qa'}}
+
+    def refused_once(body):
+        """The tool_pipe source has exactly one entry on the errors list, saying it is no source."""
+        entries = [
+            e
+            for e in body.get('errors') or []
+            if e.get('id') == 'run' and ('source' in str(e.get('message')) or 'inline tool' in str(e.get('message')))
+        ]
+        return len(entries) == 1 and 'is not a source' in str(entries[0].get('message'))
+
     prompt = {
         'id': 'prompt_1',
         'provider': 'rocketride.prompt',
@@ -3089,18 +3108,14 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
         monkeypatch,
         {'pipeline': {'schema': 2, 'source': 'run', 'components': [tool_pipe, prompt]}},
     )
-    assert any(
-        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body.get('errors') or []
-    ), body
+    assert refused_once(body), body
 
     # Passed via explicit source argument
     body_arg = await _validate_body(
         monkeypatch,
         {'pipeline': {'schema': 2, 'components': [tool_pipe, prompt]}, 'source': 'run'},
     )
-    assert any(
-        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body_arg.get('errors') or []
-    ), body_arg
+    assert refused_once(body_arg), body_arg
 
     # Marked mode: Source (implied source via resolve_implied_source)
     marked_tool = {**tool_pipe, 'config': dict(mode='Source')}
@@ -3108,9 +3123,7 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
         monkeypatch,
         {'pipeline': {'schema': 2, 'components': [marked_tool, prompt]}},
     )
-    assert any(
-        e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in body_mode.get('errors') or []
-    ), body_mode
+    assert refused_once(body_mode), body_mode
 
     # Valid inline tool_pipe alongside a real webhook source -> no source error
     hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
@@ -3118,7 +3131,7 @@ async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypat
         monkeypatch,
         {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [hook, tool_pipe]}},
     )
-    assert not any('inline tool filter' in str(e.get('message')) for e in body_ok.get('errors') or []), body_ok
+    assert not [e for e in body_ok.get('errors') or [] if e.get('id') == 'run'], body_ok
 
 
 @pytest.mark.asyncio

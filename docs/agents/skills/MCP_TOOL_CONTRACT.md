@@ -48,8 +48,8 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 All keyed by `(projectId, source[, teamId])` **returned by `run_pipeline`/`run_dropper_pipe`** —
 never by task token. Omit `teamId` for your own runs of pipelines you sent. Works for past and live runs.
-Retention: 30 days (an age limit; byte or segment-count budgets may evict sooner), evicted on segment seal (no background sweeper for idle streams; there is no MCP log-delete tool — delete via SDK `client.log.delete()` or bucket lifecycle policies). Runs started with `pipelineTraceLevel: "none"` have
-chapters/console but **empty traces**.
+Retention: 30 days (an age limit; byte or segment-count budgets may evict sooner), evicted on segment seal (no background sweeper for idle streams; there is no MCP log-delete tool — delete via SDK `client.log.delete()` or bucket lifecycle policies). A run whose chapter says `traceLevel` `none` has
+chapters/console but usually **empty traces**.
 
 | Tool | Purpose |
 |---|---|

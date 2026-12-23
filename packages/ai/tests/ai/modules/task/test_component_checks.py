@@ -789,9 +789,9 @@ def test_tool_pipe_is_refused_as_top_level_source_at_publish():
         'input': [{'lane': 'text', 'from': 'run'}],
     }
 
-    # Named as top-level source -> refused
+    # Named as top-level source -> refused, as no source (the sentence validate and a start give for it too)
     problem = publish_problem({'schema': 2, 'source': 'run', 'components': [tool_pipe, prompt]})
-    assert problem is not None and 'inline tool filter' in problem and '"run"' in problem, problem
+    assert problem is not None and 'is not a source' in problem and '"run"' in problem, problem
 
     # Marked mode: Source -> refused too via start_sources
     marked = {**tool_pipe, 'config': {'mode': 'Source'}}
@@ -831,7 +831,9 @@ async def test_http_pipe_validate_and_app_deploy_and_schedule_refuse_tool_pipe_s
     http_res = await pipe_Validate(None, pipe_with_tool_source)
     http_body = json.loads(http_res.body)
     http_errors = (http_body.get('data') or {}).get('errors') or []
-    assert any(e.get('id') == 'run' and 'inline tool filter' in str(e.get('message')) for e in http_errors), http_body
+    # Refused once, as no source (the sentence publish and a start give); the Pipeline Tool's own entry is not added
+    refused = [e for e in http_errors if e.get('id') == 'run']
+    assert len(refused) == 1 and 'is not a source' in str(refused[0].get('message')), http_body
 
     # 2. App bundle deploy (unmarked_pipe) refuses a .pipe whose source is tool_pipe
     buf = io.BytesIO()

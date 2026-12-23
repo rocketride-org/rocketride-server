@@ -206,17 +206,17 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	}
 });
 
-test('v17 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
+test('v1 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
 	const shellRoot = path.resolve(__dirname, '..');
-	const v17Path = path.join(shellRoot, 'contract', 'versions', 'v17.d.ts');
-	const v17Text = fs.readFileSync(v17Path, 'utf8');
+	const v1Path = path.join(shellRoot, 'contract', 'versions', 'v1.d.ts');
+	const v1Text = fs.readFileSync(v1Path, 'utf8');
 
-	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v17
-	assert.doesNotMatch(v17Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
-	assert.match(v17Text, /\bpromotionCodeId\?:\s*string\b/);
-	assert.match(v17Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
+	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v1
+	assert.doesNotMatch(v1Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
+	assert.match(v1Text, /\bpromotionCodeId\?:\s*string\b/);
+	assert.match(v1Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
 
-	// Type-check an external consumer against both live src/index.ts and frozen v17.d.ts
+	// Type-check an external consumer against both live src/index.ts and frozen v1.d.ts
 	const consumerSrc = [
 		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
 			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
@@ -252,7 +252,7 @@ test('v17 exports unshadowed SDK billing types and ClientAppManifestEntry alongs
 
 		for (const [label, shellTarget] of [
 			['src/index.ts', path.join(shellRoot, 'src', 'index.ts')],
-			['contract/versions/v17.d.ts', v17Path],
+			['contract/versions/v1.d.ts', v1Path],
 		]) {
 			const program = ts.createProgram([consumerPath], {
 				target: ts.ScriptTarget.ES2022,

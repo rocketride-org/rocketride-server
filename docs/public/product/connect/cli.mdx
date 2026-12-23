@@ -234,7 +234,16 @@ a file that cannot be read or parsed is reported as invalid.
 The engine checks structure, wiring, and configuration: duplicate ids, unknown
 `input`/`control` lanes, dangling `from` references, a `source` that names no
 component, schema/config errors, and static credential declarations. Provider
-availability at runtime is not checked here.
+availability at runtime is not checked here. The server adds what it would refuse to
+publish in the pipeline as a whole: a `source` that is not text (an empty list or
+object, like `false`, counts as no `source`, as at a start, so the one component
+marked `mode: Source` is the source) or whose node is not a source, a `roots` that
+is not a list of team or org paths (in its first 1,000 entries), or a chain of lanes
+deeper than the engine calls. These checks are for the run being validated, so
+`validate` can pass a pipeline that publish refuses: with `--source`, the
+stored `source` is not checked, and the depth of the lanes and the nodes' own
+rules are measured from that one source, where publish measures them from every
+component a start can enter by.
 
 The server also checks the connections a run would need, for the user signed
 in. A node that reaches an outside service names its connection in its config
