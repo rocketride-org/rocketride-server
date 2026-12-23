@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import debug, nodesSourceDir
+from rocketlib import debug, nodesSourceDir, warning
 
 from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
@@ -1155,7 +1155,7 @@ class DockerLaunch(Launch):
             if failed is None and done.result().returncode != 0:
                 failed = done.result().stderr.strip() or f'exit {done.result().returncode}'
             if failed is not None:
-                debug(f'[docker] docker {" ".join(args[:-1])} of {self.container_id[:12]} failed: {failed}')
+                warning(f'[docker] docker {" ".join(args[:-1])} of {self.container_id[:12]} failed: {failed}')
 
         task.add_done_callback(report)
 

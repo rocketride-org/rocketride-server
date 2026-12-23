@@ -1250,19 +1250,25 @@ async def test_wait_survives_a_timeout_around_it():
     assert await launch.wait() == 7
 
 
-async def test_terminate_and_kill_go_through_the_daemon():
-    """SIGTERM and SIGKILL reach the container as docker kill commands."""
-    cli = FakeCli(wait=CliResult(0, '', ''))
+def _held_running(cli):
+    """Hold the fake's docker wait at a gate, so the task runs until the test opens it; return the gate."""
     gate = asyncio.Event()
     original = cli.run
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the task keeps running."""
+        """The fake CLI, with docker wait held at the gate."""
         if args[0] == 'wait':
             await gate.wait()
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
     cli.run = run
+    return gate
+
+
+async def test_terminate_and_kill_go_through_the_daemon():
+    """SIGTERM and SIGKILL reach the container as docker kill commands."""
+    cli = FakeCli(wait=CliResult(0, '', ''))
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
     launch.kill()
@@ -1273,52 +1279,54 @@ async def test_terminate_and_kill_go_through_the_daemon():
     gate.set()
 
 
-async def test_a_signal_the_daemon_refuses_is_logged(monkeypatch):
-    """``docker kill`` that fails leaves its reason in the log (#4537)."""
+@pytest.mark.parametrize(
+    'kill, line',
+    [
+        (
+            CliResult(1, '', 'Error response from daemon: permission denied\n'),
+            '[docker] docker kill -s TERM of c0ffee failed: Error response from daemon: permission denied',
+        ),
+        (CliResult(1, '', '\n'), '[docker] docker kill -s TERM of c0ffee failed: exit 1'),
+        (CliResult(0, '', ''), None),
+    ],
+    ids=['refused', 'refused-silently', 'delivered'],
+)
+async def test_a_signal_is_logged_only_when_the_daemon_refuses_it(monkeypatch, kill, line):
+    """``docker kill`` that fails leaves its reason, or its exit code, in the log; one delivered leaves nothing (#4537)."""
     logged = []
-    monkeypatch.setattr(dk, 'debug', logged.append)
-    cli = FakeCli(wait=CliResult(0, '', ''), kill=CliResult(1, '', 'Error response from daemon: permission denied\n'))
-    gate = asyncio.Event()
-    original = cli.run
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=kill)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.terminate()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert ['kill', '-s', 'TERM', 'c0ffee'] in [call.args for call in cli.calls]
+        assert [said for said in logged if 'docker kill' in said] == ([line] if line else [])
+    finally:
+        gate.set()
 
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the task keeps running."""
-        if args[0] == 'wait':
-            await gate.wait()
-        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
-    cli.run = run
-    launch = await _launcher(cli).start(_spec())
-    launch.terminate()
-    for _ in range(5):
-        await asyncio.sleep(0)
-    assert '[docker] docker kill -s TERM of c0ffee failed: Error response from daemon: permission denied' in logged
-    gate.set()
+def _kill_timed_out(args):
+    """A docker kill with no answer in time: the CLI raises, as DockerCli.run does on its timeout."""
+    raise DockerError('docker kill timed out after 60 s')
 
 
 async def test_a_signal_whose_cli_raises_is_logged(monkeypatch):
     """A docker kill that raises, its timeout for one, leaves the reason in the log (#4537)."""
     logged = []
-    monkeypatch.setattr(dk, 'debug', logged.append)
-    cli = FakeCli(wait=CliResult(0, '', ''))
-    gate = asyncio.Event()
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate and docker kill timing out."""
-        if args[0] == 'wait':
-            await gate.wait()
-        if args[0] == 'kill':
-            raise DockerError('docker kill timed out after 60 s')
-        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-
-    cli.run = run
-    launch = await _launcher(cli).start(_spec())
-    launch.kill()
-    for _ in range(5):
-        await asyncio.sleep(0)
-    assert '[docker] docker kill of c0ffee failed: docker kill timed out after 60 s' in logged
-    gate.set()
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=_kill_timed_out)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.kill()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert '[docker] docker kill of c0ffee failed: docker kill timed out after 60 s' in logged
+    finally:
+        gate.set()
 
 
 async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
@@ -1479,16 +1487,7 @@ async def test_a_stop_whose_kills_the_daemon_refuses_lets_go_and_a_later_stop_si
     said = []
     monkeypatch.setattr(task_engine, 'warning', said.append)
     cli = FakeCli(kill=CliResult(1, '', 'Error response from daemon: authorization denied by plugin authz'))
-    gate = asyncio.Event()
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the container keeps running."""
-        if args[0] == 'wait':
-            await gate.wait()
-        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-
-    cli.run = run
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     engine = _running_engine(launch)
 

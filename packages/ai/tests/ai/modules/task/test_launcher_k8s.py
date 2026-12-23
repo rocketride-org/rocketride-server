@@ -943,6 +943,20 @@ async def test_another_engine_does_not_blame_the_metrics_for_a_kubectl_that_cann
     assert said == []
 
 
+async def test_a_refusal_the_metrics_look_warned_of_is_not_warned_of_again_by_a_reading(monkeypatch):
+    """One cause, one warning: a reading that fails as the look did says nothing more (#4537)."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    launcher = _launcher(FakeKubectl(metrics=NO_METRICS_API))
+    await launcher.prepare()
+    await asyncio.wait_for(launcher._metrics_look, timeout=5)
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert said == [
+        '[k8s] Tasks read zero CPU and memory: ' + _unread(f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}')
+    ]
+
+
 async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     """No restart: the next start looks again, and finds the metrics server installed meanwhile."""
     cli = FakeKubectl(metrics=NO_METRICS_API)
@@ -952,6 +966,24 @@ async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
     await launcher.start(_spec())
     assert cli.log[:6] == ['delete', 'get', 'delete', 'get', 'watch', 'create']
+
+
+async def test_a_reading_that_fails_after_a_check_was_answered_is_warned_of(monkeypatch):
+    """The refusal of a start that failed is gone once a later start's check is answered: a reading's failure is new."""
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    cli = FakeKubectl(metrics=NO_METRICS_API)
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match=r'metrics\.k8s\.io'):
+        await launcher.start(_spec())
+    cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
+    await launcher.start(_spec())
+    cli.responses['get --raw'] = NO_METRICS_API
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert [line for line in said if 'cannot be listed' in line] == [
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: kubectl get failed (exit 1): '
+        f'{NO_METRICS_API.stderr}'
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2375,7 +2407,7 @@ async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
     """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
     said = []
-    monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(k8, 'warning', said.append)
     cli = FakeKubectl(**{'delete pod': FORBIDDEN})
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
@@ -2961,22 +2993,27 @@ async def test_a_listing_that_fails_is_taken_again_by_the_next_task(monkeypatch)
     assert await sampler.sample() == (pytest.approx(100.0), 2**20, None)
 
 
-async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch):
+@pytest.mark.parametrize(
+    'error',
+    [OSError('no kubectl binary'), ValueError('no time in the answer'), AttributeError('no items in the answer')],
+    ids=['os-error', 'value-error', 'attribute-error'],
+)
+async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch, error):
     """A list that fails for a reason other than K8sError says why, once (#4537)."""
     monkeypatch.setattr(PodMetrics, 'min_interval', 0.0)
     logged = []
-    monkeypatch.setattr(k8, 'debug', logged.append)
+    monkeypatch.setattr(k8, 'warning', logged.append)
     cli = FakeKubectl()
 
-    async def no_cli(args, *, stdin=None, check=True, timeout=None):
-        raise OSError('no kubectl binary')
+    async def failing(args, *, stdin=None, check=True, timeout=None):
+        raise error
 
-    cli.run = no_cli
+    cli.run = failing
     sampler = _sampler(cli)
     assert await sampler.sample() is None
     assert await sampler.sample() is None
     assert [line for line in logged if 'cannot be listed' in line] == [
-        '[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: no kubectl binary'
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {error}'
     ]
 
 

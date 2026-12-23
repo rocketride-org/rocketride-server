@@ -1142,12 +1142,20 @@ class PodMetrics:
         """
         List the pods once, as a reading does, without keeping what it lists.
 
+        A refusal is the caller's to say: a reading that fails after it does not say it again. A check that is
+        answered ends that, so the next failure, a new cause, is said.
+
         Raises:
             K8sError: If they cannot be listed: no metrics API, a role without ``list`` on it, no answer in time, or
                 an answer that is no list of pods.
             OSError: If kubectl cannot be started.
         """
-        await self._fetch()
+        try:
+            await self._fetch()
+        except K8sError:
+            self._refused = True
+            raise
+        self._refused = False
 
     async def _fetch(self) -> List[Any]:
         """
@@ -1195,7 +1203,7 @@ class PodMetrics:
             if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
-                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
+                warning(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
             # the request, so a task that samples once an interval finds the list due again
@@ -1349,7 +1357,7 @@ class K8sLaunch(Launch):
         try:
             await self._cli.run(['delete', 'pod', self._pod.name, *how, '--ignore-not-found', '--wait=false'])
         except (OSError, K8sError) as e:
-            debug(f'[k8s] could not delete pod {self._pod.name}: {e}')
+            warning(f'[k8s] could not delete pod {self._pod.name}: {e}')
 
     async def _kill(self) -> None:
         """
