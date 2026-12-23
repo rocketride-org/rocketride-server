@@ -495,13 +495,14 @@ class Store(PgVectorStoreBase):
         paths = {row[0]: row[1] for row in results}
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """
         Add document chunks to the document store.
 
         @param chunks: A list of documents to add.
         @param checkCollection: Whether to check if the collection exists.
-        @return: The batch's objects that were in the trash.
+        @param reportTrash: Look for the batch's objects in the trash, which scans the table.
+        @return: The batch's objects that were in the trash; None when not asked.
         """
         if not chunks:
             return
@@ -516,8 +517,10 @@ class Store(PgVectorStoreBase):
         with self._transaction() as cur:
             # The objects in the trash, read before anything is replaced, to report them
             objects = list(dict.fromkeys(chunk.metadata.objectId for chunk in chunks))
-            cur.execute(SQL_QUERIES['trashed_object_ids'].format(collection=self.collection), (objects,))
-            in_trash = {row[0] for row in cur.fetchall()}
+            in_trash = set()
+            if reportTrash:
+                cur.execute(SQL_QUERIES['trashed_object_ids'].format(collection=self.collection), (objects,))
+                in_trash = {row[0] for row in cur.fetchall()}
             if objectIds:
                 cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
             if keys:
@@ -539,7 +542,7 @@ class Store(PgVectorStoreBase):
                     ),
                     list(data.values()),
                 )
-        return [object_id for object_id in objects if object_id in in_trash]
+        return [object_id for object_id in objects if object_id in in_trash] if reportTrash else None
 
     def remove(self, objectIds: List[str]) -> None:
         """

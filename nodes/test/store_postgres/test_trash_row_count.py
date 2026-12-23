@@ -4,7 +4,8 @@
 # =============================================================================
 
 """
-The pgvector store's trash reports the UPDATE's row count, and None when psycopg2 does not know it.
+The pgvector store's trash reports the UPDATE's row count, and None when psycopg2 does not know it; a write reads
+the trash only when it is asked to report it.
 
 Moved from ``test_rocketride_db.py`` when ``ai.common.rocketride_db`` was
 removed: the rocketride_vector half of that case went with the module,
@@ -33,6 +34,10 @@ class _FakeCursor:
     def fetchone(self):
         # Existence probes (_doesCollectionExist) read a single boolean.
         return (True,)
+
+    def fetchall(self):
+        # The trashed objects of the batch
+        return [('a',)]
 
     def __enter__(self):
         return self
@@ -75,3 +80,17 @@ def test_trash_reports_the_row_count_and_none_when_it_is_unknown(method, rowcoun
 
     assert getattr(store, method)(['a']) == matched
     assert any(sql.startswith(f'UPDATE {store.collection} SET isDeleted') for sql in store.client.executed)
+
+
+@pytest.mark.parametrize('asked, answer', [({}, None), ({'reportTrash': True}, ['a'])])
+def test_a_write_scans_the_trash_only_when_asked(asked, answer):
+    """A data lane has no use for the report, so its write does not scan the table for it."""
+    from ai.common.schema import Doc, DocMetadata
+
+    store = _store()
+    store._transaction = store.client.cursor
+    chunk = Doc(page_content='x', metadata=DocMetadata(objectId='a', chunkId=0, parent='/a'), embedding=[1.0])
+
+    assert store.addChunks([chunk], checkCollection=False, **asked) == answer
+    scans = [sql for sql in store.client.executed if sql.startswith('SELECT DISTINCT objectId')]
+    assert len(scans) == len(asked)
