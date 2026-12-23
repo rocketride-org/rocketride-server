@@ -33,6 +33,7 @@ import React, { useMemo } from 'react';
 import { Card, CardDataGrid, monoEl, mutedEl } from 'shell';
 import type { GridCellComponent, GridColumnDefinition, IDataGridPersistence } from 'shell';
 import { gridColumns, gridRows } from '../graph/rowInspect';
+import { emptyText } from '../graph/results';
 import type { IResolvedResult } from '../graph/results';
 
 /** Props for {@link ResultTable}. */
@@ -112,7 +113,7 @@ export const ResultTable: React.FC<IResultTableProps> = ({ result, onRowOpen }) 
 				paginate={false}
 				height="100%"
 				emptyTitle="No rows"
-				emptyDescription="The query returned no rows."
+				emptyDescription={emptyText(result.truncation)}
 				onRowClick={(row) => onRowOpen(Number(row.__row))}
 			/>
 		</Card>
