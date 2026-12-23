@@ -744,6 +744,8 @@ def _ident_cont(c: str) -> bool:
 class StatementError(ValueError):
     """A statement the door refuses: its words name the rule. A ``ValueError``, answered as a refusal."""
 
+    code = 'INVALID_STATEMENT'
+
 
 # ==== Tokens =================================================================
 
