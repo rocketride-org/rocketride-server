@@ -3824,9 +3824,17 @@ class RunLogReader:
 
         Returns:
             Dict with 'deletedSegments' count.
+
+        Raises:
+            StreamStorageFencedError: A retired writer's storage write is still in flight; nothing was deleted.
         """
         key = writer_key(self._scope_id, self._stream)
         async with stream_lock(key):
+            # A cancelled writer's storage write (a catalog PUT or segment upload in a backend thread, which a cancel
+            # does not stop) would land after this delete and bring back what it removed: the delete is refused
+            # until that write returns, as a successor's open is, and the caller may retry
+            if has_inflight_storage_writes(key):
+                raise StreamStorageFencedError(f'run-log {self._stream}: previous storage write is still in flight')
             # Read under the lock: a writer still opening has not read its
             # catalog (its open waits for this lock), and one closed has stored
             # its last, so only a live writer's catalog is newer than the store's

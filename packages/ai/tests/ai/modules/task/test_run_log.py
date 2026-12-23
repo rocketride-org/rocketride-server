@@ -2283,6 +2283,86 @@ async def test_cancelled_thread_backed_catalog_write_keeps_the_fence_until_the_t
 
 
 @pytest.mark.asyncio
+async def test_a_delete_is_refused_while_a_cancelled_writers_thread_backed_catalog_write_is_in_flight(
+    tmp_path, spool_root, monkeypatch
+):
+    """A reader's delete is fenced like a successor's open: the old catalog PUT cannot land over what it removed.
+
+    On S3 and Azure the PUT runs in a backend thread that a cancel does not stop. A delete that went ahead while it
+    was in flight would be undone when it lands; it is refused instead, and once the write returns it goes through.
+    """
+    import threading
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
+    entered = threading.Event()
+    release = threading.Event()
+    exited = threading.Event()
+    blocked_once = {'armed': False, 'done': False}
+
+    class ThreadBackedStore(FilesystemStore):
+        """Writes the catalog the way S3 and Azure do: the whole write inside asyncio.to_thread."""
+
+        async def write_object(self, filename, data):
+            if os.path.basename(filename) == control_name and blocked_once['armed'] and not blocked_once['done']:
+                blocked_once['done'] = True
+                target = self._get_full_path(filename)
+
+                def put_object():
+                    entered.set()
+                    try:
+                        release.wait(timeout=5.0)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                    finally:
+                        exited.set()
+
+                await asyncio.to_thread(put_object)
+                return
+            await super().write_object(filename, data)
+
+    store = ThreadBackedStore(f'filesystem://{tmp_path / "store"}')
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(store, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('predecessor-line')))
+    blocked_once['armed'] = True
+
+    # Cancel writer1's end_run while its catalog PUT is in the backend thread
+    end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    end_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await end_task
+    assert run_log.has_inflight_storage_writes(writer1.key)
+
+    # Both kinds of delete are refused while the write is in flight, and delete nothing
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    reader = run_log.RunLogReader(make_file_store(store), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await reader.delete(delete_all=True)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await reader.delete(before_time=time.time() + 3600.0)
+    assert not exited.is_set()
+    assert await store.read_file(control_path)
+
+    # Released, the old write lands and the fence lets go
+    release.set()
+    assert await asyncio.to_thread(exited.wait, 5.0)
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(writer1.key):
+            break
+        await asyncio.sleep(0.01)
+    assert not run_log.has_inflight_storage_writes(writer1.key)
+
+    # The retried delete goes through, and nothing the old write stored comes back after it
+    deleted = await reader.delete(delete_all=True)
+    assert deleted['deletedSegments'] >= 1
+    with pytest.raises(StorageNotFoundError):
+        await store.read_file(control_path)
+
+
+@pytest.mark.asyncio
 async def test_same_process_successor_recovers_non_durable_restart_close_and_spooled_tail(
     istore, spool_root, monkeypatch
 ):
