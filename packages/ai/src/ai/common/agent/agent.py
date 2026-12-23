@@ -19,7 +19,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Union
 
 from rocketlib import debug, error, warning
-from ai.common.schema import Answer, Question
+from ai.common.schema import Answer, Question, QuestionHistory
 from ai.common.llm_adapter import turn_usage
 
 from ai.common.utils import parse_bool, safe_str
@@ -123,8 +123,11 @@ class AgentBase(ABC):
              need a memory node.
           3. Builds the per-call `AgentContext` inline (no factory method)
              with fresh metadata.
-          4. Delegates execution to the driver's `_run(*, context, question)`.
-          5. Writes the answer JSON payload to the answers lane.
+          4. For a top-level run with a conversation memory node, adds the
+             conversation's earlier turns to the question's history.
+          5. Delegates execution to the driver's `_run(*, context, question)`.
+          6. Saves the question and its answer to that conversation.
+          7. Writes the answer JSON payload to the answers lane.
 
         Args:
             iInstance: Node instance (`IInstance`) provided by the engine.
@@ -185,6 +188,9 @@ class AgentBase(ABC):
                     question = question.model_copy(update={'instructions': list(question.instructions or [])})
                 for inst in instructions:
                     question.addInstruction('Additional Instruction', inst.strip())
+
+                # The turns of this conversation's earlier calls (a copy again, for the same reason)
+                question, conversation, asked = self._load_conversation(host, question, emit_answers_lane)
 
                 # The task's id is deliberately not read here. It is the
                 # control's registry key, an internal handle. This payload is
@@ -255,6 +261,11 @@ class AgentBase(ABC):
                 answer_payload['stack'] = stack
 
                 debug(f'agent base _run completed run_id={run_id} content_len={len(content or "")}')
+
+                # Saved before the answer is sent, so the caller's next question finds it.
+                # A run that ended in an error has no answer worth remembering
+                if conversation is not None and content and stop_reason != 'error':
+                    self._save_conversation(conversation, asked, content, run_id)
 
             except ToolCallRequiredError as e:
                 # Guardrail tripped: the run answered without invoking any tool.
@@ -341,6 +352,53 @@ class AgentBase(ABC):
                 iInstance.instance.writeAnswers(answer)
 
         return answer_payload
+
+    # =========================================================================
+    # CONVERSATION MEMORY
+    # =========================================================================
+    @staticmethod
+    def _load_conversation(host: Any, question: Question, top_level: bool) -> tuple[Question, Any, str]:
+        """
+        Add the conversation's earlier turns to the question's history.
+
+        Every driver renders ``question.history`` through ``getPrompt()``, so
+        this one place gives all of them the conversation. History the caller
+        sent is kept as it is and nothing is added to it: it may hold the same
+        turns. A sub-agent's run is a step of its parent's, never a turn of
+        the user's conversation.
+
+        Args:
+            host: The run's host services.
+            question: The question; never changed.
+            top_level: False for an agent another agent called as its tool.
+
+        Returns:
+            The question to run, the conversation to save the exchange to (None
+            for none), and the user's text to save.
+
+        Raises:
+            Exception: The memory node refused or failed the read. The run fails
+                with it: an answer that silently forgot the conversation would
+                look like a right one.
+        """
+        asked = '\n'.join(q.text for q in question.questions or [] if q.text) if host.conversation and top_level else ''
+        if not asked.strip():
+            return question, None, ''
+
+        turns = host.conversation.load()
+        if turns is None:
+            return question, None, ''
+        if turns and not question.history:
+            question = question.model_copy(update={'history': [QuestionHistory(**turn) for turn in turns]})
+        return question, host.conversation, asked
+
+    @staticmethod
+    def _save_conversation(conversation: Any, asked: str, content: str, run_id: str) -> None:
+        """Save one exchange. A failure is logged only: the answer is made and is still delivered."""
+        try:
+            conversation.append(asked, content)
+        except Exception as e:
+            error(f'agent base conversation not saved run_id={run_id} type={type(e).__name__} message={e}')
 
     # =========================================================================
     # ABSTRACT HOOK: FRAMEWORK RUN

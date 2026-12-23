@@ -61,6 +61,7 @@ research rather than attempting it in its own loop.
 | `llm`       | yes (min 1) | LLM used by the agent                                        |
 | `tool`      | no          | Tools available to the agent (via control-plane invoke)      |
 | `deepagent` | no          | Deep Agent Subagent nodes for hierarchical delegation        |
+| `conversation` | no       | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the agent sees the earlier questions and answers of the call's `session_id`, unless the caller sends its own history. Not used while it runs as another agent's tool. |
 
 ### Deep Agent Subagent
 

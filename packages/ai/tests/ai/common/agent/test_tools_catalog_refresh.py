@@ -61,6 +61,9 @@ def _ensure_rocketlib_stubs() -> None:
     class IInvokeMemory(IInvokeTool):
         pass
 
+    class IInvokeConversation:
+        pass
+
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
     if not hasattr(rocketlib, 'ToolDescriptor'):
         rocketlib.ToolDescriptor = dict
@@ -71,6 +74,7 @@ def _ensure_rocketlib_stubs() -> None:
     rl_types.IInvokeOp = IInvokeOp
     rl_types.IInvokeTool = IInvokeTool
     rl_types.IInvokeMemory = IInvokeMemory
+    rl_types.IInvokeConversation = IInvokeConversation
     rocketlib.types = rl_types
     sys.modules['rocketlib'] = rocketlib
     sys.modules['rocketlib.types'] = rl_types

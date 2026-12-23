@@ -448,6 +448,20 @@ class IInvokeMemory(IInvokeTool):
         lane: str
         tool_name: str
 
+class IInvokeConversation(IInvoke):
+    """Conversation memory operations namespace."""
+
+    class Load(IInvokeOp):
+        lane: str
+        op: str
+        turns: Optional[List[Dict[str, str]]]
+
+    class Append(IInvokeOp):
+        lane: str
+        op: str
+        user: str
+        assistant: str
+
 class IInvokeCrew(IInvoke):
     """Crew/multi-agent invoke operations namespace."""
 

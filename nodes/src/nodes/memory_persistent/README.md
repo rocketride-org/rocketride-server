@@ -1,13 +1,11 @@
 # memory_persistent
 
-A RocketRide filter node designed to carry session memory across pipeline work
-by `session_id`. Do not pick it for conversation memory until questions can
-carry a `session_id`; use `memory_internal` for temporary, instance-scoped agent
-scratch space.
+Conversation memory for agents. Connect it to an agent and send a `session_id`
+with each question: the agent then sees the earlier questions and answers of
+that session, across calls, restarts and engine replicas. Use `memory_internal`
+for the temporary scratch space an agent needs while it answers one question.
 
-Experimental: a `Question` has no metadata field today, so no `session_id`
-reaches the node and it stores nothing. To continue a conversation, send the
-history with each question.
+Experimental.
 
 ## About Redis
 
@@ -17,13 +15,16 @@ default backend keeps the same data in the node's state, which the server holds.
 
 ## What it does
 
-Intended behavior, once a question can carry a `session_id` (today nothing is
-stored): on the `questions` lane, the node resumes or creates the session named in
-question metadata and attaches its stored values as `memory_context` before
-forwarding the question. On the `answers` lane, it writes the answer text to
-`last_answer`, increments `answer_count`, and forwards the answer unchanged.
-Once that works, choose it over `memory_internal` when this lane-based session
-context, a Redis backend, or configurable expiry is needed.
+An agent with this node on its `conversation` channel does two things with it on
+every question that carries a `session_id`:
+
+1. Before it runs, it loads the session's earlier turns into the question's
+   history, which every agent sends to its model.
+2. After it answers, it saves the question and the answer as one exchange.
+
+It works with RocketRide Wave, LangChain, CrewAI (agent and manager), Deep
+Agent and LlamaIndex. An agent takes at most one. The CrewAI and Deep Agent
+subagent nodes take none.
 
 ## Lanes
 
@@ -40,7 +41,7 @@ node's state.
 | Profile | Backend | Session lifetime |
 | --- | --- | --- |
 | `memory` *(default)* | The node's state | Up to seven days after the last write. |
-| `redis` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
+| `redis` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours from the session's first message, by default. |
 
 Start with `memory`, then select `redis` when fifteen sessions per caller are
 not enough, and name a Persistent memory (Redis) connection that holds the
@@ -51,10 +52,57 @@ Redis server's address and login.
 Choose a backend first. The default keeps sessions in the node's state, which
 the server stores for the caller, so any engine replica serves the next call;
 it holds at most 15 sessions per caller and keeps a session at most seven days
-after its last write. A Redis deployment needs a Redis connection and a
+after its last write. A new conversation past the fifteenth takes the place of the
+one used longest ago. A Redis deployment needs a Redis connection and a
 retention policy. The history cap, auto-summarization and session TTL are
 per-call parameters. The generated schema below is the complete field
 reference.
+
+### Connect it to an agent
+
+```json
+{
+  "parameters": { "session_id": "memory_1.session_id" },
+  "components": [
+    { "id": "agent_1", "provider": "rocketride.agent_langchain",
+      "config": {}, "input": [{ "lane": "questions", "from": "chat_1" }] },
+    { "id": "memory_1", "provider": "rocketride.memory_persistent",
+      "config": {}, "control": [{ "classType": "conversation", "from": "agent_1" }] }
+  ]
+}
+```
+
+The `parameters` map lets each call name its own session. `chat()` takes no
+parameters, so send the question with `send()`:
+
+```python
+question = Question()
+question.addQuestion('What did I ask you before?')
+
+response = await client.send(
+    token,
+    question.model_dump_json(),
+    {'name': 'question'},
+    'application/rocketride-question',
+    params={'session_id': 'support-42'},
+)
+```
+
+Rules worth knowing:
+
+- **No `session_id`**: the agent runs as if the node were not there.
+- **The caller sends history itself** (`Question.history`, as the chat page
+  does): the agent uses that history alone, so no turn appears twice. The
+  exchange is still saved.
+- **Failed runs** are not saved: a run that raised, ended in an error, answered
+  nothing or was refused by `require_tool_call`.
+- **The answer is saved before it leaves the agent**: one that a later node
+  blocks or changes is remembered as the agent wrote it.
+- **An agent called as another agent's tool** neither reads nor saves the
+  conversation, even when it is connected to the node.
+- **A session that cannot be read** (a malformed `session_id`, Redis down)
+  fails the question with the reason. One that cannot be saved is logged, and
+  the answer is still delivered.
 
 ### Backend
 
@@ -91,6 +139,23 @@ and sends the password only to that server, while the session TTL and the
 history settings stay the node's own. Keep the memory backend selected when
 no reachable Redis service is available.
 
+### Session ID
+
+`session_id` names the conversation a call continues: 1 to 128 ASCII letters,
+digits, hyphens or underscores. It is empty by default. A value stored in the
+node puts every call of a caller in one conversation; expose it in the
+pipeline's `parameters` map to let each call choose.
+
+### Max exchanges
+
+`max_exchanges` is how many of the newest question and answer pairs a
+conversation keeps, 20 by default. Every one is sent to the model with each
+question, so a higher limit costs more input tokens. Two fixed limits also
+apply: a message over 16,000 characters is cut and marked `[cut]`, and the
+agent is sent at most 40,000 characters of a conversation, the oldest
+exchanges left out first. The state backend stores no more than that; Redis
+stores up to `max_exchanges` whatever their size.
+
 ### Session TTL (hours)
 
 `session_ttl_hours` controls the TTL assigned when a new session is created.
@@ -105,7 +170,7 @@ keys with the session metadata TTL.
 
 ### History retention
 
-Each stored value, counter increment, and clear operation records an operation
+This is the log of operations on the data lanes, not the conversation. Each stored value, counter increment, and clear operation records an operation
 entry rather than the value itself. `max_history` defaults to `100`. When
 `auto_summarize` is on (the default), the node checks after successful writes
 and increments; if history exceeds that limit, it keeps the newest half and
@@ -123,8 +188,10 @@ requires one, and a username for a server with access control lists. The
 
 ## Notes
 
-### Session handling
+### Session handling on the data lanes
 
+The data lanes read a `session_id` from question metadata, which a `Question`
+does not carry today, so they store nothing; use the `conversation` channel.
 A question or answer without a truthy metadata `session_id` passes through
 without session storage, except that an answer can reuse the session ID seen on
 the current question. Missing sessions are created on first use. Session IDs

@@ -143,6 +143,12 @@ class FakeRedis:
         self._hashes.setdefault(key, {}).update(mapping or {})
         return len(mapping or {})
 
+    def hsetnx(self, key, field, value):
+        if field in self._hashes.setdefault(key, {}):
+            return 0
+        self._hashes[key][field] = value
+        return 1
+
     def hget(self, key, field):
         return self._hashes.get(key, {}).get(field)
 
@@ -156,6 +162,11 @@ class FakeRedis:
         if stop == -1:
             return lst[start:]
         return lst[start : stop + 1]
+
+    def ltrim(self, key, start, stop):
+        if key in self._lists:
+            self._lists[key] = self.lrange(key, start, stop)
+        return True
 
     # Pipeline ------------------------------------------------------------
     def pipeline(self, transaction=True):

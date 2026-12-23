@@ -27,6 +27,7 @@ to configured specialist subagents.
 | --- | --- | --- |
 | `llm` | yes | LLM used by the agent. |
 | `tool` | no | Tools available to the agent through control-plane invocation. |
+| `conversation` | no | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the agent sees the earlier questions and answers of the call's `session_id`, unless the caller sends its own history. Not used while it runs as another agent's tool. |
 
 The `llm` connection is required. With no `tool` connection, the agent can
 still produce a final answer, but has no pipeline tools to call.

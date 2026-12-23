@@ -6,8 +6,10 @@
 """
 Persistent Memory node instance.
 
-Intercepts questions to attach session context from persistent memory,
-and stores answers back into the session for future retrieval.
+Keeps an agent's conversation: on the agent's ``conversation`` channel it
+returns the earlier turns before a run and stores the new exchange after it.
+On the data lanes it intercepts questions to attach session context, and
+stores answers back into the session.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from __future__ import annotations
 import copy
 import uuid
 
-from rocketlib import IInstanceBase, Entry, debug
+from rocketlib import IInstanceBase, Entry, debug, invoke_function
+from rocketlib.types import IInvokeConversation
 from ai.common.schema import Question, Answer
 
 from .IGlobal import IGlobal
@@ -66,6 +69,7 @@ class IInstance(IInstanceBase):
             max_history=settings.max_history,
             auto_summarize=settings.auto_summarize,
             session_ttl_hours=float(settings.session_ttl_hours),
+            max_exchanges=settings.max_exchanges,
         )
 
     def _redis_namespace(self) -> str:
@@ -99,6 +103,30 @@ class IInstance(IInstanceBase):
         # 3. Another call's proposal stands (or this one's, when the store retried the create after
         #    it landed): the namespace is the one in the file
         return files.get_json(REDIS_NAMESPACE_PATH)['namespace']
+
+    @invoke_function
+    def load_conversation(self, param: IInvokeConversation.Load) -> None:
+        """
+        Answer an agent with the turns of the conversation this call names.
+
+        Args:
+            param: Its ``turns`` is set, oldest first; left None when the call has no ``session_id``.
+        """
+        session_id = self.settings.session_id
+        if session_id:
+            param.turns = self._store().load_turns(session_id)
+
+    @invoke_function
+    def append_conversation(self, param: IInvokeConversation.Append) -> None:
+        """
+        Store one exchange of an agent in the conversation this call names.
+
+        Args:
+            param: The user's question and the agent's answer.
+        """
+        session_id = self.settings.session_id
+        if session_id:
+            self._store().append_turns(session_id, param.user, param.assistant)
 
     def open(self, _obj: Entry) -> None:
         """Reset per-object state for the current pipeline item.

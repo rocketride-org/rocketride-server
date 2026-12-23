@@ -109,6 +109,7 @@ from .types import IInvokeOp
 from .types import IInvokeLLM
 from .types import IInvokeTool
 from .types import IInvokeCrew
+from .types import IInvokeConversation
 from .types import IInvokeDeepagent
 from .types import IInvokeMemory
 from .types import IJson
@@ -179,6 +180,7 @@ __all__ = [
     'IInvokeLLM',
     'IInvokeTool',
     'IInvokeCrew',
+    'IInvokeConversation',
     'IInvokeDeepagent',
     'IInvokeMemory',
     'IJson',

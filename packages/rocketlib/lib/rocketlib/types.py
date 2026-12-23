@@ -23,7 +23,7 @@
 # =============================================================================
 
 from enum import Enum
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import uuid
 
 from depends import load_depends
@@ -328,6 +328,40 @@ class IInvokeMemory(IInvokeTool):
 
         lane: str = 'memory'
         tool_name: str = Field(default='clear', frozen=True)
+
+
+class IInvokeConversation(IInvoke):
+    """
+    Conversation memory operations.  Pure namespace — construct via inner classes.
+
+    An agent loads a conversation's earlier turns before a run and appends the
+    new exchange after it, through the memory node on its 'conversation'
+    channel. The node's own per-call settings name the conversation.
+
+    Usage::
+
+        param = IInvokeConversation.Load()
+        instance.invoke(param, component_id=memory_node)
+        param.turns  # None when the call names no conversation
+
+    Each op name is the @invoke_function method that answers it.
+    """
+
+    class Load(IInvokeOp):
+        """Read the conversation's turns, oldest first, into ``turns``."""
+
+        lane: str = 'conversation'
+        op: str = Field(default='load_conversation', frozen=True)
+        # [{'role': 'user' | 'assistant', 'content': str}]; None: the call names no conversation
+        turns: Optional[List[Dict[str, str]]] = None
+
+    class Append(IInvokeOp):
+        """Add one exchange, a question and its answer, to the conversation."""
+
+        lane: str = 'conversation'
+        op: str = Field(default='append_conversation', frozen=True)
+        user: str
+        assistant: str
 
 
 class IInvokeCrew(IInvoke):

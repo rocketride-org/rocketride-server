@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from rocketlib import Ec, ToolDescriptor
-from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
+from rocketlib.types import IInvokeConversation, IInvokeOp, IInvokeTool, IInvokeMemory
 
 
 def _continues_chain(error: BaseException) -> bool:
@@ -293,12 +293,35 @@ class AgentHostServices:
             self._invoker.instance.invoke(param, component_id=self._node_id)
             return getattr(param, 'output', None) or {}
 
+    class Conversation:
+        """Conversation memory: the turns of earlier calls, kept by the node on the 'conversation' channel."""
+
+        def __init__(self, invoker, node_id: str) -> None:
+            """Bind to the conversation memory node connected to this agent."""
+            self._invoker = invoker
+            self._node_id = node_id
+
+        def load(self) -> Optional[List[Dict[str, str]]]:
+            """Return the conversation's turns, oldest first; None when this call names no conversation."""
+            param = IInvokeConversation.Load()
+            self._invoker.instance.invoke(param, component_id=self._node_id)
+            return param.turns
+
+        def append(self, user: str, assistant: str) -> None:
+            """Add one question and its answer to the conversation this call names."""
+            param = IInvokeConversation.Append(user=user, assistant=assistant)
+            self._invoker.instance.invoke(param, component_id=self._node_id)
+
     def __init__(self, invoker):
         """Create host service wrappers bound to an engine invoker."""
         self.llm = AgentHostServices.LLM(invoker)
         self.tools = AgentHostServices.Tools(invoker)
         nodes = invoker.instance.getControllerNodeIds('memory')
         self.memory: Optional[AgentHostServices.Memory] = AgentHostServices.Memory(invoker, nodes[0]) if nodes else None
+        nodes = invoker.instance.getControllerNodeIds('conversation')
+        self.conversation: Optional[AgentHostServices.Conversation] = (
+            AgentHostServices.Conversation(invoker, nodes[0]) if nodes else None
+        )
 
 
 # ============================================================================

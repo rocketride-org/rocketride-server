@@ -1195,20 +1195,20 @@ Three distinct mechanisms — choose deliberately:
 | Provider | Kind | Wiring |
 | --- | --- | --- |
 | `rocketride.memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
-| `rocketride.memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
+| `rocketride.memory_persistent` | Conversation memory for an agent, across calls and restarts (experimental) | `control: [{ "classType": "conversation", "from": "<agent id>" }]`, at most 1, on any agent node except the CrewAI and Deep Agent subagent nodes, and ignored while the agent runs as another agent's tool; plus root `"parameters": { "session_id": "<node id>.session_id" }`, sent with each question. `backend`: `memory` (on the server, 15 sessions per caller, default), `redis`. Do not wire its data lanes: they store nothing today |
 | `rocketride.tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "connection": "Mem0", "type": "rocketride.tool_mem0" }` plus `user_id`; the key is the Mem0 connection's (type `mem0`). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
-Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
-between messages. To continue a conversation, send the earlier messages with each question
-(`Question.addHistory(...)`); the chat page sends the current question and up to five
-earlier messages. Across separate chats there is no built-in store yet: keep the history in
-the application. Do not wire one `memory_persistent` node on both sides of an LLM or agent:
-the engine refuses the pipeline with "Cycle detected in the pipeline connections".
+Conversation memory: `memory_internal` lasts for one question. To continue a conversation,
+either send the earlier messages with each question (`Question.addHistory(...)`; the chat page
+sends the current question and up to five earlier messages), or connect `memory_persistent` to
+the agent and send a `session_id`. `chat()` takes no parameters: use
+`client.send(token, question.model_dump_json(), {"name": "q"}, "application/rocketride-question", params={"session_id": "..."})`.
+When a question carries history of its own, the agent uses that and not the stored turns.
 
-> **Pitfall 10 — treating every "memory" as the same port.** `memory_internal` is
-> control-wired and only `agent_rocketride` accepts it; `memory_persistent` is lane-wired (it
-> has NO invoke capability); `tool_mem0` is an ordinary tool. Wiring `memory_persistent` via
-> `control`, or `memory_internal` to a CrewAI/LangChain/LlamaIndex/Deep agent, does not work.
+> **Pitfall 10 — treating every "memory" as the same port.** `memory_internal` goes on the
+> `memory` channel, which only `agent_rocketride` has; `memory_persistent` goes on the
+> `conversation` channel, which every agent has; `tool_mem0` is an ordinary tool. The two memory
+> nodes are not interchangeable: `agent_rocketride` still needs its `memory_internal`.
 
 ### Pattern 16: Alternative document parsers
 

@@ -239,6 +239,7 @@ class _Host:
         self.llm = object()
         self.tools = _Tools(descriptors)
         self.memory = None
+        self.conversation = None
 
 
 class _Inner:

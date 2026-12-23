@@ -2,8 +2,8 @@
 	"title": "Persistent Memory",
 	"version": "1.0.0",
 	"protocol": "rocketride.memory_persistent://",
-	"classType": ["memory"],
-	"capabilities": ["experimental"],
+	"classType": ["conversation"],
+	"capabilities": ["invoke", "experimental"],
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.memory_persistent",
@@ -11,10 +11,10 @@
 	"icon": "memory.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/memory_persistent",
 	"description": [
-		"A persistent cross-session memory node that retains data across pipeline",
-		"invocations. Supports Redis for production and in-memory backends for",
-		"testing. Provides session management, keyed storage, history tracking,",
-		"and automatic summarization of older entries."
+		"Conversation memory for agents: connect it to an agent, send a session ID",
+		"with each question, and the agent sees the earlier questions and answers of",
+		"that session. Each caller has their own sessions. Keeps them on the server,",
+		"or in Redis for more sessions or a longer life."
 	],
 	"lanes": {
 		"questions": ["questions"],
@@ -82,6 +82,25 @@
 			"description": "Connect to the server with TLS, as a managed Redis service's TLS endpoint requires.",
 			"advanced": true
 		},
+		"memory_persistent.session_id": {
+			"type": "string",
+			"title": "Session ID",
+			"description": "The conversation this call continues, 1 to 128 letters, digits, hyphens or underscores. Expose it in the pipeline's parameters and send it with each question. Empty: the agent keeps no conversation.",
+			"param": true,
+			"tool": false,
+			"optional": true,
+			"default": ""
+		},
+		"memory_persistent.max_exchanges": {
+			"type": "integer",
+			"title": "Max Exchanges",
+			"description": "How many of the newest question and answer pairs a conversation keeps and an agent sees. The oldest are dropped first",
+			"param": true,
+			"tool": false,
+			"default": 20,
+			"minimum": 1,
+			"maximum": 200
+		},
 		"memory_persistent.session_ttl_hours": {
 			"type": "number",
 			"title": "Session TTL (hours)",
@@ -124,12 +143,20 @@
 			"enum": {
 				"memory": {
 					"title": "In-Memory (testing)",
-					"properties": ["memory_persistent.session_ttl_hours", "memory_persistent.max_history", "memory_persistent.auto_summarize"]
+					"properties": [
+						"memory_persistent.session_id",
+						"memory_persistent.max_exchanges",
+						"memory_persistent.session_ttl_hours",
+						"memory_persistent.max_history",
+						"memory_persistent.auto_summarize"
+					]
 				},
 				// The address and the login are the node's Redis connection's
 				"redis": {
 					"title": "Redis",
 					"properties": [
+						"memory_persistent.session_id",
+						"memory_persistent.max_exchanges",
 						"memory_persistent.redis.session_ttl_hours",
 						"memory_persistent.max_history",
 						"memory_persistent.auto_summarize"

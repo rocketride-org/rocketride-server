@@ -131,5 +131,9 @@ class LlamaIndexDriver(AgentBase):
             current_reasoning.append(ObservationReasoningStep(observation=obs_text))
             stack.append({'action': step.action, 'action_input': step.action_input, 'observation': obs_text})
 
-        # Iteration budget exhausted without a final Answer.
-        return 'Agent stopped after reaching the maximum number of reasoning steps.', stack
+        # Iteration budget exhausted without a final Answer. The stop reason says the text is
+        # no answer: a parent agent can tell, and a conversation does not remember it
+        return 'Agent stopped after reaching the maximum number of reasoning steps.', {
+            'stop_reason': 'error',
+            'steps': stack,
+        }
