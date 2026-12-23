@@ -219,3 +219,25 @@ def test_markers_outside_the_profiles_section_are_refused(tmp_path, capsys):
         assert GEN.main([str(node)]) == 1
         assert 'must sit under the first "## Profiles" heading' in capsys.readouterr().err
         assert (node / 'README.md').read_text(encoding='utf-8') == readme
+
+
+def test_non_plain_default_title_or_code_breaking_ids_are_refused(tmp_path, capsys):
+    cases = [
+        {'a': branch('Use [A](https://x.example)'), 'b': branch('B')},
+        {'a': branch('A'), 'b': branch('B')} | {'c`d': branch('C')},
+    ]
+    for i, branches in enumerate(cases):
+        base = tmp_path / str(i)
+        base.mkdir()
+        node = make_node(base, branches, 'a')
+        before = (node / 'README.md').read_text(encoding='utf-8')
+        assert GEN.main([str(node)]) == 1
+        assert capsys.readouterr().err
+        assert (node / 'README.md').read_text(encoding='utf-8') == before
+
+
+def test_end_marker_below_the_profiles_section_is_refused_before_any_write(tmp_path, capsys):
+    readme = MARKED.replace(GEN.END + '\n', '').replace('## Configuration', '## Configuration\n\nSettings.\n' + GEN.END)
+    node = make_node(tmp_path, {'a': branch('A'), 'b': branch('B')}, 'a', readme=readme)
+    assert GEN.main([str(node)]) == 1
+    assert (node / 'README.md').read_text(encoding='utf-8') == readme

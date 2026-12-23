@@ -77,12 +77,21 @@ def cell(text: str) -> str:
 
 
 # Titles can come from a provider catalogue. Only plain text goes into the table: no
-# link, image, HTML, code, emphasis, escape, pipe or bare URL that a page would render.
-_MARKUP = re.compile(r'[\[\]<>`*_&\\|!]|://|www\.', re.IGNORECASE)
+# link, image, HTML or MDX, code, emphasis, strikethrough, escape, pipe, e-mail or bare
+# URL that a page would render, and no "(default)" that the validator reads as a mark.
+_MARKUP = re.compile(r'[\[\]<>`*_&\\|!~@{}]|://|www\.|\(default\)', re.IGNORECASE)
 
 
 def is_plain_title(title: str) -> bool:
     return not _MARKUP.search(title)
+
+
+def check_code_text(what: str, value: object) -> str:
+    # Keys and model ids are written inside a code span; a backtick would end it.
+    text = str(value)
+    if '`' in text or '\n' in text:
+        raise ValueError(f'{what} {text!r} has a backtick or a line break and cannot sit in a code span')
+    return text
 
 
 def profile_cell(key: str, profiles: dict, validator) -> str:
@@ -105,6 +114,15 @@ def build_block(svc: dict, validator) -> str:
         raise ValueError('an llm node with more than six profiles needs the two-table layout, which is hand-written')
     if not defaults:
         raise ValueError('the node declares no default profile')
+
+    for key, meta in profiles.items():
+        check_code_text('profile key', key)
+        if key != 'custom' and 'model' in meta:
+            check_code_text('model id', meta['model'])
+    for key in defaults:
+        title = str(profiles[key].get('title') or key)
+        if not is_plain_title(title):
+            raise ValueError(f'the default title {title!r} is not plain text, so it cannot go into the intro')
 
     shown = list(profiles.items())
     has_model = any('model' in meta for key, meta in shown if key != 'custom')
@@ -168,6 +186,8 @@ def regenerate(readme: Path, validator, write: bool = True) -> tuple[bool, str |
         block = build_block(svc, validator)
     except (ValueError, OSError) as err:
         return False, f'{readme}: {err}'
+    if START not in validator.section_body(text, 'Profiles') or END not in validator.section_body(text, 'Profiles'):
+        return False, f'{readme}: the PROFILES markers must sit under the first "## Profiles" heading'
     region = f'{START}\n{NOTE}\n\n{block}\n{END}'
     updated = text[:start] + region + text[end + len(END) :]
     # Only the generated block takes the line ending of its START line; the rest of
