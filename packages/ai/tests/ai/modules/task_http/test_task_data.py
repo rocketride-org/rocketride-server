@@ -31,6 +31,8 @@ import pytest
 from starlette.datastructures import Headers, QueryParams, UploadFile
 from starlette.requests import ClientDisconnect
 
+from rocketride.core.exceptions import CommandException
+
 from ai.modules.task_http.task_data import (
     DataResult,
     RequestProcessing,
@@ -851,6 +853,86 @@ async def test_a_scoped_key_is_held_to_the_dotted_address_under_any_root(monkeyp
     assert target == '=team/1234abcd/acme.billing.webhook_1'
     target, body = await _through_door(monkeypatch, '=team/1234abcd/acme.other.webhook_1', scoped)
     assert target is None and 'Error' in body
+
+
+# ---------------------------------------------------------------------------
+# A request this door refuses itself leaves one line in the server's log
+# ---------------------------------------------------------------------------
+
+_SCOPED = ['acme.billing.webhook_1']
+
+
+async def _door_lines(monkeypatch, path_address, *, endpoints=None, query='', connect=None, known=()):
+    """What the door writes to the server's log for one request, and its answer."""
+    from ai.modules.task import refusal_log
+    from ai.modules.task_http import task_data as task_data_mod
+
+    lines = []
+    monkeypatch.setattr(refusal_log, 'warning', lines.append)
+    client = MagicMock(connect=AsyncMock(side_effect=connect), disconnect=AsyncMock())
+    client.interfaces = AsyncMock(return_value={'parameters': [{'name': 'size', 'type': 'integer'}]})
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=client))
+    account = SimpleNamespace(
+        auth='rr_x', endpoints=endpoints, userId='user-a', organization={'id': 'org-1', 'developerId': 'acme'}
+    )
+    request = _door_request(path_address, account)
+    request.app.state.task._task_control.sources_of = MagicMock(return_value=list(known))
+    request.query_params = QueryParams(query)
+    result = await task_Data(request, authorization='Bearer rr_x')
+    return lines, result.body.decode()
+
+
+@pytest.mark.parametrize(
+    ('path_address', 'how', 'said'),
+    [
+        ('@me/acme.other.webhook_1', {'endpoints': _SCOPED}, 'TASK_PERMISSION_DENIED, acme.other.webhook_1'),
+        ('globex.other.webhook_1', {'endpoints': _SCOPED}, 'TASK_PERMISSION_DENIED, address not shown'),
+        (
+            'globex.other.webhook_1',
+            {'endpoints': _SCOPED, 'known': ['webhook_1']},
+            'TASK_PERMISSION_DENIED, globex.other.webhook_1',
+        ),
+        ('acme', {}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        (None, {}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        ('acme.billing:' + '9' * 5000, {}, None),
+        ('acme.billing', {'query': 'token=rr_secret'}, 'TASK_INVALID_ARGUMENT, acme.billing'),
+        ('acme.billing', {'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing'),
+        # No address in the path: the one the key is scoped to was called
+        (None, {'endpoints': _SCOPED, 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.billing.webhook_1'),
+        (None, {'endpoints': _SCOPED, 'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing.webhook_1'),
+        (
+            None,
+            {'endpoints': ['globex.other.webhook_1'], 'query': 'auth=x'},
+            'TASK_INVALID_ARGUMENT, address not shown',
+        ),
+        (None, {'endpoints': ['acme.billing.*'], 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        ('acme.rr_aB3dE5fG7hJ9kL1mN3', {'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.(not shown)'),
+    ],
+)
+async def test_a_request_the_door_refuses_leaves_one_line(monkeypatch, path_address, how, said):
+    lines, body = await _door_lines(monkeypatch, path_address, **how)
+    assert 'Error' in body
+    assert lines == ([] if said is None else [f'Refused: webhook {said}, user user-a, org org-1, connection http'])
+
+
+async def test_what_the_server_refused_the_doors_connection_has_its_line_there(monkeypatch):
+    """The SDK raises the server's refusal with its code; the connection wrote the line already."""
+    for code in ('TASK_PERMISSION_DENIED', 'SUBSCRIPTION_REQUIRED', None):
+        refused = CommandException({'message': 'refused', 'code': code})
+        lines, body = await _door_lines(monkeypatch, 'acme.billing', connect=refused)
+        assert 'refused' in body and lines == []
+
+
+async def test_a_line_the_door_cannot_write_changes_nothing(monkeypatch):
+    """No task server beside the door, and a request with no account on it."""
+    from ai.modules.task import refusal_log
+
+    request = _door_request('acme', None)
+    request.app, request.state = SimpleNamespace(state=SimpleNamespace()), SimpleNamespace()
+    said = []
+    monkeypatch.setattr(refusal_log, 'debug', said.append)
+    assert 'address' in (await task_Data(request, authorization='Bearer rr_x')).body.decode()
+    assert len(said) == 1
 
 
 # ---------------------------------------------------------------------------

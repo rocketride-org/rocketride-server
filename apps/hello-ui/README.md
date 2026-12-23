@@ -34,8 +34,10 @@ several shell patterns:
 - A one-column app: a single root `AppLayout` with no sidebar and the status
   bar enabled, declared from the `app:` entry in `AppDescriptor.ts`.
 - Reaching shell runtime through the curated `getShellApi()` contract
-  accessor, including guarded probing for members (`DesktopView`) that may not
-  exist on an older host — with a degraded fallback list instead of a crash.
+  accessor.
+- Mounting the launcher surfaces from the shared library, compiled into this
+  bundle: the Desktop (`shared/components/desktop`) and the Catalog
+  (`shared/components/catalog`).
 - Workspace hooks: `useWorkspace()` for the app manifest, preferences, and
   `setTheme`.
 - Shell bus events: `shell:switchApp`, `shell:loginRequest`, and
