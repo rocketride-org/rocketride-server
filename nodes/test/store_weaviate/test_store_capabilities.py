@@ -5,8 +5,9 @@
 
 """store_weaviate offers no purge and no listing, and says a write did not check the trash.
 
-Its collections index ``objectId`` as word-tokenized text, so a filter on one ID also matches others. A
-purge built on that filter would remove other documents, so the driver must not opt in while it holds.
+Its collections index ``objectId``, ``parent`` and ``nodeId`` as word-tokenized text, so a filter on one
+value also matches others, on reads as on writes. A purge built on that filter would remove other
+documents, so the driver must not opt in while it holds, and the README says which tools are affected.
 """
 
 import sys
@@ -32,8 +33,11 @@ def test_the_driver_does_not_claim_what_a_word_match_cannot_give(monkeypatch):
     store.collection = 'Documents'
     store.client = types.SimpleNamespace(collections=types.SimpleNamespace(create=create))
     store._createCollection(2)
-    [object_id] = [item for item in created['properties'] if item.name == 'objectId']
-    assert getattr(object_id, 'tokenization', None) is None  # None: the server's default, by word
+    tokenization = {item.name: getattr(item, 'tokenization', None) for item in created['properties']}
+    # None: the server's default, by word
+    assert {name: tokenization[name] for name in ('objectId', 'parent', 'nodeId')} == dict.fromkeys(
+        ('objectId', 'parent', 'nodeId')
+    )
 
     instance = VectorStoreToolMixin.__new__(VectorStoreToolMixin)
     instance.IGlobal = types.SimpleNamespace(serverName='weaviate')

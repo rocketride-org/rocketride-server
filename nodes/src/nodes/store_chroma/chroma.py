@@ -529,16 +529,17 @@ class Store(DocumentStoreBase):
         )
         return [metadata['objectId'] for metadata in results['metadatas']]
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """
         Add document chunks to the ChromaDB collection.
 
         Args:
             chunks: A list of Doc objects containing the chunks to add.
             check_collection: Whether to check if the collection exists. (In ChromaDB, creation is handled in init)
+            reportTrash: Look for the batch's objects in the trash, which costs a request.
 
         Returns:
-            The batch's objects that were in the trash; None when that could not be read.
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         if not chunks:
             return
@@ -548,7 +549,7 @@ class Store(DocumentStoreBase):
             return
 
         # The objects in the trash, read before anything is replaced, to report them
-        trashed = self.trashedObjects(chunks, self._trashed)
+        trashed = self.trashedObjects(chunks, self._trashed) if reportTrash else None
 
         # The objects this batch starts over
         object_ids_to_delete = self.objectIdsToReplace(chunks)

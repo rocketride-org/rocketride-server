@@ -754,7 +754,9 @@ class Store(DocumentStoreBase):
             chunk['modelName'] = model
         return chunk
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> Optional[List[str]]:
+    def addChunks(
+        self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False
+    ) -> Optional[List[str]]:
         """
         Write a batch through ``upsert``, in which the server replaces each object whose chunk 0 the batch holds.
 
@@ -790,6 +792,7 @@ class Store(DocumentStoreBase):
         Args:
             chunks: The batch to write.
             checkCollection: Whether to create or check the collection first.
+            reportTrash: Not read: the server's answer names the objects either way.
 
         Returns:
             The batch's objects that were in the trash, as the server's upserts name them; None from an

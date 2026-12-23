@@ -165,10 +165,25 @@ def test_purge_removes_only_trashed_chunks_of_exactly_the_given_objects(store):
 def test_a_write_names_its_objects_that_were_in_the_trash(store):
     """Only the batch's own trashed objects are named, in batch order; an empty list says nothing was."""
     # More trashed chunks than one read returns, so 'b' is found only by asking again without 'a'
-    assert store.addChunks(_docs('a', range(150)) + _docs('b', [0]) + _docs('b ', [0]) + _docs('live', [0])) == []
+    assert (
+        store.addChunks(
+            _docs('a', range(150)) + _docs('b', [0]) + _docs('b ', [0]) + _docs('live', [0]), reportTrash=True
+        )
+        == []
+    )
     store.markDeleted(['a', 'b', 'b '])
-    assert store.addChunks(_docs('live', [1]) + _docs('b', [0]) + _docs('a', [0])) == ['b', 'a']
+    assert store.addChunks(_docs('live', [1]) + _docs('b', [0]) + _docs('a', [0]), reportTrash=True) == ['b', 'a']
     assert store.listDocuments() == [_row('a', 1), _row('b', 1), _row('live', 2)]
+
+
+def test_a_data_lane_write_does_not_read_the_trash(store, monkeypatch):
+    """The lane has no use for the answer, so it does not pay the request."""
+    store.addChunks(_docs('a', [0]))
+    store.markDeleted(['a'])
+    reads = []
+    monkeypatch.setattr(store, '_trashed', lambda objectIds: reads.append(objectIds) or [])
+    assert store.addChunks(_docs('a', [0])) is None
+    assert reads == []
 
 
 def test_a_failed_trash_read_does_not_fail_the_write(store, monkeypatch):
@@ -180,7 +195,7 @@ def test_a_failed_trash_read_does_not_fail_the_write(store, monkeypatch):
         raise _Refused
 
     monkeypatch.setattr(store, '_trashed', refuse)
-    assert store.addChunks(_docs('b', [0])) is None
+    assert store.addChunks(_docs('b', [0]), reportTrash=True) is None
     assert store.countDocuments() == 2
 
 
@@ -203,38 +218,118 @@ def test_a_collection_that_refuses_the_facet_keeps_stats_working(store, monkeypa
     assert tools.list_documents({})['success'] is False
 
 
-def test_a_strict_mode_cap_never_cuts_a_listing_short(store, monkeypatch):
-    """Below the cap the collection lists in full; once it may not fit, the listing is refused."""
-    store.addChunks(_docs('a', [0]) + _docs('b', [0]))
+def _strict_mode(store, monkeypatch, cap, enabled=True):
+    """Set the collection's strict-mode cap: on a server for real, in process by a stand-in that refuses as it does."""
     if store.on_server:
         from qdrant_client import models
 
-        strict = models.StrictModeConfig(enabled=True, max_query_limit=30)
+        strict = models.StrictModeConfig(enabled=enabled, max_query_limit=cap)
         store.client.update_collection(store.collection, strict_mode_config=strict)
-    else:
-        real, scroll = store.client.get_collection, store.client.scroll
+        return
+    real = store.client.get_collection
 
-        def capped(**kwargs):
-            """Report the cap a server's strict mode would."""
-            info = real(**kwargs)
-            info.config.strict_mode_config = types.SimpleNamespace(enabled=True, max_query_limit=30)
-            return info
+    def capped(**kwargs):
+        """Report the cap a server's strict mode would."""
+        info = real(**kwargs)
+        info.config.strict_mode_config = types.SimpleNamespace(enabled=enabled, max_query_limit=cap)
+        return info
 
-        def refusing(**kwargs):
-            """Refuse a read over the cap, as the server does."""
-            if kwargs['limit'] > 30:
+    def refusing(request):
+        """Wrap a request that a server refuses over the cap."""
+
+        def send(**kwargs):
+            """Refuse a read over the cap."""
+            if enabled and kwargs['limit'] > cap:
                 raise _Refused
-            return scroll(**kwargs)
+            return request(**kwargs)
 
-        monkeypatch.setattr(store.client, 'get_collection', capped)
-        monkeypatch.setattr(store.client, 'scroll', refusing)
+        return send
+
+    monkeypatch.setattr(store.client, 'get_collection', capped)
+    monkeypatch.setattr(store.client, 'scroll', refusing(store.client.scroll))
+    monkeypatch.setattr(store.client, 'facet', refusing(store.client.facet))
+
+
+def test_a_strict_mode_cap_never_cuts_a_listing_short(store, monkeypatch):
+    """Below the cap the collection lists in full; once it may not fit, the listing is refused."""
+    store.addChunks(_docs('a', [0]) + _docs('b', [0]))
+    _strict_mode(store, monkeypatch, 30)
     assert store.supports_document_listing is True
     assert store.listDocuments() == [_row('a', 1), _row('b', 1)]
 
-    store.addChunks([chunk for number in range(30) for chunk in _docs(f'more-{number}', [0])])
+    # With the control row and these two, exactly as many points as the cap; 30 documents then fill it
+    store.addChunks([chunk for number in range(27) for chunk in _docs(f'more-{number}', [0])])
     assert store.supports_document_listing is False
-    with pytest.raises(Exception, match='strict mode'):
+    store.addChunks(_docs('last', [0]))
+    with pytest.raises(ValueError, match='strict mode'):
         store.listDocuments()
+
+
+def test_a_cap_of_a_strict_mode_that_is_off_does_not_count(store, monkeypatch):
+    """The server ignores the cap then, and so does the driver."""
+    store.addChunks([chunk for number in range(5) for chunk in _docs(f'doc-{number}', [0])])
+    _strict_mode(store, monkeypatch, 2, enabled=False)
+    assert store.supports_document_listing is True
+    assert len(store.listDocuments()) == 5
+
+
+def test_purge_and_the_trash_report_keep_to_a_strict_mode_cap(store, monkeypatch):
+    """Neither asks for more chunks than the cap allows, so a purge that deleted does not end in an error."""
+    store.addChunks(_docs('a', range(40)) + _docs('b', range(40)) + _docs('live', [0]))
+    store.markDeleted(['a', 'b'])
+    _strict_mode(store, monkeypatch, 30)
+    assert store.addChunks(_docs('b', [99]) + _docs('a', [99]), reportTrash=True) == ['b', 'a']
+    assert store.removeTrashed(['a', 'live', 'never']) == ['a', 'live']
+
+
+def test_the_purge_waits_for_its_delete(store, monkeypatch):
+    """What is still stored is read after the delete is done, not while it is queued."""
+    store.addChunks(_docs('a', [0]))
+    delete, waits = store.client.delete, []
+    monkeypatch.setattr(store.client, 'delete', lambda **kw: waits.append(kw.get('wait')) or delete(**kw))
+    store.removeTrashed(['a'])
+    assert waits == [True]
+
+
+def test_more_documents_than_can_be_counted_are_refused_in_words(store, monkeypatch):
+    """Over the bound a listing says so and stats leaves the count out; an exact parent path narrows it."""
+    bound = 5
+    monkeypatch.setitem(type(store).listDocuments.__globals__, '_FACET_DOCUMENTS', bound)
+    store.addChunks([chunk for number in range(bound) for chunk in _docs(f'doc-{number}', [0, 1])])
+    facet, exact = store.client.facet, []
+    monkeypatch.setattr(store.client, 'facet', lambda **kw: exact.append(kw.get('exact')) or facet(**kw))
+    tools = _tools(store)
+    page = tools.list_documents({'limit': 2})
+    assert (len(page['documents']), page['total'], page['has_more']) == (2, bound, True)
+    # The support check, a fast look at how many there are, and one count for both the page and its total
+    assert exact == [None, False, True]
+
+    store.addChunks(_docs('one-more', [0], parent='/other'))
+    exact.clear()
+    refused = tools.list_documents({})
+    assert refused['success'] is False
+    assert refused['error'].startswith('list_documents: more than 5 documents match, which Qdrant takes too long')
+    assert exact == [False]  # the slow count is not started
+    stats = tools.stats({})
+    assert (stats['success'], stats['document_count'], stats['count']) == (True, None, 2 * bound + 2)
+    assert tools.list_documents({'parent': '/other'})['documents'] == [_row('one-more', 1, '/other')]
+
+
+def test_stats_answers_when_the_count_times_out(store, monkeypatch):
+    """The count has a timeout of its own, and stats goes on without it."""
+    store.addChunks(_docs('a', [0]))
+    assert store.supports_document_listing is True
+    waited = []
+
+    def slow(**kwargs):
+        """Give up as the client does when the server takes longer than it was given."""
+        waited.append(kwargs['timeout'])
+        raise TimeoutError('timed out')
+
+    monkeypatch.setattr(store.client, 'facet', slow)
+    stats = _tools(store).stats({})
+    assert (stats['success'], stats['document_count'], stats['count']) == (True, None, 2)
+    assert waited == [10]
 
 
 def test_an_unreachable_server_is_not_reported_as_a_store_that_cannot_list(store, monkeypatch):

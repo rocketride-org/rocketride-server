@@ -29,6 +29,20 @@ def test_document_count_comes_from_the_driver_when_it_lists():
     store.countDocuments.assert_called_once_with()  # active documents, every parent
 
 
+def test_a_count_that_fails_leaves_document_count_null(monkeypatch):
+    from ai.common.store import document_store
+
+    logged = []
+    monkeypatch.setattr(document_store, 'warning', logged.append)
+    store = make_store(lists_documents=True)
+    store.countDocuments.side_effect = TimeoutError('too slow')
+
+    result = Tools(store).stats({})
+
+    assert (result['success'], result['count'], result['document_count']) == (True, 3, None)
+    assert len(logged) == 1 and 'too slow' in logged[0]
+
+
 def test_the_control_row_is_read_when_the_model_is_not_loaded_yet():
     store = make_store()
     store.modelName = ''

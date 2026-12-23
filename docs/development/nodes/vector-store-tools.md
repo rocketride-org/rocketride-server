@@ -52,7 +52,8 @@ that share a path collapse into one entry and no chunk count is available.
 On most drivers `offset` and `limit` count chunk-0 records, so a page can
 hold fewer than `limit` paths while more follow; the two Postgres stores and
 Astra group by path first and count paths. `parent` is an exact match except
-on Atlas (a case-insensitive pattern) and Qdrant (a text match).
+on Atlas (a case-insensitive pattern), Qdrant (a text match) and Weaviate (a
+match by words).
 A driver that can do better opts in:
 
 ```python
@@ -75,11 +76,18 @@ The contract:
 - `countDocuments` returns the number of documents `listDocuments` would page
   through for the same filter.
 - Without a collection both return empty (`[]`, `0`), not an error.
+- The order of `object_id` is the store's own: characters on Qdrant, the
+  database's collation on the Postgres drivers.
+- A listing the store cannot serve in reasonable time raises `ValueError` with a
+  sentence for the caller, which the tool returns. Qdrant does so above 100,000
+  matching documents.
 
 The `list_documents` tool asks the driver for `limit + 1` rows to derive
 `has_more` from the same read as the page, and `total` from `countDocuments`.
-`stats` adds `document_count` (active documents) on such a driver and reports
-`null` on the others. Only the literal `True` counts as opting in, so a
+Both come through `listDocumentsPage`, which a driver overrides when one request
+answers both, as Qdrant does. `stats` adds `document_count` (active documents) on
+such a driver and reports `null` on the others, and when the count fails: `stats`
+itself does not fail over it. Only the literal `True` counts as opting in, so a
 stand-in object in a test does not advertise the tool by accident. The two
 Postgres drivers implement it with `GROUP BY objectId` and
 `COUNT(DISTINCT objectId)`; other drivers keep their tool surface unchanged
@@ -99,9 +107,11 @@ writes that key as its point ID, encoded as the store needs (Milvus takes a
 instead and replace inside the write's transaction.
 
 A driver that matches an object ID exactly sets `exact_object_match = True`
-(see [What each driver declares](#what-each-driver-declares)). Its `addChunks` returns the IDs of the batch's
-objects that were in the trash, and the `upsert` tool lists them as
-`was_trashed`. This is a report only: every driver writes the new chunks live,
+(see [What each driver declares](#what-each-driver-declares)). Its `addChunks`
+takes `reportTrash` and, when it is true, returns the IDs of the batch's objects
+that were in the trash. Only the `upsert` tool passes it, and lists them as
+`was_trashed`; the data lanes have no use for the answer, so a write there does
+not read the trash on a driver that needs a request for it. This is a report only: every driver writes the new chunks live,
 so an object written again from chunk 0 is out of the trash, and one written
 without chunk 0 has the new chunks live and its other chunks still trashed. A
 trashed chunk whose number is written again is replaced like a live one, so
@@ -110,7 +120,7 @@ returns `None` and `upsert` answers `"trash_checked": false`; it answers the sam
 when an exact-match driver returns `None` because it could not check
 (`rocketride_vector` on a server older than the door's `wasTrashed` field, or a
 trash read that failed). A driver whose store has no distinct query passes one
-bounded read to `trashedObjects(chunks, read)`, which repeats it without the
+bounded read to `trashedObjects(chunks, read)` when `reportTrash` is true, which repeats it without the
 objects already found and turns a failed read into `None`; `objectsFound` is
 the same loop for any other filter. As
 with `supports_document_listing`, only the literal `True` counts.
@@ -178,12 +188,21 @@ between, so such a driver leaves `supports_purge` off.
 | `store_postgres`, `rocketride_vector` | yes | yes | yes |
 | `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
 | `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
-| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no | yes | yes |
+| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes |
 | `store_atlas` | yes | yes | yes |
 | `store_astra` | no: the Data API has no grouping | yes | yes |
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
 A driver not in the table declares none of them.
+
+On `store_weaviate` the word match is not limited to these capabilities, and it
+is a known problem that is not fixed. Every filter the driver sends on
+`objectId`, `parent` or `nodeId` also matches stored values that contain all the
+words of the one given. So `get`, `render` and a `search` filtered by object ID
+can return chunks of `report-2024` for `report`; `delete`, `soft_delete`,
+`restore` and a write holding chunk 0 reach that document too; and a `parent` or
+`nodeId` filter is as loose. Collections whose IDs share words are exposed; UUIDs
+and hashes are in practice safe. A fix needs a new property or a new collection.
 
 ## Verification
 

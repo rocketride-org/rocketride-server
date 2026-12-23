@@ -7,10 +7,11 @@ settings (``settings``), and a stand-in for the engine base whose
 hiding is what the discovery tests observe.
 """
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from ai.common.store.document_store import VectorStoreToolMixin
+from ai.common.store.document_store import DocumentStoreBase, VectorStoreToolMixin
 
 EVERY_TOOL_NAME = ('search', 'upsert', 'delete', 'soft_delete', 'restore', 'list_documents', 'objdir', 'get', 'stats')
 READ_TOOLS = frozenset({'search', 'objdir', 'get', 'stats'})
@@ -74,4 +75,6 @@ def make_store(*, lists_documents=False):
     if lists_documents:
         store.listDocuments.return_value = []
         store.countDocuments.return_value = 0
+        # A driver inherits this one: the two calls above
+        store.listDocumentsPage = partial(DocumentStoreBase.listDocumentsPage, store)
     return store
