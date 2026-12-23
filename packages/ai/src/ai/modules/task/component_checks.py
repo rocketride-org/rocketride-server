@@ -171,7 +171,9 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
         # An internal engine node with no lanes serves no pipeline (zip, indexer): every start of it fails in the
         # engine, so it is named here, in plain words, before one is tried or published
         if not _runs_in_a_pipeline(provider):
-            if add({'id': component_id or provider, 'message': _CANNOT_RUN.format(id=component_id, provider=provider)}):
+            # A component with no id is named by its node alone, never as "Component None"
+            subject = f'Component {component_id}' if component_id else 'A component'
+            if add({'id': component_id or provider, 'message': _CANNOT_RUN.format(subject=subject, provider=provider)}):
                 break
             continue
         # No config is an empty one, as a start reads it (the task file writes every component one)
@@ -1239,7 +1241,7 @@ def _engine_definition(provider: Any) -> Optional[Dict[str, Any]]:
 
 #: Why a component whose node is an internal engine node with no lanes is refused
 _CANNOT_RUN = (
-    'Component {id} names provider {provider}, which cannot run in a pipeline: it is an internal engine node that '
+    '{subject} names provider {provider}, which cannot run in a pipeline: it is an internal engine node that '
     'takes and produces no lanes'
 )
 

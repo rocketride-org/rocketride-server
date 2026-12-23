@@ -77,6 +77,22 @@ def test_a_node_that_cannot_run_in_a_pipeline_is_refused_at_validate_and_publish
     assert component_problems([component], structural=structural) == [{'id': 'x_1', 'message': _message(provider)}]
 
 
+@pytest.mark.parametrize('component_id', [None, ''], ids=['no-id', 'empty-id'])
+@pytest.mark.parametrize('structural', [True, False], ids=['publish', 'validate'])
+def test_a_component_with_no_id_is_named_by_its_node_not_as_component_none(component_id, structural):
+    component = {'provider': 'rocketride.zip', 'config': {}}
+    if component_id is not None:
+        component['id'] = component_id
+    refused = [
+        problem
+        for problem in component_problems([component], structural=structural)
+        if 'cannot run in a pipeline' in problem['message']
+    ]
+    assert refused == [
+        {'id': 'rocketride.zip', 'message': _message('rocketride.zip').replace('Component x_1', 'A component')}
+    ]
+
+
 @pytest.mark.parametrize('provider', ['rocketride.zip', 'rocketride.indexer'])
 def test_publish_refuses_the_reports_pipe(provider):
     assert publish_problem(_pipe(provider)) == _message(provider)
