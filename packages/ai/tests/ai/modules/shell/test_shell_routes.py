@@ -29,10 +29,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 import ai.modules.shell.pages as pages_mod
 import ai.modules.shell.public_pages as pp
@@ -931,6 +931,10 @@ async def _real_route(request: Request):
     return PlainTextResponse('real route')
 
 
+#: The same answer as an ASGI app, for a ``Mount``
+_real_route_app = PlainTextResponse('real route')
+
+
 def _start_engine(web_server, monkeypatch, *, before_fallback=()):
     """Start the engine routes in eaas order: initModule, other routes, register_public_pages (no store reads)."""
     from ai.modules.shell import initModule, register_public_pages
@@ -1118,6 +1122,71 @@ def test_a_route_registered_through_fastapi_directly_is_guarded_too(web_server, 
     resp = client.get('/raced-direct')
 
     assert resp.status_code == 401 and resp.text != 'real route'
+
+
+def _raw_mount(web_server):
+    web_server.add_raw_route(Mount('/raced', app=_real_route_app))
+
+
+def _starlette_route(web_server):
+    web_server.app.add_route('/raced/x', _real_route)
+    web_server.add_route('/unrelated-later', _real_route, ['GET'])
+
+
+def _mount(web_server):
+    web_server.app.mount('/raced', _real_route_app)
+    web_server.add_route('/unrelated-later', _real_route, ['GET'])
+
+
+def _included_router(web_server):
+    router = APIRouter()
+    router.add_api_route('/raced/x', _real_route, methods=['GET'])
+    web_server.app.include_router(router)
+    web_server.add_route('/unrelated-later', _real_route, ['GET'])
+
+
+def _appended_route(web_server):
+    web_server.app.router.routes.append(Route('/raced/x', _real_route, methods=['GET']))
+    web_server.add_raw_route(Route('/unrelated-later', _real_route, methods=['GET']))
+
+
+@pytest.mark.parametrize('register', [_raw_mount, _starlette_route, _mount, _included_router, _appended_route])
+def test_a_route_that_joins_the_table_another_way_refuses_the_request_too(
+    web_server, shell_root, monkeypatch, register
+):
+    # A route put straight into the table sits behind the catch-all until the
+    # next add_route or add_raw_route moves it ahead: it is guarded by then.
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    is_public_path = pages_mod.is_public_path
+    done = []
+
+    def racing(asked):
+        public = is_public_path(asked)
+        if asked == '/raced/x' and not done:
+            done.append(True)
+            register(web_server)
+        return public
+
+    web_server._public_predicates[web_server._public_predicates.index(is_public_path)] = racing
+
+    resp = client.get('/raced/x')
+
+    assert done and resp.status_code == 401 and resp.text != 'real route'
+
+
+def test_a_moved_public_route_still_answers_and_a_moved_private_one_is_wrapped_once(
+    web_server, shell_root, monkeypatch
+):
+    client = _start_engine(web_server, monkeypatch)
+    web_server.add_route('/open', _real_route, ['GET'], public=True)
+    web_server.app.mount('/direct', _real_route_app)
+    web_server.add_route('/later-1', _real_route, ['GET'])
+    mounted = next(r for r in web_server.app.router.routes if getattr(r, 'path', None) == '/direct')
+    guarded = mounted.handle
+    web_server.add_route('/later-2', _real_route, ['GET'])
+
+    assert mounted.handle is guarded
+    assert client.get('/open').text == 'real route'
 
 
 def test_a_private_route_still_serves_an_authenticated_caller(web_server, shell_root, monkeypatch):

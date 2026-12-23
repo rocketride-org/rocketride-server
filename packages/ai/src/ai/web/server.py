@@ -345,9 +345,12 @@ class WebServer:
         # Every route the app router builds refuses a request a public-path
         # predicate let through (see _refuse_public_by_predicate). The guard is
         # in the route's class, so a route has it before it joins the route
-        # table; add_route builds a public route with the plain class.
-        self._public_route_class = self.app.router.route_class
-        self.app.router.route_class = self._guarded_route_class(self._public_route_class)
+        # table; add_route builds a public route with a class of its own, which
+        # tells it from a route put straight into the table.
+        base = self.app.router.route_class
+        self._public_route_class = type('PublicRoute', (base,), {})
+        self._private_route_class = self._guarded_route_class(base)
+        self.app.router.route_class = self._private_route_class
 
         # See if we need standard endpoints added
         register_standard_endpoints = kwargs.get('standardEndpoints', True)
@@ -1152,7 +1155,7 @@ class WebServer:
 
         # Add the route to the FastAPI application's router. The router's route
         # class refuses a request a public-path predicate let through; a public
-        # route is built with the plain class, as it answers anyone.
+        # route is built with the public class, as it answers anyone.
         self.app.router.add_api_route(
             path,
             routeHandler,
@@ -1215,7 +1218,10 @@ class WebServer:
     def add_catch_all(self, route: BaseRoute) -> None:
         """Register ``route`` to match after every other route, including routes ``add_route`` and ``add_raw_route`` add later.
 
-        A route appended to ``app.router.routes`` directly is not moved ahead of it.
+        A route put straight into the table (``app.add_route``, ``app.mount``,
+        ``app.include_router``, ``app.router.routes.append``) stays behind it
+        until the next ``add_route`` or ``add_raw_route``, which guards it
+        and moves it ahead.
 
         Args:
             route: The catch-all route (the public-page handler), registered
@@ -1223,6 +1229,7 @@ class WebServer:
         """
         self._catch_all = route
         self.app.router.routes.append(route)
+        self._keep_catch_all_last()
 
     def add_raw_route(self, route: BaseRoute) -> None:
         """Register a prebuilt Starlette route (a ``Mount``, an ASGI ``Route``) ahead of the catch-all.
@@ -1245,7 +1252,9 @@ class WebServer:
     # between (a module loaded through /use, in a worker thread) that matches
     # the path would get an unauthenticated request. Every route that is not
     # public refuses such a request, whatever the route table looks like when
-    # it is routed (rocketride-org/rocketride-server#3166).
+    # it is routed (rocketride-org/rocketride-server#3166). A route the app
+    # router builds has the guard in its class; any other is wrapped before it
+    # matches ahead of the catch-all.
 
     async def _refuse(self, scope, receive, send) -> None:
         """Answer 401, as authentication does, to a request a public-path predicate let through."""
@@ -1280,15 +1289,19 @@ class WebServer:
         return GuardedRoute
 
     def _refuse_public_by_predicate(self, route: BaseRoute) -> None:
-        """Make a prebuilt ``route`` refuse a request a public-path predicate let through.
+        """Make a ``route`` the app router did not build refuse a request a public-path predicate let through.
+
+        A route that is registered public, already refuses such a request or
+        was wrapped before is left as it is.
 
         Args:
-            route: A route ``add_raw_route`` registers. A route without an ASGI
-                ``app`` (none of Starlette's) is left as it is.
+            route: A prebuilt route, or one put straight into the route table.
         """
-        inner = getattr(route, 'app', None)
-        if inner is None:
+        if isinstance(route, (self._public_route_class, self._private_route_class)):
             return
+        if getattr(route, '_refuses_public_by_predicate', False):
+            return
+        inner = route.handle
 
         async def guarded(scope, receive, send):
             if scope.get(PUBLIC_BY_PREDICATE):
@@ -1296,21 +1309,25 @@ class WebServer:
                 return
             await inner(scope, receive, send)
 
-        route.app = guarded
+        route.handle = guarded
+        route._refuses_public_by_predicate = True
 
     def _keep_catch_all_last(self) -> None:
-        """Move the catch-all back behind a route just appended after it."""
+        """Move the catch-all back behind the routes appended after it, each guarded first."""
         if self._catch_all is None:
             return
         # Keep the catch-all last, or a route added after it (a module
         # loaded through /use, in a worker thread) would never match. One
         # slice assignment, so no request sees a table without it.
         # A request judged public on the old table (an unrouted path) can be
-        # routed on the new one; the new route refuses it, because every
-        # route add_route and add_raw_route register that is not public does
-        # (_guarded_route_class, _refuse_public_by_predicate).
+        # routed on the new one, so every route that is not public refuses it.
+        # A route put straight into the table gets that guard here, before
+        # the assignment moves it ahead of the catch-all.
         routes = self.app.router.routes
-        routes[:] = [route for route in routes if route is not self._catch_all] + [self._catch_all]
+        ahead = [route for route in routes if route is not self._catch_all]
+        for route in ahead:
+            self._refuse_public_by_predicate(route)
+        routes[:] = ahead + [self._catch_all]
 
     def add_socket(
         self,
