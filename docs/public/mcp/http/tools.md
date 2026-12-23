@@ -247,7 +247,7 @@ Load a previously saved pipeline template.
 The three start/send tools share these optional start parameters: `ttl`
 (number: the task's idle TTL in seconds, a fraction allowed, 0 = no timeout;
 a negative, infinite or non-numeric value is refused), `use_existing` (boolean,
-attach to your live run of the pipeline's `project_id`), `source` (string, source label), `threads`
+validate and resolve the pipeline, then attach to your live run of that `(project_id, source)`), `source` (string, source label), `threads`
 (integer), and `pipelineTraceLevel` (`none | metadata | summary | full`).
 Runs default to `summary` tracing so the [replay tools](#replay-past-runs)
 have content.
@@ -262,8 +262,9 @@ answers every call of yours for it as it runs, until it ends or you terminate
 it. A call that passes a different configuration then fails with a
 `BadRequest` naming that run's address and telling you to terminate it first;
 the pipeline you passed does not run and the debug run is left as it is.
-With `use_existing` the engine attaches to your live run of that
-`project_id` as it runs, so when that run's configuration differs from the
+With `use_existing` the engine validates and resolves the submitted
+pipeline first, then attaches to your live run of that `(project_id, source)`
+as it runs, so when that run's configuration differs from the
 one you passed the call fails with a `BadRequest` saying the live run has a
 different configuration and naming its address, sends nothing and leaves
 that run as it is: call again without `use_existing` to run your pipeline
