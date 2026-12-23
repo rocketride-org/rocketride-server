@@ -111,7 +111,7 @@ are read again, and the documents are on the **Trash** tab, where you can
 restore them. Until the call is done, the boxes and the pages cannot be changed.
 The count on the Overview is read again when you press **Refresh** there. If the
 node refuses or cannot be reached, the bar says why and keeps what was staged.
-The app never removes a document for good.
+Nothing is removed for good from here: that is only offered on the **Trash** tab.
 
 On a read-only node **Move to trash** is disabled and says which setting to turn
 on. The node trims the IDs it is given, so a document whose ID begins or ends
@@ -125,9 +125,38 @@ or Space, and press **Restore** to put them back, all in one call. The list and
 the Documents tab are then read again; the count on the Overview is read again
 when you press **Refresh** there. Moving to another page starts a new selection.
 If the node refuses or cannot be reached, the tab shows why and keeps the
-selection. Nothing here removes a document for good.
+selection. While a call is on its way, the boxes and the pages cannot be changed.
 
-On a read-only node **Restore** is disabled and says which setting to turn on.
+On a read-only node **Restore** and **Remove for good** are disabled and say
+which setting to turn on.
 
 The node trims the IDs it is given, so a document whose ID begins or ends with
 a space cannot be restored from here.
+
+### Removing for good
+
+**Remove for good** deletes the selected documents from the store with the node's
+`purge` tool, in one call. It cannot be undone. It first names every selected
+document with its ID, and its button stays off until you type how many there are.
+Leaving the tab closes the question.
+
+The app offers it only on a node that has the tool. It finds out by calling
+`purge` with an empty list, which changes nothing, when the tab opens and on
+**Refresh**. A store that does not support it, or an older server, has no such
+tool: the tab then says so and shows no button. If that call fails for another
+reason, there is no button until a **Refresh** finds out. The app never uses the
+node's `delete` tool instead, because that one removes documents whether or not
+they are in the trash.
+
+- **What the server guarantees**: `purge` deletes only chunks that are in the
+  trash at that moment, of exactly the IDs it is given (spaces included). A
+  document that was restored or stored again in the meantime keeps its other
+  chunks, and the answer names it.
+- **What the app relies on**: it sends only IDs that the trash listed, and tells
+  what happened from that answer. The documents the store kept are named as not
+  removed; the rest are counted as removed. The answer does not tell a document
+  that was removed just now from one that somebody else had removed before.
+
+If the node refuses, the tab shows why and keeps the selection. If the call does
+not get through, the store may have carried it out all the same: the tab says so,
+and **Refresh** shows what is left.

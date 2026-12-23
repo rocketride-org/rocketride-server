@@ -4,27 +4,29 @@
 // =============================================================================
 
 /**
- * TrashPage: the documents in a store's trash, one page of rows at a time, and
- * the way back for the ticked ones. It reads when it opens (and after a
- * reconnect or an edit), on Previous and Next, on Refresh, and after a restore,
- * never on a timer.
+ * TrashPage: the documents in a store's trash, one page of rows at a time, the
+ * way back for the ticked ones, and their removal for good where the node
+ * offers it. It reads when it opens (and after a reconnect or an edit), on
+ * Previous and Next, on Refresh, and after a write, never on a timer.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
-import { DOCUMENTS_PER_PAGE, moveDocuments, readDocuments } from '../connect';
+import { DOCUMENTS_PER_PAGE, isRefusal, moveDocuments, purgeDocuments, readDocuments } from '../connect';
 import type { DocumentPage, SavedVectorConnection, VectorDocument } from '../connect';
 import { VectorIcon } from '../icons';
 import DocumentGrid, { countOf, positionOf, saidOf } from './DocumentGrid';
 import Page from './Page';
 import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
-import { READ_ONLY, useWriteAccess } from './useWriteAccess';
+import PurgeDialog from './PurgeDialog';
+import { READ_ONLY, usePurgeOffer, useWriteAccess } from './useWriteAccess';
 
 const styles = {
 	body: { display: 'flex', flexDirection: 'column', gap: 12, height: '100%' } as CSSProperties,
+	note: { fontSize: 12.5, color: 'var(--rr-text-secondary)' } as CSSProperties,
 	count: { alignSelf: 'center', fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--rr-text-secondary)' } as CSSProperties,
 };
 
@@ -37,73 +39,134 @@ interface Picked {
 	ids: ReadonlySet<string>;
 }
 
+/** What became of a write: why it failed, or what it did. */
+interface Outcome {
+	failure?: string;
+	/** Whether the lists still hold. */
+	unchanged?: boolean;
+	done?: string;
+	/** What it left, and why. */
+	kept?: string;
+}
+
+/** No write so far, or none since the last Refresh. */
+const NOTHING: Outcome = {};
+
+/** What the question about removing for good was asked over: when either is replaced, the question goes. */
+interface Asking {
+	client: ReturnType<typeof useShellConnection>['client'];
+	page: DocumentPage;
+}
+
 /**
  * A connection's Trash page.
  *
  * @param props.conn - The saved connection.
+ * @param props.shown - Whether the page is on screen; it stays mounted when it is not.
  * @param props.turn - The writes so far: another one reads the page again.
- * @param props.onChanged - Called after a restore.
+ * @param props.onChanged - Called after a write.
  */
-const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged: () => void }> = ({ conn, turn, onChanged }) => {
+const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: number; onChanged: () => void }> = ({ conn, shown, turn, onChanged }) => {
 	const { client } = useShellConnection();
 	const read = useCallback((from: ExplorerClient, offset: number) => readDocuments(from, conn, offset, { trashed: true }), [conn]);
 	const { isConnected, page, error, reading, go, again } = usePagedRead(read, undefined, turn);
 	const { access, ask } = useWriteAccess(conn);
+	const { offered, askOffer } = usePurgeOffer(conn);
 	const [picked, setPicked] = useState<Picked | null>(null);
-	const [restoring, setRestoring] = useState(false);
-	const [failure, setFailure] = useState('');
-	const [done, setDone] = useState('');
+	const [asking, setAsking] = useState<Asking | null>(null);
+	const [busy, setBusy] = useState('');
+	const [said, setSaid] = useState(NOTHING);
+	const mounted = useRef(false);
+
+	useEffect(() => {
+		mounted.current = true;
+		return () => { mounted.current = false; };
+	}, []);
+	// The question does not wait on a tab that was left.
+	useEffect(() => {
+		if (!shown) setAsking(null);
+	}, [shown]);
 
 	useSaid(page, turn, (read) => (read?.total === 0 ? 'The trash is empty.' : saidOf(read)));
 
 	const ids = picked !== null && picked.page === page ? picked.ids : NONE;
 	const tick = ({ object_id: id }: VectorDocument): void => {
-		if (!page) return;
+		if (!page || busy) return;
 		const next = new Set(ids);
 		if (!next.delete(id)) next.add(id);
 		setPicked({ page, ids: next });
 		announce(`${next.size} selected.`);
 	};
 
-	const restore = async (): Promise<void> => {
+	/** Sends one write for the ticked documents and says what became of it. */
+	const write = async (doing: string, send: (to: ExplorerClient, sent: string[]) => Promise<Outcome>, unsure = ''): Promise<void> => {
 		if (!client || !page) return;
-		setRestoring(true);
-		setFailure('');
-		setDone('');
+		setBusy(doing);
+		setSaid(NOTHING);
+		let outcome: Outcome;
 		try {
-			if (await moveDocuments(client, conn, 'restore', [...ids])) {
-				const sentence = `${countOf(ids.size)} restored.`;
-				setPicked(null);
-				setDone(sentence);
-				announce(sentence);
-				const next = offsetAfter(positionOf(page), ids.size, DOCUMENTS_PER_PAGE);
-				if (next !== page.offset) go(next);
-			} else setFailure('Nothing was restored: the store found none of these documents.');
-			onChanged();
+			outcome = await send(client, [...ids]);
 		} catch (err) {
-			setFailure(err instanceof Error ? err.message : String(err));
+			outcome = { failure: `${err instanceof Error ? err.message : String(err)}${isRefusal(err) ? '' : unsure}`, unchanged: true };
 		}
-		setRestoring(false);
+		// Another store's page can be in its place by now, which this says nothing about.
+		if (!mounted.current) return;
+		setBusy('');
+		setSaid(outcome);
+		if (!outcome.failure) {
+			setPicked(null);
+			announce([outcome.done, outcome.kept].filter(Boolean).join(' '));
+			const next = offsetAfter(positionOf(page), ids.size, DOCUMENTS_PER_PAGE);
+			if (next !== page.offset) go(next);
+		}
+		if (!outcome.unchanged) onChanged();
+	};
+
+	const restore = (): Promise<void> => write('Restoring…', async (to, sent) => (
+		await moveDocuments(to, conn, 'restore', sent)
+			? { done: `${countOf(sent.length)} restored.` }
+			: { failure: 'Nothing was restored: the store found none of these documents.' }
+	));
+
+	const purge = (documents: VectorDocument[]): Promise<void> => {
+		setAsking(null);
+		return write('Removing…', async (to, sent) => {
+			const still = new Set(await purgeDocuments(to, conn, sent));
+			const kept = documents.filter((doc) => still.has(doc.object_id));
+			const gone = documents.length - kept.length;
+			const [it, was, its] = kept.length === 1 ? ['it', 'it was', 'its'] : ['them', 'they were', 'their'];
+			return {
+				done: gone > 0 ? `${countOf(gone)} removed for good.` : '',
+				kept: kept.length > 0 ? `Not removed: ${kept.map(({ object_id: id, parent }) => (parent && parent !== id ? `${parent} (${id})` : id)).join(', ')}. The store holds ${it} outside the trash too, because ${was} restored or stored again. Any of ${its} chunks still in the trash are gone.` : '',
+			};
+		}, ' The documents may be gone all the same: press Refresh to see.');
 	};
 
 	const refresh = (): void => {
-		setFailure('');
-		setDone('');
+		setSaid(NOTHING);
 		again();
 		ask();
+		askOffer();
 	};
 
-	const why = restoring ? 'Restoring…'
-		: access === 'read-only' ? READ_ONLY
-			: ids.size === 0 ? 'Select the documents to restore.'
-				: reading ? 'Loading…' : undefined;
+	/** Why the ticked documents cannot be restored, or removed, now. */
+	const whyNot = (verb: string): string | undefined => {
+		if (busy) return busy;
+		if (access === 'read-only') return READ_ONLY;
+		if (ids.size === 0) return `Select the documents to ${verb}.`;
+		return reading ? 'Loading…' : undefined;
+	};
+	const [noRestore, noRemove] = [whyNot('restore'), whyNot('remove')];
+	// A node that takes no writes does not offer it either: the button then says which setting that is.
+	const removes = offered === true || access === 'read-only';
+	const question = isConnected && page && asking?.page === page && asking.client === client ? page.documents.filter((doc) => ids.has(doc.object_id)) : null;
 
 	let content: React.ReactNode = null;
 	if (page === null) content = saidOf(page);
 	else if (page?.total === 0 && page.documents.length === 0) {
 		content = <EmptyState icon={<VectorIcon />} title="The trash is empty" description="A document in the trash keeps its chunks but is not found by a search, until it is restored." />;
 	} else if (page) {
-		content = <DocumentGrid title="Trash" page={page} onOpen={tick} ticks={{ ids, onTick: tick }} />;
+		content = <DocumentGrid title="Trash" page={page} onOpen={tick} ticks={{ ids, onTick: tick, disabled: busy !== '' }} />;
 	} else if (!error) content = 'Loading…';
 
 	return (
@@ -114,9 +177,10 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged
 				<>
 					{page && (
 						<>
-							{page.total > 0 && <Pager label="Trash pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || restoring} onGo={go} />}
+							{page.total > 0 && <Pager label="Trash pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || busy !== ''} onGo={go} />}
 							<span style={styles.count}>{ids.size} selected</span>
-							<Button disabled={why !== undefined} disabledReason={why} onClick={() => void restore()}>Restore</Button>
+							<Button disabled={noRestore !== undefined} disabledReason={noRestore} onClick={() => void restore()}>Restore</Button>
+							{removes && <Button variant="danger" disabled={noRemove !== undefined} disabledReason={noRemove} onClick={() => setAsking({ client, page })}>Remove for good</Button>}
 						</>
 					)}
 					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={refresh}>{error ? 'Try again' : 'Refresh'}</Button>
@@ -126,11 +190,14 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged
 			{isConnected ? (
 				<div style={styles.body}>
 					{error && <Banner variant="error">{error}</Banner>}
-					{failure && <Banner variant="error">{failure}</Banner>}
-					{done && <div>{done}</div>}
+					{said.failure && <Banner variant="error">{said.failure}</Banner>}
+					{said.kept && <Banner variant="warning">{said.kept}</Banner>}
+					{said.done && <div>{said.done}</div>}
+					{page && offered === false && access === 'writable' && <div style={styles.note}>Documents cannot be removed for good from here: this node offers no purge tool, because its store or its server does not support it.</div>}
 					{content}
 				</div>
 			) : 'Not connected to a server.'}
+			{question && <PurgeDialog documents={question} onConfirm={() => void purge(question)} onCancel={() => setAsking(null)} />}
 		</Page>
 	);
 };

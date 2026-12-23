@@ -32,7 +32,7 @@ function listPaths({ input }: ToolCall): unknown {
 	return { success: true, paths: Object.fromEntries(world.paths.slice(offset, offset + limit).map((path) => [path, `id of ${path}`])) };
 }
 
-/** A node with "Allow writes through tools" off: it offers no tool that writes. */
+/** How the server answers for a tool the node does not offer, as with "Allow writes through tools" off. */
 function refuseWrites({ tool, nodeId }: ToolCall): never {
 	throw new Error(`No handler found for tool "${tool}" on node "${nodeId}"`);
 }
@@ -48,6 +48,8 @@ export const world = {
 	objdir: listPaths as (call: ToolCall) => unknown,
 	/** Answers `soft_delete` and `restore`; a node that takes no writes unless a test says otherwise. */
 	write: refuseWrites as (call: ToolCall) => unknown,
+	/** Answers `purge`; a node that offers no such tool unless a test says otherwise. */
+	purge: refuseWrites as (call: ToolCall) => unknown,
 	/** Answers every other tool call. */
 	answer: (_call: ToolCall): unknown => undefined,
 	/** Answers `stats`. */
@@ -61,6 +63,7 @@ const CLIENT = {
 		if (call.tool === 'stats') return world.stats();
 		if (call.tool === 'objdir') return world.objdir(call);
 		if (call.tool === 'soft_delete' || call.tool === 'restore') return world.write(call);
+		if (call.tool === 'purge') return world.purge(call);
 		return world.answer(call);
 	},
 };
@@ -124,7 +127,7 @@ export async function space(nth: number, target = row(nth)): Promise<boolean> {
 /** Presses a key on an element. */
 export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
 
-export const show = (conn: typeof DOCS): Promise<void> => act(() => root.render(<ConnectionView conn={conn} />));
+export const show = (conn: typeof DOCS, shown = true): Promise<void> => act(() => root.render(<ConnectionView conn={conn} shown={shown} />));
 
 /** Opens a connection on its Documents page. */
 export async function openDocuments(conn = DOCS): Promise<void> {
@@ -155,6 +158,7 @@ export function mountEach(): void {
 		world.paths = [];
 		world.objdir = listPaths;
 		world.write = refuseWrites;
+		world.purge = refuseWrites;
 		world.stats = () => STATS;
 		connect();
 		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');

@@ -3,33 +3,58 @@
 // Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
-/** useWriteAccess: whether a connection's node takes writes, for the buttons that write. */
+/** What a connection's node lets the buttons that write do: whether it takes writes, and whether it can remove trashed documents for good. */
 
 import { useEffect, useState } from 'react';
 import { useShellConnection } from 'shell';
-import { readWriteAccess } from '../connect';
+import type { ExplorerClient } from 'shared/explorer';
+import { readPurgeOffer, readWriteAccess } from '../connect';
 import type { SavedVectorConnection, WriteAccess } from '../connect';
 
 /** Why a button that writes is disabled on a node that takes no writes. */
 export const READ_ONLY = 'This node takes no writes: "Allow writes through tools" is off in its settings.';
 
 /**
- * Asks when it mounts, after a reconnect, and when told to.
+ * Asks a node something when it mounts, after a reconnect, and when told to.
  *
  * @param conn - The saved connection.
- * @returns The access, 'unknown' until the node answers, and the way to ask again.
+ * @param read - Asks it; one function, not a new one per render.
+ * @param unknown - What holds until the node answers.
+ * @returns The answer, and the way to ask again.
  */
-export function useWriteAccess(conn: SavedVectorConnection): { access: WriteAccess; ask: () => void } {
+function useAnswer<T>(conn: SavedVectorConnection, read: (client: ExplorerClient, conn: SavedVectorConnection) => Promise<T>, unknown: T): [T, () => void] {
 	const { client, isConnected } = useShellConnection();
-	const [access, setAccess] = useState<WriteAccess>('unknown');
+	const [answer, setAnswer] = useState(unknown);
 	const [asked, setAsked] = useState(0);
 
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
 		let current = true;
-		void readWriteAccess(client, conn).then((value) => { if (current) setAccess(value); });
+		void read(client, conn).then((value) => { if (current) setAnswer(value); });
 		return () => { current = false; };
-	}, [client, isConnected, conn, asked]);
+	}, [client, isConnected, conn, read, asked]);
 
-	return { access, ask: () => setAsked((n) => n + 1) };
+	return [answer, () => setAsked((n) => n + 1)];
+}
+
+/**
+ * Whether a connection's node takes writes.
+ *
+ * @param conn - The saved connection.
+ * @returns The access, 'unknown' until the node answers, and the way to ask again.
+ */
+export function useWriteAccess(conn: SavedVectorConnection): { access: WriteAccess; ask: () => void } {
+	const [access, ask] = useAnswer<WriteAccess>(conn, readWriteAccess, 'unknown');
+	return { access, ask };
+}
+
+/**
+ * Whether a connection's node can remove trashed documents for good.
+ *
+ * @param conn - The saved connection.
+ * @returns Whether it can, null until the node answers, and the way to ask again.
+ */
+export function usePurgeOffer(conn: SavedVectorConnection): { offered: boolean | null; askOffer: () => void } {
+	const [offered, askOffer] = useAnswer<boolean | null>(conn, readPurgeOffer, null);
+	return { offered, askOffer };
 }
