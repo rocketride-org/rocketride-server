@@ -97,6 +97,7 @@ import codecs
 import json
 import asyncio
 from typing import Callable, Dict, Any, Optional
+from rocketride._json_numbers import dumps_json
 from rocketride.core.redaction import traced
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
@@ -613,7 +614,7 @@ class TransportStdio(TransportBase):
                 self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
-            json_content = json.dumps(message, separators=(',', ':'))
+            json_content = dumps_json(message, separators=(',', ':'))
             message_bytes = (json_content + '\n').encode('utf-8')
 
             # Send to subprocess stdin

@@ -1409,6 +1409,73 @@ class AccountBase(ABC):
             org_id, kind, app_id, audience, version, snapshot, actor, **kwargs
         )
 
+    async def deployments_publish_guarded(
+        self,
+        org_id: str,
+        project_id: str,
+        pipeline: dict,
+        actor: dict,
+        guard,
+        comment: str = '',
+        metadata: dict = None,
+        state: str = None,
+    ) -> dict:
+        """``deployments_publish`` behind ``guard``: awaited with the catalog, it raises to refuse the write.
+
+        On the file registry the guard runs inside the catalog's
+        compare-and-swap write. An edition that keeps its registry elsewhere
+        (it overrides ``deployments_publish``) gets the guard awaited with
+        None right before its own write.
+        """
+        if type(self).deployments_publish is AccountBase.deployments_publish:
+            return await self._deployment_backend().publish(
+                org_id, project_id, pipeline, actor, comment, metadata=metadata, state=state, guard=guard
+            )
+        await guard(None)
+        return await self.deployments_publish(
+            org_id, project_id, pipeline, actor, comment=comment, metadata=metadata, state=state
+        )
+
+    async def deployments_set_build_guarded(
+        self, org_id: str, project_id: str, version: int, build: dict, guard
+    ) -> dict:
+        """``deployments_set_build`` behind ``guard`` (as ``deployments_publish_guarded``)."""
+        if type(self).deployments_set_build is AccountBase.deployments_set_build:
+            return await self._deployment_backend().set_build(org_id, project_id, version, build, guard=guard)
+        await guard(None)
+        return await self.deployments_set_build(org_id, project_id, version, build)
+
+    async def publish_set_guarded(
+        self,
+        org_id: str,
+        kind: str,
+        app_id: str,
+        audience: dict,
+        version: int,
+        snapshot: dict,
+        actor: dict,
+        guard,
+    ) -> dict | None:
+        """``publish_set`` behind ``guard``: given the current binding (or None), it returns the state to write or None to skip.
+
+        On the file registry the guard runs inside the catalog's
+        compare-and-swap write, so a binding another writer made after the
+        caller's last read is the one the guard sees. An edition that keeps
+        its bindings elsewhere (it overrides ``publish_set``) gets the guard
+        checked against ``publish_get`` right before its own write.
+
+        Returns:
+            The written binding, or None when the guard left it as it is.
+        """
+        if type(self).publish_set is AccountBase.publish_set:
+            return await self._deployment_backend().publish_set(
+                org_id, kind, app_id, audience, version, snapshot, actor, guard=guard
+            )
+        state = await guard(await self.publish_get(org_id, kind, app_id, audience))
+        if state is None:
+            return None
+        return await self.publish_set(org_id, kind, app_id, audience, version, snapshot, actor, state=state)
+
     async def set_artifact_state(self, org_id: str, project_id: str, version: int, new_state: str, actor: dict) -> dict:
         """Transition one deployment's review state (submit/approve/reject)."""
         return await self._deployment_backend().set_artifact_state(org_id, project_id, version, new_state, actor)

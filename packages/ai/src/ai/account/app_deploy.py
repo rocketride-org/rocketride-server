@@ -65,14 +65,14 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
 from rocketlib import debug
 
 from ai.account.audience import AudienceError, audience_of_fields, compose_handle, parse_target
 from ai.account.base import InventoryUnavailableError
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir, upload_lease
 from ai.account.app_rows import (
     RUNG_RANK,
     dist_dir_of,
@@ -103,6 +103,30 @@ REVIEWED_KINDS = ('app', 'pipe', 'node')
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
 PUBLISHED_KINDS = ('app', 'pipe')
+
+#: Registry versions ``(org_id, project_id, version)`` whose content bytes are being written by
+#: ``_add_version``: internal rung moves and review submits refuse them until the write finishes.
+_UPLOADING_VERSIONS: Set[Tuple[str, str, int]] = set()
+
+
+async def is_withdrawn_version(account: Any, org_id: str, project_id: str, version: int) -> bool:
+    """Whether deployment history records that ``version`` was withdrawn from review."""
+    history_fn = getattr(account, 'deployments_history', None)
+    if history_fn is None:
+        return False
+    page = 1
+    while True:
+        result = await history_fn(org_id, project_id, None, {'page': page, 'page_size': 100})
+        if not isinstance(result, dict):
+            return False
+        rows = result.get('rows') or ()
+        if any(row.get('action') == 'withdrawn' and int(row.get('version') or 0) == version for row in rows):
+            return True
+        total = int(result.get('total') or 0)
+        if not rows or page * 100 >= total:
+            return False
+        page += 1
+
 
 #: The appManifest fields that reach every caller's app entry (through the
 #: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
@@ -835,84 +859,100 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         # What the version's pipes use, read from them now and never again
         'uses': uses,
     }
-    entry = await account.deployments_publish(
-        org_id,
-        app_id,
-        artifact,
-        actor,
-        comment=comment,
-        metadata=metadata,
-        # No review ladder -> no reviewer: the deployment is born 'ready'
-        # (the docstring's OSS case) instead of the ladder's 'private'.
-        state=None if account.review_ladder else 'ready',
-    )
-    version = int(entry.get('version', 0))
-
-    # ── Content: retained transport zip + the unpacked SOURCE tree ───────
-    # source/ holds what the developer shipped; dist/ receives the server
-    # build's output so source and servable bytes never mix. The
-    # content home is the artifact's SIBLING directory — the registry JSON
-    # path minus '.json', co-located under .deployments (the same ONE
-    # convention the platform seeder uses for its bundle copies).
-    # EVERYTHING goes through the Store interface — authority is carried by
-    # the IDENTITY, not by which method was called: the internal identity
-    # passes resolve_scope's internal branch (id roots, system trees
-    # included), the same pattern as the run-log writer.
+    # Born 'private' first (matching cmd_deploy._add_version) so a killed or
+    # failed content write never leaves a 'ready' version; OSS promotes after
+    # the bytes land while holding an upload lease so a starting peer on a
+    # shared store does not fail this in-flight upload.
     from ai.account.models import RequestContext
     from ai.account.store import Store
 
-    fs = Store.file_store(RequestContext.internal('app-deploy'), client_id=info.userId)
-    written: List[str] = []
-    try:
-        # Derive the home INSIDE the compensation scope: a backend that
-        # returned no artifactPath must flip the row 'failed', not write to
-        # a garbage root.
-        content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
-        org_prefix = f'orgs/{org_id}/files/'
-        if not content_root.startswith(org_prefix):
-            raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
-        home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
-        path = f'{home}/bundle/{app_id}-v{version:06d}.zip'
-        # Record BEFORE the write (same rule as the source loop below): a
-        # bundle write that fails partway still leaves bytes on disk, and
-        # the compensation loop only deletes recorded paths.
-        written.append(path)
-        await fs.write(path, bytes(data))
-        for item in archive.infolist():
-            if item.is_dir():
-                continue
-            path = f'{home}/source/{item.filename}'
-            # Record BEFORE the write: a write that fails PARTWAY (file created,
-            # call then raised) still leaves bytes on disk, so cleanup must know
-            # about a path that never returned success.
-            written.append(path)
-            await fs.write(path, archive.read(item))
-    except Exception as exc:
-        # Compensation: the registry row was allocated BEFORE the content
-        # writes (version allocation names these paths), so a write failure
-        # would otherwise strand an internally-publishable version with no
-        # bytes behind it. Best-effort partial cleanup, then flip the row
-        # to 'failed' — the rail already refuses to publish or serve that
-        # state — and surface the real cause.
-        for path in written:
-            try:
-                await fs.delete(path)
-            except Exception:
-                pass  # best-effort: the 'failed' state alone gates serving
-        try:
-            await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
-            # Teammates' rails show the dead version without a manual refresh.
-            fail_server = getattr(conn, '_server', None)
-            if fail_server is not None:
-                from ai.modules.task.deploy_events import broadcast_review_state
-
-                await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
-        except Exception as flip_exc:
-            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
-        debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
-        return conn.build_error(
-            request, f'deploy failed while storing content (version {version} marked failed): {exc}'
+    async with upload_lease(org_id, account=account):
+        entry = await account.deployments_publish(
+            org_id,
+            app_id,
+            artifact,
+            actor,
+            comment=comment,
+            metadata=metadata,
         )
+        version = int(entry.get('version', 0))
+
+        # ── Content: retained transport zip + the unpacked SOURCE tree ───────
+        # source/ holds what the developer shipped; dist/ receives the server
+        # build's output so source and servable bytes never mix. The
+        # content home is the artifact's SIBLING directory — the registry JSON
+        # path minus '.json', co-located under .deployments (the same ONE
+        # convention the platform seeder uses for its bundle copies).
+        # EVERYTHING goes through the Store interface — authority is carried by
+        # the IDENTITY, not by which method was called: the internal identity
+        # passes resolve_scope's internal branch (id roots, system trees
+        # included), the same pattern as the run-log writer.
+        fs = Store.file_store(RequestContext.internal('app-deploy'), client_id=info.userId)
+        written: List[str] = []
+        try:
+            # Derive the home INSIDE the compensation scope: a backend that
+            # returned no artifactPath must flip the row 'failed', not write to
+            # a garbage root.
+            content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+            org_prefix = f'orgs/{org_id}/files/'
+            if not content_root.startswith(org_prefix):
+                raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
+            home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
+            path = f'{home}/bundle/{app_id}-v{version:06d}.zip'
+            # Record BEFORE the write (same rule as the source loop below): a
+            # bundle write that fails partway still leaves bytes on disk, and
+            # the compensation loop only deletes recorded paths.
+            written.append(path)
+            await fs.write(path, bytes(data))
+            for item in archive.infolist():
+                if item.is_dir():
+                    continue
+                path = f'{home}/source/{item.filename}'
+                # Record BEFORE the write: a write that fails PARTWAY (file created,
+                # call then raised) still leaves bytes on disk, so cleanup must know
+                # about a path that never returned success.
+                written.append(path)
+                await fs.write(path, archive.read(item))
+        except Exception as exc:
+            # Compensation: the registry row was allocated BEFORE the content
+            # writes (version allocation names these paths), so a write failure
+            # would otherwise strand an internally-publishable version with no
+            # bytes behind it. Best-effort partial cleanup, then flip the row
+            # to 'failed' — the rail already refuses to publish or serve that
+            # state — and surface the real cause.
+            for path in written:
+                try:
+                    await fs.delete(path)
+                except Exception:
+                    pass  # best-effort: the 'failed' state alone gates serving
+            try:
+                await account.deployments_set_build(
+                    org_id, app_id, version, {**metadata['build'], 'status': 'failed', 'endedAt': time.time()}
+                )
+            except Exception as build_exc:
+                debug(f'[app_deploy] could not fail build for {app_id} v{version}: {build_exc}')
+            try:
+                await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
+                marked = 'marked failed'
+            except Exception as flip_exc:
+                debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+                marked = f'could not be marked failed: {flip_exc}'
+            if marked == 'marked failed':
+                # Teammates' rails show the dead version without a manual refresh.
+                fail_server = getattr(conn, '_server', None)
+                if fail_server is not None:
+                    try:
+                        from ai.modules.task.deploy_events import broadcast_review_state
+
+                        await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
+                    except Exception as bcast_exc:
+                        debug(f'[app_deploy] could not broadcast failed state for {app_id} v{version}: {bcast_exc}')
+            debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
+            return conn.build_error(request, f'deploy failed while storing content (version {version} {marked}): {exc}')
+
+        if not account.review_ladder:
+            # No reviewer exists: promote to 'ready' once all content bytes landed.
+            entry = await account.set_artifact_state(org_id, app_id, version, 'ready', actor)
 
     # ── Deploying supersedes pending reviews ─────────────────────────────
     # Every OTHER version still sitting in 'submit' is WITHDRAWN (submit →
@@ -1711,6 +1751,21 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         submit_entry = await _registry_entry_of(account, home, app_id, version)
         if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if (home, app_id, version) in _UPLOADING_VERSIONS:
+            return conn.build_error(
+                request,
+                f'Version {version} of {app_id} is still uploading — wait for the upload to finish before submitting',
+            )
+        if (
+            not account.review_ladder
+            and (submit_entry or {}).get('state') == 'private'
+            and not await is_withdrawn_version(account, home, app_id, version)
+        ):
+            return conn.build_error(
+                request,
+                f"Version {version} of {app_id} is not ready to submit (state 'private'): "
+                'its deploy did not finish, so deploy it again',
+            )
         if conn.changed():
             return conn.refused(request)
         try:

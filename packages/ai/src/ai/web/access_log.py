@@ -32,8 +32,8 @@ target as the second arg. The target holds the full path and raw query string.
 
 Engine routes take credentials in both places: an OAuth callback's ``code`` and
 ``state``, the ``?auth=`` header fallback, a signed ``/task/fetch?token=``, the
-broker's ``?tokens=``, and the signed ``/task/fetch/{token}/{subpath}`` of
-directory-capability URLs.
+broker's ``?tokens=``, the signed ``/task/fetch/{token}/{subpath}`` of
+directory-capability URLs, and the one-time ``/mcp/upload/{nonce}`` route.
 
 ``RequestTargetRedactor`` is a ``logging.Filter`` installed on those two loggers.
 For a request-line record, recognised by template and argument count, it redacts
@@ -41,7 +41,7 @@ the target, whatever the target's form: ``/path?q`` for an origin-form request
 line, ``http://host/path?q`` when the h11 backend receives an absolute-form
 one (``http%3A//host/path?q`` before uvicorn 0.55). It replaces the values of
 credential-like query parameters (see ``is_sensitive_param``), the
-``/task/fetch/{token}`` segment and the ``user:password@`` part of an
+``/task/fetch/{token}`` and ``/mcp/upload/{nonce}`` segments, and the ``user:password@`` part of an
 absolute-form target. Any other record on those
 loggers fails closed: every word of its message and arguments goes through the
 same redaction, so a URL in a template a later uvicorn adds is redacted too.
@@ -133,9 +133,10 @@ def _pct_literal(text: str) -> str:
 
 # The token segment of a directory-capability URL (fetch.handle_fetch_dir). Not
 # anchored: an absolute-form target has the scheme and host in front of the path.
-# Matches percent-encoded forms of ``/task/fetch/`` (and ``%2F`` ending the token)
-# because uvicorn logs raw_path while Starlette routes on the decoded path.
+# Matches percent-encoded forms of ``/task/fetch/`` and ``/mcp/upload/`` (and ``%2F``
+# ending the token) because uvicorn logs raw_path while Starlette routes on the decoded path.
 _FETCH_PATH_TOKEN = re.compile(rf'({_pct_literal("/task/fetch/")})(?:[^/?#%]|%(?!2[fF]))+')
+_UPLOAD_PATH_NONCE = re.compile(rf'({_pct_literal("/mcp/upload/")})(?:[^/?#%]|%(?!2[fF]))+')
 
 # ``user:password@`` after the scheme of an absolute URL, plain or as h11 logs it
 # (``http%3A//user%3Apass%40host``), is found in three steps, each of which reads
@@ -246,10 +247,11 @@ def redact_userinfo(text: str) -> str:
 
 
 def redact_request_target(target: str) -> str:
-    """Redact userinfo, the fetch path token and sensitive query values of a request target of any form."""
+    """Redact userinfo, path-carried tokens and sensitive query values of a request target of any form."""
     path, sep, query = target.partition('?')
     path = redact_userinfo(path)
     path = _FETCH_PATH_TOKEN.sub(rf'\g<1>{REDACTED}', path)
+    path = _UPLOAD_PATH_NONCE.sub(rf'\g<1>{REDACTED}', path)
     return f'{path}{sep}{redact_query_string(query)}'
 
 

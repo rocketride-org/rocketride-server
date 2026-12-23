@@ -118,6 +118,7 @@ from ai.common.server_env import (
     media_ffmpeg_timeout,
     oauth_broker_url,
 )
+from ai.common.utils.outbound import carries_userinfo as _carries_userinfo
 from hosting import MODEL_SERVER_FLAG
 from rocketride.core.constants import STREAM_EVENT
 from ai.modules.task import node_store
@@ -739,39 +740,6 @@ CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
         'FTP_PROXY',
     }
 )
-
-
-def _carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
-    """
-    Whether any URL in a variable's value may carry userinfo (``user:password@``).
-
-    Each item (the value split on whitespace and on commas, a uv ``name=``
-    prefix taken off) counts when the text after its ``://``, or, with
-    ``schemeless``, the whole item when it names no scheme (a proxy), holds an
-    ``@`` ANYWHERE. A password may hold a raw ``/``, ``?`` or ``#`` that a
-    lenient parser reads past (``http://u:p/a?b#c@host/``), so an authority
-    cannot be cut at the first of them, and an ``@`` in a path cannot be told
-    from one ending userinfo. A path that needs one writes it ``%40``.
-
-    Args:
-        value: The variable's value: one URL, or several.
-        schemeless: Count an item without ``://`` too (the URL-valued names,
-            ``CONST_SUBPROCESS_ENV_URL_NAMES``); False for any other variable,
-            whose value may hold an ``@`` that is no URL's (an address).
-
-    Returns:
-        True when an item holds an ``@`` after its scheme.
-    """
-    for item in value.replace(',', ' ').split():
-        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
-        name, equals, rest = item.partition('=')
-        if equals and name and not any(stop in name for stop in ':/@'):
-            item = rest
-        # Step 2: the text after the scheme, or the whole item without one
-        scheme, separator, after = item.partition('://')
-        if '@' in (after if separator else scheme if schemeless else ''):
-            return True
-    return False
 
 
 def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
