@@ -133,6 +133,9 @@ async function page(kind: HostKind, saved: Record<string, Entry[]>) {
 		file: (user: string) => ((files[user]?.prefs['sql.history'] as Record<string, Entry[]> | undefined)?.conn ?? []).map((entry) => entry.id),
 		text: (user: string) => JSON.stringify(files[user] ?? {}),
 		emit: (entry: Entry) => React.act(async () => emitRun('conn', entry)),
+		/** How many bridges listen for the connection status. */
+		listening: () => listeners.size,
+		/** Mounts or unmounts the bridge; mounted already, it is a render with a new accessor, as any pref write causes. */
 		mount: (on: boolean) => React.act(async () => ((mounted = on), render())),
 		/** Signs a user in on the same page (at another server, if named) and lets their files be read. */
 		signIn: async (userId: string, uri?: string, between?: () => Promise<void>) => (await connectAs(userId, uri, between), await settle()),
@@ -282,6 +285,26 @@ for (const kind of ['shell', 'frame'] as const) {
 			await p.setOther();
 			await p.save();
 			assert.equal(p.writes.history, 0);
+		});
+
+		it("the previous user's batch does not empty the next user's file after a render during the read", async () => {
+			const p = await page(kind, { bob: [run('b1', 2)] });
+			await p.emit(run('a-batched'));
+			p.reads.hold = true;
+			await p.signIn('bob');
+			await p.mount(true);
+			await React.act(async () => mock.timers.tick(300));
+			p.reads.release();
+			await settle();
+			await p.save();
+			assert.deepEqual([p.shown(), p.file('bob'), p.writes.history], [['b1'], ['b1'], 0]);
+		});
+
+		it('an unmounted bridge no longer listens for the connection status', async () => {
+			const p = await page(kind, {});
+			assert.equal(p.listening(), 1);
+			await p.mount(false);
+			assert.equal(p.listening(), 0);
 		});
 
 		it("the previous user's recording switch does not reach the next", async () => {

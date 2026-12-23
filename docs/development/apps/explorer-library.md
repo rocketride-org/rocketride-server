@@ -131,14 +131,18 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   before that is not recorded when it ends. The same user at the same server
   keeps what was waiting; at another address (a local engine restarted on
   another port) it is dropped, as the shell's workspace store does.
-- The new owner's runs wait until their bag arrives, then are listed and
-  written with its entries. Under the shell (`useOptionalWorkspace()` is
-  there) the bridge detaches while the workspace is read again. In a VS Code
-  frame it stays attached: the earlier entries stay listed after the sign-in
-  until the frame hears the connection status, or the new bag if that comes
-  first. A bridge mounted while the file is still being read takes the empty
-  bag for the file, so a run written before the file lands replaces the
-  history saved there.
+- The new owner's runs wait for the next bag the bridge is given, then are
+  listed and written with its entries. Under the shell
+  (`useOptionalWorkspace()` is there) the bridge detaches while the workspace
+  is read again, so that bag is the new file's. In a VS Code frame it stays
+  attached: the earlier entries stay listed after the sign-in until the frame
+  hears the connection status, or a new bag if that comes first.
+- Limit, in a frame: the bag is empty while the new file is being read, and
+  the store cannot tell that from a user with no history. If any pref is
+  written in the frame, or a bridge is mounted, during the read, the store
+  takes the empty bag as the new owner's, and a run of theirs written before
+  the file lands replaces the history saved there. With no such run the file
+  is left alone and its entries are listed when it lands.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
@@ -160,4 +164,4 @@ which first typechecks them with `apps/shared/tsconfig.test.json` (the
 package's own `tsconfig.json` excludes test files).
 The shared test stub (`apps/shared/scripts/stub-shell.cjs`) serves the
 shell's identity `typedToolChannel`, its op client and server, and a
-`ConnectionManager` with no client, so the bridge and ops run in node.
+`ConnectionManager` with no client by default, so the bridge and ops run in node.

@@ -72,7 +72,7 @@
 // connection status, a new bag, a run, a write or a switch flip it checks
 // whose workspace the client reads (`followOwner`). Under another owner
 // everything in memory is the previous one's and is dropped, never merged
-// into the next one's file; the next one's runs wait for their bag. The same
+// into the next one's file; the next one's runs wait for the next bag. The same
 // user at another server address is another owner, as for the shell's store.
 // =============================================================================
 
@@ -314,6 +314,8 @@ interface IPrefsSeam {
 	schedule(): void;
 	/** Write now, cancelling any queued write; a no-op without an accessor. */
 	writeNow(): void;
+	/** Drop the queued write, if any. */
+	cancel(): void;
 }
 
 /** What the store does at the seam's three moments. */
@@ -390,6 +392,8 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
 			cancel();
 			flush();
 		},
+
+		cancel,
 	};
 }
 
@@ -603,8 +607,10 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 
 	/**
 	 * Under another server or user than the last, drop everything in memory.
-	 * Runs wait, as before any hydrate, for the new owner's bag (see
-	 * `bagChanged`) or the next attach.
+	 * Runs wait, as before any hydrate, for the next bag (see `bagChanged`)
+	 * or the next attach. VS Code always brings one (it clears the prefs, then
+	 * sends the account, the status and the bag); were the new owner's bag
+	 * mounted already, nothing would be read or written until the next.
 	 *
 	 * @returns Whether the owner changed.
 	 */
@@ -614,6 +620,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		const moved = owner !== undefined;
 		owner = now;
 		if (!moved) return false;
+		// Its batch too: once the bag has been read empty, it would write that over the new owner's file.
+		seam.cancel();
 		ownerSince = Date.now();
 		bag = {};
 		recording = {};
@@ -626,7 +634,12 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		return true;
 	};
 
-	/** The bridge has a new bag: read it if the owner changed and theirs has not been read. */
+	/**
+	 * The bridge has a new accessor: read the bag if the owner changed and
+	 * theirs has not been read. The accessor also changes when another pref is
+	 * written while their file is being read; the bag is empty then, exactly as
+	 * for a user with no history, so it is taken as theirs until the key shows.
+	 */
 	const bagChanged = (): void => {
 		followOwner();
 		if (awaitingBag && seam.current()) hydrate();
