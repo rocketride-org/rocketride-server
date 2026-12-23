@@ -10,7 +10,8 @@ ops are its own (`apps/sql-ui/src/connect/savedDatabases.ts`, `sqlBridge.ts`,
 `ops/`): its records name a keyring connection, records in an older shape are
 kept apart, and a refused open carries what the frame acts on, none of which
 the shared store, bridge and ops below model. Those three serve explorers
-whose records are plain. Everything is a factory: an app passes its own names and creates **one
+whose records are plain: Graph Explorer (`apps/graph-ui`) uses all of them.
+Everything is a factory: an app passes its own names and creates **one
 instance per realm at module scope**, so the in-shell sidebar and frame share
 it. Apps import from the barrel, `shared/explorer`.
 
@@ -19,8 +20,9 @@ it. Apps import from the barrel, `shared/explorer`.
 | Export | What it is |
 |---|---|
 | `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
-| `endpointFromChoice` | The endpoint of a `PipePicker` choice. |
-| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. `client` is the `tool` and `interfaces` slice of `RocketRideClient`. |
+| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces'>`, the client slice an explorer calls. |
+| `endpointKey`, `endpointFromChoice` | Build the key, or the endpoint of a `PipePicker` choice. |
+| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. |
 
 Session options: `addressFor(key)` returns the address an endpoint answers on
 now (a revived direct connection gets a new control id); `reviveFor(key)`
@@ -35,7 +37,8 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 ## Saved connections
 
 `createSavedConnectionsStore({ storePath, logPrefix, log, accept })`
-keeps the user's list in one server-store file per app. Records extend `SavedConnectionBase`
+keeps the user's list in one server-store file per app (Graph:
+`.workspace/rocketride.graph.json`). Records extend `SavedConnectionBase`
 (`id`, `name`).
 
 - Only the **owner realm** (the one rendering the sidebar list) calls

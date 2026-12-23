@@ -1,0 +1,34 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// CONNECT — PUBLIC SURFACE (the rest of the app imports only this barrel)
+// =============================================================================
+
+export type { CypherDialect, GraphEndpoint, GraphProbe, GraphSession, ReadQueryResult } from './types';
+export { endpointFromChoice } from 'shared/explorer';
+export { GRAPH_CLASS_TYPE, createGraphSession, endpointForConnection, endpointForOpenTool, probeGraphEndpoint } from './session';
+export {
+	deleteSavedConnection, getSavedConnection, loadSavedConnections, newConnectionId,
+	resetSavedConnections, savedConnectionsStore, upsertSavedConnection, useSavedConnections, useSavedConnectionsStatus,
+} from './savedConnections';
+export type { SavedConnectionsStatus, SavedGraphConnection } from './savedConnections';

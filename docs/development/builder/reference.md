@@ -57,6 +57,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `engine` | C++ engine and C++ nodes: compiled, or downloaded when the same C++ sources were built before | build, test, publish, signature |
 | `events-ui` | Event monitor application | build, clean, dev |
 | `explorer-ui` | File explorer application | build, clean |
+| `graph-ui` | Graph Explorer application | build, clean, dev, test |
 | `hash` | C++ filter fingerprinting document content, for deduplication | build |
 | `hello-ui` | RocketRide Hello — OSS landing application | build, clean, dev |
 | `indexer` | C++ filter building the inverted word index for full-text search | build |
