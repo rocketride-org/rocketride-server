@@ -46,7 +46,10 @@ let answer: (call: ToolCall) => unknown;
 
 const CLIENT = {
 	fsMkdir: async () => undefined,
-	fsReadJson: async () => structuredClone(file),
+	fsReadJson: async (path: string) => {
+		if (path !== PATH) throw new Error(`File not found: ${path}`);
+		return structuredClone(file);
+	},
 	fsWriteJson: async (path: string, value: unknown) => {
 		assert.equal(path, PATH);
 		await writeGate;

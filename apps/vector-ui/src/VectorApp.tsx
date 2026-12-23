@@ -13,7 +13,10 @@ import type { CSSProperties } from 'react';
 import { AppLayout, DocSplitLayout, DocTabs, EmptyState, commonStyles, useShellConnection } from 'shell';
 import type { Documents, ShellAppProps } from 'shell';
 import { LiveRegion, parseEditorDocKey } from 'shared/explorer';
-import { loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import {
+	closeHistory, keepHistoryOf, loadHistory, loadSavedConnections, resetSavedConnections,
+	useHistoryLoaded, useSavedConnections, useSavedConnectionsStatus,
+} from './connect';
 import ConnectionEditor from './components/ConnectionEditor';
 import ConnectionView from './components/ConnectionView';
 import { activeConnectionId, closeDocument, connectionIdFromUri, createDocs, destroyDocs, openConnection, syncDocuments } from './docs';
@@ -48,13 +51,16 @@ const VectorApp: React.FC<ShellAppProps> = () => {
 		setDocs(createDocs());
 		return () => {
 			resetSavedConnections();
+			closeHistory();
 			destroyDocs();
 			setDocs(null);
 		};
 	}, []);
 
 	useEffect(() => {
-		if (isConnected && client) void loadSavedConnections(client);
+		if (!isConnected || !client) return;
+		void loadSavedConnections(client);
+		void loadHistory(client);
 	}, [isConnected, client]);
 
 	const sidebar = useMemo(() => <VectorSidebar />, []);
@@ -72,6 +78,7 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
 	const state = docs.useStore();
 	const connections = useSavedConnections();
 	const status = useSavedConnectionsStatus();
+	const historyLoaded = useHistoryLoaded();
 
 	useEffect(() => {
 		activeConnection.set(activeConnectionId(state));
@@ -80,6 +87,10 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
 	useEffect(() => {
 		if (status === 'ready') syncDocuments(connections);
 	}, [connections, status]);
+
+	useEffect(() => {
+		if (status === 'ready' && historyLoaded) keepHistoryOf(connections.map((conn) => conn.id));
+	}, [connections, status, historyLoaded]);
 
 	return (
 		<div style={styles.container}>

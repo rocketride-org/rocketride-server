@@ -55,8 +55,8 @@ another reason, no badge is shown.
 The **Ask** tab sends a question to the pipeline's chat source and shows the
 answer. Press **Ask** or Enter (Shift+Enter starts a new line). The pipeline
 decides how it answers and what it looks up; the page shows what comes back.
-Each question is asked on its own, without the ones before it, and nothing is
-saved: closing the tab drops the answer.
+Each question is asked on its own, without the ones before it. The answer is
+not saved: closing the tab drops it.
 
 A pipeline without a chat source takes no questions, and the tab says so. For
 one that has both a chat source and a store whose tools are on, see
@@ -67,3 +67,20 @@ address are under the page's title.
 Answers are drawn as Markdown written by someone else: images show their
 description and are never loaded, and HTML shows as text. If the question is
 refused or fails, the page shows why, and **Try again** sends it again.
+
+### History
+
+Under the box is the list of questions asked on this connection, newest first,
+each with its time. A question joins it once it was answered or failed; one
+whose tab you closed first does not. Click a question to put it back in the
+box; nothing is sent until you press **Ask**. The button on a row deletes that
+question, and **Clear all** deletes the connection's list after asking.
+Deleting a connection deletes its history.
+
+Only the question's text and its time are saved, never the answer. They are
+kept per user on the server you are connected to, in
+`.workspace/rocketride.vector.history.json`: the last 100 questions of each
+connection, with less kept when the whole file would pass 256 KiB. The same
+question asked twice in a row is one entry, and a question over 8 KiB is cut.
+If the history cannot be saved, a line under its heading says why, and asking
+goes on.

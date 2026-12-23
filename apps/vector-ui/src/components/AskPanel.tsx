@@ -13,9 +13,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, ContentHeader, EmptyState, MarkdownRenderer, commonStyles, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
-import { askQuestion, findChatSource } from '../connect';
+import { askQuestion, findChatSource, recordQuestion } from '../connect';
 import type { SavedVectorConnection } from '../connect';
 import { VectorIcon } from '../icons';
+import QuestionHistory from './QuestionHistory';
 
 const styles = {
 	body: { padding: '20px 24px 24px', fontSize: 13, color: 'var(--rr-text-secondary)', maxWidth: 860 } as CSSProperties,
@@ -63,6 +64,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	const [turn, setTurn] = useState<Turn | null>(null);
 	// The question being waited on. Set before the call, so a second press in the same render sends nothing.
 	const waiting = useRef<object | null>(null);
+	const box = useRef<HTMLTextAreaElement>(null);
 
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
@@ -81,6 +83,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		const question = text.trim();
 		if (!client || !isConnected || source.kind !== 'found' || !question || waiting.current) return;
 		const own = {};
+		const at = Date.now();
 		waiting.current = own;
 		setTurn({ question, kind: 'asking' });
 		let next: Turn;
@@ -92,6 +95,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		if (waiting.current !== own) return;
 		waiting.current = null;
 		setTurn(next);
+		recordQuestion(conn.id, question, at);
 		if (next.kind === 'answered') announce(next.answers.length > 0 ? `${conn.name} answered.` : `${conn.name} returned no answer.`);
 	};
 
@@ -106,6 +110,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		body = (
 			<>
 				<textarea
+					ref={box}
 					style={styles.box}
 					rows={3}
 					value={draft}
@@ -132,6 +137,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 						{turn.kind === 'answered' && turn.answers.map((answer, idx) => <div key={idx} style={styles.answer}><MarkdownRenderer untrusted content={answer} /></div>)}
 					</div>
 				)}
+				<QuestionHistory conn={conn} onChoose={(question) => { setDraft(question); box.current?.focus(); }} />
 			</>
 		);
 	}
