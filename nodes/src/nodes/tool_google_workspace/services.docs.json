@@ -14,19 +14,18 @@
 		"Read a document's text; create documents; append and replace text; ",
 		"insert images and tables; and run arbitrary batchUpdate requests ",
 		"(styling, named ranges, positioned inserts).\n",
-		"Authenticates via a Google service account or user OAuth."
+		"Signs in with a Google connection: a person's Google sign-in. For runs with no one signing in (schedules, ",
+		"webhooks), use Google Docs (app)."
 	],
 	"lanes": {},
 	"propertyDefinitions": {
-		"access": {
+		"docsAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": [
 				"Docs scopes to request. readonly: read document text and metadata only. write: full read/write (create ",
 				"documents, append and replace text, insert images and tables, and run arbitrary batchUpdate requests)."
 			],
-			"param": true,
-			"tool": false,
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
@@ -34,5 +33,21 @@
 			]
 		}
 	},
-	"properties": ["type", "google.authType", "access"]
+	"properties": ["type", "docsAccess"],
+	//
+	// Required:
+	//		The node's Google sign-in connection: the grant the person signed in
+	//		with and the accesses it allows (core/services.common.google.json).
+	//		beginGlobal reads its token with self.server.credentials('google').
+	//		What the connection allows of docsAccess (the Google accesses this
+	//		service may use) is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["google.grant"],
+		"scopes": [{ "field": "docsAccess", "title": "Google Docs access" }]
+	}
 }

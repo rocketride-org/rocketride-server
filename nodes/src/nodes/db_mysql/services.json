@@ -94,12 +94,13 @@
 			"description": "The port the database server listens on.",
 			"minimum": 1,
 			"maximum": 65535,
-			"required": true
+			"default": 3306,
+			"advanced": true
 		},
 		"mysql.user": {
 			"type": "string",
 			"title": "User",
-			"description": "The database user this connection logs in as to read and write.",
+			"description": "The database user this connection logs in as to read and write, when it may write.",
 			"required": true
 		},
 		"mysql.password": {
@@ -112,14 +113,23 @@
 		"mysql.readUser": {
 			"type": "string",
 			"title": "Read-only user",
-			"description": "A database user that can only read. A node allowed to read and not write logs in as this user, never as the one above; without it, such a node cannot log in."
+			"description": "A database user that can only read. When it is given, nodes read as this user; without it, they read as the user above.",
+			"advanced": true
 		},
 		"mysql.readPassword": {
 			"type": "string",
 			"title": "Read-only password",
 			"description": "The read-only user's password.",
 			"secret": true,
-			"trim": false
+			"trim": false,
+			"advanced": true
+		},
+		"mysql.mayWrite": {
+			"type": "boolean",
+			"title": "May write",
+			"description": "Nodes may write through this connection, as the user above. Off, every write is refused before it is sent. Changing it needs no password.",
+			"default": true,
+			"sending": false
 		},
 		"mysql.sslmode": {
 			"type": "string",
@@ -133,41 +143,39 @@
 				["require", "Require"],
 				["verify-ca", "Verify CA"],
 				["verify-full", "Verify full"]
-			]
+			],
+			"advanced": true
 		},
 		"mysql.sslrootcert": {
 			"type": "string",
 			"title": "Root certificate",
 			"description": "The PEM certificate of the CA (issuer) the database's certificate must come from, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). With it, the connection trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots; leave it empty to trust the usual roots and the server's outbound CA. verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
 			"format": "textarea",
-			"role": "ca"
+			"role": "ca",
+			"advanced": true
 		},
 		"mysql.sslcert": {
 			"type": "string",
 			"title": "Client certificate (optional)",
 			"description": "The PEM certificate (with any intermediate certificates) the connection logs in with, for a database that asks for a client certificate (libpq's sslcert). Give the client key below with it. Used over TLS only: sslmode disable and allow cannot carry it. At most 64 KB.",
-			"format": "textarea"
+			"format": "textarea",
+			"advanced": true
 		},
 		"mysql.sslkey": {
 			"type": "string",
 			"title": "Client key (optional)",
 			"description": "The client certificate's private key, PEM, as issued (libpq's sslkey); an encrypted key takes its password below. It is kept in the server's keyring and never leaves the server. At most 32 KB.",
 			"format": "textarea",
-			"secret": true
+			"secret": true,
+			"advanced": true
 		},
 		"mysql.sslpassword": {
 			"type": "string",
 			"title": "Client key password (optional)",
 			"description": "The password of an encrypted client key (libpq's sslpassword). Leave it empty for a key that is not encrypted.",
 			"secret": true,
-			"trim": false
-		},
-		"mysql.scopes": {
-			"type": "array",
-			"title": "Access and databases",
-			"description": "What this connection may do, read and/or write (read logs in as the read-only user, write as the user), and the databases it may log in to. With none listed it logs in as no one.",
-			"item": { "name": "scope", "type": "string", "title": "Access or database" },
-			"default": []
+			"trim": false,
+			"advanced": true
 		},
 		"mysql.db_description": {
 			"type": "string",
@@ -179,10 +187,9 @@
 		"mysql.database": {
 			"type": "string",
 			"title": "Database name",
-			"default": "database",
 			"minLength": 2,
 			"maxLength": 32,
-			"description": "Name of database. The node's connection must allow it."
+			"description": "Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
 		"mysql.table": {
 			"type": "string",
@@ -219,7 +226,7 @@
 		"type": "mysql",
 		"label": "MySQL",
 		"description": "A MySQL database server: where it runs, the user to log in as, and an optional read-only user.",
-		"properties": ["mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.readUser", "mysql.readPassword", "mysql.sslmode", "mysql.sslrootcert", "mysql.sslcert", "mysql.sslkey", "mysql.sslpassword", "mysql.scopes"],
-		"scopes": ["write", { "field": "database" }]
+		"properties": ["mysql.host", "mysql.port", "mysql.user", "mysql.password", "mysql.readUser", "mysql.readPassword", "mysql.mayWrite", "mysql.sslmode", "mysql.sslrootcert", "mysql.sslcert", "mysql.sslkey", "mysql.sslpassword"],
+		"scopes": [{ "field": "database" }]
 	}
 }

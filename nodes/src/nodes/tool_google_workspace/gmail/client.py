@@ -44,12 +44,8 @@ SERVICE = google_client.GoogleService(
     superset_scopes=frozenset({'https://mail.google.com/'}),
 )
 
-resolve_refresh_url = functools.partial(google_client.resolve_refresh_url, SERVICE)
-resolve_token_uri = functools.partial(google_client.resolve_token_uri, SERVICE)
-token_scope_report = functools.partial(google_client.token_scope_report, SERVICE)
 build_service = functools.partial(google_client.build_service, SERVICE)
 execute = functools.partial(google_client.execute, SERVICE)
-_decode_blob = google_client._decode_blob
 _is_rate_limit_403 = google_client._is_rate_limit_403
 
 # Gmail's per-call ceiling for batchModify / batchDelete is 1000 ids.

@@ -29,7 +29,8 @@ Save this as `chat.pipe`:
       "id": "llm_1",
       "provider": "rocketride.llm_openai",
       "config": {
-        "model": "gpt-4o-mini"
+        "connection": "OpenAI",
+        "model": "gpt-6.1-terra"
       },
       "input": [
         { "lane": "questions", "from": "source_1" }
@@ -47,20 +48,20 @@ Save this as `chat.pipe`:
 }
 ```
 
-Three nodes, one connection each. The `webhook` source receives the request, the
+Three nodes, wired in a line. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
+The `llm_openai` node names the connection it runs on, `OpenAI`, in its config.
 
-To answer with Claude, use this `llm_1` instead and choose an Anthropic
-connection for it in place of the OpenAI one. Save and validate the edited
-`chat.pipe` before you choose: until then, Agent Connections keeps the OpenAI
-requirement it recorded for `llm_1` and refuses an Anthropic connection.
+To answer with Claude, use this `llm_1` instead. It names an Anthropic connection
+called `Anthropic`. In the pipeline file:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_anthropic",
   "config": {
-    "model": "claude-sonnet-4-6"
+    "connection": "Anthropic",
+    "model": "claude-sonnet-5-5"
   },
   "input": [
     { "lane": "questions", "from": "source_1" }
@@ -70,9 +71,12 @@ requirement it recorded for `llm_1` and refuses an Anthropic connection.
 
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
-first. Validating records which connection each node needs, so the pipeline then
-appears in Settings > Agent Connections:
+The OpenAI key is not part of the pipeline. `llm_1` names a connection called
+`OpenAI`, and you, your home team or your workspace must have an OpenAI
+connection by that name: add one in Settings > Agent Connections if none is there
+(for the Claude variant, an Anthropic connection called `Anthropic`). The run
+uses yours if you have one, else your home team's, else the workspace's. Validate
+the pipeline first:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
@@ -82,14 +86,10 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./chat.pipe
 ```
 
-The first `validate` reports the file as `invalid` and exits with status 1. It
-names `llm_1` with `no OpenAI connection yet: create one` when you have no
-OpenAI connection, or `no connection chosen` when you have one but have not
-chosen it for this node. That is expected: it still records what the pipeline needs.
-
-Add an OpenAI connection in Settings > Agent Connections if you have none and
-choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
-for `llm_1` instead), validate again (it now reports `valid`), then start it:
+When the name finds no connection you may use, `validate` reports the file as
+`invalid`, exits with status 1, and names the node:
+`connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
+Add the connection, validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -158,12 +158,81 @@ fields left out:
 A webhook call is one HTTP request and one answer: the reply to the `POST`
 carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
 if your caller retries, the pipeline processes the body again. An error inside the
-pipeline is reported in the body of that reply, not delivered later: the object
-gets an `error` key and still has `"status": "OK"`, so check for `error`, not
-`status`. A failed model call is different: the LLM node returns it as the
-answer, a string that starts with `**LLM error**`, and the object has no
-`error` key, so also check the answer text. Each
+pipeline is reported in the body of that reply, not delivered later: the reply is
+`200`, the object gets an `error` key and its `status` can be `"OK"` or
+`"Error"`, so check for `error`, not `status`. A failed model call is different:
+the LLM node returns it as the answer, a string that starts with `**LLM error**`,
+and the object has no `error` key, so also check the answer text. Each
 result list under `body` has one entry per result the response node collected.
+
+### When a call is refused
+
+A call the server refuses answers `400` (other fields left out here):
+
+```json
+{
+  "status": "Error",
+  "error": {
+    "message": "Your pipeline is not running ('rocketride.webhook-example.source_1'; tried @spec, @me)",
+    "code": "TASK_NOT_REGISTERED"
+  }
+}
+```
+
+- `error.code` says why: no such pipeline (`TASK_NOT_REGISTERED`), one you may
+  not call (`TASK_PERMISSION_DENIED`), a plan or credits that do not cover it
+  (`SUBSCRIPTION_REQUIRED`, `OUT_OF_CREDITS`), an engine that could not serve it
+  (`TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`).
+- A `400` whose `error` has a `code` means no node received any of the body, so
+  sending it again processes nothing twice. It can help after
+  `TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`, `TASK_STOPPED` or
+  `TASK_COMPLETED`; the other codes need something changed first.
+- A form is refused this way only when every part was. Otherwise it answers
+  `200`, and each part that failed has its own `error`.
+- Two refusals stay `200` with the `error` on the object: a parameter value the
+  pipeline does not accept (`TASK_PARAM_REJECTED`), and one without a `code`.
+- A form that is broken or over a limit, and an unsupported packing, also answer
+  `400`.
+- A raw body sent without a length (in chunks or with gzip) that grows past
+  250 MiB, as sent or once unpacked, answers `413`; nothing ran.
+- When the endpoint answers before a body sent in chunks has all arrived, the
+  answer carries `Connection: close` and the rest is not read. The rest of a
+  body with a length is read, so its sender gets the answer.
+- The refused objects are also listed under `data.objects`.
+
+### Large, typed and compressed bodies
+
+A JSON or question body, or a form part with a filename, reaches a pipeline that
+reads JSON or questions as one value of up to 250 MB, whatever chunks it is sent
+in. So send one JSON document per request: several in one body are no valid JSON.
+
+A form part with a filename is sent on under its own type. So is a part without
+one when its type is a question, JSON (an object or an array), an image (but not
+SVG, which is text), audio, video, PDF or `lane/<name>`. Any other part without a
+filename is sent on as plain text, unless its type is not a text type and its
+bytes are not text. A part without a filename that names no charset is read in
+the one the form's own `Content-Type` names.
+
+A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
+stopped once more than 1 MiB, and more than 100 times the bytes received so far,
+has come out, and a form once it has come to more than 250 MiB (`413`). A form sent with
+gzip is also stopped once the parts it holds in memory (parts without a filename,
+and files of up to 1 MiB) come to more than 16 MiB, and any gzip body once its
+zero padding and empty members come to more than 64 KiB. A raw body sent
+with gzip or without a length (in chunks) reaches the pipeline once all of it has
+arrived, with its real size. Such a body may be at most 250 MiB, as sent and once
+unpacked: a larger one answers `413` and nothing runs. It is also read whole before a missing pipeline,
+a lack of access to it or of credits is found, since the open that checks them
+needs its size; a key limited to other endpoints is refused before. Send a large
+body unpacked, with its `Content-Length`: it goes on as it arrives, and a refusal
+is answered as soon as the open is refused. A gzip body that is
+damaged, cut short or stopped is never taken for a whole one, and nothing runs
+on it: a raw body answers `200` with the `error` on the object; a form answers
+`400`.
+
+Another known packing (`br`, `zstd`, `deflate`, `zip` and the like) is refused
+with `400`, also when the header is there by mistake and the body is plain. To
+store a `.gz` file as it is, send it without the header.
 
 ### Parameters
 
@@ -188,7 +257,8 @@ curl -X POST "http://localhost:5565/webhook/rocketride.photos.source_1?maxEdge=1
   a repeated key is refused.
 - An empty value (`?flag=`) on an integer, number or boolean parameter sets
   nothing: the pipeline's configured value applies. On a text parameter it
-  is the empty string.
+  is the empty string, which the setting may refuse. Leave the key out to get
+  the configured value.
 - `teamId`, `runKind`, `auth` and `token` are not parameters. The address
   rides the path and the key the `Authorization` header; a request that
   carries one of these names is refused.

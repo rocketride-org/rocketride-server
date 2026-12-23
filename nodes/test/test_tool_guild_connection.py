@@ -4,43 +4,20 @@
 # =============================================================================
 
 """
-Guild on a Guild connection: a node with neither half of a trigger API key runs on the key the server holds.
+Guild on its Guild connection: the node always runs on the trigger API key the server holds.
 
-Such a node asks the server for its ``guild`` connection when the control starts and opens its HTTP session, held on
+The node asks the server for its ``guild`` connection when the control starts and opens its HTTP session, held on
 the IGlobal instance, with the connection's key as Basic auth, on the connection's endpoint (Guild Cloud when it names
-none), trusting the connection's own CA beside the usual roots. A base URL of the node's own beside a connection is
-refused. Every stored configuration with a key of its own asks for no connection and runs exactly as before. Nothing
-reaches a network.
+none), trusting the connection's own CA beside the usual roots, and checking certificates unless the connection turns
+that off. The node has no code path for a key or a base URL of its own. Nothing reaches a network.
 """
 
 from __future__ import annotations
 
-import types
-
 import pytest
 from ai.common.utils.outbound import MAX_CONNECTION_CA
 
-from .test_tool_guild import _FULL_CONFIG, _gmod, _run_begin_global, _services
-
-#: The connection the server hands the node in these tests
-CONNECTION = {'keyId': 'conn-kid', 'keySecret': 'conn-ksec'}
-
-#: The node's own settings a connection-mode node still has: where its agent lives
-_PLACE = {'owner': 'acme', 'workspace': 'ws'}
-
-
-def _server(monkeypatch, fields=None, *, refusal=None):
-    """The node's server: hands ``fields`` as its connection (or raises ``refusal``); returns the types it was asked."""
-    asked: list = []
-
-    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
-        asked.append(type)
-        if refusal is not None:
-            raise refusal
-        return types.SimpleNamespace(type=type, fields=dict(fields if fields is not None else CONNECTION))
-
-    monkeypatch.setattr(_gmod.IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
-    return asked
+from .test_tool_guild import _FULL_CONFIG, CONNECTION, _begin_on_view, _gmod, _run_begin_global, _served, _services
 
 
 def _sessions(monkeypatch):
@@ -59,62 +36,49 @@ def _sessions(monkeypatch):
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_guild_connection_for_a_node_with_no_key_only():
+def test_the_service_always_takes_a_guild_connection():
+    """Red on the services file that declared the key halves and a base URL as node settings, under a ``when``."""
     services = _services()
     block = services['credentials']
-    assert block['type'] == 'guild' and block['label'] and block['description']
-    assert block['when'] == {'apiKeyId': [None], 'apiKeySecret': [None]}
+    assert block['type'] == 'guild' and block['label'] == 'Guild' and block['description']
+    assert 'when' not in block
     assert block['properties'] == [
         'tool_guild_connection.keyId',
         'tool_guild_connection.keySecret',
         'tool_guild_connection.endpoint',
         'tool_guild_connection.caCertificate',
+        'tool_guild_connection.verifyTls',
     ]
     definitions = services['propertyDefinitions']
+    # Certificate checking is the connection's: on by default, and no switch of the node's own
+    verify = definitions['tool_guild_connection.verifyTls']
+    assert verify['type'] == 'boolean' and verify['default'] is True and 'secret' not in verify
+    assert 'tool_guild.verifyTls' not in definitions and 'tool_guild.verifyTls' not in services['properties']
     for half in ('keyId', 'keySecret'):
         field = definitions[f'tool_guild_connection.{half}']
         assert field['secret'] is True and field['required'] is True, half
     for optional in ('endpoint', 'caCertificate'):
         assert 'required' not in definitions[f'tool_guild_connection.{optional}'], optional
-    # The node's own settings are unchanged but for the key halves, optional now
-    assert definitions['tool_guild.baseUrl']['default'] == 'https://app.guild.ai'
+    # The key and the endpoint are the connection's only: the node declares neither, and no secret
+    for name in ('tool_guild.apiKeyId', 'tool_guild.apiKeySecret', 'tool_guild.baseUrl'):
+        assert name not in definitions, name
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     assert definitions['tool_guild.owner']['required'] is True and definitions['tool_guild.workspace']['required']
 
 
-# ==== Every stored configuration with a key runs as before ================================
+# ==== The connection ======================================================================
 
 
-def test_a_node_with_its_own_key_asks_for_no_connection_and_starts_as_before(monkeypatch):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
+def test_the_node_asks_once_and_holds_the_session_on_the_instance(monkeypatch):
+    served = _served()
     opened = _sessions(monkeypatch)
-    g = _run_begin_global({**_FULL_CONFIG, 'baseUrl': 'https://self.example.com/'})
-    assert asked == []
+    g = _run_begin_global(_FULL_CONFIG, served)
+    assert served.fetches == ['guild']
     assert opened == [('kid', 'ksec', '')]
-    assert g.base_url == 'https://self.example.com' and g.http.auth == ('kid', 'ksec')
-    g.endGlobal()
-
-
-@pytest.mark.parametrize('stored', [{'apiKeyId': 'kid', 'apiKeySecret': '   '}, {'apiKeyId': ' ', 'apiKeySecret': ' '}])
-def test_a_whitespace_only_key_half_starts_as_it_did_and_each_call_fails_by_name(monkeypatch, stored):
-    """It passed the schema's two required halves before the connection existed: it starts, and each call fails."""
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    g = _run_begin_global({**_PLACE, **stored})
-    assert asked == [] and g.base_url == 'https://app.guild.ai'
-    with pytest.raises(ValueError, match='Guild API key is required'):
-        _gmod.guild_client.call(g.http, g.base_url, 'GET', '/api/sessions/x')
-    g.endGlobal()
-
-
-# ==== The connection mode ===============================================================
-
-
-def test_a_node_with_no_key_asks_once_and_holds_the_session_on_the_instance(monkeypatch):
-    asked = _server(monkeypatch)
-    opened = _sessions(monkeypatch)
-    g = _run_begin_global(dict(_PLACE))
-    assert asked == ['guild']
-    assert opened == [('conn-kid', 'conn-ksec', '')]
-    assert g.__dict__['http'].auth == ('conn-kid', 'conn-ksec')
+    assert g.__dict__['http'].auth == ('kid', 'ksec')
     assert g.base_url == 'https://app.guild.ai'
     # The class holds nothing of it, and the control's end lets it go
     assert _gmod.IGlobal.http is None
@@ -124,43 +88,90 @@ def test_a_node_with_no_key_asks_once_and_holds_the_session_on_the_instance(monk
 
 def test_the_connections_endpoint_and_ca_are_where_the_key_goes(monkeypatch):
     ca = '-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n'
-    _server(monkeypatch, {**CONNECTION, 'endpoint': 'https://guild.corp.example/', 'caCertificate': ca})
     opened = _sessions(monkeypatch)
-    g = _run_begin_global(dict(_PLACE))
+    g = _run_begin_global(
+        _FULL_CONFIG, _served({**CONNECTION, 'endpoint': 'https://guild.corp.example/', 'caCertificate': ca})
+    )
     assert g.base_url == 'https://guild.corp.example'
-    assert opened == [('conn-kid', 'conn-ksec', ca)]
+    assert opened == [('kid', 'ksec', ca)]
     g.endGlobal()
 
 
-@pytest.mark.parametrize('same', ['https://app.guild.ai/', 'HTTPS://App.Guild.AI', 'https://app.guild.ai:443'])
-def test_the_nodes_default_base_url_in_any_spelling_is_no_setting_of_its_own(monkeypatch, same):
-    _server(monkeypatch)
-    g = _run_begin_global({**_PLACE, 'baseUrl': same})
-    assert g.base_url == 'https://app.guild.ai' and g.http.auth == ('conn-kid', 'conn-ksec')
-    g.endGlobal()
-
-
-def test_a_base_url_of_the_nodes_own_beside_a_connection_is_refused(monkeypatch):
-    asked = _server(monkeypatch)
-    with pytest.raises(ValueError, match="its endpoint is the connection's") as refused:
-        _run_begin_global({**_PLACE, 'baseUrl': 'https://self.example.com'})
-    assert asked == [] and 'conn-ksec' not in str(refused.value)
-
-
-def test_no_connection_is_refused_naming_the_remedy(monkeypatch):
-    _server(monkeypatch, refusal=RuntimeError('this node has no connection chosen'))
+def test_no_connection_is_refused_naming_the_remedy():
+    served = _served()
+    served.refuse('guild', 'unavailable', 'this node has no connection chosen')
     with pytest.raises(ValueError) as refused:
-        _run_begin_global(dict(_PLACE))
+        _run_begin_global(_FULL_CONFIG, served)
     message = str(refused.value)
     assert 'no connection chosen' in message and 'Settings > Agent Connections' in message
 
 
-@pytest.mark.parametrize('fields', [{'keyId': 'conn-kid', 'keySecret': ' '}, {'keyId': '', 'keySecret': 'conn-ksec'}])
-def test_a_connection_with_an_incomplete_key_is_refused_without_quoting_it(monkeypatch, fields):
-    _server(monkeypatch, fields)
+@pytest.mark.parametrize('fields', [{'keyId': 'kid', 'keySecret': ' '}, {'keyId': '', 'keySecret': 'ksec'}])
+def test_a_connection_with_an_incomplete_key_is_refused_without_quoting_it(fields):
     with pytest.raises(ValueError, match='API key is incomplete') as refused:
-        _run_begin_global(dict(_PLACE))
-    assert 'conn-ksec' not in str(refused.value)
+        _run_begin_global(_FULL_CONFIG, _served(fields))
+    assert 'ksec' not in str(refused.value)
+
+
+# ==== TLS verification is the connection's ===============================================
+
+
+def test_tls_verification_in_the_nodes_settings_is_refused_by_the_schema():
+    """Red on the services file whose node setting let a pipeline turn certificate checks off for the key."""
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        _run_begin_global({**_FULL_CONFIG, 'verifyTls': False})
+
+
+@pytest.mark.parametrize(
+    'fields, verify',
+    [
+        ({}, True),
+        ({'verifyTls': None}, True),
+        ({'verifyTls': True}, True),
+        ({'verifyTls': False}, False),
+        ({'verifyTls': 'false'}, False),
+    ],
+    ids=['unset', 'none', 'on', 'off', 'off-as-text'],
+)
+def test_the_connection_decides_whether_tls_is_verified(fields, verify):
+    """Red on the code that read the node's own setting: the connection's off verified anyway."""
+    g = _run_begin_global(_FULL_CONFIG, _served({**CONNECTION, **fields}))
+    assert g.verify_tls is verify
+    g.endGlobal()
+
+
+# ==== No code path for a setting the node does not declare ===============================
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'apiKeyId': 'own-kid', 'apiKeySecret': 'own-ksec', 'baseUrl': 'https://app.guild.ai'},
+        {'apiKeyId': 'own-kid', 'apiKeySecret': 'own-ksec', 'baseUrl': 'https://self.example.com/'},
+        {'apiKeyId': None, 'apiKeySecret': None, 'baseUrl': 'https://self.example.com/'},
+    ],
+    ids=['key', 'key-and-base-url', 'base-url'],
+)
+def test_the_node_has_no_code_path_for_a_key_or_base_url_of_its_own(monkeypatch, stored):
+    """
+    Red on the code that ran on the node's own key and base URL and asked for no connection, or refused its own
+    base URL beside the connection.
+
+    The server refuses a stored pipeline holding these settings; the config here is written by hand to show the node
+    never reads one.
+    """
+    served = _served()
+    opened = _sessions(monkeypatch)
+    try:
+        g = _begin_on_view(served, **stored)
+    except ValueError as refused:
+        pytest.fail(f'the start was refused: {refused}')
+    assert served.fetches == ['guild']
+    assert opened == [('kid', 'ksec', '')]
+    assert g.base_url == 'https://app.guild.ai'
+    g.endGlobal()
 
 
 # ==== The connection's CA is bounded =====================================================
@@ -176,19 +187,17 @@ def _ca_of(size):
 
 
 def test_a_connection_ca_over_the_limit_is_refused_at_start_without_quoting_it(monkeypatch):
-    _server(monkeypatch, {**CONNECTION, 'caCertificate': _ca_of(MAX_CONNECTION_CA + 1)})
     opened = _sessions(monkeypatch)
     with pytest.raises(ValueError, match='caCertificate is over 64 KB') as refused:
-        _run_begin_global(dict(_PLACE))
+        _run_begin_global(_FULL_CONFIG, _served({**CONNECTION, 'caCertificate': _ca_of(MAX_CONNECTION_CA + 1)}))
     # The same sentence every other connection client gives, naming the field, never its text or the key
-    assert 'AAAA' not in str(refused.value) and 'conn-ksec' not in str(refused.value)
+    assert 'AAAA' not in str(refused.value) and 'ksec' not in str(refused.value)
     assert opened == []
 
 
 def test_a_connection_ca_at_the_limit_is_still_handed_to_the_session(monkeypatch):
     ca = _ca_of(MAX_CONNECTION_CA)
-    _server(monkeypatch, {**CONNECTION, 'caCertificate': ca})
     opened = _sessions(monkeypatch)
-    g = _run_begin_global(dict(_PLACE))
-    assert opened == [('conn-kid', 'conn-ksec', ca)]
+    g = _run_begin_global(_FULL_CONFIG, _served({**CONNECTION, 'caCertificate': ca}))
+    assert opened == [('kid', 'ksec', ca)]
     g.endGlobal()

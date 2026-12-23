@@ -1,2 +1,2 @@
 export type { ThemeTokens } from './tokens';
-export { applyTheme, readTheme, fetchAndApplyTheme } from './applyTheme';
+export { applyTheme, readTheme, fetchAndApplyTheme, themeIdForMode } from './applyTheme';

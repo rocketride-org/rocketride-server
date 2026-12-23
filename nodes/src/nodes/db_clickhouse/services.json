@@ -76,48 +76,19 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every field is stored flat. Signing in
-	//		with a ClickHouse connection (authMode), the host, port, user,
-	//		password and TLS are the connection's (the clickhouse_connection.*
-	//		fields, which only the credentials block below uses). authMode is a
-	//		root setting, as a credentials block's "when" names root settings
-	//		only.
+	//		Local property definitions. Every field is stored flat. The host,
+	//		port, user, password and TLS are the node's ClickHouse connection's:
+	//		the clickhouse_connection.* fields, which only the credentials block
+	//		below uses. The database, the table and the query settings are the
+	//		node's own, at the root.
 	//
 	"propertyDefinitions": {
-		"clickhouse.authMode": {
-			"type": "string",
-			"title": "Sign in with",
-			"description": "Where the ClickHouse host, user, password and TLS come from: the settings below, or a ClickHouse connection (Settings > Agent Connections). On a connection the node's own password must be left empty, and its host, user and TLS are not used; the database name and the other settings are still the node's.",
-			"default": "settings",
-			"enum": [
-				["settings", "The host and login in these settings"],
-				["connection", "A ClickHouse connection (Settings > Agent Connections)"]
-			]
-		},
 		"clickhouse.db_description": {
 			"type": "string",
 			"format": "textarea",
 			"title": "Database description",
 			"default": "",
 			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
-		},
-		"clickhouse.host": {
-			"type": "string",
-			"title": "ClickHouse host",
-			"default": "localhost",
-			"description": "Host name or IP address of the ClickHouse server, optionally including a native-protocol port (e.g. localhost:9440). Defaults to port 9000 when none is given."
-		},
-		"clickhouse.user": {
-			"type": "string",
-			"title": "User",
-			"default": "default",
-			"description": "User to connect to the ClickHouse server"
-		},
-		"clickhouse.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to connect to the ClickHouse server. Leave it empty when signing in with a ClickHouse connection.",
-			"secret": true
 		},
 		"clickhouse.database": {
 			"type": "string",
@@ -126,12 +97,6 @@
 			"minLength": 1,
 			"maxLength": 63,
 			"description": "Name of database"
-		},
-		"clickhouse.tls": {
-			"type": "boolean",
-			"title": "Use TLS",
-			"default": false,
-			"description": "Connect over TLS. Required for managed services such as ClickHouse Cloud (native TLS port 9440 is assumed when the host has no explicit port). Leave OFF for a plaintext local server on port 9000. ClickHouse-specific, MySQL/PostgreSQL nodes do not expose this."
 		},
 		"clickhouse_connection.host": {
 			"type": "string",
@@ -144,7 +109,8 @@
 			"title": "Port (optional)",
 			"description": "The port the server answers ClickHouse's native protocol on. Leave it empty for 9000, or 9440 with TLS on (ClickHouse Cloud's native TLS port).",
 			"minimum": 1,
-			"maximum": 65535
+			"maximum": 65535,
+			"advanced": true
 		},
 		"clickhouse_connection.user": {
 			"type": "string",
@@ -163,7 +129,8 @@
 			"type": "boolean",
 			"title": "Use TLS",
 			"default": false,
-			"description": "Connect over TLS, as managed services such as ClickHouse Cloud require. With TLS off the login crosses the network unencrypted."
+			"description": "Connect over TLS, as managed services such as ClickHouse Cloud require. With TLS off the login crosses the network unencrypted.",
+			"advanced": true
 		},
 		"clickhouse.table": {
 			"type": "string",
@@ -190,37 +157,20 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"clickhouse.db_description",
-		"clickhouse.authMode",
-		"clickhouse.host",
-		"clickhouse.user",
-		"clickhouse.password",
-		"clickhouse.database",
-		"clickhouse.tls",
-		"clickhouse.table",
-		"clickhouse.max_attempts",
-		"clickhouse.allow_execute"
-	],
+	"properties": ["clickhouse.db_description", "clickhouse.database", "clickhouse.table", "clickhouse.max_attempts", "clickhouse.allow_execute"],
 	//
 	// Optional:
-	//		The connection mode (authMode "connection"): a ClickHouse connection
-	//		the server holds, its host and port, the user, the password and TLS.
-	//		The node fetches it when it starts, with
-	//		self.server.credentials('clickhouse'), and sends the login only to the
-	//		connection's server; the database, table and query settings stay the
-	//		node's. The node's own password is read there only to refuse one set
-	//		beside the connection. The settings mode (an empty password included:
-	//		ClickHouse lets a user in without one), and a stored pipeline with no
-	//		authMode, ask for no connection and run as before. "when" names
-	//		authMode, not the password: an empty password is a working login, so
-	//		it cannot mean "use a connection".
+	//		The node's ClickHouse connection, which it always takes: its host and
+	//		port, the user, the password and TLS (an empty password is a user
+	//		ClickHouse lets in without one). The node fetches it when it starts,
+	//		with self.server.credentials('clickhouse'), and sends the login only
+	//		to the connection's server; the database, table and query settings
+	//		stay the node's.
 	//
 	"credentials": {
 		"type": "clickhouse",
 		"label": "ClickHouse",
 		"description": "A ClickHouse server (self-hosted or ClickHouse Cloud) on its native protocol: its host and port, the user to log in as with an optional password, and whether to use TLS. The node sends the login only to that server.",
-		"properties": ["clickhouse_connection.host", "clickhouse_connection.port", "clickhouse_connection.user", "clickhouse_connection.password", "clickhouse_connection.tls"],
-		"when": { "authMode": ["connection"] }
+		"properties": ["clickhouse_connection.host", "clickhouse_connection.port", "clickhouse_connection.user", "clickhouse_connection.password", "clickhouse_connection.tls"]
 	}
 }

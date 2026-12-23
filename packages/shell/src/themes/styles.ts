@@ -24,7 +24,7 @@
  *  Sections:           section → sectionHeader → sectionHeaderLabel
  *  Buttons:            buttonPrimary / buttonSecondary / buttonDanger + buttonDisabled
  *  Toggle buttons:     toggleGroup → toggleButton(active)
- *  Page layout:        columnFill → headerBar + tabContent (or viewPadding)
+ *  Page layout:        columnFill → headerBar + tabContent
  *  Overlays/dialogs:   overlay or modalOverlay → dialog
  *  Context menus:      popupMenu → menuRow (hover sets rr-bg-list-hover)
  *  Tables:             <table> → tableHeader (th) + tableCell (td)
@@ -36,6 +36,24 @@
  */
 
 import type { CSSProperties } from 'react';
+
+// =============================================================================
+// ELEVATION AND MOTION
+// =============================================================================
+// Plain constants, not theme tokens: the themes carry no elevation or easing
+// value yet. The geometry is fixed here; the shadow COLOUR is the theme's
+// --rr-shadow-widget. Shell stylesheets import these instead of writing
+// their own copies.
+// =============================================================================
+
+/** A raised surface at rest (a tile, a card lifted off its window). */
+export const LIFT = '0 1px 2px var(--rr-shadow-widget),0 8px 24px var(--rr-shadow-widget)';
+
+/** A floating surface (a menu, a popover, a sheet, a toast). */
+export const LIFT_LG = '0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget)';
+
+/** The easing of the shell's enter and move transitions. */
+export const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
 // =============================================================================
 // CARDS
@@ -168,9 +186,11 @@ const sectionHeaderLabel: CSSProperties = {
 // =============================================================================
 
 /**
- * Primary action button — brand-coloured fill for the main CTA on a surface.
+ * Primary action button — the theme's button fill for the main CTA on a surface.
  * Examples: "Save", "Connect", "Create".
  * Spread `buttonDisabled` on top when the button is in a disabled state.
+ * Fill and label are the theme's button pair (--rr-bg-button / --rr-fg-button),
+ * the pair each theme sets for contrast; --rr-brand has no foreground of its own.
  */
 const buttonPrimary: CSSProperties = {
 	padding: '6px 16px',
@@ -179,7 +199,7 @@ const buttonPrimary: CSSProperties = {
 	borderRadius: 6,
 	border: 'none',
 	cursor: 'pointer',
-	backgroundColor: 'var(--rr-brand)',
+	backgroundColor: 'var(--rr-bg-button)',
 	color: 'var(--rr-fg-button)',
 	transition: 'opacity 0.15s',
 };
@@ -320,7 +340,6 @@ const toggleGroup: CSSProperties = {
 //     headerBar              ← fixed-height top bar (title + actions)
 //     tabContent             ← scrollable body (standard 24px gutters)
 //
-// For views without a tab bar, use viewPadding instead of tabContent.
 // splitHeader is for a two-column row inside a content area (not the page top).
 // =============================================================================
 
@@ -353,17 +372,6 @@ const tabContent: CSSProperties = {
 };
 
 /**
- * @deprecated Use `tabContent` instead.
- * Simple padded scrollable area for views without a tab bar overlay.
- */
-const viewPadding: CSSProperties = {
-	padding: 16,
-	flex: 1,
-	minHeight: 0,
-	overflow: 'auto',
-};
-
-/**
  * Full-height flex column — fills parent width and height, stacks children
  * vertically.  Apply to every view root that must fill its shell container.
  * Always set on the outermost div of a view component.
@@ -380,7 +388,7 @@ const columnFill: CSSProperties = {
 /**
  * Page / view header bar — fixed-height (56px) flex row at the top of a view.
  * Holds the view title on the left and primary action buttons on the right.
- * Use as the first child of `columnFill`, above `tabContent` or `viewPadding`.
+ * Use as the first child of `columnFill`, above `tabContent`.
  * Has a bottom border to separate it from the scrollable body.
  */
 const headerBar: CSSProperties = {
@@ -869,7 +877,7 @@ const iconBox: CSSProperties = {
  * Pair with `indicatorSuccess` / `indicatorError` etc. inside the badge for a
  * dot + label combination.
  * @example
- *   <span style={{ ...commonStyles.badge, backgroundColor:'var(--rr-color-success-muted)', color:'var(--rr-color-success)' }}>
+ *   <span style={{ ...commonStyles.badge, backgroundColor:'var(--rr-bg-surface-alt)', color:'var(--rr-color-success)' }}>
  *     Active
  *   </span>
  */
@@ -937,10 +945,9 @@ export const commonStyles = {
 	toggleButton,
 	toggleGroup,
 
-	// Layout — columnFill → headerBar + (tabContent | viewPadding); splitHeader inside content
+	// Layout — columnFill → headerBar + tabContent; splitHeader inside content
 	splitHeader,
 	tabContent,
-	viewPadding, // @deprecated: use tabContent
 	columnFill,
 	headerBar,
 	divider,

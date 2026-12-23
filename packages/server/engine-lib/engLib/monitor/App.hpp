@@ -314,6 +314,19 @@ private:
     ///		The data message to output
     //-----------------------------------------------------------------
     void outputTag(TextView tag, TextView message) noexcept {
+        if (auto *out = sink::protocolStream();
+            out && out != log::options().logFile) {
+            if (!log::initialized()) return;
+            StackTextArena arena;
+            StackText line{arena};
+            _tsbo(line, FormatOptions{Format::HEX | Format::NOFAIL, {}, '*'},
+                  tag, stripVerticalWhitespace(message));
+            line += '\n';
+            auto guard = log::consoleLock();
+            std::fwrite(line.data(), sizeof(TextChr), line.size(), out);
+            std::fflush(out);
+            return;
+        }
         log::write(FormatOptions{Format::HEX, {}, '*'}, _location, tag,
                    stripVerticalWhitespace(message));
     }

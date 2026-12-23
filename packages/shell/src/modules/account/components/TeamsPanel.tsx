@@ -4,812 +4,697 @@
 // =============================================================================
 
 /**
- * TeamsPanel — the Teams tab within AccountView.
+ * TeamsPanel: the workspace's teams.
  *
- * Converted to the record-panel standard (see
- * ApiKeysPanel, THE EXEMPLAR): the grid is PURE DATA — no Actions column, no
- * drill-down view swap — and every operation on a team happens in ONE record
- * surface, a contained DetailPanel sliding from the Account dialog's edge:
+ * The workspace's card with each team (its name, "(default)", who is on it)
+ * opening the team's own page, "+ New team" for workspace admins, and "How
+ * teams work" under it. A team's page: its people (Add people, Permissions,
+ * Remove, which asks first) and, when the server takes app requests, its
+ * apps (Add app from your Desktop, Remove) and the whole workspace's page,
+ * "Everyone", for its admins.
  *
- *  - row click             -> the panel in VIEW mode: team facts, the live
- *                             member list with permission pills, an inline
- *                             per-member permissions editor, member removal
- *                             (ConfirmDialog-guarded), the add-member form,
- *                             and Delete Team in the footer (ConfirmDialog-
- *                             guarded, org-admin only). Header X / Escape are
- *                             the exits (no footer Close). The per-member
- *                             body operations stay immediate VERBS — a
- *                             documented gray zone, deliberately untouched.
- *  - "+ New Team" (header) -> the SAME panel in CREATE mode (team name form);
- *                             [Create Team] MATERIALIZES on the first change,
- *                             and a dirty Cancel / X / Escape raises the
- *                             stock "Discard changes?" confirm
- *
- * WHY: the previous implementation swapped the whole tab between a list Card
- * and a drill-down members Card, and delegated create / delete / add-member /
- * edit-perms / remove-member to five modals owned by AccountView. The record
- * panel absorbs all of them, so the host passes RAW async actions and the
- * panel owns its whole lifecycle — form state, validation, saving, errors,
- * confirmations. No team modals live in AccountView anymore.
- *
- * The VIEW panel keeps the host-owned `activeTeamId` / `onLoadTeamDetail`
- * mechanics: opening a row raises the id on the host, an effect requests the
- * detail load, and the body renders LIVE from the `teamDetail` prop — so
- * server refreshes (a member added, permissions changed) update the open
- * panel in place.
+ * Drawn with the Settings classes. The changes go through the account
+ * provider's calls; a team's apps change through the app's publish targets,
+ * as Share does on the Desktop.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import type { CellComponent } from 'tabulator-tables';
-import { Card } from '../../../components/card/Card';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronRight, Plus, UserPlus } from 'lucide-react';
+import { Ask, CardTitle, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
+import { setSettingsDeep } from '../../../components/settings/settingsDeep';
+import { showToast } from '../../../components/toast/Toast';
+import { ConnectionManager } from '../../../connection/connection';
+import { shareTargets } from '../../tiles/teamShare';
+import { TileIcon } from '../../tiles/TileIcon';
+import { requestsOn } from '../../requests/requestRule';
+import type { ConnectResult, MemberRecord, TeamDetail, TeamRecord } from '../types';
+import { DEFAULT_TEAM_PERMS, PermGrid, PersonRow, attempt } from './shared';
+import { InputField } from '../../../components/input-field/InputField';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import { Button } from '../../../components/button/Button';
-import { Banner } from '../../../components/banner/Banner';
-import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
-import { DetailPanel } from '../../../components/detail-panel/DetailPanel';
-import { ConfirmDialog } from '../../../components/modal/ConfirmDialog';
-import { Section, LabelValue } from '../../../components/section/Section';
-import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { commonStyles } from '../../../themes/styles';
-import type { ConnectResult, MemberRecord, TeamRecord, TeamDetail, TeamMemberRecord } from '../types';
-import { S, Avatar, PermGrid, PermPill, avatarColor } from './shared';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
-// STYLES
+// RULES (pure)
 // =============================================================================
 
-const styles = {
-	/** Horizontal cluster inside a grid cell (chip + text) — DOM style for formatters. */
-	cellCluster: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: '10px',
-	} as Partial<CSSStyleDeclaration>,
-
-	/** 32px team chip in the grid's Team cell (DOM clone of teamChip(name, 32)). */
-	teamChipCell: {
-		width: '32px',
-		height: '32px',
-		borderRadius: '7px',
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		fontSize: '13px',
-		fontWeight: '700',
-		color: 'var(--rr-fg-button)',
-		flexShrink: '0',
-	} as Partial<CSSStyleDeclaration>,
-
-	/**
-	 * Deterministic-color initial chip for a team — fills the DetailPanel's
-	 * 42px avatar slot (the slot's own 50% radius clips it round).
-	 *
-	 * @param name - Team name seeding the color.
-	 */
-	teamChipAvatar: (name: string): CSSProperties => ({
-		width: 42,
-		height: 42,
-		background: avatarColor(name),
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-		fontSize: 17,
-		fontWeight: 700,
-		color: 'var(--rr-fg-button)',
-	}),
-
-	/** One member entry in the panel's Members section (identity row + pills / editor). */
-	memberItem: {
-		padding: '10px 0',
-		borderBottom: '1px solid var(--rr-border)',
-	} as CSSProperties,
-
-	/** Identity row: avatar + name/email column + right-aligned action buttons. */
-	memberIdentity: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-	} as CSSProperties,
-
-	/** Flex-growing name/email column inside the identity row. */
-	memberInfo: {
-		flex: 1,
-		minWidth: 0,
-	} as CSSProperties,
-
-	/** Member display name line. */
-	memberName: {
-		fontSize: 12.5,
-		fontWeight: 600,
-		color: 'var(--rr-text-primary)',
-	} as CSSProperties,
-
-	/** Member email line under the name. */
-	memberEmail: {
-		fontSize: 11,
-		color: 'var(--rr-text-secondary)',
-	} as CSSProperties,
-
-	/** Right-aligned action button cluster inside the identity row. */
-	memberActions: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 5,
-		flexShrink: 0,
-	} as CSSProperties,
-
-	/** Inline editor block (PermGrid + its action row) under an identity row. */
-	editorBlock: {
-		marginTop: 10,
-	} as CSSProperties,
-
-	/** Right-aligned action row closing an inline form (Save/Cancel, Add/Cancel). */
-	editorActions: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'flex-end',
-		gap: 8,
-		marginTop: 10,
-	} as CSSProperties,
-
-	/** Spacing above the "+ Add Member" reveal button / the revealed add form. */
-	addBlock: {
-		marginTop: 12,
-	} as CSSProperties,
-
-	/** Muted line shown when every org member already belongs to the team. */
-	emptyEligible: {
-		fontSize: 12,
-		color: 'var(--rr-text-disabled)',
-		padding: '7px 0',
-	} as CSSProperties,
-
-	/** Muted placeholder while the team detail loads or the team has no members. */
-	mutedLine: {
-		fontSize: 12,
-		color: 'var(--rr-text-secondary)',
-		padding: '7px 0',
-	} as CSSProperties,
-
-	/** Spacing wrapper for the in-panel error Banner at the top of the body. */
-	errorBanner: {
-		marginBottom: 12,
-	} as CSSProperties,
-
-	/** Left-anchored destructive slot in the panel footer (footer is flex-end). */
-	footerDanger: {
-		marginRight: 'auto',
-	} as CSSProperties,
-};
-
-// =============================================================================
-// CELL BUILDERS
-// =============================================================================
+/** The id of the whole workspace's own page. */
+const EVERYONE = '@org';
 
 /**
- * Builds a team cell — 32px deterministic-color chip with the team's initial
- * beside the team name (DOM clone of the retired teamChip + cluster render).
+ * Names as a sentence: "Ana", "Ana and Bo", "Ana, Bo and Cy".
  *
- * @param name - Team display name (chip color seed and initial).
- * @returns The cluster element.
+ * @param names - The names.
+ * @returns The sentence.
  */
-function teamCellEl(name: string): HTMLElement {
-	// Cluster wrapper: chip + name in a horizontal flex row.
-	const wrap = document.createElement('div');
-	Object.assign(wrap.style, styles.cellCluster);
-	// Rounded-square chip seeded by the team name.
-	const chip = document.createElement('div');
-	Object.assign(chip.style, styles.teamChipCell);
-	chip.style.background = avatarColor(name);
-	chip.textContent = name[0] ?? '';
-	wrap.appendChild(chip);
-	// Team-name label.
-	const label = document.createElement('span');
-	label.textContent = name;
-	wrap.appendChild(label);
-	return wrap;
-}
-
-// =============================================================================
-// TYPES
-// =============================================================================
-
-/**
- * Flattened row shape fed to the teams grid. Sortable / filterable values are
- * primitives; TeamRecord carries no timestamps, so the grid is names + counts.
- */
-interface TeamRow extends Record<string, unknown> {
-	/** Team id — resolves the record for the panel on row click. */
-	id: string;
-	/** Team display name. */
-	name: string;
-	/** Current member count. */
-	members: number;
+function nameList(names: readonly string[]): string {
+	if (names.length < 2) return names.join('');
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /**
- * The record panel's mode: closed, viewing one team, or creating one. VIEW
- * mode is DERIVED from the host-owned `activeTeamId` (never duplicated in
- * local state) so the existing drill-down mechanics — including the host
- * clearing the id on tab switches — keep working unchanged.
+ * Who is on a team, short: first names, four at most, then "and N more".
+ *
+ * @param names - Full names.
+ * @returns The line, or "No one yet".
  */
-type PanelState = { mode: 'view'; teamId: string } | { mode: 'create' } | null;
+function shortNames(names: readonly string[]): string {
+	const first = names.map((n) => n.trim().split(/\s+/)[0] ?? n);
+	if (!first.length) return 'No one yet';
+	return first.length <= 4 ? nameList(first) : `${first.slice(0, 3).join(', ')} and ${first.length - 3} more`;
+}
+
+/**
+ * The people in the workspace who are on a team (joined, not invited).
+ *
+ * @param members - The workspace's people.
+ * @param teamId - The team.
+ * @returns Them, by name.
+ */
+function peopleOn(members: readonly MemberRecord[], teamId: string): MemberRecord[] {
+	return members.filter((m) => m.status !== 'pending' && (m.teams ?? []).some((t) => t.id === teamId)).sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+/**
+ * Whether a team is someone's only team. An active member whose only team
+ * this is joins the default team when they leave it (or it is deleted); a
+ * pending invitee is not moved.
+ *
+ * @param member - The person.
+ * @param teamId - The team.
+ * @returns True when it is their one team.
+ */
+function onlyOn(member: MemberRecord, teamId: string): boolean {
+	const teams = member.teams ?? [];
+	return teams.length === 1 && teams[0]?.id === teamId;
+}
+
+/**
+ * Why a team cannot be deleted, or '' when it can.
+ *
+ * @param teamId - The team.
+ * @param teams - Every team.
+ * @param defaultId - The default team's id.
+ * @returns The reason.
+ */
+function whyKeepTeam(teamId: string, teams: readonly TeamRecord[], defaultId: string | null | undefined): string {
+	if (teams.length < 2) return 'A workspace needs at least one team.';
+	if (teamId === defaultId) return 'This is the default team. New people join it.';
+	return '';
+}
 
 // =============================================================================
-// PROPS
+// SHARED BITS
+// =============================================================================
+
+/** A team's name with "(default)" after it. */
+const TeamName: React.FC<{ name: string; isDefault: boolean }> = ({ name, isDefault }) => (
+	<>
+		{name}
+		{isDefault && <span className="rr-set-default">(default)</span>}
+	</>
+);
+
+// =============================================================================
+// TEAMS
 // =============================================================================
 
 /** Props accepted by the TeamsPanel component. */
 export interface TeamsPanelProps {
-	/** Flat list of all teams in the organization. */
+	/** Every team in the workspace. */
 	teams: TeamRecord[];
-	/** Full detail for the currently selected team, or null while loading / none selected. */
-	teamDetail: TeamDetail | null;
-	/** ID of the team whose record panel is open, or null when closed. */
-	activeTeamId: string | null;
-	/** Called when the user opens / closes a team's record panel. */
-	onActiveTeamIdChange: (id: string | null) => void;
-	/** Requests the host to load full detail for a specific team. */
-	onLoadTeamDetail: (teamId: string) => void;
-	/** Flat list of all organization members (the add-member eligibility pool). */
+	/** Everyone in the workspace; a team's people are read from their teams. */
 	members: MemberRecord[];
-	/** The current user's profile, used to suppress last-admin self-removal. */
+	/** The open team's detail (its people's permissions), or null. */
+	teamDetail: TeamDetail | null;
+	/** The signed-in person. */
 	profile: ConnectResult | null;
-	/** Creates a new team. */
+	/** True when the current user has org.admin permissions. */
+	isOrgAdmin: boolean;
+	/** Loads a team's detail when its page opens. */
+	onLoadTeamDetail: (teamId: string) => void;
+	/** Creates a team. */
 	onCreateTeam: (name: string) => Promise<void>;
 	/** Deletes a team. */
 	onDeleteTeam: (teamId: string) => Promise<void>;
-	/** Adds a member to a team with specified permissions. */
+	/** Adds someone to a team. */
 	onAddTeamMember: (params: { teamId: string; userId: string; permissions: string[] }) => Promise<void>;
-	/** Updates a team member's permissions. */
+	/** Changes someone's permissions on a team. */
 	onEditTeamMemberPerms: (params: { teamId: string; userId: string; permissions: string[] }) => Promise<void>;
-	/** Removes a member from a team. */
+	/** Takes someone off a team. */
 	onRemoveTeamMember: (params: { teamId: string; userId: string }) => Promise<void>;
-	/** True when the current user has org.admin permissions. */
-	isOrgAdmin: boolean;
-	/** True when the current user has team.admin on the active team. */
-	isActiveTeamAdmin: boolean;
+	/** Opens another Settings section (How teams work links to Workspaces). */
+	onNavigateSection?: ((sectionId: string) => void) | undefined;
 }
 
-// =============================================================================
-// TEAMS PANEL
-// =============================================================================
+/**
+ * The teams: the list, or one team's page.
+ *
+ * @param props - See {@link TeamsPanelProps}.
+ * @returns The panel.
+ */
+export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
+	const { teams, members, profile, isOrgAdmin, onCreateTeam, onLoadTeamDetail, onNavigateSection } = props;
+	const [open, setOpen] = useState<string | null>(null);
+	const [naming, setNaming] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const org = profile?.organization ?? null;
+	const defaultId = org?.defaultDevTeamId ?? null;
+	const joined = members.filter((m) => m.status !== 'pending');
+	// Team and Everyone app lists read the tiles' team and workspace marks, which exist only when the layout pushes
+	const pushes = requestsOn(profile);
+	const showEveryone = isOrgAdmin && pushes && joined.length > 1;
+
+	// A team's page is one level down: the head band's arrow comes back to the list
+	useEffect(() => {
+		if (!open) {
+			setSettingsDeep(null);
+			return undefined;
+		}
+		if (open !== EVERYONE) onLoadTeamDetail(open);
+		setSettingsDeep({ label: 'Back to Teams', back: () => setOpen(null) });
+		return () => setSettingsDeep(null);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- load once per page
+	}, [open]);
+
+	// A team deleted elsewhere: back to the list
+	const team = open && open !== EVERYONE ? teams.find((t) => t.id === open) : undefined;
+	useEffect(() => {
+		if (open && open !== EVERYONE && teams.length && !team) setOpen(null);
+	}, [open, team, teams.length]);
+
+	if (open === EVERYONE && showEveryone) return <EveryonePage profile={profile} members={members} />;
+	if (team) return <TeamPage {...props} team={team} defaultId={defaultId} onGone={() => setOpen(null)} />;
+
+	/** Makes a team from the name field. */
+	const create = async (e: React.FormEvent): Promise<void> => {
+		e.preventDefault();
+		const name = (naming ?? '').trim();
+		if (!name) {
+			setError('Give the team a name.');
+			return;
+		}
+		if (teams.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+			setError(`There is already a team called ${name}.`);
+			return;
+		}
+		setBusy(true);
+		if (await attempt(() => onCreateTeam(name), `${name} is ready. Add people to it from its page.`)) setNaming(null);
+		setBusy(false);
+	};
+
+	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
+	return (
+		<div className="rr-set-stack">
+			<Card
+				header={<CardTitle>{org?.name ?? 'Teams'}</CardTitle>}
+				headerActions={
+					isOrgAdmin && (
+						<Button variant="primary" aria-expanded={naming !== null} disabled={naming !== null} onClick={() => setNaming('')}>
+							<Plus size={14} aria-hidden="true" />
+							New team
+						</Button>
+					)
+				}
+			>
+				{naming !== null && (
+					<form className="rr-set-inline" onSubmit={(e) => void create(e)} noValidate>
+						<InputField
+							invalid={Boolean(error)}
+							value={naming}
+							onChange={(e) => {
+								setNaming(e.target.value);
+								setError(null);
+							}}
+							placeholder="Team name"
+							aria-label="New team name"
+							maxLength={32}
+							autoFocus
+						/>
+						<Button type="submit" variant="primary" disabled={busy}>
+							Create
+						</Button>
+						<Button
+							variant="ghost"
+							onClick={() => {
+								setNaming(null);
+								setError(null);
+							}}
+						>
+							Cancel
+						</Button>
+					</form>
+				)}
+				{error && naming !== null && (
+					<p className="rr-set-error" role="alert">
+						{error}
+					</p>
+				)}
+				<div>
+					{/* Raw buttons: a card row that opens a page; the shell has no navigating list row (commonStyles.listRow is a compact tree row) */}
+					{showEveryone && (
+						<button type="button" className="rr-set-teamlink" onClick={() => setOpen(EVERYONE)}>
+							<span className="rr-set-row-main">
+								<b>Everyone</b>
+								<span>The whole workspace</span>
+							</span>
+							<span className="rr-set-go" aria-hidden="true">
+								<ChevronRight size={16} />
+							</span>
+						</button>
+					)}
+					{teams.map((t) => (
+						<button key={t.id} type="button" className="rr-set-teamlink" onClick={() => setOpen(t.id)}>
+							<span className="rr-set-row-main">
+								<b>
+									<TeamName name={t.name} isDefault={t.id === defaultId} />
+								</b>
+								<span>{shortNames(peopleOn(members, t.id).map((m) => m.displayName || m.email))}</span>
+							</span>
+							<span className="rr-set-go" aria-hidden="true">
+								<ChevronRight size={16} />
+							</span>
+						</button>
+					))}
+					{!teams.length && <p className="rr-set-empty">This workspace has no teams.</p>}
+				</div>
+			</Card>
+			<TeamsHowList admin={isOrgAdmin} pushes={pushes} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
+		</div>
+	);
+};
 
 /**
- * The Teams tab: a pure-data CardDataGrid plus the single record panel that
- * hosts view, create, member management, and delete. See the module doc for
- * the standard this file follows.
+ * "How teams work": quiet lines under the list. Admins read the rules they
+ * keep; members read what a team means for them.
+ *
+ * @param props - Whether the reader is an admin, whether the layout pushes team apps, the default team's name, and the way to Workspaces.
+ * @returns The lines.
  */
-export const TeamsPanel: React.FC<TeamsPanelProps> = ({ teams, teamDetail, activeTeamId, onActiveTeamIdChange, onLoadTeamDetail, members, profile, onCreateTeam, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, isOrgAdmin, isActiveTeamAdmin }) => {
-	// ── Record panel state ──────────────────────────────────────────────────
-	// CREATE mode is local; VIEW mode is derived from the host-owned id below.
-	const [createOpen, setCreateOpen] = useState(false);
-	// Create-form field (reset on every open of create mode).
-	const [formName, setFormName] = useState('');
-	// Inline per-member permissions editor: the member being edited + draft.
-	const [editingUserId, setEditingUserId] = useState<string | null>(null);
-	const [editPerms, setEditPerms] = useState<string[]>([]);
-	// Add-member form: reveal flag + selected user + draft permissions.
-	const [addOpen, setAddOpen] = useState(false);
-	const [addUserId, setAddUserId] = useState('');
-	const [addPerms, setAddPerms] = useState<string[]>(['task.control', 'task.monitor']);
-	// Async lifecycle shared by every action the panel hosts.
-	const [saving, setSaving] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	// Confirmation gates (each stacks over the panel via the overlay stack).
-	const [confirmDelete, setConfirmDelete] = useState(false);
-	const [confirmRemove, setConfirmRemove] = useState<{ userId: string; displayName: string } | null>(null);
-	// Footer-Cancel discard confirm (the DetailPanel guards X / Escape itself;
-	// the create footer's Cancel routes through this local gate per the standard).
-	const [confirmDiscard, setConfirmDiscard] = useState(false);
-
-	// The panel's mode: create wins (the grid is unreachable under an open
-	// panel, so both can never be user-driven at once); otherwise the host's
-	// activeTeamId opens VIEW mode.
-	const panel: PanelState = createOpen ? { mode: 'create' } : activeTeamId != null ? { mode: 'view', teamId: activeTeamId } : null;
-
-	// The viewed record resolves LIVE from props so server refreshes (member
-	// added / removed, permissions changed) update the open panel in place.
-	const viewedTeam = panel?.mode === 'view' ? teams.find((t) => t.id === panel.teamId) ?? null : null;
-
-	// CREATE-mode dirty flag: the name field differs from its seeded default.
-	// Drives the materializing [Create Team] and arms the discard guard.
-	const createDirty = panel?.mode === 'create' && formName.trim() !== '';
-	// Detail must MATCH the viewed team — a stale detail from a previously
-	// viewed team must not render under the wrong title while the load runs.
-	const viewedDetail = panel?.mode === 'view' && teamDetail?.id === panel.teamId ? teamDetail : null;
-
-	// ── Detail load on panel open ───────────────────────────────────────────
-	// Latest loader kept in a ref so the effect depends only on the team id —
-	// an inline host lambda must not re-trigger loads on every parent render.
-	const loadDetailRef = useRef(onLoadTeamDetail);
-	loadDetailRef.current = onLoadTeamDetail;
-
-	// Preserved drill-down mechanic: whenever the VIEW panel opens (or the
-	// viewed team changes), request the fresh detail from the host.
-	useEffect(() => {
-		if (activeTeamId != null) loadDetailRef.current(activeTeamId);
-	}, [activeTeamId]);
-
-	// ── Table rows ──────────────────────────────────────────────────────────
-	const rows = useMemo<TeamRow[]>(
-		() =>
-			teams.map((t) => ({
-				id: t.id,
-				name: t.name,
-				members: t.memberCount,
-			})),
-		[teams]
-	);
-
-	// ── Columns (pure data — the record panel replaced the Actions column) ──
-	// Contract flags (rrDefault, array order) declare the default layout; name asc keeps the short
-	// team list alphabetical.
-	const columns = useMemo<GridColumnDefinition[]>(
-		() => [
-			{
-				title: 'Team',
-				field: 'name',
-				rrType: 'string',
-				rrDefault: true,
-				rrDefaultSort: 'asc',
-				rrDescription: 'Display name of the team; the chip color and initial derive deterministically from it.',
-				headerSort: true,
-				formatter: (cell: CellComponent) => teamCellEl(String(cell.getValue() ?? '')),
-			},
-			{
-				title: 'Members',
-				field: 'members',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'Number of users currently in the team, counted server-side when the list loads.',
-				headerSort: true,
-				sorter: 'number',
-				formatter: (cell: CellComponent) => {
-					const n = cell.getValue() as number;
-					return `${n} member${n !== 1 ? 's' : ''}`;
-				},
-			},
-		],
-		[]
-	);
-
-	// ── Panel lifecycle ─────────────────────────────────────────────────────
-
-	/** Open the record panel in CREATE mode with a fresh form. */
-	const openCreate = (): void => {
-		setFormName('');
-		setError(null);
-		setCreateOpen(true);
-	};
-
-	/** Open the record panel in VIEW mode for the clicked team. */
-	const openView = (teamId: string): void => {
-		// Reset every transient sub-state from a previously viewed team.
-		setError(null);
-		setEditingUserId(null);
-		setAddOpen(false);
-		// Raise the id on the host — the detail-load effect fires off this.
-		onActiveTeamIdChange(teamId);
-	};
-
-	/** Close the panel and drop every transient state it owned. */
-	const closePanel = (): void => {
-		setCreateOpen(false);
-		// Clear the host-owned id only when it is actually set (VIEW mode).
-		if (activeTeamId != null) onActiveTeamIdChange(null);
-		setError(null);
-		setEditingUserId(null);
-		setAddOpen(false);
-		setConfirmDelete(false);
-		setConfirmRemove(null);
-		setConfirmDiscard(false);
-	};
-
-	// ── Create team ─────────────────────────────────────────────────────────
-
-	/** Validate + submit the create form; success closes the panel. */
-	const handleCreate = async (): Promise<void> => {
-		// Step 1: validation mirrors the retired modal's rules.
-		if (!formName.trim()) {
-			setError('Name is required');
-			return;
-		}
-		setSaving(true);
-		setError(null);
-		try {
-			// Step 2: create on the server; the host refreshes the teams list.
-			await onCreateTeam(formName.trim());
-			closePanel();
-		} catch (e) {
-			setError(e instanceof Error ? e.message : 'Failed to create team');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	// ── Delete team ─────────────────────────────────────────────────────────
-
-	/** Delete the viewed team after the ConfirmDialog's confirmation. */
-	const handleDelete = async (): Promise<void> => {
-		if (panel?.mode !== 'view') return;
-		setSaving(true);
-		setError(null);
-		try {
-			await onDeleteTeam(panel.teamId);
-			// The record is gone — close both the confirmation and the panel.
-			setConfirmDelete(false);
-			closePanel();
-		} catch (e) {
-			setConfirmDelete(false);
-			setError(e instanceof Error ? e.message : 'Failed to delete team');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	// ── Edit member permissions ─────────────────────────────────────────────
-
-	/**
-	 * Swap a member row to the inline PermGrid editor, seeded with the
-	 * member's current permissions (ported 'edit-perms' semantics).
-	 *
-	 * @param m - The team member to edit.
-	 */
-	const startEditPerms = (m: TeamMemberRecord): void => {
-		setEditingUserId(m.userId);
-		setEditPerms([...m.permissions]);
-		setError(null);
-	};
-
-	/** Persist the draft permissions for the member being edited. */
-	const handleSavePerms = async (): Promise<void> => {
-		if (editingUserId == null || viewedDetail == null) return;
-		setSaving(true);
-		setError(null);
-		try {
-			await onEditTeamMemberPerms({ teamId: viewedDetail.id, userId: editingUserId, permissions: editPerms });
-			// Collapse the editor — the pills re-render from the refreshed detail.
-			setEditingUserId(null);
-		} catch (e) {
-			setError(e instanceof Error ? e.message : 'Failed to update permissions');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	// ── Add member ──────────────────────────────────────────────────────────
-
-	/** Reveal the add-member form with the stock default permissions. */
-	const openAddForm = (): void => {
-		setAddUserId('');
-		setAddPerms(['task.control', 'task.monitor']);
-		setError(null);
-		setAddOpen(true);
-	};
-
-	/** Validate + submit the add-member form; success collapses the form. */
-	const handleAddMember = async (): Promise<void> => {
-		// Step 1: validation mirrors the retired modal's rules.
-		if (!addUserId || viewedDetail == null) {
-			setError('Select a member');
-			return;
-		}
-		setSaving(true);
-		setError(null);
-		try {
-			// Step 2: add on the server; the member list refreshes from props.
-			await onAddTeamMember({ teamId: viewedDetail.id, userId: addUserId, permissions: addPerms });
-			setAddOpen(false);
-		} catch (e) {
-			setError(e instanceof Error ? e.message : 'Failed to add member');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	// ── Remove member ───────────────────────────────────────────────────────
-
-	/** Remove the confirmed member after the ConfirmDialog's confirmation. */
-	const handleRemoveMember = async (): Promise<void> => {
-		if (confirmRemove == null || viewedDetail == null) return;
-		setSaving(true);
-		setError(null);
-		try {
-			await onRemoveTeamMember({ teamId: viewedDetail.id, userId: confirmRemove.userId });
-			// Keep the panel open: the live member list shows the removal.
-			setConfirmRemove(null);
-		} catch (e) {
-			setConfirmRemove(null);
-			setError(e instanceof Error ? e.message : 'Failed to remove team member');
-		} finally {
-			setSaving(false);
-		}
-	};
-
-	// ── Derived view-mode values ────────────────────────────────────────────
-	// Live member count: the loaded detail wins over the list's cached count.
-	const memberCount = viewedDetail != null ? viewedDetail.members.length : viewedTeam?.memberCount ?? 0;
-	// Count team admins so the last admin cannot remove themselves.
-	const adminCount = useMemo(() => (viewedDetail == null ? 0 : viewedDetail.members.filter((m) => m.permissions.includes('team.admin')).length), [viewedDetail]);
-	// Org members not already in the team — the add-member eligibility pool.
-	const eligible = useMemo(() => (viewedDetail == null ? [] : members.filter((m) => !viewedDetail.members.some((tm) => tm.userId === m.userId))), [members, viewedDetail]);
-
-	// ── Render ──────────────────────────────────────────────────────────────
-	return (
-		<section>
-			{/* Pure-data grid: row click opens the record panel. */}
-			<Card noBodyPadding>
-				<CardDataGrid<TeamRow>
-					title="Teams"
-					actions={
-						isOrgAdmin ? (
-							<Button variant="primary" small onClick={openCreate}>
-								+ New Team
-							</Button>
-						) : undefined
-					}
-					columns={columns}
-					data={rows}
-					noSearch
-					onRowClick={(row) => openView(row.id)}
-					emptyTitle="No teams yet"
-					emptyDescription="Create a team to group members and scope their permissions."
-				/>
-			</Card>
-
-			{/* ── Record panel: VIEW mode. Footer = the record-level [Delete
-			    Team] verb only (left-anchored danger, org-admin gate); header
-			    X / Escape are the exits — no footer Close, and no [Edit] this
-			    pass (the member-management body is verb-driven). A non-admin
-			    gets no footer at all. busy locks dismissal while any of the
-			    panel's async actions is in flight. ────────────────────────── */}
-			{viewedTeam != null && (
-				<DetailPanel
-					persistKey="panelDetailAccountTeamWidth"
-					contained
-					open
-					onClose={closePanel}
-					avatar={<div style={styles.teamChipAvatar(viewedTeam.name)}>{viewedTeam.name[0] ?? ''}</div>}
-					title={viewedTeam.name}
-					subtitle={`${memberCount} member${memberCount !== 1 ? 's' : ''}`}
-					busy={saving}
-					footer={
-						isOrgAdmin ? (
-							<div style={styles.footerDanger}>
-								<Button variant="danger" small disabled={saving} onClick={() => setConfirmDelete(true)}>
-									Delete Team
-								</Button>
-							</div>
-						) : undefined
-					}
-				>
-					{/* In-panel error surface (interaction standard): a stock Banner
-					    at the top of the body. */}
-					{error && (
-						<div style={styles.errorBanner}>
-							<Banner variant="error">{error}</Banner>
-						</div>
-					)}
-					{/* Team facts from the live list record. */}
-					<Section label="Team">
-						<LabelValue label="Name">{viewedTeam.name}</LabelValue>
-						<LabelValue label="Members">{`${memberCount} member${memberCount !== 1 ? 's' : ''}`}</LabelValue>
-						<LabelValue label="Team ID" mono>
-							{viewedTeam.id}
-						</LabelValue>
-					</Section>
-
-					{/* Member list — rendered from the host-loaded detail. */}
-					<Section label="Members">
-						{viewedDetail == null ? (
-							/* Detail still in flight for this team. */
-							<div style={styles.mutedLine}>Loading members…</div>
-						) : viewedDetail.members.length === 0 ? (
-							<div style={styles.mutedLine}>No members in this team yet</div>
+const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: string; onWorkspaces?: (() => void) | undefined }> = ({ admin, pushes, defaultName, onWorkspaces }) => (
+	<section className="rr-set-how" aria-label="How teams work">
+		<h5>How teams work</h5>
+		<ul>
+			{admin ? (
+				<>
+					<li>Each team has a list of apps. Everyone on the team gets them on their Desktop.</li>
+					<li>People with permission change a team’s list.{pushes && ' Workspace admins change Everyone, the list for the whole workspace.'}</li>
+					<li>Everyone is on a team. New people join {defaultName}, the default team, unless you pick another.</li>
+					<li>Take someone off their last team and they join {defaultName}.</li>
+					<li>Workspace admins change any team. Team admins add and remove people on their own.</li>
+				</>
+			) : (
+				<>
+					<li>Each team has a list of apps, and they are on your Desktop.{pushes && ' Remove one and it stays off until the team adds it again.'}</li>
+					<li>Workspace admins and team admins add and remove people.</li>
+					<li>
+						You can’t leave a team yourself. You can leave the workspace from{' '}
+						{onWorkspaces ? (
+							// Raw button: the shell has no inline text-link control
+							<button type="button" className="rr-set-link" onClick={onWorkspaces}>
+								Workspaces
+							</button>
 						) : (
-							viewedDetail.members.map((m) => {
-								// The last remaining team admin cannot remove themselves
-								// (a team must keep one admin) — ported from the old grid.
-								const isSelf = m.userId === profile?.userId;
-								const isLastAdmin = isSelf && m.permissions.includes('team.admin') && adminCount <= 1;
-								const isEditing = editingUserId === m.userId;
-								return (
-									<div key={m.userId} style={styles.memberItem}>
-										{/* Identity row: avatar + name/email + admin actions. */}
-										<div style={styles.memberIdentity}>
-											<Avatar name={m.displayName} email={m.email} size={28} />
-											<div style={styles.memberInfo}>
-												<div style={styles.memberName}>{m.displayName}</div>
-												<div style={styles.memberEmail}>{m.email}</div>
-											</div>
-											{isActiveTeamAdmin && !isEditing && (
-												<div style={styles.memberActions}>
-													<Button variant="ghost" small onClick={() => startEditPerms(m)}>
-														Edit Permissions
-													</Button>
-													{!isLastAdmin && (
-														<Button variant="ghost" small onClick={() => setConfirmRemove({ userId: m.userId, displayName: m.displayName })}>
-															Remove
-														</Button>
-													)}
-												</div>
-											)}
-										</div>
-										{isEditing ? (
-											/* Inline editor: PermGrid draft + Save/Cancel (ported 'edit-perms'). */
-											<div style={styles.editorBlock}>
-												<PermGrid value={editPerms} onChange={setEditPerms} />
-												<div style={styles.editorActions}>
-													<Button variant="ghost" small onClick={() => setEditingUserId(null)}>
-														Cancel
-													</Button>
-													<Button variant="primary" small disabled={saving} onClick={() => void handleSavePerms()}>
-														{saving ? 'Saving…' : 'Save Permissions'}
-													</Button>
-												</div>
-											</div>
-										) : (
-											/* Read view: one pill per permission key. */
-											<div style={S.perms}>
-												{m.permissions.map((p) => (
-													<PermPill key={p} perm={p} />
-												))}
-											</div>
-										)}
-									</div>
-								);
-							})
+							'Workspaces'
 						)}
-
-						{/* Add-member affordance — team admins only, needs the loaded detail
-						    for the eligibility pool. */}
-						{isActiveTeamAdmin && viewedDetail != null && (
-							<div style={styles.addBlock}>
-								{addOpen ? (
-									/* Revealed add form (ported 'add-member' modal). */
-									<>
-										<div style={S.field}>
-											<div style={S.fieldLabel}>Member</div>
-											{eligible.length === 0 ? (
-												<div style={styles.emptyEligible}>All organization members are already in this team.</div>
-											) : (
-												<select value={addUserId} onChange={(e) => setAddUserId(e.target.value)} style={{ ...commonStyles.inputField, cursor: 'pointer' } as CSSProperties}>
-													<option value="" disabled>
-														Select a member…
-													</option>
-													{eligible.map((m) => (
-														<option key={m.userId} value={m.userId}>
-															{m.displayName} ({m.email})
-														</option>
-													))}
-												</select>
-											)}
-										</div>
-										{eligible.length > 0 && (
-											<div style={{ ...S.field, marginBottom: 0 }}>
-												<div style={S.fieldLabel}>Permissions</div>
-												<PermGrid value={addPerms} onChange={setAddPerms} />
-											</div>
-										)}
-										<div style={styles.editorActions}>
-											<Button variant="ghost" small onClick={() => setAddOpen(false)}>
-												Cancel
-											</Button>
-											{eligible.length > 0 && (
-												<Button variant="primary" small disabled={saving} onClick={() => void handleAddMember()}>
-													{saving ? 'Adding…' : 'Add to Team'}
-												</Button>
-											)}
-										</div>
-									</>
-								) : (
-									<Button variant="primary" small onClick={openAddForm}>
-										+ Add Member
-									</Button>
-								)}
-							</div>
-						)}
-					</Section>
-				</DetailPanel>
+						.
+					</li>
+				</>
 			)}
+		</ul>
+	</section>
+);
 
-			{/* ── Record panel: CREATE mode. [Create Team] MATERIALIZES on the
-			    first change, LEFT of the stationary [Cancel]; a dirty Cancel
-			    routes through the discard confirm; dirty/editing arm the
-			    component's own X / Escape guard; onExitMode closes
-			    (create-mode panels close on mode exit). ────────────────────── */}
-			{panel?.mode === 'create' && (
-				<DetailPanel
-					persistKey="panelDetailAccountTeamWidth"
-					contained
-					open
-					onClose={closePanel}
-					title="New Team"
-					dirty={createDirty}
-					editing
-					onExitMode={closePanel}
-					busy={saving}
-					footer={
-						<>
-							{createDirty && (
-								<Button variant="primary" small disabled={saving} onClick={() => void handleCreate()}>
-									{saving ? 'Creating…' : 'Create Team'}
+/** Props for {@link TeamPage}. */
+interface ITeamPageProps extends TeamsPanelProps {
+	team: TeamRecord;
+	defaultId: string | null;
+	onGone: () => void;
+}
+
+/**
+ * One team's page: its people, then its apps.
+ *
+ * @param props - See {@link ITeamPageProps}.
+ * @returns The page.
+ */
+const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, profile, isOrgAdmin, defaultId, onDeleteTeam, onAddTeamMember, onEditTeamMemberPerms, onRemoveTeamMember, onGone }) => {
+	const me = profile?.userId ?? '';
+	const myTeam = profile?.organization?.teams?.find((t) => t.id === team.id);
+	const canAdd = isOrgAdmin || (myTeam?.permissions?.includes('team.admin') ?? false);
+	const detail = teamDetail?.id === team.id ? teamDetail : null;
+	// You first, then by name
+	const on = peopleOn(members, team.id).sort((a, b) => (b.userId === me ? 1 : 0) - (a.userId === me ? 1 : 0));
+	const isDefault = team.id === defaultId;
+	const [adding, setAdding] = useState<string[] | null>(null);
+	const [removing, setRemoving] = useState<string | null>(null);
+	const [editing, setEditing] = useState<{ userId: string; perms: string[] } | null>(null);
+	const [deleting, setDeleting] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const why = whyKeepTeam(team.id, teams, defaultId);
+	const notOn = members.filter((m) => m.status !== 'pending' && !on.some((p) => p.userId === m.userId));
+
+	/** Adds the picked people. */
+	const add = async (): Promise<void> => {
+		if (!adding?.length) return;
+		setBusy(true);
+		const names: string[] = [];
+		for (const id of adding) {
+			const p = members.find((m) => m.userId === id);
+			if (await attempt(() => onAddTeamMember({ teamId: team.id, userId: id, permissions: DEFAULT_TEAM_PERMS }), '')) names.push((p?.displayName || p?.email || '').split(/\s+/)[0] ?? '');
+		}
+		if (names.length) showToast(`${nameList(names)} ${names.length === 1 ? 'is' : 'are'} on ${team.name} now.`);
+		setAdding(null);
+		setBusy(false);
+	};
+
+	/** Takes someone off the team. */
+	const remove = async (p: MemberRecord): Promise<void> => {
+		setBusy(true);
+		await attempt(() => onRemoveTeamMember({ teamId: team.id, userId: p.userId }), `${p.displayName || p.email} is off ${team.name}.`);
+		setRemoving(null);
+		setBusy(false);
+	};
+
+	/** Saves someone's permissions on the team. */
+	const savePerms = async (p: MemberRecord, permissions: string[]): Promise<void> => {
+		setBusy(true);
+		if (await attempt(() => onEditTeamMemberPerms({ teamId: team.id, userId: p.userId, permissions }), `Saved ${p.displayName || p.email}'s permissions on ${team.name}.`)) setEditing(null);
+		setBusy(false);
+	};
+
+	/** Deletes the team after its question. */
+	const del = async (): Promise<void> => {
+		setBusy(true);
+		if (await attempt(() => onDeleteTeam(team.id), `${team.name} is deleted.`)) onGone();
+		setBusy(false);
+		setDeleting(false);
+	};
+
+	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
+	// Who the server moves to the default team when this one goes: active members only; a pending invitee is not moved
+	const moving = isDefault || !defaultId ? [] : members.filter((m) => m.status !== 'pending' && onlyOn(m, team.id));
+	return (
+		<div className="rr-set-stack">
+			<Card>
+				<div className="rr-set-card-head">
+					<h4 tabIndex={-1}>
+						<TeamName name={team.name} isDefault={isDefault} /> <QuietCount n={on.length} />
+					</h4>
+					{(canAdd || isOrgAdmin) && (
+						<span className="rr-set-btns">
+							{canAdd && (
+								<Button variant="secondary" aria-expanded={adding !== null} disabled={adding !== null} onClick={() => setAdding([])}>
+									<UserPlus size={14} aria-hidden="true" />
+									Add people
 								</Button>
 							)}
-							<Button variant="ghost" small disabled={saving} onClick={() => (createDirty ? setConfirmDiscard(true) : closePanel())}>
-								Cancel
-							</Button>
-						</>
-					}
-				>
-					{/* In-panel error surface (interaction standard): a stock Banner
-					    at the top of the body. */}
-					{error && (
-						<div style={styles.errorBanner}>
-							<Banner variant="error">{error}</Banner>
-						</div>
+							{isOrgAdmin && <RowMenu label={`More for ${team.name}`} items={[{ label: 'Delete team', onPick: () => setDeleting(true), why: why || undefined }]} />}
+						</span>
 					)}
-					{/* Create form (ported field-for-field from the retired modal). */}
-					<div style={S.field}>
-						<div style={S.fieldLabel}>Team Name</div>
-						<input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="e.g. Engineering, Data Science, QA" style={commonStyles.inputField} data-rr-autofocus="true" />
-						<div style={commonStyles.textMuted}>You'll be added as admin automatically.</div>
+				</div>
+				{deleting && (
+					<Ask yes="Delete team" busy={busy} onYes={() => void del()} onNo={() => setDeleting(false)}>
+						Delete <b>{team.name}</b>? Its people stay in the workspace.
+						{moving.length > 0 && (
+							<>
+								{' '}
+								{nameList(moving.map((m) => m.displayName || m.email))} {moving.length === 1 ? 'is' : 'are'} on no other team, so {moving.length === 1 ? 'joins' : 'join'} <b>{defaultName}</b> and can run and watch its apps.
+							</>
+						)}{' '}
+						Apps shared only with {team.name} leave their Desktops.
+					</Ask>
+				)}
+				{adding !== null && (
+					<div className="rr-set-form" role="group" aria-label={`Add people to ${team.name}`}>
+						<p className="rr-set-note">People in the workspace. Someone new is invited from People first.</p>
+						{notOn.length ? (
+							<ToggleGroup
+								multi
+								wrap
+								aria-label={`People to add to ${team.name}`}
+								options={notOn.map((m) => ({ id: m.userId, label: m.displayName || m.email }))}
+								values={adding}
+								onToggle={(id) => setAdding(adding.includes(id) ? adding.filter((x) => x !== id) : [...adding, id])}
+							/>
+						) : (
+							<p className="rr-set-empty">Everyone in the workspace is on {team.name}.</p>
+						)}
+						<div className="rr-set-actions">
+							<Button variant="secondary" onClick={() => setAdding(null)}>Cancel</Button>
+							<Button variant="primary" disabled={busy || !adding.length} onClick={() => void add()}>
+								Add to {team.name}
+							</Button>
+						</div>
 					</div>
-				</DetailPanel>
-			)}
+				)}
+				{on.length === 0 && <p className="rr-set-empty">No one is on this team yet.</p>}
+				{on.map((p) => {
+					const isMe = p.userId === me;
+					const perms = detail?.members.find((d) => d.userId === p.userId)?.permissions;
+					const admin = perms?.includes('team.admin') ?? false;
+					const last = onlyOn(p, team.id);
+					return (
+						<React.Fragment key={p.userId}>
+							<PersonRow name={p.displayName} email={isOrgAdmin || isMe ? p.email : ''} you={isMe} role={isOrgAdmin && admin ? 'Team admin' : ''}>
+								{canAdd && !isMe && (
+									<span className="rr-set-pacts">
+										{perms && (
+											<Button
+												variant="ghost"
+												aria-expanded={editing?.userId === p.userId}
+												aria-label={`${p.displayName}'s permissions on ${team.name}`}
+												onClick={() => {
+													setRemoving(null);
+													setEditing({ userId: p.userId, perms });
+												}}
+											>
+												Permissions
+											</Button>
+										)}
+										<Button
+											variant="ghost"
+											aria-expanded={removing === p.userId}
+											aria-label={`Remove ${p.displayName} from ${team.name}`}
+											onClick={() => {
+												setEditing(null);
+												setRemoving(p.userId);
+											}}
+										>
+											Remove
+										</Button>
+									</span>
+								)}
+							</PersonRow>
+							{editing?.userId === p.userId && (
+								<div className="rr-set-person-ask">
+									<div className="rr-set-form" role="group" aria-label={`${p.displayName}'s permissions on ${team.name}`}>
+										<PermGrid autoFocus value={editing.perms} onChange={(next) => setEditing({ userId: p.userId, perms: next })} />
+										<div className="rr-set-actions">
+											<Button variant="secondary" onClick={() => setEditing(null)} disabled={busy}>
+												Cancel
+											</Button>
+											<Button variant="primary" disabled={busy || !editing.perms.length} onClick={() => void savePerms(p, editing.perms)}>
+												Save
+											</Button>
+										</div>
+									</div>
+								</div>
+							)}
+							{removing === p.userId && (
+								<div className="rr-set-person-ask">
+									{last && isDefault ? (
+										<Ask onNo={() => setRemoving(null)}>
+											{p.displayName} is only on {team.name}, the default team. Everyone needs a team: add them to another team first.
+										</Ask>
+									) : (
+										<Ask yes="Remove" busy={busy} onYes={() => void remove(p)} onNo={() => setRemoving(null)}>
+											Remove <b>{p.displayName}</b> from {team.name}? Apps they have only from {team.name} leave their Desktop.
+											{last && defaultId ? ` It is their only team, so they join ${defaultName}, the default team.` : ''}
+										</Ask>
+									)}
+								</div>
+							)}
+						</React.Fragment>
+					);
+				})}
+			</Card>
+			{/* Same gate as Everyone: no push, no team marks to list */}
+			{requestsOn(profile) && on.some((p) => p.userId === me) && <AppsCard profile={profile} listId={team.id} listName={team.name} people={on.length} />}
+			{!canAdd && <p className="rr-set-help">Workspace admins and team admins add and remove people.</p>}
+		</div>
+	);
+};
 
-			{/* ── Delete confirmation (stacks over the record panel) ────────── */}
-			{confirmDelete && viewedTeam != null && (
-				<ConfirmDialog
-					title="Delete Team"
-					destructive
-					confirmLabel={saving ? 'Deleting…' : 'Yes, Delete'}
-					confirmDisabled={saving}
-					message={
-						<>
-							Are you sure you want to delete <strong style={{ color: 'var(--rr-text-primary)' }}>{viewedTeam.name}</strong>? Members will not be removed from the organization.
-						</>
-					}
-					onConfirm={() => void handleDelete()}
-					onCancel={() => setConfirmDelete(false)}
-				/>
-			)}
+/**
+ * The whole workspace's page: its apps, which everyone gets.
+ *
+ * @param props - The sign-in reply and the workspace's people.
+ * @returns The page.
+ */
+const EveryonePage: React.FC<{ profile: ConnectResult | null; members: MemberRecord[] }> = ({ profile, members }) => (
+	<div className="rr-set-stack">
+		<AppsCard profile={profile} listId={EVERYONE} listName="Everyone" people={members.filter((m) => m.status !== 'pending').length} />
+	</div>
+);
 
-			{/* ── Remove-member confirmation (stacks over the record panel) ── */}
-			{confirmRemove != null && viewedTeam != null && (
-				<ConfirmDialog
-					title="Remove from Team"
-					destructive
-					confirmLabel={saving ? 'Removing…' : 'Yes, Remove'}
-					confirmDisabled={saving}
-					message={
-						<>
-							Are you sure you want to remove <strong style={{ color: 'var(--rr-text-primary)' }}>{confirmRemove.displayName}</strong> from <strong style={{ color: 'var(--rr-text-primary)' }}>{viewedTeam.name}</strong>?
-						</>
-					}
-					onConfirm={() => void handleRemoveMember()}
-					onCancel={() => setConfirmRemove(null)}
-				/>
-			)}
+// =============================================================================
+// A LIST'S APPS
+// =============================================================================
 
-			{/* ── Footer-Cancel discard confirm (stock dialog, same copy as the
-			    DetailPanel's own X / Escape guard) ──────────────────────────── */}
-			{confirmDiscard && (
-				<ConfirmDialog
-					title="Discard changes?"
-					message="Your unsaved changes will be lost."
-					confirmLabel="Discard"
-					cancelLabel="Keep Editing"
-					destructive
-					onConfirm={() => {
-						// The confirmed discard closes the create panel whole.
-						setConfirmDiscard(false);
-						closePanel();
-					}}
-					onCancel={() => setConfirmDiscard(false)}
-				/>
+/** An app as the cards draw it. */
+interface IListApp {
+	id: string;
+	name: string;
+	description?: string | undefined;
+	icon?: string | undefined;
+	registryVersion?: number | undefined;
+}
+
+/**
+ * The apps a list puts on Desktops, as this person's own Desktop shows them:
+ * apps whose tile carries the list's mark.
+ *
+ * @param profile - The sign-in reply.
+ * @param listId - A team's id, or {@link EVERYONE}.
+ * @returns The apps.
+ */
+function appsOfList(profile: ConnectResult | null, listId: string): IListApp[] {
+	const mark = listId === EVERYONE ? 'org' : `team:${listId}`;
+	const ids = new Set<string>();
+	for (const g of profile?.desktopLayout?.groups ?? []) for (const a of g.apps) if (a.by.includes(mark)) ids.add(a.id);
+	return (profile?.apps ?? []).filter((a) => ids.has(a.id));
+}
+
+/**
+ * The apps on this person's own Desktop that they put there.
+ *
+ * @param profile - The sign-in reply.
+ * @returns The apps.
+ */
+function myDesktopApps(profile: ConnectResult | null): IListApp[] {
+	const ids = new Set<string>();
+	for (const g of profile?.desktopLayout?.groups ?? []) for (const a of g.apps) ids.add(a.id);
+	return (profile?.apps ?? []).filter((a) => ids.has(a.id) && typeof a.registryVersion === 'number');
+}
+
+/** Props for {@link AppsCard}. */
+interface IAppsCardProps {
+	profile: ConnectResult | null;
+	listId: string;
+	listName: string;
+	/** How many people are on it. */
+	people: number;
+}
+
+/**
+ * A list's apps: Add app (a pick from your Desktop) and Remove, for those
+ * who may change the list; the list alone for everyone else.
+ *
+ * @param props - See {@link IAppsCardProps}.
+ * @returns The card.
+ */
+const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people }) => {
+	const target = useMemo(() => shareTargets(profile).find((t) => (listId === EVERYONE ? t.everyone : t.id === listId)), [profile, listId]);
+	const [added, setAdded] = useState<string[]>([]);
+	const [gone, setGone] = useState<string[]>([]);
+	const [picking, setPicking] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const all = profile?.apps ?? [];
+	const items = [...appsOfList(profile, listId), ...all.filter((a) => added.includes(a.id))].filter((a, i, list) => !gone.includes(a.id) && list.findIndex((b) => b.id === a.id) === i);
+	const choices = myDesktopApps(profile).filter((a) => !items.some((b) => b.id === a.id));
+	const everyone = listId === EVERYONE;
+	const ws = profile?.organization?.name ?? 'the workspace';
+	const client = ConnectionManager.getInstance().getClient();
+
+	/** Puts an app on the list. */
+	const add = async (app: IListApp): Promise<void> => {
+		if (!target || !client || typeof app.registryVersion !== 'number') return;
+		setBusy(true);
+		if (await attempt(() => client.publishApp(app.id, app.registryVersion as number, target.audience), `${app.name} is on ${listName} now.`)) {
+			setAdded([...added, app.id]);
+			setGone(gone.filter((x) => x !== app.id));
+		}
+		setBusy(false);
+	};
+
+	/** Takes an app off the list. */
+	const remove = async (app: IListApp): Promise<void> => {
+		if (!target || !client) return;
+		setBusy(true);
+		if (await attempt(() => client.removeAppPublish(app.id, target.audience), `${app.name} is off ${listName}.`)) {
+			setGone([...gone, app.id]);
+			setAdded(added.filter((x) => x !== app.id));
+		}
+		setBusy(false);
+	};
+
+	const note = everyone ? `Everyone in ${ws} gets these on their Desktop, new people too.` : people ? `Everyone on ${listName} gets these on their Desktop.` : `No one is on ${listName} yet. People who join get these.`;
+	return (
+		<Card
+			header={
+				<CardTitle>
+					Apps <QuietCount n={items.length} />
+				</CardTitle>
+			}
+			headerActions={
+				target ? (
+					<Button variant="secondary" aria-expanded={picking} disabled={picking} onClick={() => setPicking(true)}>
+						<Plus size={14} aria-hidden="true" />
+						Add app
+					</Button>
+				) : null
+			}
+		>
+			<p className="rr-set-note">{note}</p>
+			{picking && (
+				<div className="rr-set-picker" role="group" aria-label={`Add an app to ${listName}`}>
+					<p className="rr-set-note">From your Desktop</p>
+					{choices.length ? (
+						choices.map((a) => (
+							<div key={a.id} className="rr-set-row">
+								<span className="rr-set-app-ic" aria-hidden="true">
+									<TileIcon size={32} src={a.icon} />
+								</span>
+								<div className="rr-set-row-main">
+									<b>{a.name}</b>
+									{a.description && <span>{a.description}</span>}
+								</div>
+								<Button variant="secondary" disabled={busy} aria-label={`Add ${a.name} to ${listName}`} onClick={() => void add(a)}>
+									Add
+								</Button>
+							</div>
+						))
+					) : (
+						<p className="rr-set-empty">Everything on your Desktop is already here.</p>
+					)}
+					<div className="rr-set-actions">
+						<Button variant="secondary" onClick={() => setPicking(false)}>Done</Button>
+					</div>
+				</div>
 			)}
-		</section>
+			{items.length === 0 && !picking && <p className="rr-set-empty">{`No apps on this ${everyone ? 'list' : 'team'} yet.`}</p>}
+			{/* In their own list, so the first app keeps its rule under the note */}
+			<div>
+				{items.map((a) => (
+					<div key={a.id} className="rr-set-row">
+						<span className="rr-set-app-ic" aria-hidden="true">
+							<TileIcon size={32} src={a.icon} />
+						</span>
+						<div className="rr-set-row-main">
+							<b>{a.name}</b>
+							{a.description && <span>{a.description}</span>}
+						</div>
+						{target && (
+							<Button variant="ghost" disabled={busy} aria-label={`Remove ${a.name} from ${listName}`} onClick={() => void remove(a)}>
+								Remove
+							</Button>
+						)}
+					</div>
+				))}
+			</div>
+			{!target && <p className="rr-set-note">{everyone ? 'Only workspace admins change this list.' : 'Only people with permission change this list.'}</p>}
+		</Card>
 	);
 };

@@ -59,11 +59,14 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import os
 import re
 import secrets
 import threading
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from rocketride._json_numbers import dumps_json
 
 from .credential_scrub import MASK, held_spans, replace_spans
 
@@ -133,11 +136,23 @@ def client_text(text: str) -> str:
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
-    if isinstance(value, Mapping):
-        return {name: _walk(item, change) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, change) for item in value]
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    stack: List[Tuple[Any, Any]] = [(value, root)]
+    while stack:
+        src, dst = stack.pop()
+        entries = src.items() if isinstance(src, Mapping) else enumerate(src)
+        for key, item in entries:
+            if isinstance(item, str):
+                dst[key] = change(item)
+            elif isinstance(item, (Mapping, list)):
+                child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+                dst[key] = child
+                stack.append((item, child))
+            else:
+                dst[key] = item
+    return root
 
 
 def is_sealed_record(record: Any) -> bool:
@@ -176,11 +191,18 @@ def client_chunk(text: str) -> str:
     Returns:
         The chunk to serve.
     """
-    if not any(marker in text for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+    seal_markers = ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)
+    nonfinite_markers = ('NaN', 'Infinity')
+    has_overflow = _EXP_OVERFLOW_RE.search(text) is not None
+    if not any(marker in text for marker in (*seal_markers, *nonfinite_markers)) and not has_overflow:
         return text
     served: List[str] = []
     for line in text.splitlines(keepends=True):
-        if '"seal"' not in line or not any(marker in line for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+        maybe_sealed = '"seal"' in line and any(marker in line for marker in seal_markers)
+        maybe_nonfinite = any(marker in line for marker in nonfinite_markers) or (
+            has_overflow and _EXP_OVERFLOW_RE.search(line) is not None
+        )
+        if not maybe_sealed and not maybe_nonfinite:
             served.append(line)
             continue
         body = line.rstrip('\r\n')
@@ -190,11 +212,29 @@ def client_chunk(text: str) -> str:
         except ValueError:
             served.append(line)
             continue
-        if not is_sealed_record(record):
+        if is_sealed_record(record):
+            record = client_record(record)
+        elif not _has_nonfinite_float(record):
             served.append(line)
             continue
-        served.append(json.dumps(client_record(record), separators=(',', ':'), default=str) + ending)
+        served.append(dumps_json(record, separators=(',', ':'), default=str) + ending)
     return ''.join(served)
+
+
+_EXP_OVERFLOW_RE = re.compile(r'\d[eE]\+?0*(?:30[89]|3[1-9]\d|[4-9]\d{2}|\d{4,})')
+
+
+def _has_nonfinite_float(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float) and not math.isfinite(cur):
+            return True
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
 
 
 def backstop(value: Any) -> Any:
@@ -217,18 +257,39 @@ def backstop(value: Any) -> Any:
     """
     if isinstance(value, str):
         return TOKEN.sub(MASK, value) if TOKEN_START in value else value
-    if isinstance(value, Mapping):
-        changed = None
-        for name, item in value.items():
-            new = backstop(item)
-            if new is not item:
-                changed = dict(value) if changed is None else changed
-                changed[name] = new
-        return value if changed is None else changed
-    if isinstance(value, list):
-        items = [backstop(item) for item in value]
-        return value if all(new is old for new, old in zip(items, value)) else items
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    # Iterative post-order so deep records (near Python's recursion limit) never raise; keeps identity when unchanged
+    first_entries = iter(value.items() if isinstance(value, Mapping) else enumerate(value))
+    stack: List[List[Any]] = [[value, None, first_entries, None, None]]
+    result: Any = value
+    while stack:
+        frame = stack[-1]
+        src, changed, entries = frame[0], frame[1], frame[2]
+        try:
+            key, item = next(entries)
+        except StopIteration:
+            stack.pop()
+            result = src if changed is None else changed
+            if stack and result is not stack[-1][4]:
+                parent = stack[-1]
+                if parent[1] is None:
+                    parent[1] = dict(parent[0]) if isinstance(parent[0], Mapping) else list(parent[0])
+                parent[1][parent[3]] = result
+            continue
+        if isinstance(item, str):
+            if TOKEN_START in item:
+                new = TOKEN.sub(MASK, item)
+                if new is not item:
+                    if changed is None:
+                        changed = dict(src) if isinstance(src, Mapping) else list(src)
+                        frame[1] = changed
+                    changed[key] = new
+        elif isinstance(item, (Mapping, list)):
+            frame[3], frame[4] = key, item
+            child_entries = iter(item.items() if isinstance(item, Mapping) else enumerate(item))
+            stack.append([item, None, child_entries, None, None])
+    return result
 
 
 # ==== Sealing and opening =====================================================
@@ -440,7 +501,7 @@ class RunLogKeys:
             secret=json.dumps({'key': _b64(secrets.token_bytes(32))}),
             origin='',
             fields={'generation': generation},
-            scopes=(),
+            scopes={},
             created_by=None,
         )
 

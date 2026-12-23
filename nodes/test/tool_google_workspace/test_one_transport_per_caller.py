@@ -11,12 +11,11 @@ thread's one transport, which reads no proxy or trust roots from the
 environment. endGlobal closes the service and every transport. Nothing of a
 caller's is kept at module scope.
 
-The service's own transport and the broker refresh read nothing from the
-environment either: with HTTPS_PROXY set, the service is built on a transport
-with no proxy, and the refresh token goes to the broker, not the proxy.
+The service's own transport reads nothing from the environment either: with
+HTTPS_PROXY set, the service is built on a transport with no proxy.
 
 The Google transports and the network are stand-ins, so nothing reaches
-Google or the broker. Nothing from the engine is imported at module scope.
+Google. Nothing from the engine is imported at module scope.
 """
 
 from __future__ import annotations
@@ -28,12 +27,10 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 #: A proxy the engine's environment names; nothing the node sends may go through it.
 _PROXY = 'http://proxy.example:3128'
-
-#: The broker host a token's refresh URL names.
-_BROKER = 'oauth.rocketride.ai'
 
 
 @pytest.fixture
@@ -75,7 +72,7 @@ def _stand_ins(monkeypatch, rec: _Recorder) -> None:
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', SimpleNamespace(AuthorizedHttp=AuthorizedHttp))
 
 
-def _service(rec: _Recorder, cfg, scopes):
+def _service(rec: _Recorder, credential, scopes):
     """A discovery service as build_service returns one: its own transport, and close()."""
 
     class Service:
@@ -97,12 +94,15 @@ def test_transports_are_the_callers_and_end_global_closes_them(monkeypatch):
     lifecycle = importlib.import_module('nodes.tool_google_workspace.IGlobal')
     google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
     sheets = importlib.import_module('nodes.tool_google_workspace.sheets.IGlobal')
-    monkeypatch.setattr(lifecycle, 'build_service', lambda svc, auth, cfg, scopes: _service(rec, cfg, scopes))
+    monkeypatch.setattr(lifecycle, 'build_service', lambda svc, credential, scopes: _service(rec, credential, scopes))
 
     class _Global(sheets.IGlobal):
-        """The Sheets IGlobal with the control's config the engine would give it."""
+        """The Sheets IGlobal with the control's config and server the engine would give it."""
 
-        config = {'authType': 'service'}
+        config = {'sheetsAccess': 'write'}
+        server = StandInServer(
+            {'google': {'grant': json.dumps({'access_token': 'token'})}}, scopes={'google': {'sheetsAccess': '*'}}
+        )
 
     glb = _Global()
     glb.beginGlobal()
@@ -140,17 +140,21 @@ def test_transports_are_the_callers_and_end_global_closes_them(monkeypatch):
     assert sorted(map(id, rec.closed)) == sorted(id(transport.http) for transport in rec.transports)
 
 
+def _sign_in(token: str):
+    """A Google sign-in as the server serves it."""
+    from nodes.core.signin import SignIn
+
+    return SignIn('google', {'fields': {'grant': json.dumps({'access_token': token})}})
+
+
 def _user_service(monkeypatch, google_client):
-    """Build a user-OAuth service whose token refreshes through the broker; return what build() was given."""
+    """Build a service on a Google sign-in; return what build() was given."""
     import googleapiclient.discovery
 
     given = {}
     monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, **kwargs: given.update(kwargs) or given)
-    token = {'access_token': 'old', 'refresh_token': 'refresh', 'oauth_server_url': f'https://{_BROKER}/refresh'}
     service = google_client.GoogleService(product='Google Sheets', api='sheets', version='v4')
-    google_client.build_service(
-        service, 'user', {'userAuth': json.dumps(token)}, ['https://www.googleapis.com/auth/spreadsheets']
-    )
+    google_client.build_service(service, _sign_in('old'), ['https://www.googleapis.com/auth/spreadsheets'])
     return given
 
 
@@ -168,78 +172,6 @@ def test_the_service_is_built_on_a_transport_that_follows_no_environment_proxy(m
     assert http.proxy_info is None and http.ca_certs
     # As googleapiclient's build_http(): its timeout, and 308 is not followed
     assert http.timeout == 60 and 308 not in http.redirect_codes
-
-
-def test_the_broker_refresh_goes_to_the_broker_not_an_environment_proxy(monkeypatch, proxied):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google_auth_httplib2')
-    import urllib.request
-
-    google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
-
-    class _Answer:
-        """The broker's answer, as an HTTPS connection would hand it back."""
-
-        code, msg = 200, 'OK'
-
-        def info(self):
-            return {}
-
-        def read(self):
-            return b'{"access_token": "fresh"}'
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-    # Where each HTTPS request would connect: its host, and the host it tunnels to through a proxy
-    connected = []
-
-    def https_open(_handler, request):
-        connected.append((request.host, request._tunnel_host))
-        return _Answer()
-
-    monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', https_open)
-
-    creds = _user_service(monkeypatch, google_client)['http'].credentials
-    creds.refresh(None)
-
-    assert creds.token == 'fresh'
-    assert connected == [(_BROKER, None)], 'the refresh token went somewhere other than the broker'
-
-    # The check can see a proxy: urllib's default opener, in the same environment, connects to it
-    connected.clear()
-    urllib.request.build_opener().open(f'https://{_BROKER}/refresh', timeout=1)
-    assert connected == [('proxy.example:3128', _BROKER)]
-
-
-def test_the_broker_refresh_trusts_the_system_store(monkeypatch):
-    """The broker can be an installation's own, behind a CA only the system trusts: no certifi-only context."""
-    import ssl
-    import urllib.request
-
-    google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
-    made = []
-    real = ssl.create_default_context
-
-    def create_default_context(*args, **kwargs):
-        made.append((args, kwargs))
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(ssl, 'create_default_context', create_default_context)
-
-    opener = google_client._broker_opener()
-
-    # The system store, as urlopen used: no cafile, capath or cadata of the node's own
-    assert made == [((), {})]
-    https = [handler for handler in opener.handlers if isinstance(handler, urllib.request.HTTPSHandler)]
-    assert len(https) == 1 and isinstance(https[0]._context, ssl.SSLContext)
-    # And no proxy: the empty proxy handler takes the default one's place, and with
-    # no scheme to proxy it handles nothing, so no proxy handler is installed at all
-    assert not [handler for handler in opener.handlers if isinstance(handler, urllib.request.ProxyHandler)]
 
 
 def test_a_real_discovery_service_sends_on_the_threads_own_transport(monkeypatch):
@@ -261,11 +193,8 @@ def test_a_real_discovery_service_sends_on_the_threads_own_transport(monkeypatch
     monkeypatch.setattr(httplib2.Http, 'request', answer)
 
     # build() with static discovery: the discovery document ships with the library, so nothing is fetched
-    token = {'access_token': 'valid', 'refresh_token': 'refresh', 'oauth_server_url': f'https://{_BROKER}/refresh'}
     sheets = google_client.GoogleService(product='Google Sheets', api='sheets', version='v4')
-    service = google_client.build_service(
-        sheets, 'user', {'userAuth': json.dumps(token)}, ['https://www.googleapis.com/auth/spreadsheets']
-    )
+    service = google_client.build_service(sheets, _sign_in('valid'), ['https://www.googleapis.com/auth/spreadsheets'])
     transports = google_client.ThreadTransports()
     assert transports.adopt(service) is service
 

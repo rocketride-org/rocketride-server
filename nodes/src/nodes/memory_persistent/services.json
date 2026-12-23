@@ -38,37 +38,16 @@
 	],
 	//
 	// Optional:
-	//		Local property definitions. The backend is the selector: "memory",
-	//		"redis" (a Redis at the node's own host, port and password) and
-	//		"connection" (a Redis whose address and login are the node's Redis
-	//		connection's: the memory_persistent_connection.* fields, which only
-	//		the credentials block below uses). The TTL defaults differ per
-	//		backend (an in-memory store expires with the run), so each branch
-	//		aliases it with its own default; both Redis branches share the Redis
-	//		one. History settings are shared by every backend and stored flat.
+	//		Local property definitions. The backend is the selector: "memory"
+	//		(the node's state, no secret) and "redis" (a Redis whose address and
+	//		login are the node's Redis connection's: the
+	//		memory_persistent_connection.* fields, which only the credentials
+	//		block below uses). The TTL defaults differ per backend (an in-memory
+	//		store expires with the run), so each branch aliases it with its own
+	//		default. History settings are shared by every backend and stored
+	//		flat.
 	//
 	"propertyDefinitions": {
-		"memory_persistent.redis_host": {
-			"type": "string",
-			"title": "Redis Host",
-			"description": "Redis server hostname",
-			"default": "localhost",
-			"minLength": 1
-		},
-		"memory_persistent.redis_port": {
-			"type": "integer",
-			"title": "Redis Port",
-			"description": "Redis server port",
-			"default": 6379,
-			"minimum": 1,
-			"maximum": 65535
-		},
-		"memory_persistent.redis_password": {
-			"type": "string",
-			"title": "Redis Password",
-			"description": "Redis server password (leave empty for no auth)",
-			"secret": true
-		},
 		"memory_persistent_connection.host": {
 			"type": "string",
 			"title": "Host",
@@ -81,7 +60,8 @@
 			"default": 6379,
 			"minimum": 1,
 			"maximum": 65535,
-			"description": "The port the Redis server answers on: 6379 unless the server says otherwise."
+			"description": "The port the Redis server answers on: 6379 unless the server says otherwise.",
+			"advanced": true
 		},
 		"memory_persistent_connection.username": {
 			"type": "string",
@@ -99,7 +79,8 @@
 			"type": "boolean",
 			"title": "TLS",
 			"default": false,
-			"description": "Connect to the server with TLS, as a managed Redis service's TLS endpoint requires."
+			"description": "Connect to the server with TLS, as a managed Redis service's TLS endpoint requires.",
+			"advanced": true
 		},
 		"memory_persistent.session_ttl_hours": {
 			"type": "number",
@@ -138,30 +119,16 @@
 			"name": "backend",
 			"type": "string",
 			"title": "Backend",
-			"description": "Storage backend: redis (production), a Redis connection (its address and login are the connection's, chosen in Settings > Agent Connections; the session and history settings are still the node's own) or memory (testing)",
+			"description": "Storage backend: redis (production: the address and login are the node's Redis connection's, chosen in Settings > Agent Connections; the session and history settings are still the node's own) or memory (testing)",
 			"default": "memory",
 			"enum": {
 				"memory": {
 					"title": "In-Memory (testing)",
 					"properties": ["memory_persistent.session_ttl_hours", "memory_persistent.max_history", "memory_persistent.auto_summarize"]
 				},
+				// The address and the login are the node's Redis connection's
 				"redis": {
 					"title": "Redis",
-					"properties": [
-						"memory_persistent.redis_host",
-						"memory_persistent.redis_port",
-						"memory_persistent.redis_password",
-						"memory_persistent.redis.session_ttl_hours",
-						"memory_persistent.max_history",
-						"memory_persistent.auto_summarize"
-					]
-				},
-				// The address and the login are the node's Redis connection's.
-				// The node's own host, port and password are not listed: they
-				// stay in the redis branch, where a pipeline saved before this
-				// branch existed keeps them.
-				"connection": {
-					"title": "Redis connection (Settings > Agent Connections)",
 					"properties": [
 						"memory_persistent.redis.session_ttl_hours",
 						"memory_persistent.max_history",
@@ -173,26 +140,27 @@
 	],
 	//
 	// Optional:
-	//		The connection backend (backend "connection"): a Redis connection the
-	//		server holds, its host, port, username, password and TLS. The node
-	//		fetches it when it starts, with self.server.credentials('memory_redis'),
-	//		and connects with the connection's values only; the session and
-	//		history settings stay the node's. The redis backend (an empty
-	//		password included: a server with no authentication) and the memory
-	//		backend ask for no connection and run as before. "when" names the
-	//		selector only.
+	//		The redis backend's connection: a Redis server the server holds, its
+	//		host, port, username, password and TLS (an empty password is a
+	//		server with no authentication). The node fetches it when it starts,
+	//		with self.server.credentials('memory_redis'), and connects with the
+	//		connection's values only; the session and history settings stay the
+	//		node's. The memory backend holds no secret and takes no connection.
+	//		"when" names the selector only.
 	//
 	"credentials": {
 		"type": "memory_redis",
 		"label": "Persistent memory (Redis)",
 		"description": "A Redis server the Persistent Memory node keeps its sessions in: its host and port, with a username, password and TLS where it takes them. The node sends the password only to that server.",
 		"properties": ["memory_persistent_connection.host", "memory_persistent_connection.port", "memory_persistent_connection.username", "memory_persistent_connection.password", "memory_persistent_connection.tls"],
-		"when": { "backend": ["connection"] }
+		"when": { "backend": ["redis"] }
 	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists values
 	//		of the root selector; the framework writes the selected one at its path.
+	//		"connection" is the Redis connection the redis backend would name; the
+	//		memory backend takes none.
 	//
 	"test": {
 		"profiles": ["memory"],

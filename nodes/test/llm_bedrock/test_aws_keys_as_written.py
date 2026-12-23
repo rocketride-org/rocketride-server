@@ -3,14 +3,14 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Bedrock signs requests with accessKey and secretKey, each as written.
+"""Bedrock signs requests with its connection's access key and secret key, each as written.
 
-Nothing fills a ${...}, and no node refuses one: a key written that way reaches
-the chat as its text, and the save-time check warns of nothing about it (AWS's
-own reply is what the author sees). Drives the real driver and validator over
-the engine-resolved schema.
+Nothing fills a ${...}, and the chat refuses none: a key written that way reaches
+the chat as its text (AWS's own reply is what the author sees). Drives the real
+driver over the engine-resolved schema.
 """
 
+import contextlib
 import importlib.util
 import os
 import sys
@@ -21,15 +21,13 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
-import ai.common.config as config_module
-
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
 _LOGICAL_TYPE = 'rocketride.llm_bedrock'
 PLACEHOLDER = '${ROCKETRIDE_AWS_KEY}'
 
 
-def _config(field):
-    """A stored custom-model config whose ``field`` holds the ``${...}`` text."""
+def _view():
+    """A stored custom-model config, resolved through the engine's schema as the node reads it."""
     config = {
         'model': 'custom',
         'custom': {
@@ -37,19 +35,11 @@ def _config(field):
             'modelTotalTokens': 128000,
             'modelOutputTokens': 1024,
         },
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
-    config[field] = PLACEHOLDER
-    return config
-
-
-def _view(field):
-    """The config as the node reads it: resolved through the engine's schema."""
     schema = rocketlib.getServiceSchema(_LOGICAL_TYPE)
     assert schema is not None, f'{_LOGICAL_TYPE} is not registered with the engine'
-    return resolveConfig(schema, _config(field))
+    return resolveConfig(schema, config)
 
 
 def _load(name, filename):
@@ -76,27 +66,26 @@ def _stub_sdks(monkeypatch):
     return langchain_aws
 
 
-@pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_chat_takes_an_aws_key_holding_dollar_brace_as_written(monkeypatch, field, _stub_sdks):
+@pytest.mark.parametrize('field', ['accessKeyId', 'secretAccessKey'])
+def test_the_chat_takes_a_connections_aws_key_holding_dollar_brace_as_written(monkeypatch, field):
     module = _load('_llm_bedrock_key_as_written_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
+    keys = {'accessKeyId': 'AKIDEXAMPLE', 'secretAccessKey': 'secret-example', field: PLACEHOLDER}
     try:
-        chat = module.Chat(_LOGICAL_TYPE, _view(field), {})
+        chat = module.Chat(_LOGICAL_TYPE, _view(), {}, keys['accessKeyId'], keys['secretAccessKey'])
     except ValueError as refused:
         pytest.fail(f'the chat refused the key: {refused}')
-    held = chat._access_key if field == 'accessKey' else chat._secret_key
+    held = chat._access_key if field == 'accessKeyId' else chat._secret_key
     assert held == PLACEHOLDER
 
 
-@pytest.mark.parametrize('field', ['accessKey', 'secretKey'])
-def test_the_save_time_check_says_nothing_of_an_aws_key_holding_dollar_brace(monkeypatch, field, _stub_sdks):
-    warned = []
-    # The node's own warnings, and the shared helper's while it existed
-    monkeypatch.setattr(config_module, 'warning', warned.append, raising=False)
-    module = _load('_llm_bedrock_key_as_written_validator', 'IValidator.py')
-    monkeypatch.setattr(module, 'warning', warned.append)
-    validator = module.IValidator()
-    validator.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig=_config(field))
-    validator.validateConfig()
-    assert warned == []
-    _stub_sdks.ChatBedrock.assert_not_called()
+@pytest.mark.parametrize('token', ['session-example', None, ''])
+def test_both_clients_sign_with_the_connections_session_token_and_nothing_else(monkeypatch, _stub_sdks, token):
+    """Temporary credentials (AWS STS) carry a session token; a long-term key has none, and then none is sent."""
+    module = _load('_llm_bedrock_session_token_chat', 'bedrock.py')
+    monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
+    with contextlib.suppress(TypeError):
+        module.Chat(_LOGICAL_TYPE, _view(), {}, 'AKIDEXAMPLE', 'secret-example', token)
+    sent = [call.kwargs.get('aws_session_token') for call in _stub_sdks.utils.create_aws_client.call_args_list]
+    shown = [value.get_secret_value() if value is not None else None for value in sent]
+    assert shown == [token or None] * 2

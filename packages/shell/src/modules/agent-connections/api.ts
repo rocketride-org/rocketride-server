@@ -21,14 +21,14 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT CONNECTIONS — the typed seam between the settings screens and the server
+// AGENT CONNECTIONS — the typed seam between the connection screens and the server
 // =============================================================================
 //
-// The Agent Connections screens (Settings › Agent Connections) talk to this
-// interface and nothing else. Its shape IS the server's command spec: every
-// method is one operation the server answers for the CALLER of the connection
-// (their org, their person, their teams come from the session, never from the
-// arguments). Two implementations exist:
+// The connection screens (the connection pane, the node's Connection field,
+// Settings › Agent Connections) talk to this interface and nothing else. Every
+// method is one operation the server answers for the CALLER (their org, their
+// person, their teams come from the session, never from the arguments). Two
+// implementations exist:
 //
 //   - sdkApi.ts: over the connected client; every operation is one
 //     subcommand of the server's `rrext_credentials` command
@@ -36,32 +36,26 @@
 //   - memoryApi.ts: an in-memory stand-in that answers by the rules below.
 //     Only tests use it; no host ever shows a person its answers.
 //
-// THE MODEL. A CONNECTION is a keyring credential: a named entry of one
-// credential TYPE (`qdrant`, `google`) owned by one LEVEL — the person
-// (`user`), one team (`team` + id) or the workspace (`org`). An AGENT is a
-// pipeline; each of its nodes that reaches a service declares a type. Each
-// level may CHOOSE, per (agent, node), one of ITS OWN connections of the
-// node's type — never another level's. A run resolves the node's connection
-// for the person running it by the ladder: their own choice, else their HOME
-// team's, else the workspace's, else none (the node cannot run for them).
-// The FIRST level that chose decides: when its connection can no longer be
-// used (deleted, disabled, needing a new sign-in) the run is refused; it does
-// not fall to the next level. A node NEEDS scopes (names and targets, such as
-// a collection); the connection it resolves to must ALLOW each of them.
+// THE MODEL. A CONNECTION is a keyring credential of one credential TYPE
+// (`qdrant`, `anthropic`), with a NAME, owned by one LEVEL: the person
+// (`user`), one team (`team` + id) or the workspace (`org`). A node names its
+// connection in its config (`"connection": "Sales DB"`). The name is looked up
+// for whoever runs, names compared without regard to case: their own, else
+// their home team's, else the workspace's. The connection it finds is the one
+// the person USES for that type and name (`used`); one of theirs with the name
+// of a team's or the workspace's overrides it for them. A connection provided
+// for a team or the workspace is shared with every member of that level.
 //
 // No secret ever comes back through this seam: a connection carries its
-// non-secret fields, the paths of the secret fields it holds, and at most a
-// short hint (the last characters of a key) for people to tell keys apart.
+// non-secret fields, what it allows, and on `get` the names of the secret
+// fields it holds.
 // =============================================================================
 
-import type { ServiceProperty } from 'rocketride';
+import type { CredentialScopes, CredentialTypeScope, ServiceProperty } from 'rocketride';
 
 // =============================================================================
 // LEVELS
 // =============================================================================
-
-/** Who owns a connection or makes a choice: the person, a team, or the workspace (the server's `org`). */
-export type LevelKind = 'user' | 'team' | 'org';
 
 /** One level, addressed: a team level names its team. */
 export type LevelRef = { kind: 'user' } | { kind: 'team'; teamId: string } | { kind: 'org' };
@@ -75,14 +69,15 @@ export interface ITeamRef {
 }
 
 /**
- * The caller, as the screens need them: which sections and cards they see.
+ * The caller, as the screens need them: whose connections they see and at
+ * which levels they may add one.
  *
  * Server: `rrext_credentials` `context`, derived from the session.
  */
 export interface IAgentConnectionsContext {
 	/** The person. */
 	user: { id: string; name: string };
-	/** Their home team: the team whose choices their runs fall back to. Null without one. */
+	/** Their home team: the team whose connections a name is looked up in after their own. Null without one. */
 	homeTeam: ITeamRef | null;
 	/** The teams they administer (team admins, or every team for a workspace admin), in their team order. */
 	teamsAdministered: ITeamRef[];
@@ -90,6 +85,12 @@ export interface IAgentConnectionsContext {
 	workspace: { id: string; name: string };
 	/** Whether they administer the workspace. */
 	workspaceAdmin: boolean;
+	/**
+	 * The server is the open-source one (its account reports the `oss`
+	 * capability): one person, so the screens say nothing of whom a
+	 * connection is for, and no agent asks to use one. Absent: hosted.
+	 */
+	openSource?: boolean;
 }
 
 // =============================================================================
@@ -100,257 +101,153 @@ export interface IAgentConnectionsContext {
  * A credential type: what a connection of it is made of.
  *
  * Server: `rrext_credentials` `types`, the credential types the nodes declare,
- * as the engine resolved them. A type with scopes
- * has a `scopes` field among them: what a connection of it allows.
+ * as the engine resolved them. What a connection allows is kept beside its
+ * fields, never among them.
  */
 export interface IConnectionType {
 	/** The type id (`qdrant`). */
 	type: string;
 	/** Its display name (`Qdrant`). */
 	label: string;
+	/** Its label made a connection name (`SharePoint (app)` gives `SharePoint app`): the name offered when one is added; null when the label holds no character a name may have. */
+	standardName: string | null;
 	/** Its fields, resolved property definitions (each leaf with its `path`); null when the catalog has not resolved them. */
 	fields: ServiceProperty[] | null;
-	/** Words for the scopes a connection of this type grants (`sheets` reads `Sheets: edit`). */
-	scopeLabels?: Record<string, string>;
 	/**
 	 * The paths of the fields that decide where a connection's key goes, or how
 	 * safely (its endpoint, region, host, port, TLS), as the server derives them
 	 * (`types`' `sendingFields`). An update that changes one sends the key
-	 * again, or the server refuses it. Absent (a server before it): none known.
+	 * again, or the server refuses it. Absent: none known.
 	 */
 	sendingFields?: string[];
-	/** A scope may be a pattern (`logs-*`, `*` for every bucket in the account): a storage type (`scopePatterns`). */
-	scopePatterns?: boolean;
-}
-
-// =============================================================================
-// AGENTS AND THEIR NODES
-// =============================================================================
-
-/**
- * The choices made for one node, by level: connection ids. A level absent
- * here has made no choice (it uses its default).
- *
- * The caller sees their own choice, their home team's and every team they
- * administer, and the workspace's: the levels their ladder and their sections
- * read. They change only the ones they may (their own; a team's as its admin;
- * the workspace's as its admin).
- */
-export interface INodeChoices {
-	/** The person's own choice. */
-	user?: string;
-	/** Each team's choice, by team id. */
-	teams: Record<string, string>;
-	/** The workspace's choice. */
-	org?: string;
-}
-
-/** One node of an agent that connects to a service. */
-export interface IAgentNode {
-	/** The node's component id in the `.pipe`. */
-	nodeId: string;
-	/** The node's display title (`Knowledge base`). */
-	title: string;
-	/** The credential type the node declares. */
-	type: string;
-	/** What the node reaches, resolved from its config (a collection, `sheets`); a connection must grant each. */
-	scopes: string[];
-	/** The choices made for it. */
-	choices: INodeChoices;
-	/** The node's component (`store_postgres`), once the server records it: what a Test for the node checks it needs. */
-	provider?: string;
-}
-
-/**
- * An agent (a pipeline) with the nodes that connect to a service.
- *
- * Server: `rrext_credentials` `agents`: every published agent of the
- * workspace with a credentialed node, and the caller's own dev pipelines
- * (never another person's), keyed as the run reads its choices
- * (`dev:<project>`, `<developerId>.<pipeId>`).
- */
-export interface IAgent {
-	/** The agent's key, as its run reads its choices. */
-	key: string;
-	/** Its display name. */
-	name: string;
-	/** Its credentialed nodes, in pipeline order. */
-	nodes: IAgentNode[];
-}
-
-/**
- * One level's change to one node's choice: a connection of that level, or
- * null to go back to the level's default.
- *
- * Server: `rrext_credentials` `choose`, refused for a level the caller may
- * not change, or a connection the level does not own.
- */
-export interface INodeChoiceChange {
-	/** The level whose choice changes. */
-	level: LevelRef;
-	/** The connection, or null for the level's default. */
-	connectionId: string | null;
+	/**
+	 * The node settings a connection of the type narrows, as the server
+	 * describes them (`types`' `scopes`): each setting's name, kind, title,
+	 * and its choices or range. What a connection allows is drawn and summed
+	 * up from these. Absent: the type narrows nothing.
+	 */
+	scopes?: CredentialTypeScope[];
 }
 
 // =============================================================================
 // CONNECTIONS
 // =============================================================================
 
-/** Whether a connection can be used now: an OAuth one may need a new sign-in. */
+/** Whether a connection can be used now: a sign-in one may need a new sign-in. */
 export type ConnectionStatus = 'active' | 'disabled' | 'auth_required';
 
 /**
- * A connection as the caller may see it: never a secret.
+ * One connection the person can see: their own, their home team's, those of
+ * the teams they administer and the workspace's. Never a secret.
  *
- * Server: `rrext_credentials` `list`: the caller's own, their home team's,
- * those of the teams they administer and the workspace's, with `usedBy`,
- * `canEdit`, what each allows (`grants`) and, for one that cannot be used
- * though active, why (`problem`). The server answers no
- * `secretHint`, `account` or `lastTest`, and not which secret fields a
- * connection holds (`secretsSet` is then what its type declares).
+ * Server: `rrext_credentials` `list`.
  */
 export interface IConnection {
-	/** The keyring row id; choices point at it, so a rename changes nothing. */
+	/** The keyring row id; a rename keeps it. */
 	id: string;
 	/** Its credential type. */
 	type: string;
-	/** The name its owner gave it. */
+	/** Its name: what a node's config names to use it. */
 	name: string;
-	/** Its owner level. */
+	/** Whose it is: the person, a team, the workspace. */
 	level: LevelRef;
-	/** The owner's display name: the person, the team or the workspace. */
+	/** The person's, team's or workspace's display name. */
 	ownerName: string;
-	/**
-	 * The upstream origin the server answers for it, or '' (shown only). Where
-	 * its requests go is its type's: a fixed origin, or the field the type
-	 * names (Qdrant's `url`); nothing a client sends sets it.
-	 */
-	origin: string;
-	/** Its non-secret fields, keyed by the field's path. */
-	fields: Record<string, unknown>;
-	/** The paths of the secret fields it holds (their values never leave the keyring). */
-	secretsSet: string[];
-	/**
-	 * The paths of the secret fields it holds, as the server read them from its
-	 * secret: answered only for one connection (`rrext_credentials` `get`,
-	 * {@link AgentConnectionsApi.getConnection}), never by a listing. Absent
-	 * when not asked, or when not known (`heldUnknown`).
-	 */
-	secretFieldsHeld?: string[];
-	/** Set when the server could not say which secret fields it holds: not active, or a saved secret that does not open. */
-	heldUnknown?: true;
-	/** Why `heldUnknown`, in the server's words. */
-	heldUnknownReason?: string;
-	/** The last few characters of its main secret, for telling keys apart; absent when the server gives none. */
-	secretHint?: string;
-	/** The account a sign-in connection signed in as. */
-	account?: string;
-	/**
-	 * What it allows: scope names and targets (a collection's name). The server
-	 * always answers it, and a connection that lists none allows none. Absent
-	 * (a stand-in that does not model scopes), nothing is taken as missing.
-	 */
-	grants?: string[];
 	/** Whether it can be used now. */
 	status: ConnectionStatus;
+	/** Its plain fields, keyed by the field's path; never a secret. */
+	fields: Record<string, unknown>;
+	/** What it allows, by the node setting it narrows (`{ model: '*' }`, `{ database: ['sales'] }`); a setting absent allows nothing. */
+	scopes: CredentialScopes;
+	/** Whether the person may change or delete it. */
+	canEdit: boolean;
+	/** Whether it is the one the person's runs get for its type and name (theirs, else their home team's, else the workspace's). */
+	used: boolean;
+}
+
+/**
+ * A connection as the seam answers it: the listed connection, with what the
+ * screens alone read. Never a secret.
+ */
+export interface IConnectionRecord extends IConnection {
 	/**
-	 * Why it cannot be used though active, in the server's words: a
-	 * connection saved before its type, whose address the type no longer
-	 * takes. A run refuses it; the person deletes it or adds it again.
-	 * Absent when nothing is wrong.
+	 * Why it cannot be used though active, in the server's words: a connection
+	 * saved before its type, whose address the type no longer takes. Absent
+	 * when nothing is wrong.
 	 */
 	problem?: string;
 	/**
 	 * On the connection a save just answered: what its fields ask for that its
-	 * node will not do, in the server's words (a region its custom endpoint
-	 * replaces). The save stood. Absent otherwise, and on a listed connection.
+	 * node will not do, in the server's words. The save stood. Absent otherwise.
 	 */
 	warnings?: string[];
-	/** Its last test, when the server keeps one. */
-	lastTest?: { ok: boolean; at: string; message?: string };
-	/** How many node choices (any level, any agent) name it; absent when the server does not count. */
-	usedBy?: number;
-	/** Whether the caller may change or delete it. */
-	canEdit: boolean;
+	/** On a `get` answer: the paths of the secret fields it holds, never their values. */
+	secretFieldsHeld?: string[];
+	/** On a `get` answer: set when the server could not say which secret fields it holds. */
+	heldUnknown?: true;
+	/** Why `heldUnknown`, in the server's words. */
+	heldUnknownReason?: string;
+	/** The row's revision as the keyring keeps it: an update that names it is refused once the row was written since. */
+	revision?: string;
 }
 
 /**
- * What adding a connection sends: non-secret and secret fields apart.
+ * What adding a connection sends: non-secret and secret fields apart, and
+ * what it allows on its own.
  *
  * Server: `rrext_credentials` `create`, with `level` naming the team (one the
- * caller administers). For a type with scopes, `scopes` among the fields is
- * what the connection allows. No origin is sent: where a connection's
- * requests go is its type's (a fixed origin, or the field the type names).
+ * caller administers).
  */
 export interface ICreateConnectionInput {
 	/** The credential type. */
 	type: string;
 	/** Its owner level. */
 	level: LevelRef;
-	/** The name people choose it by. */
+	/** Its name. */
 	name: string;
 	/** Non-secret fields, keyed by path. */
 	fields: Record<string, unknown>;
 	/** Secret fields, keyed by path; sealed together by the keyring. */
 	secretFields: Record<string, string>;
+	/** What it allows, by setting; each setting left out, every one when absent, the server starts allowing everything. */
+	scopes?: CredentialScopes;
 }
 
 /**
  * What changing a connection sends: each change optional, at least one.
  *
  * Server: `rrext_credentials` `update`. Each secret field sent replaces its
- * own and every other held one is kept, except when the sent ones replace the
- * held set whole: an update that moves where the connection's key goes (a
- * changed sending field), so no held field reaches the new place, and one
- * that sends every secret field the type declares. For a type with scopes,
- * `scopes` among the fields replaces what the connection allows. No origin is
- * sent, as for a create.
+ * own and every other held one is kept, except when the update moves where
+ * the connection's key goes (a changed sending field): then the ones sent are
+ * all that is held after it. A new grant on a signed-out sign-in connection
+ * makes it active.
  */
 export interface IUpdateConnectionInput {
-	/** A new name. */
+	/** A new name. A node's config that names the old one no longer finds it. */
 	name?: string;
 	/** New non-secret fields, replacing the old. */
 	fields?: Record<string, unknown>;
-	/**
-	 * Secret fields to set: each replaces its own, and every other held one is
-	 * kept, unless this update moves where the key goes (then the ones sent are
-	 * all that is held after it: a Postgres host change sending only `password`
-	 * drops a held `readPassword`) or sends every declared secret field.
-	 */
+	/** Secret fields to set: each replaces its own, every other held one is kept (unless the key moves). */
 	secretFields?: Record<string, string>;
-	/**
-	 * Held optional secret fields to remove, by path, at least one, none of
-	 * them in `secretFields` (`rrext_credentials` `update`'s
-	 * `clearSecretFields`). A required one is refused: it can only be replaced.
-	 */
+	/** Held optional secret fields to remove, by path, at least one, none of them in `secretFields`. */
 	clearSecretFields?: string[];
 	/**
 	 * Beside `secretFields`, on a type with sending fields: where the person
-	 * sees the key go, those fields by name (`{ url: 'https://...' }`, a
-	 * default filled, a blank left out), as the update leaves them. The server
-	 * refuses the key without it, or when the connection would send it
-	 * anywhere else (`rrext_credentials` `update`'s `destination`).
+	 * sees the key go, those fields by name, as the update leaves them. The
+	 * server refuses the key without it, or when the connection would send it
+	 * anywhere else.
 	 */
 	destination?: Record<string, unknown>;
-	/**
-	 * With `scopes` among the fields: what the connection allowed when the form
-	 * loaded it. The server then applies only this save's removals and
-	 * additions to what it holds at the write, so a scope allowed meanwhile
-	 * (a run's "allow") is kept (`rrext_credentials` `update`'s `scopesLoaded`).
-	 */
-	scopesLoaded?: string[];
+	/** What it allows from now, replacing the whole map. */
+	scopes?: CredentialScopes;
+	/** Enable or disable it. A disabled connection refuses every run whose node names it; the server ends the runs using it. */
+	status?: 'active' | 'disabled';
+	/** The revision the editor loaded: the server refuses the update, writing nothing, once someone else wrote the row since. */
+	revision?: string;
 }
 
 /** What a test is run against: a saved connection, or one not added yet. */
-export type ConnectionTestTarget =
-	| {
-			connectionId: string;
-			/** The targets to test (a node's own); absent, the connection's own. */
-			scopes?: string[];
-			/** The component the Test runs for (`store_postgres`): a database lacking what it needs fails. */
-			node?: string;
-	  }
-	| { input: ICreateConnectionInput };
+export type ConnectionTestTarget = { connectionId: string } | { input: ICreateConnectionInput };
 
 /** One target's (a database's, a bucket's) outcome within a test. */
 export interface IConnectionTestRow {
@@ -379,36 +276,72 @@ export interface IConnectionTestResult {
 }
 
 // =============================================================================
+// A NODE'S CONNECTION
+// =============================================================================
+
+/** Why a node's connection cannot serve it, in the server's codes. */
+export type ConnectionReason = 'no_connection_name' | 'name_not_found' | 'connection_disabled' | 'sign_in_needed' | 'not_allowed' | 'connection_mismatch' | 'no_keyring' | 'unavailable';
+
+/** Why a node's connection cannot serve it: the code, the sentence, and the connection the name found, if any. */
+export interface IConnectionProblem {
+	/** The code. */
+	reason: ConnectionReason;
+	/** The sentence a person reads. */
+	text: string;
+	/** The connection the node's name finds, when it finds one. */
+	connection?: IConnection;
+}
+
+/** Which screen of the connection pane to open. */
+export type ConnectionPaneRequest = (
+	/**
+	 * Add one of a type; `name` is offered instead of the type's standard name;
+	 * `level` is whom it is provided for, honoured only when the person may
+	 * create at that level (else it is their own).
+	 */
+	| { mode: 'add'; type: string; name?: string; level?: LevelRef }
+	/** View (read-only) or edit a connection. */
+	| { mode: 'view' | 'edit'; connectionId: string }
+	/** A new one of the person's own, of the same type and name: it overrides the one given. */
+	| { mode: 'override'; connectionId: string }
+) & {
+	/**
+	 * The provider id of the node or feature the screen is opened from (a chat
+	 * node's `rocketride.llm_openai`). It only orders and opens the groups of a
+	 * choice whose values come from several services: that service's group
+	 * first and open. Absent (Settings): every group closed, in the type's order.
+	 */
+	service?: string;
+	/**
+	 * An add or override draws every part at once, as Settings opens it to
+	 * manage connections. Absent: opened from a need (a node, a refused run,
+	 * an app), it shows what the person must give, the key, and keeps the
+	 * name, whom it is for, what it allows and the rarely used fields under
+	 * one closed "More options".
+	 */
+	full?: boolean;
+};
+
+// =============================================================================
 // THE SEAM
 // =============================================================================
 
-/** The operations the Agent Connections screens need. */
+/** The operations the connection screens need. */
 export interface AgentConnectionsApi {
-	/** The caller: home team, administered teams, workspace, workspace-admin flag. */
+	/** Who the caller is: their home team, the teams they administer, the workspace. */
 	context(): Promise<IAgentConnectionsContext>;
 	/** The credential types the catalog declares. */
 	connectionTypes(): Promise<IConnectionType[]>;
-	/** The agents the caller can run that have a credentialed node, each node with its choices. */
-	listAgents(): Promise<IAgent[]>;
-	/** Changes one node's choices, one change per level (only levels the caller may change). */
-	setNodeChoices(agentKey: string, nodeId: string, changes: INodeChoiceChange[]): Promise<void>;
-	/** Every connection the caller can see: their own, their home team's and administered teams', the workspace's. */
-	listConnections(): Promise<IConnection[]>;
+	/** Every connection the caller can see, whatever its status. */
+	listConnections(): Promise<IConnectionRecord[]>;
+	/** One connection, with which secret fields it holds (`secretFieldsHeld`) or why that is not known (`heldUnknown`). */
+	getConnection(connectionId: string): Promise<IConnectionRecord>;
 	/** Adds a connection at a level the caller may write. */
-	createConnection(input: ICreateConnectionInput): Promise<IConnection>;
+	createConnection(input: ICreateConnectionInput): Promise<IConnectionRecord>;
 	/** Changes a connection the caller may change. */
-	updateConnection(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection>;
-	/** Deletes a connection; every choice of it goes back to its level's default. */
+	updateConnection(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnectionRecord>;
+	/** Deletes a connection; a name it held then finds the next level's, if any. */
 	deleteConnection(connectionId: string): Promise<void>;
 	/** Tests a saved connection, or one not added yet. */
 	testConnection(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
-	/** Adds to what a connection allows the scopes a node needs (`rrext_credentials` `allow`); nothing is removed. */
-	allowAccess(connectionId: string, scopes: string[]): Promise<IConnection>;
-	/**
-	 * One connection, as the list shows it, with which secret fields it holds
-	 * (`secretFieldsHeld`) or why that is not known (`heldUnknown`)
-	 * (`rrext_credentials` `get`). Optional: a seam without it leaves the form
-	 * offering no Remove, as before.
-	 */
-	getConnection?(connectionId: string): Promise<IConnection>;
 }

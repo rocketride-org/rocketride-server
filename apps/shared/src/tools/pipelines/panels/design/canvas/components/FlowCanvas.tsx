@@ -52,7 +52,7 @@ import { FlowEdge } from './edge';
 // Quick-add popup
 import QuickAddPopup from './panels/quick-add/QuickAddPopup';
 
-import { useFlowGraph } from '../context/FlowGraphContext';
+import { redGearNotice, useFlowGraph } from '../context/FlowGraphContext';
 import { useFlowPreferences, NavigationMode } from '../context/FlowPreferencesContext';
 import FloatingToolbar, { type IToolbarPosition } from './toolbar/FloatingToolbar';
 import { useToolbarOrientation } from './toolbar';
@@ -295,7 +295,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 		(...args: Parameters<typeof rawInstantiateTemplate>) => {
 			const unconfigured = rawInstantiateTemplate(...args);
 			if (unconfigured > 0) {
-				setConfigSnackbar(unconfigured === 1 ? '1 node needs configuration. Look for the red gear' : `${unconfigured} nodes need configuration. Look for the red gear`);
+				setConfigSnackbar(redGearNotice(unconfigured));
 			}
 			return unconfigured;
 		},
@@ -307,7 +307,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 		(nodeId: string, formDataValid: boolean) => {
 			requestFitView([nodeId]);
 			if (!formDataValid) {
-				setConfigSnackbar('1 node needs configuration. Look for the red gear');
+				setConfigSnackbar(redGearNotice(1));
 			}
 		},
 		[requestFitView, setConfigSnackbar]
@@ -516,7 +516,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 						border: '1px solid var(--rr-border)',
 						borderRadius: 8,
 						padding: '8px 16px',
-						boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+						boxShadow: '0 4px 12px var(--rr-shadow-widget)',
 						display: 'flex',
 						alignItems: 'center',
 						gap: 8,
