@@ -98,7 +98,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    virtual ~IFilterGlobal() noexcept {};
+    virtual ~IFilterGlobal() noexcept;
     IFilterGlobal(const FactoryArgs &args) noexcept : Parent(args) {};
 
     //-----------------------------------------------------------------
@@ -248,13 +248,13 @@ public:
     ///		earlier cancel); false when the close pass has already begun
     ///		and the cancel is too late
     //-----------------------------------------------------------------
-    bool requestCancel() noexcept;
+    ROCKETRIDE_CORE_API bool requestCancel() noexcept;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Whether a cancel was accepted for the current binding
     //-----------------------------------------------------------------
-    bool isCancelled() const noexcept;
+    ROCKETRIDE_CORE_API bool isCancelled() const noexcept;
 
     //-----------------------------------------------------------------
     /// @details

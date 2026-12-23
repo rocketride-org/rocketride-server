@@ -60,7 +60,7 @@ const styles = {
 	errorDetails: {
 		fontSize: 11,
 		fontFamily: 'var(--rr-font-family-mono, monospace)',
-		color: 'var(--rr-text-tertiary, #888)',
+		color: 'var(--rr-text-caption)',
 		maxWidth: 600,
 		maxHeight: 200,
 		overflow: 'auto',

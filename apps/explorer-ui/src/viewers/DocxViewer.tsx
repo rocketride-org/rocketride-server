@@ -33,6 +33,7 @@ const styles = {
 	container: {
 		flex: 1,
 		overflow: 'auto',
+		// Literal: the white paper of a Word page; docx-preview paints the document's own (dark) text on it
 		backgroundColor: '#fff',
 	} as CSSProperties,
 };
