@@ -294,6 +294,12 @@ seeded from it keeps up with later events. A server that predates the row's
 `controlId` sends none; to bring a list seeded from it up to date, remove the
 `TASK` subscription and add it again, which sends a new snapshot.
 
+On a published pipe's run the three also carry `version`. A run that a call
+moves to another version keeps its `controlId`. If it stays on its engine, a
+`restart` names the new version; if not, an `end` names the version that ended
+and its next `begin` the new one. Below, such a move counts as a restart: that
+`end` has `reason: "restart"`.
+
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
 restart moved a control off its engine. The server, not an engine, sends a
@@ -587,9 +593,21 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
   reason?: "user" | "ttl"      // why a requested stop happened
 }
 
-// Engine restarted mid-run (the run/chapter continues)
-{ action: "restart" }
+// A call put the run on the version its rung publishes now (the chapter
+// continues; a move to another engine ends it as any end does)
+{
+  action: "restart",
+  user: string,                // user id of the caller whose call moved it
+  controlId: string,           // the run, which keeps its id
+  fromVersion: number,
+  toVersion: number
+}
 ```
+
+A `restart` marker is written when the move is made, or, when the log is
+closed then (the run's engine had stopped), when it next opens. One the log
+refuses, or has not taken when the run ends, is said in the server log
+instead, with the same fields.
 
 Like every recorded event, the body also carries `eventTime` (epoch seconds,
 float) and `logSeq` (the per-stream, strictly monotonic continuum sequence,
