@@ -42,9 +42,10 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 const response = await client.chat({ token, question });
 ```
 
-`chat({ token, question, onSSE? })` — the optional `onSSE` callback streams
+`chat({ token, question, onSSE?, pipelineTraceLevel? })` — the optional `onSSE` callback streams
 server-sent events (token-by-token output) as they arrive. The final answer is in
-the result body.
+the result body. `pipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'`, `'full'`)
+traces this question's run; see `flowCalls()` in [Logs](/clients/typescript/logs).
 
 ## Parse the response with Answer
 

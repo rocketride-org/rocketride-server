@@ -67,7 +67,7 @@ export type { CreateSequelizeOptions, SequelizeConstructor } from './database/se
 
 // Export the run-log DVR session class (the codec stays internal — only the
 // session and its user-facing types are public surface)
-export { LogEventStream } from './log-stream.js';
+export { LogEventStream, flowCalls } from './log-stream.js';
 
 // Deploy's app and pipe verbs (createApp/verifyApp/createPipe) return these
 // app-pack report types on the MAIN entry — re-export them type-only so

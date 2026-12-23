@@ -41,6 +41,7 @@ Types:
     LogTraceSummary:   One trace summary at a session position.
     LogTracesResult:   Response of ``LogEventStream.get_traces()``.
     LogTraceDetail:    Response of ``LogEventStream.get_trace()``.
+    FlowCall:          One component call, as ``flow_calls()`` pairs it.
     LogPlayItem:       Item delivered to the ``play()`` callback.
     LogSnapshot:       The state of a stream as of one position.
     LogShowItem:       Item delivered to the ``show()`` callback.
@@ -195,6 +196,36 @@ class LogTraceDetail(TypedDict, total=False):
     summary: LogTraceSummary
     # Every event belonging to this trace, seq-ordered, fully reconstructed.
     events: List[LogEvent]
+
+
+class FlowCall(TypedDict):
+    """
+    One component call of a trace, as ``flow_calls()`` pairs it from ``apaevt_flow`` enter and leave events.
+
+    Every key is always present; a value the events did not carry is None.
+    """
+
+    # The pipe slot (the flow body's ``id``), None when the event has none.
+    pipe: Optional[int]
+    # The component called, as the pipeline names it (e.g. ``llm_openai_1``).
+    component: str
+    # The lane or ``invoke`` (a control call, such as an agent's model or tool call).
+    lane: str
+    # The invoke's type, e.g. ``IInvokeLLM.Ask`` (``full`` trace level only).
+    type: Optional[str]
+    # When the call was entered and left (epoch seconds); ``end`` is None while it is open.
+    start: float
+    end: Optional[float]
+    # ``end - start``; None while the call is open.
+    seconds: Optional[float]
+    # ``continue``, ``skip`` or ``error``; None while open or when its leave was cut (``truncated``).
+    result: Optional[str]
+    # The error text of a call whose result is ``error``.
+    error: Optional[str]
+    # The token use an invoke's answer reports (``full`` trace level, invoke calls only).
+    tokens: Optional[Dict[str, Any]]
+    # True when the server cut the call's trace data for size, so ``type`` and ``tokens`` may be missing.
+    truncated: bool
 
 
 class LogPlayItem(TypedDict, total=False):

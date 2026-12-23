@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 375e2102e841cc785edf8f933e9ef5776d62e090
+// Source commit: dbe95812fc3eaee3659ee686d00a23084e606f3e
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3422,8 +3422,9 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The run's trace level (null/'none' = tracing off; absent on
-        chapters recorded before the stamp existed). */
+    /** The trace level the run was started with, or a higher one that a
+        request in it was recorded at (null/'none' = nothing traced; absent
+        on chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -3577,6 +3578,35 @@ export interface LogTraceDetail {
     summary: LogTraceSummary;
     /** Every event belonging to this trace, seq-ordered, fully reconstructed. */
     events: LogEvent[];
+}
+/**
+ * One component call of a trace, as `flowCalls()` pairs it from `apaevt_flow` enter and leave events.
+ *
+ * Every key is always present; a value the events did not carry is null.
+ */
+export interface FlowCall {
+    /** The pipe slot (the flow body's `id`); null when the event has none. */
+    pipe: number | null;
+    /** The component called, as the pipeline names it (e.g. `llm_openai_1`). */
+    component: string;
+    /** The lane, or `invoke` (a control call, such as an agent's model or tool call). */
+    lane: string;
+    /** The invoke's type, e.g. `IInvokeLLM.Ask` (`full` trace level only). */
+    type: string | null;
+    /** When the call was entered (epoch seconds). */
+    start: number;
+    /** When the call was left (epoch seconds); null while it is open. */
+    end: number | null;
+    /** `end - start`; null while the call is open. */
+    seconds: number | null;
+    /** `continue`, `skip` or `error`; null while open or when its leave was cut (`truncated`). */
+    result: string | null;
+    /** The error text of a call whose result is `error`. */
+    error: string | null;
+    /** The token use an invoke's answer reports (`full` trace level, invoke calls only). */
+    tokens: Record<string, unknown> | null;
+    /** True when the server cut the call's trace data for size, so `type` and `tokens` may be missing. */
+    truncated: boolean;
 }
 /** Items delivered to the `play()` callback. */
 export interface LogPlayItem {
@@ -7686,6 +7716,21 @@ export declare class LogEventStream {
     /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
+/**
+ * Pair a run's `apaevt_flow` enter and leave events into one row per component call, with its time and tokens.
+ *
+ * Pass a monitor's `flow` events or `getTrace()`'s `events`; other events are skipped. A leave
+ * closes the newest open call of its component in the same request (`id` + `traceId`).
+ * `truncated` marks a call whose trace data the server cut for size. See the Run Logs docs.
+ *
+ * @param events - Event messages, each `{ event, body }`.
+ * @returns One row per entered call, in the order the calls were entered; a call with no leave
+ *   yet has `end`, `seconds` and `result` null.
+ */
+export declare function flowCalls(events: ReadonlyArray<{
+    event?: unknown;
+    body?: unknown;
+}>): FlowCall[];
 declare class LogApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
     constructor(client: RocketRideClient);
@@ -8201,6 +8246,8 @@ export declare class RocketRideClient extends DAPClient {
      * updated after authentication), then the configured environment. The server ends a connection
      * whose login it refused, so the client closes it too and the next login opens a new one. The
      * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
+     * A login with another key than the open socket was opened with opens a new socket; requests still
+     * pending on the old one fail.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -8793,11 +8840,14 @@ export declare class RocketRideClient extends DAPClient {
     }>, token: string, maxConcurrent?: number): Promise<UPLOAD_RESULT[]>;
     /**
      * Ask a question to RocketRide's AI and get an intelligent response.
+     *
+     * @param options.pipelineTraceLevel - The trace level of this question's request ('none' | 'metadata' | 'summary' | 'full'); undefined is the control's own. Anything but 'none' makes the run, an agent's model and tool calls included, emit 'flow' events (read them with flowCalls); at 'full' they carry the calls' data and token use.
      */
     chat(options: {
         token: string;
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+        pipelineTraceLevel?: PipelineTraceLevel;
     }): Promise<PIPELINE_RESULT>;
     /**
      * Hear every server event this client receives, beside the caller's own

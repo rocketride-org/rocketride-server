@@ -62,10 +62,11 @@ import json
 import math
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Union
 
 from ._log_codec import SegmentDecoder, normalize_stamps
 from .types.log import (
+    FlowCall,
     LogEvent,
     LogPlayItem,
     LogShowItem,
@@ -2041,6 +2042,81 @@ class LogEventStream:
         """Reject use of a disposed session."""
         if self._closed:
             raise RuntimeError('LogEventStream is closed')
+
+
+def flow_calls(events: Iterable[Mapping[str, Any]]) -> List[FlowCall]:
+    """
+    Pair a run's ``apaevt_flow`` enter and leave events into one row per component call, with its time and tokens.
+
+    Pass a monitor's ``flow`` events or ``get_trace()``'s ``events``; other events are skipped. A leave
+    closes the newest open call of its component in the same request (``id`` + ``traceId``).
+    ``truncated`` marks a call whose trace data the server cut for size. See the Run Logs docs.
+
+    Args:
+        events: Event messages, each ``{'event': ..., 'body': {...}}``.
+
+    Returns:
+        One row per entered call, in the order the calls were entered; a call with no leave yet
+        has ``end``, ``seconds`` and ``result`` None.
+    """
+    calls: List[FlowCall] = []
+    open_calls: Dict[Any, List[FlowCall]] = {}
+    for message in events:
+        if not isinstance(message, Mapping) or message.get('event') != 'apaevt_flow':
+            continue
+        body = message.get('body')
+        if not isinstance(body, dict):
+            continue
+        op = body.get('op')
+        component = body.get('component')
+        when = body.get('eventTime')
+        trace = body.get('trace') if isinstance(body.get('trace'), dict) else {}
+        data = trace.get('data') if isinstance(trace.get('data'), dict) else {}
+        # The live cap replaces the whole trace; the run log cuts its data, or the whole body to its identity
+        cut = trace.get('truncated') is True or data.get('__truncated') is True or body.get('__truncated') is True
+        # One request's calls share its traceId; a pipe slot serves many requests in turn
+        frames = open_calls.setdefault(json.dumps([body.get('id'), body.get('traceId')], default=repr), [])
+        lane = trace.get('lane') if isinstance(trace.get('lane'), str) else ''
+        if op == 'enter' and isinstance(component, str) and _is_number(when):
+            param = data.get('param') if isinstance(data.get('param'), dict) else {}
+            call: FlowCall = {
+                'pipe': body.get('id') if _is_number(body.get('id')) else None,
+                'component': component,
+                'lane': lane,
+                'type': param.get('type') if isinstance(param.get('type'), str) else None,
+                'start': when,
+                'end': None,
+                'seconds': None,
+                'result': None,
+                'error': None,
+                'tokens': None,
+                'truncated': cut,
+            }
+            calls.append(call)
+            frames.append(call)
+        elif op == 'leave':
+            index = next((i for i in range(len(frames) - 1, -1, -1) if frames[i]['component'] == component), None)
+            if index is None:
+                continue
+            match = frames.pop(index)
+            if _is_number(when):
+                match['end'] = when
+                match['seconds'] = max(0.0, when - match['start'])
+            # The live cap can replace an enter's whole trace; its leave still names the lane
+            match['lane'] = match['lane'] or lane
+            match['result'] = trace.get('result') if isinstance(trace.get('result'), str) else None
+            match['error'] = trace.get('error') if isinstance(trace.get('error'), str) else None
+            match['truncated'] = match['truncated'] or cut
+            # An invoke's leave carries the control: its result is the answer, which reports the tokens
+            result = data.get('result') if isinstance(data.get('result'), dict) else {}
+            if isinstance(result.get('tokens'), dict):
+                match['tokens'] = result['tokens']
+    return calls
+
+
+def _is_number(value: Any) -> bool:
+    """True for an int or float that is not a bool, as a JSON number arrives."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _current_task() -> Optional['asyncio.Task']:

@@ -253,6 +253,36 @@ export interface LogTraceDetail {
 	events: LogEvent[];
 }
 
+/**
+ * One component call of a trace, as `flowCalls()` pairs it from `apaevt_flow` enter and leave events.
+ *
+ * Every key is always present; a value the events did not carry is null.
+ */
+export interface FlowCall {
+	/** The pipe slot (the flow body's `id`); null when the event has none. */
+	pipe: number | null;
+	/** The component called, as the pipeline names it (e.g. `llm_openai_1`). */
+	component: string;
+	/** The lane, or `invoke` (a control call, such as an agent's model or tool call). */
+	lane: string;
+	/** The invoke's type, e.g. `IInvokeLLM.Ask` (`full` trace level only). */
+	type: string | null;
+	/** When the call was entered (epoch seconds). */
+	start: number;
+	/** When the call was left (epoch seconds); null while it is open. */
+	end: number | null;
+	/** `end - start`; null while the call is open. */
+	seconds: number | null;
+	/** `continue`, `skip` or `error`; null while open or when its leave was cut (`truncated`). */
+	result: string | null;
+	/** The error text of a call whose result is `error`. */
+	error: string | null;
+	/** The token use an invoke's answer reports (`full` trace level, invoke calls only). */
+	tokens: Record<string, unknown> | null;
+	/** True when the server cut the call's trace data for size, so `type` and `tokens` may be missing. */
+	truncated: boolean;
+}
+
 /** Items delivered to the `play()` callback. */
 export interface LogPlayItem {
 	/** One reconstructed event, delivered in seq order. */

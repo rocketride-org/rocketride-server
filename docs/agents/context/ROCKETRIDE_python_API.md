@@ -591,9 +591,9 @@ response = await client.chat(token=token, question=question, on_sse=handle_sse)
 
 ## 5. Chat & Question
 
-### `async chat(*, token: str, question: Question, on_sse=None) -> Dict[str, Any]`
+### `async chat(*, token: str, question: Question, on_sse=None, pipeline_trace_level=None) -> Dict[str, Any]`
 
-Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
+Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)), and optional `pipeline_trace_level` (`'none'`, `'metadata'`, `'summary'`, `'full'`; None is the control's own). Any level but `'none'` makes this question's run, an agent's model and tool calls included, emit `flow` events; `'full'` adds their data and token use. Pair them into per-call rows with `flow_calls()`.
 
 **Returns:** Response dictionary containing answers (typically `response['answers']`, a list; for `expectJson=True` questions each answer is already parsed into a dict/list).
 
@@ -825,6 +825,7 @@ session.close_event_stream()
 - `async get_console(n: int) -> List[str]` — the last `n` console lines exactly as the console read at the position (keyframe scrollback + everything printed since).
 - `async get_traces(n: int) -> LogTracesResult` — trace state at the position: `{'open': [...], 'closed': [...]}` — ALL in-flight traces plus the `n` most recently completed. `n` must be <= 50 (`ValueError` otherwise).
 - `async get_trace(trace_id: int) -> LogTraceDetail` — one trace's complete event set. **Identity contract:** a trace is identified by its BEGIN event's continuum seq (flow events' `body.id` is a reused pipe slot and cannot name a trace). Raises `KeyError` when no trace begins at that seq or it fell below the retention horizon.
+- `flow_calls(events) -> List[FlowCall]` (module function: `from rocketride import flow_calls`) — one row per component call, paired from `apaevt_flow` events (`get_trace()`'s `events`, or a monitor's `flow` events): `pipe`, `component`, `lane`, `type`, `start`, `end`, `seconds`, `result`, `error`, `tokens`, `truncated`. `type` and `tokens` need `pipeline_trace_level='full'`; size cuts and overlapping calls are covered in the public Run Logs docs.
 - `async play(pos: Optional[LogPosition], speed: float, cb: Callable) -> None` — stream reconstructed events to `cb`, in order, strictly after the seed watermark. `pos` optionally seeks first (`None` = play from the current position). `speed`: 0 = as fast as possible; 0.25/1/10 = time-scaled (1 = real time). `cb` receives `{'event': <event dict>}` items. Auto-pins to live on catching up; while pinned, delivery follows arrival.
 - `pause() -> None` — freeze the position (unpins live; a later `play()` resumes here).
 - `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session registers its own monitor when it is created, or with its first position or play when it was created outside a running event loop; use this when your host owns the event routing). Non-stamped events are ignored.

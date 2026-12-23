@@ -1037,6 +1037,7 @@ class DataMixin(DAPClient):
         buffer: bytes,
         params: Optional[Dict[str, Any]] = None,
         on_sse=None,
+        pipeline_trace_level: Optional[PipelineTraceLevel] = None,
     ) -> Dict[str, Any]:
         """
         Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
@@ -1053,6 +1054,7 @@ class DataMixin(DAPClient):
             buffer: The payload.
             params: Per-call parameter values by public name.
             on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+            pipeline_trace_level: The trace level the request binds the pipe at; None is the control's own.
 
         Only for a server that names the request among its ``serverFeatures`` (``_one_frame``).
 
@@ -1068,6 +1070,7 @@ class DataMixin(DAPClient):
             'object': objinfo if objinfo is not None else {},
             'mimeType': mimetype or 'application/octet-stream',
             **({'params': params} if params else {}),
+            **({'pipelineTraceLevel': pipeline_trace_level} if pipeline_trace_level is not None else {}),
             'data': buffer,
         }
         for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
