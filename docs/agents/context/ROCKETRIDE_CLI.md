@@ -76,7 +76,9 @@ loop is a command.
 - `rocketride init` — provision the workspace end-to-end: sign in (see
   `login`), sync the services catalog + schemas, vendor `shell.tgz` and
   `rocketride.tgz` into `.rocketride/`, install this documentation set and
-  the CLAUDE.md stub, and ensure `.gitignore` covers `.rocketride/` and
+  the CLAUDE.md stub, install the RocketRide agent skills into
+  `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex, Cursor;
+  `--no-skills` skips them), and ensure `.gitignore` covers `.rocketride/` and
   `.env`. Idempotent — re-run any time to refresh against the connected
   server. A working pair from `--uri`/`--apikey` or the shell is saved only
   into a `.env` with no development pair; a `.env` holding another pair is

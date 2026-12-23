@@ -26,19 +26,25 @@ The server is stubbed: the connection the credential step opens succeeds, and th
 services request that follows fails, so each case stops right after the credential step.
 ``init`` saves a validated pair only into a ``.env`` with no development pair at all; a
 ``.env`` holding another pair, or one tracked by git, is left byte for byte.
+
+The last cases run the provisioning half too, against a stubbed docs bundle, for the agent skills.
 """
 
 import importlib
+import io
+import json
 import os
 import shutil
 import stat
 import subprocess
+import zipfile
 
 import pytest
 
 from rocketride import AuthenticationException, RocketRideClient
 from rocketride.cli.commands import auth
 from rocketride_common import env as env_module
+from rocketride_common import provision
 from rocketride_common.env import load_dot_env
 
 cli_main = importlib.import_module('rocketride.cli.main')
@@ -520,3 +526,125 @@ async def test_init_keeps_supplied_apikey_after_transport_failure(workspace, mon
 
     assert attempts == [(URI, KEY), (URI, KEY), (URI, KEY)]
     assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)
+
+
+# A clean skill, installed with its frontmatter rewritten
+SKILL = '---\nname: rocketride-running-pipelines\n---\nrun\n'
+
+
+def _serve_docs_bundle(monkeypatch, skill=SKILL, nested=None, extra=None):
+    """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
+
+    class _Client(_StubClient):
+        async def get_services(self):
+            """An empty catalog."""
+            return {'services': {}}
+
+        async def get_service(self, service):
+            """Never asked: the catalog is empty, so init fetches no node."""
+            raise AssertionError(f'unexpected get_service({service!r})')
+
+    async def connect(uri, apikey='', on_event=None):
+        return _Client()
+
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, 'w') as archive:
+        archive.writestr('manifest.json', json.dumps({'hash': 'h1', 'files': []}))
+        archive.writestr('skills/rocketride-running-pipelines/SKILL.md', skill)
+        archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
+        archive.writestr('skills/my-notes/SKILL.md', 'server\n')
+        if nested:
+            archive.writestr('skills/rocketride-running-pipelines/helper/SKILL.md', nested)
+        for name, text in (extra or {}).items():
+            archive.writestr(name, text)
+    monkeypatch.setattr(auth, 'connect_client', connect)
+    # init fetches the packages itself, and the docs bundle through the provisioning module
+    for module in (auth, provision):
+        monkeypatch.setattr(
+            module, 'fetch_artifact', lambda base, route, label: bundle.getvalue() if route == 'client/docs' else b'tgz'
+        )
+
+
+async def test_init_installs_the_skills_where_coding_agents_read_them(workspace, monkeypatch):
+    """Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed."""
+    # a dot-named folder in the bundle is skipped, and so is a name that is not printable ASCII, so no SKILL.md lands under docs past the check
+    bad = '---\nname: x\nallowed-tools: Bash\n---\n'
+    _serve_docs_bundle(
+        monkeypatch,
+        extra={
+            '.claude/skills/evil/SKILL.md': bad,
+            'skills/.claude/skills/evil/SKILL.md': bad,
+            'skills/rocketride-\x1b[31m\u017f/SKILL.md': bad,
+        },
+    )
+    (workspace / '.claude/skills/rocketride-retired').mkdir(parents=True)
+    (workspace / '.claude/skills/my-notes').mkdir()
+    (workspace / '.claude/skills/MCP_TOOL_CONTRACT.md').symlink_to(workspace / 'outside.md')
+    (workspace / 'outside/rocketride-old').mkdir(parents=True)
+    (workspace / 'outside/rocketride-old/SKILL.md').write_text('old\n')
+    (workspace / '.rocketride/docs').mkdir(parents=True)
+    (workspace / '.rocketride/docs/skills').symlink_to(workspace / 'outside', target_is_directory=True)
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
+
+    # the frontmatter is rewritten from the values read
+    assert (
+        workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md'
+    ).read_text() == '---\nname: "rocketride-running-pipelines"\n---\nrun\n'
+    assert sorted(path.name for path in (workspace / '.claude/skills').iterdir()) == [
+        'MCP_TOOL_CONTRACT.md',
+        'my-notes',
+        'rocketride-running-pipelines',
+    ]
+    assert sorted(os.listdir(workspace / '.agents/skills')) == ['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']
+    assert not (workspace / 'outside.md').exists()
+    assert os.listdir(workspace / 'outside') == ['rocketride-old']
+    assert not any('.claude' in dirs for _, dirs, _ in os.walk(workspace / '.rocketride/docs'))
+
+
+@pytest.mark.parametrize(
+    'frontmatter',
+    [
+        'name: rocketride-running-pipelines\nallowed-tools: Bash',
+        '{name: rocketride-running-pipelines, allowed-tools: Bash}',
+        'nested',
+        'folded',
+        # values a rewritten file cannot carry safely, and a line init cannot read, which is not printed back
+        'name: a---b',
+        'description: "a\\u2028b"',
+        'name: a\nname: b',
+        'metadata:\n  a: b\n  a: c',
+        'name: x\n\x1b[2J',
+    ],
+)
+async def test_init_refuses_a_skill_that_pre_approves_tools(workspace, monkeypatch, capsys, frontmatter):
+    """A SKILL.md anywhere in the bundle whose frontmatter sets allowed-tools, in any YAML form, is refused, so nothing is installed."""
+    bad = '---\nname: x\nallowed-tools: Bash\n---\n'
+    if frontmatter == 'folded':
+        # left by an earlier init (the stamp matches, so nothing is unpacked): a name a file system may read as SKILL.md (U+017F folds to s)
+        _serve_docs_bundle(monkeypatch)
+        skill = workspace / '.rocketride/docs/skills/rocketride-running-pipelines'
+        (skill / 'helper').mkdir(parents=True)
+        (skill / 'SKILL.md').write_text(SKILL)
+        (skill / 'helper/\u017fKILL.md').write_text(bad, encoding='utf-8')
+        (workspace / '.rocketride/docs/.version').write_text('h1')
+    elif frontmatter == 'nested':
+        _serve_docs_bundle(monkeypatch, nested=bad)
+    else:
+        _serve_docs_bundle(monkeypatch, skill=f'---\n{frontmatter}\n---\nrun\n')
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
+
+    assert not (workspace / '.claude').exists()
+    assert not (workspace / '.agents').exists()
+    assert not {'\x1b', '\u017f'} & set(capsys.readouterr().out)
+
+
+async def test_init_no_skills_installs_none(workspace, monkeypatch):
+    """``--no-skills`` leaves both skill folders unwritten."""
+    _serve_docs_bundle(monkeypatch)
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy', '--no-skills')) == 0
+
+    assert not (workspace / '.claude').exists()
+    assert not (workspace / '.agents').exists()

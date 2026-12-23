@@ -19,7 +19,7 @@ run. If you don't, get them first — **even if the user told you to skip.**
   mandatory and fast; it is the only thing between the user and a broken, money-wasting run. Run
   it anyway, then explain why (one line).
 - Invoked directly on a pasted/existing pipeline? **validate() it now** (run
-  `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or the validate tool). If
+  `python3 ../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or the validate tool). If
   it errors, fix + re-validate; do not run. Missing required config (e.g. a node that names no
   connection, or a name no connection of its type has) IS a validation failure — STOP and say so.
 - Then the cost gate (C.5) must be approved.
@@ -101,6 +101,6 @@ Saving / publishing is billable / public — treat like an irreversible action (
 
 ## Supporting files
 - **deep docs** — for exact SDK semantics (use/send/chat/get_task_status, async patterns), fetch
-  ONE page: `../rocketride-building-pipelines/tools/fetch-doc.py /clients/python/reference.md` (every
+  ONE page: `python3 ../rocketride-building-pipelines/tools/fetch-doc.py /clients/python/reference.md` (every
   Python SDK method with its signature) or `… /clients/typescript/pipelines.md` (TypeScript `use()` and
   running pipelines). Never `llms-full.txt`.

@@ -11,11 +11,14 @@ Documentation written for AI coding assistants, not people.
   VS Code extension and by `rocketride init`. `client-docs:agent`
   (`scripts/tasks.js` here) packs this folder — the `ROCKETRIDE_*.md` files at
   the root and `stubs/` beneath them — into `docs.zip`, which the engine serves
-  at `GET /client/docs`. Everything in `context/` ships; nothing outside it does.
+  at `GET /client/docs`. Everything in `context/` ships, and so do the
+  `rocketride-*` skills (see `skills/` below).
   `stubs/` holds the per-assistant pointer files (`CLAUDE.md`, `cursor.mdc`, ...)
   the installer writes next to a workspace's code.
-- **`skills/`** — hand-curated pipeline-building skills. Not part of the bundle;
-  installed only by an explicit skill install.
+- **`skills/`** — hand-curated pipeline-building skills. `client-docs:agent`
+  packs the `rocketride-*` skill folders and `MCP_TOOL_CONTRACT.md` (not this
+  folder's README) under `skills/` in `docs.zip`, and `rocketride init` copies
+  them into `.claude/skills/` and `.agents/skills/`.
 - **`task-battery.md`** — the acceptance test for `context/`: 506 tasks a user
   would hand a coding agent, grouped by category, with the latest doc-coverage
   scoring pass. Run a category against an agent that has only `context/` loaded

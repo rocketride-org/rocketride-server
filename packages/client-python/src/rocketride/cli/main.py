@@ -322,7 +322,7 @@ def setup_parser() -> argparse.ArgumentParser:
 
     # ── init ─────────────────────────────────────────────────────────────
     init_parser = subparsers.add_parser(
-        'init', help='Initialize this workspace: sign in, vendor platform packages, install agent docs'
+        'init', help='Initialize this workspace: sign in, vendor platform packages, install agent docs and skills'
     )
     _add_connection_args(init_parser)
     init_parser.add_argument(
@@ -330,6 +330,12 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     init_parser.add_argument(
         '--no-install', dest='install', action='store_false', help='Skip the workspace install after vendoring'
+    )
+    init_parser.add_argument(
+        '--no-skills',
+        dest='skills',
+        action='store_false',
+        help='Do not install the agent skills into .claude/skills and .agents/skills',
     )
 
     # ── login ────────────────────────────────────────────────────────────
