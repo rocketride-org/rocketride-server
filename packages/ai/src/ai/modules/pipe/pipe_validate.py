@@ -35,6 +35,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
     from ai.modules.task.component_checks import (
         chain_depth_problems,
         declared_problems,
+        lifecycle_region_problems,
         named_source,
         source_endpoint_problems,
         start_sources,
@@ -48,6 +49,14 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         if isinstance(pipeline.get('pipeline'), dict):
             pipeline = pipeline['pipeline']
 
+        # A whole pipeline carries its format marker, as a start requires; checked BEFORE without_notes
+        # and node_store.resolve so unmarked pipes fail in O(1) without per-component store lookups
+        single_component = 'component' in pipeline and 'components' not in pipeline
+        if not single_component:
+            problem = format_marker_problem(pipeline, source=source)
+            if problem is not None:
+                raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
+
         # A note is no node: everything below reads the pipeline without its notes; the reply's pipeline is the
         # caller's own, notes and all
         written = pipeline
@@ -60,18 +69,12 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         # Single-component form (node config panel / IComponentValidatePayload).
         # The engine dispatches on a root-level 'component'; wrapping it hides
         # that key and the engine answers "'pipeline.components' must be an array".
-        if 'component' in pipeline and 'components' not in pipeline:
+        if single_component:
             sent = pipeline['component']
             data = validatePipeline({**pipeline, 'component': with_configs([sent])[0]}, node_store.custom())
             if isinstance(data, dict) and 'component' in data:
                 data = {**data, 'component': sent}
             return response(_with_component_problems(data, [sent]))
-
-        # A whole pipeline carries its format marker, as a start requires; the source the request names is the one
-        # whose type is checked, since that is the source this validation is for
-        problem = format_marker_problem(pipeline, source=source)
-        if problem is not None:
-            raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
         # Resolve source: explicit param > pipeline field > implied from components
         # (the task's own resolver, which refuses a component or config that is not an object, naming it)
@@ -99,9 +102,9 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
         data = _with_component_problems(data, pipeline.get('components'))
 
-        # What a start refuses in the pipeline as a whole, a Pipeline Tool as an entry source, and a chain deeper
-        # than the engine calls, as the DAP validate adds them. A source already refused as no source is not named
-        # twice
+        # What a start refuses in the pipeline as a whole, a Pipeline Tool as an entry source, a chain deeper than
+        # the engine calls, and a lifecycle region another branch reaches into, as the DAP validate adds them. A
+        # source already refused as no source is not named twice
         measured = [resolved_source] if resolved_source else start_sources(pipeline)
         problems = declared_problems(pipeline, resolved_source, source_problem)
         refused = {problem.get('id') for problem in problems}
@@ -109,6 +112,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             problem for problem in source_endpoint_problems(pipeline, measured) if problem['id'] not in refused
         ]
         problems += chain_depth_problems(pipeline, measured)
+        problems += lifecycle_region_problems(pipeline, measured)
         if problems and isinstance(data, dict):
             data = {**data, 'errors': list(data.get('errors') or []) + problems}
         return response(data)

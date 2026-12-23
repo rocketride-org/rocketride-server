@@ -318,4 +318,53 @@ describe('DataPipe.close() while a write of the pipe is out', () => {
 		expect(await closing).toEqual({ objectId: 'obj-1' });
 		expect(subcommands(sent)).toEqual(['open', 'write', 'close']);
 	});
+
+	it('does not restore cleared SSE callbacks when logout completes during DataPipe.open()', async () => {
+		const client = new RocketRideClient({ auth: 'k', uri: 'ws://localhost:5565' });
+		let resolveSetEvents!: () => void;
+		const setEventsPending = new Promise<void>((resolve) => {
+			resolveSetEvents = resolve;
+		});
+
+		jest.spyOn(client, 'request').mockImplementation(async (req) => {
+			const args = req.arguments as Packet | undefined;
+			if (req.command === 'rrext_process' && args?.subcommand === 'open') {
+				const isFirst = args.provider === 'first';
+				return {
+					type: 'response',
+					success: true,
+					body: { pipeId: isFirst ? 1 : 2, traceId: isFirst ? 'n.e.1' : 'n.e.2' },
+				} as unknown as Awaited<ReturnType<RocketRideClient['request']>>;
+			}
+			return { type: 'response', success: true, body: {} } as unknown as Awaited<ReturnType<RocketRideClient['request']>>;
+		});
+
+		let setEventsCalls = 0;
+		jest.spyOn(client, 'setEvents').mockImplementation(async () => {
+			setEventsCalls += 1;
+			if (setEventsCalls === 1) {
+				await setEventsPending;
+			}
+		});
+
+		const staleCb = jest.fn(async () => {});
+		const freshCb = jest.fn(async () => {});
+		const stalePipe = new DataPipe(client, 'ctl-1', {}, 'text/plain', 'first', staleCb);
+		const opening = stalePipe.open();
+		await turns();
+
+		// Logout clears callbacks and bumps the session generation while stalePipe awaits setEvents()
+		await client.logout();
+		resolveSetEvents();
+		await opening;
+
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+
+		// A new-session open captures the new generation and registers normally
+		const freshPipe = new DataPipe(client, 'ctl-2', {}, 'text/plain', 'second', freshCb);
+		await freshPipe.open();
+		expect(client._ssePipeCallbacks.get(2)).toBe(freshCb);
+		expect(client._sseTraceCallbacks.get('n.e.2')).toBe(freshCb);
+	});
 });

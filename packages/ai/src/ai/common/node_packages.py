@@ -119,25 +119,31 @@ def is_requirement_file(path: str) -> bool:
     return base == 'overrides.txt' or fnmatch.fnmatchcase(base, 'requirement*.txt')
 
 
-def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
-    """content_digest of <name>/ in a zip, streamed per entry so large archives never materialize in RAM."""
+def zip_content_digest(archive: zipfile.ZipFile, name: str) -> str:
+    """Streaming equivalent of ``content_digest(node_files(archive, name))``.
+
+    Hashes each entry under ``<name>/`` in 64 KiB chunks so an archive with
+    large unpacked entries never materializes all unpacked bytes in RAM.
+    """
     prefix = f'{name}/'
-    entries = {
+    by_path = {
         entry.filename[len(prefix) :]: entry
-        for entry in package.infolist()
+        for entry in archive.infolist()
         if entry.filename.startswith(prefix) and not entry.is_dir()
     }
     digest = hashlib.sha256()
-    for path in sorted(entries):
+    for path in sorted(by_path):
         file_hash = hashlib.sha256()
-        with package.open(entries[path], 'r') as fp:
-            while True:
-                chunk = fp.read(65536)
-                if not chunk:
-                    break
+        with archive.open(by_path[path]) as stream:
+            while chunk := stream.read(65536):
                 file_hash.update(chunk)
         digest.update(f'{path}\0{file_hash.hexdigest()}\n'.encode('utf-8'))
     return digest.hexdigest()
+
+
+def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
+    """content_digest of <name>/ in a zip, streamed per entry (``zip_content_digest``)."""
+    return zip_content_digest(package, name)
 
 
 def node_files(archive: zipfile.ZipFile, name: str) -> dict:

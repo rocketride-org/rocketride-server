@@ -57,6 +57,7 @@ from collections import deque
 import json
 import re
 import asyncio
+import weakref
 from typing import Dict, Any, Union, Optional
 from .constants import (
     CONST_DEFAULT_SERVICE,
@@ -512,7 +513,9 @@ class TransportWebSocket(TransportBase):
         # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
         # inside an event handler) from an independent caller: the child is not in _message_tasks,
         # so without this it would wait for a drain that is waiting for its parent.
-        MESSAGE_HANDLER_TRANSPORT.set(self)
+        # Store a weakref so asyncio Context copies captured by long-lived
+        # TimerHandles do not pin closed transports (or TaskData -> TaskEngine).
+        MESSAGE_HANDLER_TRANSPORT.set(weakref.ref(self))
         # Set once the message is parsed: a RecursionError before that is the parse's own (see below)
         json_message = None
         try:
@@ -1498,6 +1501,35 @@ class TransportWebSocket(TransportBase):
             # Restore binary data field if it was modified
             if binary_data:
                 arguments['data'] = binary_data
+
+    async def send_text_raw(self, text: str) -> None:
+        """Send an already-serialized JSON DAP text frame without re-running json.dumps()."""
+        if not self.is_connected():
+            raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
+
+        if not self._websocket:
+            raise ConnectionError('WebSocket connection lost before send')
+
+        try:
+            if self._is_fastapi_websocket():
+                await self._websocket.send_text(text)
+            else:
+                self._refuse_over_limit(len(text) if text.isascii() else len(text.encode('utf-8')))
+                await self._websocket.send(text)
+
+        except asyncio.TimeoutError:
+            self._connected = False
+            self._debug_message(f'WebSocket send timeout after {CONST_SOCKET_TIMEOUT}s')
+            raise ConnectionError(f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds')
+
+        except (ConnectionResetError, BrokenPipeError) as e:
+            self._connected = False
+            self._debug_message(f'Connection lost during send: {e}')
+            raise ConnectionError(f'Connection lost during send: {e}')
+
+        except Exception as e:
+            self._debug_message(f'Failed to send message: {e}')
+            raise
 
     def _refuse_over_limit(self, size: int) -> None:
         """

@@ -125,6 +125,10 @@ def _component_id(component: Any) -> str:
     return str((component or {}).get('id') if isinstance(component, dict) else '')
 
 
+#: The component keys that are shape: what a shared engine's spec and C++ ``computePipelineStack`` read.
+CONST_SHAPE_COMPONENT_KEYS = ('id', 'provider', 'input', 'control')
+
+
 def pipeline_stack(pipeline: Mapping[str, Any], source: Optional[str]) -> Optional[Dict[str, Any]]:
     """
     The engine's canonical stack of a spec (plan 7.2), or None where the engine binding is absent.
@@ -152,7 +156,21 @@ def pipeline_stack(pipeline: Mapping[str, Any], source: Optional[str]) -> Option
     binding = getattr(engine, 'pipelineStack', None) if engine is not None else None
     if binding is None:
         return None
-    return binding(dict(pipeline), str(source or ''))
+    components = pipeline.get('components')
+    if isinstance(components, list):
+        payload: Dict[str, Any] = {
+            'components': [
+                {k: component[k] for k in CONST_SHAPE_COMPONENT_KEYS if k in component}
+                if isinstance(component, dict)
+                else component
+                for component in components
+            ]
+        }
+        if 'avoidMocks' in pipeline:
+            payload['avoidMocks'] = pipeline['avoidMocks']
+    else:
+        payload = dict(pipeline)
+    return binding(payload, str(source or ''))
 
 
 def stack_order(components: List[Any], stack: Optional[Mapping[str, Any]] = None) -> List[Any]:
@@ -294,9 +312,6 @@ def index_map_of(
 
 
 # ==== The shape of a spec ========================================================
-
-#: The component keys that are shape: what a shared engine's spec keeps.
-CONST_SHAPE_COMPONENT_KEYS = ('id', 'provider', 'input', 'control')
 
 #: The spec keys that are shape (``components`` is rebuilt, see ``shape_spec``).
 CONST_SHAPE_SPEC_KEYS = ('version', 'source', 'avoidMocks')

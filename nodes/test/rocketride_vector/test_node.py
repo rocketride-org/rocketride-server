@@ -32,7 +32,7 @@ its collections in memory with the backend's rules (a batch holding an
 object's chunk 0 replaces that object; ``isDeleted=True`` in a filter reads
 both states and anything else reads only rows whose isDeleted is FALSE, so a
 NULL is never active; ``info.count`` counts the setup rows, as the table does,
-and only when asked; an upsert over 25,000 chunks or the 65 MiB frame is
+and only when asked; an upsert over 25,000 chunks or the door's request limit is
 refused, and so is one to an absent collection; every read, delete and mark
 of an absent collection answers empty, as vector.py's do), so the store base's
 lanes and tools run end to end over it.
@@ -56,6 +56,8 @@ from ai.common.schema import Doc, DocFilter, DocMetadata, Question, QuestionText
 from ai.common.store import StoreInstanceBase
 import ai.common.store.document_store as document_store
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
+from ai.doors.backend import MAX_REQUEST_BYTES
+from rocketlib.doors import _chunk_out
 
 import nodes.rocketride_vector.IValidator as validator
 import nodes.rocketride_vector.rocketride_vector as driver
@@ -82,16 +84,16 @@ SETTINGS = {
 # ---- the stand-in door ------------------------------------------------------------
 
 
-class FrameTooLong(ValueError):
-    """The door's refusal of a request longer than one frame (ai.doors FrameError)."""
+class RequestTooLarge(ValueError):
+    """The door's refusal of a request over MAX_REQUEST_BYTES (ai.doors.service REQUEST_TOO_LARGE)."""
 
 
 class FakeVector:
     """A NodeVector stand-in: every call recorded, collections kept in memory."""
 
-    # The server's bounds on one upsert: vector.py MAX_UPSERT_CHUNKS and the frame (MAX_FRAME)
+    # The server's bounds on one upsert: vector.py MAX_UPSERT_CHUNKS and the request limit (backend.py MAX_REQUEST_BYTES)
     max_chunks = 25_000
-    max_bytes = 65 * 1024 * 1024
+    max_bytes = MAX_REQUEST_BYTES
 
     def __init__(self):
         """Start with no collections and no calls."""
@@ -160,14 +162,13 @@ class FakeVector:
 
     @staticmethod
     def wire_bytes(chunks: List[Dict[str, Any]]) -> int:
-        """An upsert's chunks on the wire: compact JSON, each embedding as base64 float32."""
-        total = 0
-        for chunk in chunks:
-            embedding = chunk.get('embedding')
-            packed = 0 if embedding is None else 4 * math.ceil(len(embedding) * 4 / 3)
-            rest = {key: value for key, value in chunk.items() if key != 'embedding'}
-            total += len(json.dumps({**rest, 'embedding': ''}, separators=(',', ':'))) + packed + 1
-        return total
+        """An upsert's arguments as the server measures a request (ai.doors.service ``answer``, step 1).
+
+        The chunks are packed as ``NodeVector.upsert`` packs them, and the JSON is written as the server writes it
+        (``json.dumps(arguments, default=str)``), so a slice this passes is one the door takes.
+        """
+        arguments = {'correlationId': '', 'collection': 'docs', 'chunks': [_chunk_out(chunk) for chunk in chunks]}
+        return len(json.dumps(arguments, default=str))
 
     # ---- NodeVector ---------------------------------------------------------------
 
@@ -231,7 +232,7 @@ class FakeVector:
         if len(chunks) > self.max_chunks:
             raise ValueError(f'chunks holds {len(chunks)}; one upsert takes at most {self.max_chunks}')
         if self.wire_bytes(chunks) > self.max_bytes:
-            raise FrameTooLong(f'a frame of at most {self.max_bytes} bytes')
+            raise RequestTooLarge(f'this request is larger than {self.max_bytes} bytes')
         if collection not in self.collections:
             raise RuntimeError(f'the collection {collection} does not exist; ensure it first')
         # A named model is checked against the collection's, as the server checks it
@@ -975,10 +976,11 @@ def test_a_batch_over_the_doors_chunk_bound_is_written_in_slices(door):
     assert sorted(row['chunkId'] for row in door._rows('docs')) == list(range(25_001))
 
 
-def test_a_batch_over_the_frame_limit_is_written_in_slices_under_it(door, warnings):
+def test_a_batch_over_the_request_limit_is_written_in_slices_under_it(door, warnings):
     # About 18 KB a chunk on the wire (3072 dims as base64 float32, and its text): 4,000
-    # chunks are over one 65 MiB frame. Each slice stays under the node's 48 MiB target,
-    # the batch order is kept, and the objects split between slices keep every chunk
+    # chunks are 70 MiB, several times what one door request holds (MAX_REQUEST_BYTES). Each
+    # slice stays under the node's target, three quarters of that limit, the batch order is
+    # kept, and the objects split between slices keep every chunk
     embedding = np.zeros(3072, dtype=np.float32)
     embedding[0] = 1.0
     batch = []
@@ -995,6 +997,34 @@ def test_a_batch_over_the_frame_limit_is_written_in_slices_under_it(door, warnin
     assert all(FakeVector.wire_bytes(part) <= driver.UPSERT_TARGET_BYTES for part in parts)
     assert [ids for part in parts for ids in _ids(part)] == [(d.metadata.objectId, d.metadata.chunkId) for d in batch]
     assert len(door._rows('docs')) == 4_000
+
+
+def test_the_slice_target_follows_the_doors_request_limit():
+    # The node packed slices of 48 MiB while the door refused a request over 1 MiB, so every
+    # batch between the two was refused whole. The target is derived from the server's limit
+    assert driver.UPSERT_TARGET_BYTES == driver.MAX_REQUEST_BYTES * 3 // 4
+    assert driver.MAX_REQUEST_BYTES is MAX_REQUEST_BYTES
+
+
+def test_a_batch_just_over_the_request_limit_is_two_upserts_each_within_it(door):
+    # 1,100 chunks of 3072 dims with 1,600 characters are about 19 MiB: over one request,
+    # under the 48 MiB the node used to send as one upsert. Every upsert is one the door takes
+    embedding = np.zeros(3072, dtype=np.float32)
+    embedding[0] = 1.0
+    batch = []
+    for index in range(1_100):
+        doc = _doc('book', embedding, chunk_id=index)
+        doc.page_content = 'x' * 1_600
+        batch.append(doc)
+    assert MAX_REQUEST_BYTES < FakeVector.wire_bytes([Store._chunk(doc) for doc in batch]) < 48 * 1024 * 1024
+
+    Store(door, SETTINGS).addChunks(batch)
+
+    parts = _upserts(door)
+    assert len(parts) == 2
+    assert all(FakeVector.wire_bytes(part) <= MAX_REQUEST_BYTES for part in parts)
+    assert door.names().count('begin') == 1 and door.names().count('commit') == 1
+    assert sorted(row['chunkId'] for row in door._rows('docs')) == list(range(1_100))
 
 
 def test_an_object_whose_chunk_0_comes_late_keeps_every_chunk_across_slices(door, monkeypatch):
@@ -1206,14 +1236,14 @@ def test_a_rollback_that_fails_keeps_the_slice_error(door, monkeypatch, warnings
     assert ('close' in door.names()) is not rollback_ends_it
 
 
-def test_a_single_chunk_over_the_frame_fails_with_the_doors_error(door):
+def test_a_single_chunk_over_the_request_limit_fails_with_the_doors_error(door):
     store = Store(door, SETTINGS)
     store.addChunks([_doc('a', _unit(1, 0))])
     door.max_bytes = 1_000
     big = _doc('b', _unit(0, 1))
     big.page_content = 'x' * 2_000
 
-    with pytest.raises(FrameTooLong):
+    with pytest.raises(RequestTooLarge):
         store.addChunks([big])
 
     assert _ids(door._rows('docs')) == [('a', 0)]

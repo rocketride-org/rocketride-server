@@ -1384,7 +1384,7 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
     ts = _server()
     only = await _start(ts, _pipeline(), user='user-a', ttl=60)
     engine = only.task
-    assert [entry[2] for entry in ts._engine_expiry] == [engine]
+    assert [entry[2]() for entry in ts._engine_expiry] == [engine]
 
     clock.advance(60)
     await ts._ttl_cycle()
@@ -1803,7 +1803,7 @@ async def test_a_request_on_a_dormant_control_restarts_the_engine_under_the_same
     assert (control.key, control.deployment, control.ttl) == (key_before, deployment, 3600)
     assert ts._task_control[control.key] is control
     assert not control.dormant and control.engine_state == 'running'
-    assert any(entry[2] is engine for entry in ts._engine_expiry)
+    assert any(entry[2]() is engine for entry in ts._engine_expiry)
 
 
 @pytest.mark.asyncio

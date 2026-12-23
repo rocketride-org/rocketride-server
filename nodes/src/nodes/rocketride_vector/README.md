@@ -225,7 +225,7 @@ pipelines meant it. Other identities (`=user/<id>`, `=org/<id>`), paths,
 
 Through the server's vector door a read returns at most 25,000 rows (a larger
 one is refused, never cut), an operation runs 30 seconds at most whatever
-the node's own setting, and a result is 1 MiB at most (see Limits on the
+the node's own setting, and a result is 16 MiB at most (see Limits on the
 server). These are new with the door; the node had no such bounds before it.
 
 Each choice is a separate database. Switching does not move or copy data, and
@@ -334,9 +334,11 @@ RocketRide Cloud does.
 Every vector operation goes through the RocketRide server, which holds each one to
 fixed limits. None of them is a setting, of the node or of the server:
 
-- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
   refused in words, never cut and never shrunk to fit: ask for fewer rows at
-  once, or read a large value in parts.
+  once, or read a large value in parts. A batch of chunks larger than one
+  request is written in several, inside one transaction, so the batch is
+  written whole or not at all; one chunk larger than a request is refused.
 - **25,000 rows a result.**
 - **30 seconds an operation.** A shorter timeout of the node is honoured; a
   longer one runs as 30 seconds.
@@ -356,7 +358,7 @@ and a server that still sets them starts as if they were unset.
 
 On a self-hosted server without a database broker, where each scope is a
 SQLite file, SQLite itself builds no single value larger than 64 MiB; what
-the node receives is still held to the 1 MiB reply.
+the node receives is still held to the 16 MiB reply.
 
 A chunk's metadata comes back from the database as JSON: a whole number of
 more than 4,300 digits in it fails the node's own reading of the reply
