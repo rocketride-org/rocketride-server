@@ -3066,6 +3066,107 @@ class TestRunEnvironment:
         assert modes == ['offline', 'online', 'failed', 'failed', 'failed']
         assert f' | {depends._FROM_CACHE_ALONE}Failed to install' in str(both_failed.value)
 
+    @staticmethod
+    def _builds_fail(monkeypatch):
+        """Every uv install fails with the output of a package whose build raises."""
+
+        class BuildFails:
+            returncode = 1
+
+            def __init__(self, args, **kwargs):
+                with open(args[args.index('-r') + 1], encoding='utf-8') as f:
+                    self.stdout = iter([f'  x Failed to build `{f.read().strip()}`\n'])
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', BuildFails)
+
+    def test_a_package_that_does_not_build_is_reported_with_its_node(self, run, exe_dir, monkeypatch):
+        """Five nodes may ask for packages: the error says whose did not install, for a file in a folder of the
+        node too, and for a node in the engine's own nodes/. The folder's path is not in it.
+        """
+        depends.use_environment(str(run.env))
+        own = self._node(run, 'llm_x')
+        nested = _write(run.env / 'nodes' / 'llm_x' / 'local' / 'requirements_gpu.txt', 'alpha\n')
+        engine_node = _write(exe_dir / 'nodes' / 'tool_y' / 'requirements.txt', 'alpha\n')
+        self._builds_fail(monkeypatch)
+        status = []
+        monkeypatch.setattr(depends, 'error', status.append)
+
+        for path, node in ((own, 'llm_x'), (nested, 'llm_x'), (engine_node, 'tool_y')):
+            # Every request asks again, and every one is told
+            for _request in range(2):
+                with pytest.raises(RuntimeError) as failed:
+                    depends.depends(str(path))
+                said = str(failed.value)
+                assert said.startswith(f"Failed to install the packages of node '{node}': ")
+                assert str(exe_dir) not in said
+                # The run's status shows the same
+                assert status.pop() == said and not status
+
+    def test_a_file_of_no_node_is_reported_by_its_name(self, run, exe_dir, monkeypatch):
+        """A file this process installs for itself that lies in no node folder: no node is named for it."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        tool = _write(exe_dir / 'tool' / 'tool-requirements.txt', 'alpha\n')
+        self._builds_fail(monkeypatch)
+
+        with pytest.raises(RuntimeError, match='^Failed to install the packages of tool-requirements.txt: ') as failed:
+            depends.depends(str(tool))
+
+        assert 'node' not in str(failed.value) and str(exe_dir) not in str(failed.value)
+
+    def test_both_tries_of_an_offline_install_name_the_node(self, run, monkeypatch):
+        """Tried from the wheel cache and then with the network: the error of each says whose packages they are."""
+        depends.use_environment(str(run.env))
+        requirements = self._node(run, 'llm_x')
+        self._builds_fail(monkeypatch)
+        monkeypatch.setenv('UV_OFFLINE', '1')
+
+        with pytest.raises(RuntimeError) as failed:
+            depends.depends(str(requirements))
+
+        assert str(failed.value).count("Failed to install the packages of node 'llm_x': ") == 2
+
+    def test_nodes_that_install_at_the_same_time_are_each_named_in_their_own_error(self, run, monkeypatch):
+        """A run's first requests ask for the packages of several nodes at once, each more than once."""
+        depends.use_environment(str(run.env))
+        files = {name: self._node(run, name) for name in ('node_a', 'node_b', 'node_c', 'node_d')}
+        depends.use_node_folders([str(path.parent) for path in files.values()])
+        self._builds_fail(monkeypatch)
+        together = threading.Barrier(12)
+        said = []
+
+        def request(name):
+            together.wait(timeout=20)
+            try:
+                depends.depends(str(files[name]))
+            except RuntimeError as e:
+                said.append((name, str(e)))
+
+        threads = [threading.Thread(target=request, args=(name,)) for name in files for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert len(said) == 12
+        for name, text in said:
+            assert text.startswith(f"Failed to install the packages of node '{name}': ")
+            assert not any(other in text for other in files if other != name)
+
+    def test_a_moved_base_package_that_does_not_install_names_no_node(self, run, monkeypatch):
+        """Which node moved a base package is not known: the run's nodes were resolved together."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        self._builds_fail(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="^Failed to install the run's node packages: "):
+            depends.install_nodes()
+
     def test_the_joint_resolve_starts_from_the_wheel_cache_again_when_the_run_was_offline(self, run, monkeypatch):
         """The compile under the base failed and its retry with the network cleared UV_OFFLINE: it is set
         again before the base files and the nodes' are resolved together.

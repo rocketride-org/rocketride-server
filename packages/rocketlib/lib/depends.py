@@ -2754,7 +2754,7 @@ def _run_uv_install(uv_args: list[str], exe_dir: str, what: str, *, log_error: b
         tail = _resolver_tail(output_text)
         debug(f'Installation failed, installer output: {output_text}')
         if log_error:
-            error(f'Installation failed: {tail}')
+            error(f'Failed to install {what}: {tail}')
         exc_cls = _NetworkError if _is_network_error(output_text) else RuntimeError
         raise exc_cls(f'Failed to install {what}: {tail}')
 
@@ -2886,7 +2886,7 @@ def _moved_base_pins() -> list[str]:
     return moved
 
 
-def _install_closure(requirements_path: str, constraints_path: str, name: str, target: str) -> None:
+def _install_closure(requirements_path: str, constraints_path: str, name: str, target: str, what: str) -> None:
     """
     Resolve a requirements file under the run's constraints and install what it adds into the run's folder.
 
@@ -2895,6 +2895,7 @@ def _install_closure(requirements_path: str, constraints_path: str, name: str, t
         constraints_path: The run's constraints.
         name: The name of the closure's file in the run's cache.
         target: The run's package folder.
+        what: What is being installed, for the error.
 
     Raises:
         RuntimeError: The resolve or the install failed, or an exclude hook refused.
@@ -2907,7 +2908,7 @@ def _install_closure(requirements_path: str, constraints_path: str, name: str, t
     finally:
         if os.path.exists(combined):
             os.remove(combined)
-    _install_node_pins(closure, target)
+    _install_node_pins(closure, target, what)
 
 
 def _install_moved_base(target: str) -> None:
@@ -2936,7 +2937,7 @@ def _install_moved_base(target: str) -> None:
     options = _read_pins(_get_constraints_path())[0]
     with open(moved_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(options + moved) + '\n')
-    _install_closure(moved_path, _get_constraints_path(), 'moved', target)
+    _install_closure(moved_path, _get_constraints_path(), 'moved', target, "the run's node packages")
 
 
 def _install_file_closure(requirements_path: str, constraints_path: str, target: str) -> None:
@@ -2959,10 +2960,12 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
             return
-    _install_closure(requirements_path, constraints_path, 'file', target)
+    node = _node_of(requirements_path)
+    what = f"the packages of node '{node}'" if node else f'the packages of {os.path.basename(requirements_path)}'
+    _install_closure(requirements_path, constraints_path, 'file', target, what)
 
 
-def _install_node_pins(scope_path: str, target: str) -> None:
+def _install_node_pins(scope_path: str, target: str, what: str = "the run's node packages") -> None:
     """
     Install a resolved closure into the run's own folder, each package at its resolved version.
 
@@ -2972,6 +2975,7 @@ def _install_node_pins(scope_path: str, target: str) -> None:
     Args:
         scope_path: The resolved closure (a ``uv pip compile`` output).
         target: The run's package folder (``uv --target``).
+        what: What is being installed, for the error.
 
     Raises:
         RuntimeError: An exclude hook refused, or uv failed (``Failed to install ...``).
@@ -3007,7 +3011,6 @@ def _install_node_pins(scope_path: str, target: str) -> None:
     uv_args.extend(_override_args(exe_dir, _get_overrides_path()))
     uv_args.extend(_link_mode_args())
 
-    what = "the run's node packages"
     try:
         _run_uv_install(uv_args, exe_dir, what, log_error=False)
     except RuntimeError as offline_error:
@@ -3022,10 +3025,10 @@ def _install_node_pins(scope_path: str, target: str) -> None:
             try:
                 _run_uv_install(uv_args + ['--offline'], exe_dir, what, log_error=False)
             except RuntimeError:
-                error(f'Installation failed: {offline_error}')
+                error(str(offline_error))
                 raise offline_error from None
         else:
-            error(f'Installation failed: {offline_error}')
+            error(str(offline_error))
             raise
 
     # Let Python find the packages just installed
