@@ -66,7 +66,8 @@ async def _settle():
 
 def _running(*, shared=True):
     """A running engine with a data connection, whose output has not closed yet (``_terminated`` not run)."""
-    t = _ending_task(-9)
+    # A segfault: a crash on every platform (Windows has no SIGKILL, so a -9 there is no crash)
+    t = _ending_task(-11)
     t.shared = shared
     t._provider = None
     t._data_lock = asyncio.Lock()
@@ -112,7 +113,7 @@ def _error_of(send):
 async def test_a_request_in_flight_when_its_engine_dies_is_told_so_with_a_code(shared):
     """R03-C05-02-b1. Before: the bare transport text 'Connection closed', with no code.
 
-    A kill -9: the data connection closes first, the engine's output a moment later. The request is told once the
+    A crash: the data connection closes first, the engine's output a moment later. The request is told once the
     server knows how the engine ended, and the error says that it may have run.
     """
     t, client = _running(shared=shared)
