@@ -367,6 +367,10 @@ class Store(DocumentStoreBase):
     metric: str | None = None
     threshold_search: float = 0.0
     client = None
+    # None of the optional capabilities of DocumentStoreBase is declared here, on purpose. Pinecone is
+    # eventually consistent: a read can miss a write made just before it, so a write cannot tell whether
+    # its objects are in the trash (exact_object_match), nor a purge which of them still have chunks
+    # (supports_purge). It cannot group vectors by metadata either (supports_document_listing).
     # Whether the existing index's type was compared with the node's, which is done once per store
     _profile_checked: bool = False
     # The store's index handle (its own data-plane connection), opened on first use and closed by close()
