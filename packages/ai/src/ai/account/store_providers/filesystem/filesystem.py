@@ -102,6 +102,14 @@ _REPLACE_RETRY_SECONDS = 0.025
 #: write's failure, and the target keeps its old content.
 _A_READER_REFUSES_A_REPLACE = os.name == 'nt'
 
+#: The Windows refusals of a removal that pass on their own (``WinError``): access denied (5) for an entry another
+#: delete of the same tree is removing (delete pending), a sharing violation (32) while a scanner holds it open,
+#: and a folder not empty (145) while a file in it is still pending. ``delete_tree`` tries such an entry again,
+#: ``_DELETE_RETRIES`` times ``_DELETE_RETRY_SECONDS`` apart, and an entry gone meanwhile counts as removed
+_PASSING_DELETE_REFUSALS = frozenset({5, 32, 145})
+_DELETE_RETRIES = 20
+_DELETE_RETRY_SECONDS = 0.025
+
 
 def _anchor_root(raw: str, path=os.path, getcwd: Callable[[], str] = os.getcwd) -> str:
     """Anchor a relative store root to the current directory now, without resolving it or collapsing ``..``.
@@ -1493,13 +1501,32 @@ class FilesystemStore(IStore):
             # os.walk passes over a folder that is gone by the time it is read
             count = sum(len(names) for _folder, _folders, names in os.walk(full_path))
 
-            def failed(_function: Any, path: Any, error: BaseException) -> None:
-                """Carry on past an entry that is not there any more; any other failure ends the removal."""
+            def failed(function: Any, path: Any, error: BaseException) -> None:
+                """Carry on past an entry that is not there any more; any other failure ends the removal.
+
+                On Windows another delete of the same tree, or a scanner, can refuse this one's removal of an
+                entry for a moment (``_PASSING_DELETE_REFUSALS``): the entry still reads as there (``lstat``
+                falls back to the folder's listing), so the removal is tried again, briefly, before it fails.
+                """
                 try:
                     os.lstat(path)
                 except FileNotFoundError:
                     return
-                raise error
+                if function not in (os.unlink, os.remove, os.rmdir):
+                    raise error
+                refusal = error
+                for _attempt in range(_DELETE_RETRIES):
+                    if getattr(refusal, 'winerror', None) not in _PASSING_DELETE_REFUSALS:
+                        break
+                    time.sleep(_DELETE_RETRY_SECONDS)
+                    try:
+                        function(path)
+                        return
+                    except FileNotFoundError:
+                        return
+                    except OSError as again:
+                        refusal = again
+                raise refusal
 
             shutil.rmtree(full_path, onexc=failed)
             return count
