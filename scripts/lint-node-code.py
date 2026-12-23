@@ -1251,6 +1251,16 @@ def is_mutable(expr: Optional[ast.AST], imports: Optional[Dict[str, str]] = None
     return resolved == 'threading.local' or resolved.rsplit('.', 1)[-1] in MUTABLE_FACTORIES
 
 
+def is_thread_local(expr: Optional[ast.AST], imports: Optional[Dict[str, str]] = None) -> bool:
+    """True when ``expr`` builds a ``threading.local()``."""
+    if not isinstance(expr, ast.Call):
+        return False
+    spelled = dotted_name(expr.func)
+    if not spelled:
+        return False
+    return (resolve_imported(spelled, imports) if imports else spelled) == 'threading.local'
+
+
 def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
     """True when ``expr`` reads one of ``names``, as an attribute or a name, or a tainted name."""
     for sub in ast.walk(expr):
@@ -3043,6 +3053,10 @@ class FileLint:
         # Step 1: module-level bindings, mutable containers, and helper-class mutable containers.
         containers: Dict[str, ast.AST] = {}
         module_bindings: Set[str] = set()
+        # A module-level threading.local() holds one value per thread, so a call that parks a
+        # transient value on it (a deadline, a re-entrancy guard) shares nothing. Only a write of
+        # config is a per-control object kept at module scope: the next control on that thread sees it.
+        thread_locals: Set[str] = set()
         class_containers: Dict[Tuple[str, str], ast.AST] = {}
         for stmt in self.tree.body:
             if isinstance(stmt, ast.Assign):
@@ -3052,12 +3066,16 @@ class FileLint:
                         module_bindings.add(name)
                         if mutable:
                             containers[name] = stmt
+                        if isinstance(t, ast.Name) and is_thread_local(stmt.value, imports):
+                            thread_locals.add(name)
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 mutable = is_mutable(stmt.value, imports)
                 for name in assigned_names(stmt.target):
                     module_bindings.add(name)
                     if mutable:
                         containers[name] = stmt
+                    if is_thread_local(stmt.value, imports):
+                        thread_locals.add(name)
             elif isinstance(stmt, ast.ClassDef):
                 for cstmt in stmt.body:
                     value = assigned_value(cstmt)
@@ -3074,7 +3092,9 @@ class FileLint:
         reported: Set[str] = set()
         for func, bound in function_scopes(self.tree):
             inner = comprehension_bound(func)
+            taint: Optional[Set[str]] = None
             for sub in own_nodes(func):
+                written_value = sub.value if isinstance(sub, ast.AugAssign) else assigned_value(sub)
                 written_direct: List[str] = []
                 written_mutator: List[str] = []
                 written_class: List[Tuple[str, str]] = []
@@ -3094,6 +3114,7 @@ class FileLint:
                         elif isinstance(sub.func.value, ast.Attribute) and isinstance(sub.func.value.value, ast.Name):
                             written_class.append((sub.func.value.value.id, sub.func.value.attr))
                     elif isinstance(sub.func, ast.Name) and sub.func.id == 'setattr' and sub.args:
+                        written_value = sub.args[2] if len(sub.args) > 2 else None
                         if isinstance(sub.args[0], ast.Name):
                             written_direct.append(sub.args[0].id)
                         elif isinstance(sub.args[0], ast.Attribute) and isinstance(sub.args[0].value, ast.Name):
@@ -3102,6 +3123,11 @@ class FileLint:
                 local = inner.get(id(sub), ())
                 for name in written_direct:
                     if name in module_bindings and name not in bound and name not in local and name not in reported:
+                        if name in thread_locals:
+                            if taint is None:
+                                taint = function_taint(func)
+                            if written_value is None or not mentions_config(written_value, taint):
+                                continue
                         reported.add(name)
                         self.add(
                             'module-cache',

@@ -5798,6 +5798,40 @@ def test_non_builtin_module_caches_and_helper_class_containers_are_refused(tmp_p
     assert rules(node) == ['module-cache']
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        # a per-call deadline parked on the thread and restored afterwards (tool_mcp_client)
+        'import threading\n_D = threading.local()\ndef call(deadline):\n'
+        '    prev = getattr(_D, "active", None)\n    _D.active = deadline\n    try:\n        pass\n'
+        '    finally:\n        _D.active = prev\n',
+        'from threading import local\n_D = local()\ndef call(n):\n    setattr(_D, "depth", n)\n    del _D.depth\n',
+        'import contextvars\n_V = contextvars.ContextVar("v", default=None)\nclass IGlobal:\n'
+        '    def beginGlobal(self):\n        _V.set(self.config.url)\n',
+    ],
+    ids=['threading-local-transient', 'threading-local-setattr-del', 'contextvar'],
+)
+def test_module_level_thread_local_and_contextvar_transients_are_not_module_caches(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == []
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'from threading import local\n_L = local()\nclass IGlobal:\n    def beginGlobal(self):\n'
+        '        url = self.config.url\n        setattr(_L, "url", url)\n',
+        # a plain module-level object is shared by every thread, not just every control
+        'class _Holder:\n    pass\n_H = _Holder()\ndef call(deadline):\n    _H.active = deadline\n',
+        '_SEEN = {}\ndef call(key):\n    _SEEN[key] = True\n',
+    ],
+    ids=['threading-local-config-setattr', 'shared-holder', 'shared-dict'],
+)
+def test_thread_local_config_and_shared_containers_are_still_module_caches(tmp_path, body):
+    node = write_node(tmp_path, {'IGlobal.py': body})
+    assert rules(node) == ['module-cache']
+
+
 def test_class_mutable_catches_cachetools_and_aliased_containers(tmp_path):
     node = write_node(
         tmp_path,
