@@ -31,13 +31,26 @@ The configured tool-server name defaults to `weaviate`.
 | Function | Description |
 | --- | --- |
 | `search` | Searches the store for a non-empty `query`; accepts optional `top_k` and metadata `filter`, and returns matching content, metadata, and scores. |
-| `objdir` | Lists the distinct parent paths of active documents in the collection as a map of parent path to one object ID each; accepts optional `parent` (exact match), `offset`, and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. |
+| `objdir` | Lists the distinct parent paths of active documents in the collection as a map of parent path to one object ID each; accepts optional `parent` (matched by its words, see below), `offset`, and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. |
 | `get` | Returns up to `limit` chunks (default and cap 100) of one document by `object_id`, ordered by chunk ID, with `total`, `has_more`, and `truncated`; an object ID the store does not hold, or one in the trash, returns a failure object. |
 | `stats` | Returns the collection's count as this store reports it, `document_count` (null on this store, which does not list documents), the embedding model name, and the vector size. |
 | `upsert` | Adds or updates a non-empty `documents` array. Each document requires content and an object ID; it can provide an embedding and embedding model or use the bound embedding provider. |
 | `delete` | Deletes documents for a non-empty `object_ids` array and returns the deleted count. |
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is null on this store. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` cannot be restored. |
+
+**Known problem, not fixed: IDs and paths are matched by their words, not as whole strings.** This node's collections index `objectId`, `parent` and `nodeId` as word-tokenized text, so a value also matches every stored value that contains all of its words, whatever their case, order or separators. If the collection holds `report-2024` or `Report final`, then for the ID `report`:
+
+- `get` returns their chunks too, mixed with the document's own or, when no `report` is stored, in its place. Rendering an object's text mixes them the same way.
+- `search` with `objectId` in its `filter` returns matches from them.
+- `delete`, `soft_delete` and `restore` act on them as well.
+- writing `report` with its chunk 0, through `upsert` or the `documents` lane, first deletes their stored chunks.
+
+The `parent` of `objdir` and the `parent` and `nodeId` of a `search` filter match the same way: `/docs` also matches `/docs/2024` and `/old/docs`. Do not use them, or an object ID, to keep one user's documents from another.
+
+Collections whose object IDs share words are exposed: file names, titles, numbered names. UUIDs and hashes are in practice safe, since no other ID holds all of their parts. Until this is fixed, which needs a new property or a new collection, use such IDs, and check the `objectId` in the metadata of each chunk that `get` or `search` returns.
+
+Two functions other stores have are not offered here. `purge` would remove the trash of those other documents too. `list_documents`: Weaviate can count chunks per object ID, but only as the largest groups first, without an offset or the parent path, so it cannot answer an ordered page.
 
 `search` requires a bound embedding provider for semantic similarity search. The functions return a failure object when their required input or an embedding cannot be obtained; `get` answers an unknown object ID the same way.
 
@@ -144,7 +157,8 @@ any objects failed to import, instead of silently treating a partial write as a
 successful ingest.
 
 Filters cover node, parent, permissions, object IDs, chunks, table fields, and
-the deletion flag. Normal queries add `isDeleted = false`, so marked-deleted
+the deletion flag. Node, parent and object ID match by words, not exactly (see
+[As a tool](#as-a-tool)). Normal queries add `isDeleted = false`, so marked-deleted
 content is hidden unless a caller requests it. This lets a shared collection be
 scoped at query time without using collection names as routine access filters.
 
