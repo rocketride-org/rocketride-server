@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 375e2102e841cc785edf8f933e9ef5776d62e090
+// Source commit: cfb4cb59180f4a7ac490219aa4599b6c0dffae14
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -611,6 +611,12 @@ export interface ServiceCredentials {
      * named must hold one; with no `when`, the node always takes a connection.
      */
     when?: Record<string, Array<string | null>>;
+    /**
+     * The credential modes of the type the node takes a connection in (the
+     * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
+     * connection in any other mode refuses the run. Absent: every mode.
+     */
+    credentialModes?: string[];
 }
 /**
  * One setting of a node's own config that holds a secret (a property
@@ -671,6 +677,8 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -1302,6 +1310,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -3034,6 +3044,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3051,10 +3063,20 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -3422,8 +3444,9 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The run's trace level (null/'none' = tracing off; absent on
-        chapters recorded before the stamp existed). */
+    /** The trace level the run was started with, or a higher one that a
+        request in it was recorded at (null/'none' = nothing traced; absent
+        on chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -8470,7 +8493,7 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
@@ -8714,7 +8737,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -9300,7 +9325,8 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Wait for one app version's server build to finish — deploying returns
      * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-     * gate on a finished ('ok') build. Polls the version rail.
+     * gate on a finished ('ok') build. Polls the version rail. A version with
+     * no build at all (a pipeline) has nothing to wait for.
      *
      * @param appId - App id
      * @param registryVersion - Registry version number from the rail
@@ -9308,8 +9334,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.intervalMs - Poll interval (default 3 seconds)
      * @param options.onStatus - Called whenever the build status changes, without being awaited
      *   (an async one's rejection is reported on the debug channel)
-     * @returns The version's rail entry once its build is 'ok'
-     * @throws Error when the build failed, the version is unknown, or the wait timed out
+     * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+     * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
      */
     waitForAppBuild(appId: string, registryVersion: number, options?: {
         timeoutMs?: number;
