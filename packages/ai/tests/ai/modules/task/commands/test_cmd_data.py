@@ -353,8 +353,8 @@ async def test_every_frame_is_in_flight_on_its_engine_from_its_send_to_its_answe
     ts = _server()
     control = await _start(ts, _pipeline())
     metrics = MagicMock(name='metrics')
-    metrics.request_began.side_effect = lambda key: events.append(('began', key))
-    metrics.request_ended.side_effect = lambda key: events.append(('ended', key))
+    metrics.request_began.side_effect = lambda key, usage: events.append(('began', key))
+    metrics.request_ended.side_effect = lambda key, served: events.append(('ended', key))
     control.task._task_metrics = metrics
     conn = _data_conn(ts, control)
 
@@ -396,8 +396,8 @@ async def _streaming(ts_control, monkeypatch):
     monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
     count = {'now': 0}
     metrics = MagicMock(name='metrics')
-    metrics.request_began.side_effect = lambda key: count.__setitem__('now', count['now'] + 1)
-    metrics.request_ended.side_effect = lambda key: count.__setitem__('now', count['now'] - 1)
+    metrics.request_began.side_effect = lambda key, usage: count.__setitem__('now', count['now'] + 1)
+    metrics.request_ended.side_effect = lambda key, served: count.__setitem__('now', count['now'] - 1)
     control.task._task_metrics = metrics
     conn = _data_conn(ts, control)
     slot = await _opened(ts, conn)

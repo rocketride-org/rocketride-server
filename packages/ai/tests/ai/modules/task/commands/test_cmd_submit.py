@@ -274,7 +274,7 @@ async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(cata
     sent: List[tuple] = []
 
     @contextlib.contextmanager
-    def bracket(self, control_key):
+    def bracket(self, control_key, correlation_id):
         in_flight.append(control_key)
         try:
             yield

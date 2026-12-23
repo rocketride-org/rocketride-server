@@ -50,6 +50,8 @@ test('a named secret inside JSON kept as text goes, nested JSON and a cut-off va
 	const escaped = String.raw`{"\u0070assword":"plain","\u0070ort":"5"}`;
 	assert.equal(redactPayload(escaped), escaped.replace('plain', REDACTED));
 	assert.ok(!JSON.stringify(redactPayload(JSON.stringify({ body: escaped }))).includes('plain'));
+	const spaced = JSON.stringify({ body: JSON.stringify({ body: '{"password"\t:\n "plain"}' }) });
+	assert.equal(redactPayload(spaced), spaced.replace('plain', REDACTED));
 	assert.equal(redactPayload('{"password":"hunt'), `{"password":"${REDACTED}`);
 });
 

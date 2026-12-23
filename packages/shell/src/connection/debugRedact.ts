@@ -17,9 +17,9 @@ const SECRET_KEY = /^(user_?token|access_?token|refresh_?token|id_?token|api_?ke
 
 /**
  * A named string field of JSON written as text, up to the quote that opens its value; nested JSON's quotes carry
- * backslashes. The name may hold \u escapes, so it is compared once they are read (`fieldName`).
+ * backslashes, and so do the line breaks and tabs around its colon. The name may hold \u escapes, so it is compared once they are read (`fieldName`).
  */
-const JSON_FIELD = /(\\*)"((?:[^"\\]|\\+u[0-9a-f]{4}){1,120})\1"\s*:\s*\1"/gi;
+const JSON_FIELD = /(\\*)"((?:[^"\\]|\\+u[0-9a-f]{4}){1,120})\1"(?:\s|\\+[nrt])*:(?:\s|\\+[nrt])*\1"/gi;
 
 /** A field's name as JSON reads it: its \u escapes, however deep the text is nested, are the characters they stand for. */
 const fieldName = (written: string): string => written.replace(/\\+u([0-9a-f]{4})/gi, (_all, code: string) => String.fromCharCode(parseInt(code, 16)));

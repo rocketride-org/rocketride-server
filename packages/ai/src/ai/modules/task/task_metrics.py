@@ -477,18 +477,26 @@ class EarlierVersion:
         attribution: Who the control was on that version.
         closed: As ``ControlUsage.closed``, of that version's trees.
         seen: As ``ControlUsage.seen``, of that version's trees.
-        window_ms: The control's in-flight milliseconds of the current window
-            up to the move: that version's part of a share split by in-flight
-            time. A request still in flight across the move counts for the
-            version served from then on, since a frame names its control only.
-        measured_ms: The part of ``window_ms`` whose CPU a sample measured, as
-            ``InFlightTime.measured_ms``: what counts in an engine's end with
-            no sample of its own.
     """
 
     attribution: TraceUsage
     closed: Dict[str, float] = field(default_factory=dict)
     seen: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class VersionTime:
+    """
+    The in-flight time of one control's requests on one version, on this engine.
+
+    Attributes:
+        in_flight: That version's requests in flight now.
+        window_ms: As ``InFlightTime.window_ms``, of that version's requests
+            alone; two versions in flight together each count the time.
+        measured_ms: As ``InFlightTime.measured_ms``, of ``window_ms`` here.
+    """
+
+    in_flight: int = 0
     window_ms: float = 0.0
     measured_ms: float = 0.0
 
@@ -530,6 +538,8 @@ class InFlightTime:
         attribution: Who the control is, as the server knew it when it
             admitted the control's binding: its requests are counted under
             it when the control is gone by the report.
+        versions: The same time by what served it (``_served``): how a share
+            is divided when the control moved to another version.
     """
 
     in_flight: int = 0
@@ -540,6 +550,7 @@ class InFlightTime:
     charged_ms: float = 0.0
     requests: int = 0
     attribution: Optional['TraceUsage'] = None
+    versions: Dict[Tuple[Any, ...], VersionTime] = field(default_factory=dict)
 
 
 @dataclass
@@ -1666,12 +1677,11 @@ class TaskMetrics:
         # The in-flight time so far is time this sample measured the CPU of
         if self._in_flight:
             now = time.monotonic()
-            for key, record in self._in_flight.items():
+            for record in self._in_flight.values():
                 self._advance(record, now)
                 record.measured_ms = record.window_ms
-                control = self._controls.get(key)
-                for part in control.earlier.values() if control is not None else ():
-                    part.measured_ms = part.window_ms
+                for version in record.versions.values():
+                    version.measured_ms = version.window_ms
         self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
@@ -1928,22 +1938,13 @@ class TaskMetrics:
         # would post what comes after the move under that version
         if control is None:
             control = self._control(before)
-        self._advance(record, time.monotonic())
-        current_ms = record.window_ms - sum(part.window_ms for part in control.earlier.values())
-        measured_ms = record.measured_ms - sum(part.measured_ms for part in control.earlier.values())
-        control.earlier[_served(before)] = EarlierVersion(
-            attribution=before,
-            closed=control.closed,
-            seen=control.seen,
-            window_ms=max(0.0, current_ms),
-            measured_ms=max(0.0, measured_ms),
-        )
+        control.earlier[_served(before)] = EarlierVersion(attribution=before, closed=control.closed, seen=control.seen)
         # Back on a version it served before: that version's figures are the current ones again
         back = control.earlier.pop(_served(attribution), None)
         control.closed, control.seen = (back.closed, back.seen) if back is not None else ({}, {})
         control.attribution = attribution
 
-    def request_began(self, control_key: str) -> None:
+    def request_began(self, control_key: str, usage: Optional[TraceUsage] = None) -> Tuple[Any, ...]:
         """
         The server sent one of a control's frames to this engine and awaits the answer (``TaskEngine.request_in_flight``).
 
@@ -1954,25 +1955,43 @@ class TaskMetrics:
 
         Args:
             control_key: The registry key of the control the frame came through.
+            usage: What serves the frame's binding, as its admission recorded
+                it; None for what the control serves now.
+
+        Returns:
+            What serves the frame, to end it with (``request_ended``).
         """
         now = time.monotonic()
         record = self._record(control_key)
         self._advance(record, now)
         record.in_flight += 1
         self._in_flight_seen = True
+        if usage is None:
+            control = self._controls.get(control_key)
+            usage = control.attribution if control is not None else record.attribution
+        served = _served(usage) if usage is not None else ()
+        record.versions.setdefault(served, VersionTime()).in_flight += 1
+        return served
 
-    def request_ended(self, control_key: str) -> None:
+    def request_ended(self, control_key: str, served: Optional[Tuple[Any, ...]] = None) -> None:
         """
         The engine answered a frame ``request_began`` counted (or the send failed).
 
         Args:
             control_key: The registry key of the control the frame came through.
+            served: What ``request_began`` answered for the frame; None for
+                any version with a frame in flight.
         """
         record = self._in_flight.get(control_key)
         if record is None or record.in_flight <= 0:
             return
         self._advance(record, time.monotonic())
         record.in_flight -= 1
+        version = record.versions.get(served) if served is not None else None
+        if version is None:
+            version = next((held for held in record.versions.values() if held.in_flight > 0), None)
+        if version is not None:
+            version.in_flight = max(0, version.in_flight - 1)
 
     def control_in_flight(self, control_key: str) -> int:
         """
@@ -2003,6 +2022,9 @@ class TaskMetrics:
         if record.in_flight > 0:
             record.window_ms += elapsed_ms
             record.in_flight_ms += elapsed_ms
+        for version in record.versions.values():
+            if version.in_flight > 0:
+                version.window_ms += elapsed_ms
         record.since = now
 
     def _read_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
@@ -2024,7 +2046,7 @@ class TaskMetrics:
         requests: Dict[str, int] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
-            window_ms = min(record.window_ms, record.measured_ms) if self._end_unmeasured else record.window_ms
+            window_ms = self._read_ms(record)
             if window_ms > 0:
                 in_flight_ms[key] = window_ms
             if record.requests > 0:
@@ -2048,6 +2070,37 @@ class TaskMetrics:
             record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
             record.measured_ms = max(0.0, record.measured_ms - in_flight_ms.get(key, 0.0))
             record.requests = max(0, record.requests - requests.get(key, 0))
+            for served, version in list(record.versions.items()):
+                version.window_ms = max(0.0, version.window_ms - self._read_ms(version))
+                version.measured_ms = 0.0
+                if version.in_flight <= 0 and version.window_ms <= 0:
+                    del record.versions[served]
+
+    def _read_ms(self, time_of: Union[InFlightTime, VersionTime]) -> float:
+        """The in-flight time a report splits by: the window's, or at an end with no sample the part one measured."""
+        return min(time_of.window_ms, time_of.measured_ms) if self._end_unmeasured else time_of.window_ms
+
+    def _version_ms(self, control_key: str) -> Dict[Tuple[Any, ...], Tuple[float, float]]:
+        """
+        A moved control's in-flight time of the window by version, and the share of it a sample measured.
+
+        Args:
+            control_key: The registry key of a control with an entry.
+
+        Returns:
+            ``{served: (ms, share)}`` for each version in flight in the
+            window: ``ms`` as ``_read_ms`` reads it, ``served`` a version the
+            control has moved off, or ``()`` for all the others.
+        """
+        record = self._in_flight.get(control_key)
+        earlier = self._controls[control_key].earlier
+        read: Dict[Tuple[Any, ...], float] = {}
+        whole: Dict[Tuple[Any, ...], float] = {}
+        for served, version in record.versions.items() if record is not None else ():
+            served = served if served in earlier else ()
+            read[served] = read.get(served, 0.0) + self._read_ms(version)
+            whole[served] = whole.get(served, 0.0) + version.window_ms
+        return {served: (read[served], read[served] / ms) for served, ms in whole.items() if ms > 0}
 
     def _window_room(self, control_key: str, in_flight_ms: Dict[str, float]) -> float:
         """
@@ -2602,8 +2655,8 @@ class TaskMetrics:
         self._open_controls = set(opened)
         deltas: Dict[str, Dict[str, float]] = {}
         tally_seen: List[Tuple[Union[ControlUsage, EarlierVersion], Dict[str, float]]] = []
-        # What the versions a control moved off measured of its delta: their part of its share (earlier_parts)
-        earlier_deltas: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
+        # The delta of a control that moved to another version, by version (() for the current one)
+        version_deltas: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
             total = {name: 0.0 for name in CONST_SPLIT_TIMERS}
@@ -2613,8 +2666,8 @@ class TaskMetrics:
                 delta = {name: now[name] - tally.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
                 total = {name: total[name] + delta[name] for name in CONST_SPLIT_TIMERS}
                 tally_seen.append((tally, now))
-                if served:
-                    earlier_deltas.setdefault(key, {})[served] = delta
+                if control.earlier:
+                    version_deltas.setdefault(key, {})[served] = delta
             deltas[key] = total
 
         def commit_window() -> None:
@@ -2623,10 +2676,6 @@ class TaskMetrics:
             self._take_window(busy_ms, in_flight_ms, requests)
             for tally, now in tally_seen:
                 tally.seen = now
-                if isinstance(tally, EarlierVersion):
-                    # What _read_window read of it: all, or the measured part at an unmeasured end
-                    tally.window_ms = tally.window_ms - tally.measured_ms if self._end_unmeasured else 0.0
-                    tally.measured_ms = 0.0
             self._given_up_weights.clear()
 
         # Step 2: the window's billable CPU (the busy samples'), and the
@@ -2685,6 +2734,19 @@ class TaskMetrics:
             key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
+        # A control that moved to another version weighs by each version's own CPU and in-flight time, and its
+        # share is divided among them the same way
+        version_ms = {key: self._version_ms(key) for key in version_deltas}
+        version_weights: Dict[str, Dict[Tuple[Any, ...], float]] = {}
+        for key, by_version in version_deltas.items():
+            if in_flight_ms.get(key, 0.0) <= 0:
+                continue
+            version_weights[key] = {
+                # Its CPU in the share of its own time a sample measured; the control's, for one with no time here
+                served: _cpu_weight(delta) * version_ms[key].get(served, (0.0, measured_share[key]))[1]
+                for served, delta in by_version.items()
+            }
+            weights[key] = sum(version_weights[key].values())
         measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
         if not measured:
             # No request measured any CPU: the server's in-flight time
@@ -2708,26 +2770,18 @@ class TaskMetrics:
         # in-flight share, it goes to the window's other controls with room
         shares = self._bounded(shares, weights, in_flight_ms, spread=not measured)
 
-        # A share of a control that moved to another version is posted in parts, one per version that measured
-        # it (or was in flight, when nothing measured any): each version's fraction, read before the window goes
+        # The parts of a moved control's share that the versions it left pay: by the CPU they measured, or by
+        # their in-flight time when nothing measured any. The rest is the current version's
         earlier_parts: Dict[str, List[Tuple[TraceUsage, float]]] = {}
-        for key, by_version in earlier_deltas.items():
-            control = self._controls[key]
-            if measured:
-                whole = _cpu_weight(deltas[key])
-                figures = {served: _cpu_weight(delta) for served, delta in by_version.items()}
-            else:
-                whole = in_flight_ms.get(key, 0.0)
-                figures = {
-                    served: part.measured_ms if self._end_unmeasured else part.window_ms
-                    for served, part in control.earlier.items()
-                }
-            if whole > 0:
-                earlier_parts[key] = [
-                    (control.earlier[served].attribution, min(1.0, figure / whole))
-                    for served, figure in figures.items()
-                    if figure > 0
-                ]
+        for key in version_deltas:
+            earlier = self._controls[key].earlier
+            figures = version_weights.get(key, {}) if measured else {k: ms for k, (ms, _) in version_ms[key].items()}
+            whole = sum(figures.values())
+            earlier_parts[key] = [
+                (earlier[served].attribution, figure / whole)
+                for served, figure in figures.items()
+                if served in earlier and figure > 0
+            ]
 
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
