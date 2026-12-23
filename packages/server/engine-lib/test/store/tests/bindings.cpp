@@ -511,6 +511,167 @@ TEST_CASE("store::bindings") {
         REQUIRE((*pipe)->currentEntry == nullptr);
     }
 
+    SECTION("END trace reports cancel/error instead of response for failed objects (R08-C04-05-b1)") {
+        auto capture = new CaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
+        REQUIRE_NO_ERROR(pipe);
+
+        auto findEndPayload = [&]() -> json::Value {
+            for (const auto &line : capture->lines) {
+                auto f = fields(line);
+                if (f.size() == 5 && f[0] == "END") {
+                    auto parsed = json::parse(f[4]);
+                    REQUIRE_NO_ERROR(parsed);
+                    return *parsed;
+                }
+            }
+            FAIL("No END trace line captured");
+            return {};
+        };
+
+        // Cancelled object with populated response must emit cancelled error, not response
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("cancelled-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("leaked-doc");
+            entry.response(resp);
+            REQUIRE((*pipe)->requestCancel());
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
+                          "Pipeline request cancelled");
+
+            auto end = findEndPayload();
+            REQUIRE(end["result"].asString() == "cancelled");
+            REQUIRE_FALSE(end["error"].asString().empty());
+            REQUIRE(end["code"].asString() == "Cancelled");
+            REQUIRE_FALSE(end.isMember("documents"));
+        }
+
+        // Re-acquire clean pipe for non-cancelled failed object
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
+        REQUIRE_NO_ERROR(pipe);
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("failed-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("leaked-doc");
+            entry.response(resp);
+            entry.completionCode(APERR(Ec::Failed, "downstream boom"));
+            REQUIRE_NO_ERROR((*pipe)->close());
+
+            auto end = findEndPayload();
+            REQUIRE(end["result"].asString() == "error");
+            REQUIRE(end["error"].asString().find("downstream boom") !=
+                    std::string::npos);
+            REQUIRE(end["code"].asString() == "Failed");
+            REQUIRE_FALSE(end.isMember("documents"));
+        }
+
+        // Completed object still includes its response at FULL trace level
+        {
+            capture->lines.clear();
+            auto entry = test.getDummyEntry("completed-with-response.txt");
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            json::Value resp;
+            resp["documents"] = json::Value(json::arrayValue);
+            resp["documents"].append("ok-doc");
+            entry.response(resp);
+            REQUIRE_NO_ERROR((*pipe)->close());
+
+            auto end = findEndPayload();
+            REQUIRE(end.isMember("documents"));
+            REQUIRE(end["documents"].size() == 1);
+            REQUIRE_FALSE(end.isMember("result"));
+        }
+
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+    }
+
+    SECTION("cb_open / putPipe / GIL-less teardown release pyCurrentEntry without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
+        // Part 1: cb_open followed by putPipe (skipping cb_close, as happens
+        // when writeText throws) must clear pyCurrentEntry under the GIL.
+        {
+            auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object pyEntry = engMod.attr("Entry")();
+                pyEntry.attr("name") = "skipped-cb-close.txt";
+                (*pipe)->cb_open(pyEntry);
+                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
+            }
+            // GIL is released here; putPipe closes the entry and clears pyCurrentEntry
+            REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+            REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+        }
+
+        // Part 2: tearing down an endpoint while a filter instance still holds
+        // the sole Python reference to an Entry (without the GIL held) must
+        // acquire the GIL in endFilterInstance rather than crashing in
+        // pybind11_object_dealloc -> PyErr_Fetch.
+        {
+            IFilterTest teardownTest({"pipe", "rocketride.null", "bottom"});
+            REQUIRE_NO_ERROR(teardownTest.connect());
+            auto pipe = teardownTest.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object pyEntry = engMod.attr("Entry")();
+                pyEntry.attr("name") = "teardown-retained.txt";
+                (*pipe)->cb_open(pyEntry);
+                // Drop local ref so (*pipe)->pyCurrentEntry is the sole ref
+                pyEntry = {};
+            }
+            // GIL is NOT held here: disconnect() runs endEndpoint() ->
+            // endFilterInstance() / ~IServiceFilterInstance() on this C++ thread
+            REQUIRE_FALSE(::PyGILState_Check());
+            pipe.reset();
+            REQUIRE_NO_ERROR(teardownTest.disconnect());
+        }
+
+        // Part 3: a duplicate cb_open while an Entry is already open throws
+        // without clearing pyCurrentEntry, so the active Entry stays alive
+        // through close() / putPipe() even after the caller drops its own ref.
+        {
+            auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+            REQUIRE_NO_ERROR(pipe);
+            _block() {
+                engine::python::LockPython lock;
+                py::object engMod = py::module_::import("engLib");
+                py::object first = engMod.attr("Entry")();
+                first.attr("name") = "active-entry.txt";
+                py::object second = engMod.attr("Entry")();
+                second.attr("name") = "duplicate-entry.txt";
+                (*pipe)->cb_open(first);
+                REQUIRE_THROWS_AS((*pipe)->cb_open(second), Error);
+                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
+                REQUIRE((*pipe)->pyCurrentEntry.is(first));
+                first = {};
+                second = {};
+                py::module_::import("gc").attr("collect")();
+                (*pipe)->cb_close();
+                REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+            }
+            REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+        }
+    }
+
     REQUIRE_NO_ERROR(test.disconnect());
 }
 
@@ -2074,6 +2235,36 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(held->driving.load() == 0);
         REQUIRE_FALSE(InChain::isInside(held.get()));
         REQUIRE_NO_ERROR(endpoint->putPipe(held));
+    }
+
+    SECTION("innermostPipeScope tracks relative nesting across InChain and EndingScope") {
+        auto pipeA = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        auto pipeB = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipeA);
+        REQUIRE_NO_ERROR(pipeB);
+        ServicePipe heldA = *pipeA;
+        ServicePipe heldB = *pipeB;
+        REQUIRE(innermostPipeScope() == nullptr);
+
+        _block() {
+            InChain chainA{heldA, InChain::Kind::Driver};
+            REQUIRE(innermostPipeScope() == heldA.get());
+
+            _block() {
+                EndingScope endB{heldB.get(), heldB->generation.load()};
+                REQUIRE(innermostPipeScope() == heldB.get());
+
+                _block() {
+                    InChain nestedA{heldA, InChain::Kind::Call};
+                    REQUIRE(innermostPipeScope() == heldA.get());
+                }
+                REQUIRE(innermostPipeScope() == heldB.get());
+            }
+            REQUIRE(innermostPipeScope() == heldA.get());
+        }
+        REQUIRE(innermostPipeScope() == nullptr);
+        REQUIRE_NO_ERROR(endpoint->putPipe(heldB));
+        REQUIRE_NO_ERROR(endpoint->putPipe(heldA));
     }
 
     SECTION("a worker hammering a put of a C++ driver's pipe never ends it, inside a lane or between lanes (R392's check-then-act)") {
