@@ -9,8 +9,10 @@
  * At runtime the shell arrives through the Module Federation share scope. The
  * tests take the shared library's stand-ins (apps/shared/scripts/stub-shell.cjs)
  * and add what this app draws: its frame and controls as plain elements, and
- * the shell's real Documents, read from source, since the app's tabs are its
- * state. The connected client is the one a test installs on
+ * the shell's real Documents, tab panels and Button, read from source: the
+ * app's tabs are the first's state, and a button that says why it is disabled
+ * is the last's doing. The grid is a stand-in: the real one draws nothing
+ * without a browser. The connected client is the one a test installs on
  * globalThis.__shellTestClient, as in the shared stand-ins. Loaded via
  * `--require`, before tsx resolves the test files.
  */
@@ -35,20 +37,29 @@ const DocTabs = ({ docs, groupId }) => {
 const DocSplitLayout = ({ docs, renderPane }) =>
 	h('div', null, Object.keys(docs.getState().groups).map((id) => h(React.Fragment, { key: id }, renderPane(id))));
 
-/** The shared stand-in button, handing out its element as the real one does. */
-const drawButton = shell.Button;
-const Button = React.forwardRef((props, ref) => React.cloneElement(drawButton(props), { ref }));
+/** The grid as its rows: a click and Enter on one do what they do on the real grid's. */
+const DataGrid = ({ title, columns, data, emptyTitle, onRowClick, onRowActivate }) =>
+	h('div', { role: 'grid', 'aria-label': title }, data.length === 0 ? emptyTitle : data.map((row, i) =>
+		h('div', {
+			key: i,
+			role: 'row',
+			tabIndex: -1,
+			onClick: () => onRowClick?.(row),
+			onKeyDown: (e) => { if (e.key === 'Enter') onRowActivate?.(row); },
+		}, columns.map((c) => h('span', { key: c.field, role: 'gridcell' }, row[c.field])))));
 
 Object.assign(shell, {
-	Button,
 	useShellConnection: () => {
 		const client = globalThis.__shellTestClient ?? null;
 		return { client, isConnected: client !== null };
 	},
 	BxEditAlt: () => h('span', { 'data-icon': 'edit' }),
 	AppLayout: ({ sidebar, children }) => h('div', null, h('nav', null, sidebar), h('main', null, children)),
+	DataGrid,
 	DocSplitLayout,
 	DocTabs,
+	TabControl: ({ menu, onSelect }) =>
+		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
 	SidebarMenu: ({ menu, onSelect }) =>
 		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
 	ConfirmDialog: ({ title, message, confirmLabel, confirmDisabled, onConfirm, onCancel }) =>
@@ -58,7 +69,14 @@ Object.assign(shell, {
 			button('confirm', confirmLabel, onConfirm, confirmDisabled)),
 });
 
-Object.defineProperty(shell, 'Documents', {
+/** The shell modules served from their source, by the name each exports. */
+const REAL = {
+	Button: 'button/Button.tsx',
+	Documents: 'docs/Documents.tsx',
+	TabPanel: 'tab-panel/TabPanel.tsx',
+};
+for (const [name, file] of Object.entries(REAL)) {
 	// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source.
-	get: () => require('../../../packages/shell/src/components/docs/Documents.tsx').Documents,
-});
+	const get = () => require(`../../../packages/shell/src/components/${file}`)[name];
+	Object.defineProperty(shell, name, { get, configurable: true });
+}

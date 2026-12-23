@@ -1,0 +1,120 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * Paging: reading a list from a store one page at a time, and the control that
+ * moves through it.
+ */
+
+import React, { useCallback, useEffect, useState } from 'react';
+import type { CSSProperties } from 'react';
+import { Button, useShellConnection } from 'shell';
+import type { ExplorerClient } from 'shared/explorer';
+
+const styles = {
+	pager: { display: 'flex', alignItems: 'center', gap: 8 } as CSSProperties,
+	range: { fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--rr-text-secondary)' } as CSSProperties,
+};
+
+/** Where a page sits in its list. */
+export interface PagePosition {
+	/** The items before it. */
+	offset: number;
+	/** The items on it. */
+	count: number;
+	/** The items on all pages. */
+	total: number;
+	/** Whether a page follows. */
+	hasMore: boolean;
+}
+
+/** One list, read page by page. */
+export interface PagedRead<T> {
+	isConnected: boolean;
+	/** The last page read; undefined until one is. It stays while the next is read, and when that fails. */
+	page: T | undefined;
+	/** Why the last read failed, or empty. */
+	error: string;
+	reading: boolean;
+	/** Reads the page at an offset. */
+	go: (offset: number) => void;
+	/** Reads the page asked for last once more. */
+	again: () => void;
+}
+
+/**
+ * Reads a list one page at a time: the first when it mounts, another only when
+ * asked, and the same one again after a reconnect. An answer that comes after
+ * a newer request, or after the component is gone, is ignored.
+ *
+ * @param read - Reads the page at an offset; another function reads again at the same offset, so memoize it.
+ * @returns The page and the ways to move.
+ */
+export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) => Promise<T>): PagedRead<T> {
+	const { client, isConnected } = useShellConnection();
+	// A new object is a new request, also for the same offset.
+	const [request, setRequest] = useState({ offset: 0 });
+	const [page, setPage] = useState<T>();
+	const [error, setError] = useState('');
+	const [reading, setReading] = useState(true);
+
+	useEffect(() => {
+		if (!client || !isConnected) return undefined;
+		let current = true;
+		setReading(true);
+		setError('');
+		read(client, request.offset).then(
+			(value) => {
+				if (!current) return;
+				setPage(value);
+				setReading(false);
+			},
+			(err: unknown) => {
+				if (!current) return;
+				setError(err instanceof Error ? err.message : String(err));
+				setReading(false);
+			},
+		);
+		return () => { current = false; };
+	}, [client, isConnected, read, request]);
+
+	const go = useCallback((offset: number) => setRequest({ offset }), []);
+	const again = useCallback(() => setRequest(({ offset }) => ({ offset })), []);
+	return { isConnected, page, error, reading, go, again };
+}
+
+/**
+ * The part of a list a page shows, such as "51–100 of 1,234".
+ *
+ * @param at - Where the page sits.
+ * @returns The range.
+ */
+export function rangeOf({ offset, count, total }: PagePosition): string {
+	// The rows and the total are read one after the other, so a list that grew in between never shows more rows than it counts.
+	const all = Math.max(total, count > 0 ? offset + count : 0).toLocaleString();
+	return count > 0 ? `${(offset + 1).toLocaleString()}–${(offset + count).toLocaleString()} of ${all}` : `0 of ${all}`;
+}
+
+/**
+ * Previous, Next and the range between them. A button that cannot be used
+ * keeps the focus and says why.
+ *
+ * @param props.label - What is paged, as the group's accessible name.
+ * @param props.at - Where the shown page sits.
+ * @param props.size - The items asked for per page.
+ * @param props.reading - Whether a page is being read.
+ * @param props.onGo - Reads the page at an offset.
+ */
+export const Pager: React.FC<{ label: string; at: PagePosition; size: number; reading: boolean; onGo: (offset: number) => void }> = ({ label, at, size, reading, onGo }) => {
+	const back = reading ? 'Loading…' : at.offset === 0 ? 'This is the first page.' : undefined;
+	const forward = reading ? 'Loading…' : at.hasMore ? undefined : 'This is the last page.';
+	return (
+		<div role="group" aria-label={label} style={styles.pager}>
+			<Button small variant="secondary" disabled={!!back} disabledReason={back} onClick={() => onGo(Math.max(0, at.offset - size))}>Previous</Button>
+			<span style={styles.range}>{rangeOf(at)}</span>
+			<Button small variant="secondary" disabled={!!forward} disabledReason={forward} onClick={() => onGo(at.offset + size)}>Next</Button>
+		</div>
+	);
+};

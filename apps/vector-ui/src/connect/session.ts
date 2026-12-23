@@ -29,6 +29,27 @@ export interface VectorStats {
 /** Whether a node's write tools may be called; `unknown` when the node could not be asked. */
 export type WriteAccess = 'writable' | 'read-only' | 'unknown';
 
+/** One document of a store, as `list_documents` answers it. A type, not an interface, so the grid takes it as a row. */
+export type VectorDocument = {
+	object_id: string;
+	/** The path it was stored under, or null. */
+	parent: string | null;
+	chunk_count: number;
+};
+
+/** One page of a store's documents, in the order of their object ids. */
+export interface DocumentPage {
+	documents: VectorDocument[];
+	/** The documents on all pages. */
+	total: number;
+	offset: number;
+	/** Whether a page follows this one. */
+	has_more: boolean;
+}
+
+/** The documents asked for per page. */
+export const DOCUMENTS_PER_PAGE = 100;
+
 /** A tool's refusal. */
 interface Refusal {
 	success: boolean;
@@ -37,6 +58,14 @@ interface Refusal {
 
 /** How the server says a node offers no tool of the called name. */
 const NO_SUCH_TOOL = /^No handler found for tool/;
+
+/**
+ * Whether a call failed because the node offers no tool of that name.
+ *
+ * @param err - What the call threw.
+ * @returns Whether it did.
+ */
+const isNoSuchTool = (err: unknown): boolean => NO_SUCH_TOOL.test(err instanceof Error ? err.message : '');
 
 /**
  * The session of a connection's node.
@@ -69,13 +98,38 @@ export async function readStats(client: ExplorerClient, conn: SavedVectorConnect
 	try {
 		answer = await sessionFor(client, conn).invoke('stats', {});
 	} catch (err) {
-		if (!NO_SUCH_TOOL.test(err instanceof Error ? err.message : '')) throw err;
+		if (!isNoSuchTool(err)) throw err;
 		throw new Error('This node offers no stats tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.');
 	}
 	// A tool's own refusal comes back as a value, not as a thrown call.
 	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
 	// A node that says nothing of documents does not list them.
 	return { ...answer, document_count: answer.document_count ?? null };
+}
+
+/**
+ * Reads one page of a connection's documents. This is the only place that says
+ * how a page is asked for.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param offset - The documents before the page.
+ * @returns The page, or null when the store does not list documents.
+ * @throws The node's sentence when it refuses, or the call's own error.
+ */
+export async function readDocuments(client: ExplorerClient, conn: SavedVectorConnection, offset: number): Promise<DocumentPage | null> {
+	let answer: DocumentPage & Refusal;
+	try {
+		answer = await sessionFor(client, conn).invoke('list_documents', { offset, limit: DOCUMENTS_PER_PAGE });
+	} catch (err) {
+		if (!isNoSuchTool(err)) throw err;
+		// A store that cannot list offers no such tool, and neither does a node whose tools are off: `stats` tells which.
+		if ((await readStats(client, conn)).document_count === null) return null;
+		throw err;
+	}
+	if (answer.success) return answer;
+	if (answer.error?.includes('does not list documents')) return null;
+	throw new Error(answer.error || 'The store refused the call.');
 }
 
 /**
