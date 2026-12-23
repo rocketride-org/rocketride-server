@@ -11,6 +11,7 @@
  * store, kept in the user's server store. A record holds no secret.
  */
 
+import { useSyncExternalStore } from 'react';
 import { createSavedConnectionsStore, endpointFromChoice } from 'shared/explorer';
 import type { SavedConnectionBase } from 'shared/explorer';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
@@ -46,13 +47,49 @@ const store = createSavedConnectionsStore<SavedVectorConnection>({
 
 /** Reads the list from the connected server's user store and takes ownership of it. */
 export const loadSavedConnections = store.load;
-/** Resets the store on app unmount. */
-export const resetSavedConnections = store.reset;
 /** Inserts or replaces a connection by id; resolves once the write landed, rejects when it failed. */
 export const upsertSavedConnection = store.upsert;
-/** Removes a connection by id; resolves once the write landed, rejects with the list unchanged when it failed. */
-export const deleteSavedConnection = store.remove;
 /** Subscribes to the list. */
 export const useSavedConnections = store.useList;
 /** Subscribes to the list's load status. */
 export const useSavedConnectionsStatus = store.useStatus;
+
+/** The deletes on their way, by connection id. Replaced, never changed, so a subscriber sees each change. */
+let deletes: ReadonlyMap<string, Promise<void>> = new Map();
+const deletesListeners = new Set<() => void>();
+
+/** Replaces the deletes on their way and tells the subscribers. */
+function setDeletes(next: ReadonlyMap<string, Promise<void>>): void {
+	deletes = next;
+	for (const listener of deletesListeners) listener();
+}
+
+/**
+ * Removes a connection. A delete already on its way is not sent again.
+ *
+ * @param id - The connection's id.
+ * @returns Resolves once the write landed; rejects, with the list unchanged, when it failed.
+ */
+export function deleteSavedConnection(id: string): Promise<void> {
+	const sent = deletes.get(id);
+	if (sent) return sent;
+	const written = store.remove(id).finally(() => {
+		if (deletes.get(id) === written) setDeletes(new Map([...deletes].filter(([other]) => other !== id)));
+	});
+	setDeletes(new Map(deletes).set(id, written));
+	return written;
+}
+
+const subscribeDeletes = (listener: () => void): (() => void) => {
+	deletesListeners.add(listener);
+	return () => { deletesListeners.delete(listener); };
+};
+
+/** Subscribes to the deletes on their way, by connection id. */
+export const useDeletingConnections = (): ReadonlyMap<string, unknown> => useSyncExternalStore(subscribeDeletes, () => deletes);
+
+/** Resets the store on app unmount. */
+export function resetSavedConnections(): void {
+	store.reset();
+	setDeletes(new Map());
+}

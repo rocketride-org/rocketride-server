@@ -25,8 +25,9 @@ store, are not offered. A blank name takes the node's. If the save
 fails, the page stays open and says why.
 
 The buttons on a row edit or delete the connection; deleting asks first, and
-never touches the store. If the delete fails, the dialog says why and the
-connection stays in the list with its tab open.
+never touches the store. If the delete fails, the connection stays in the list
+with its tab open, and the dialog says why, or the sidebar does if you closed
+the dialog. A connection cannot be saved while it is being deleted.
 
 A connection is a name, the pipeline's address and the store node's id. It
 holds no secret. The list is saved per user on the server you are connected

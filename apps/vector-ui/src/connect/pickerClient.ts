@@ -26,9 +26,9 @@ export function pickerClient(client: IPipePickerClient): IPipePickerClient {
 		async interfaces(address) {
 			const answer = await client.interfaces(address);
 			const interfaces = Object.fromEntries(
-				Object.entries(answer.interfaces).map(([at, byClass]) => {
-					const tools = new Set(byClass[TOOL_CLASS_TYPE]?.map((node) => node.nodeId));
-					return [at, { ...byClass, [STORE_CLASS_TYPE]: (byClass[STORE_CLASS_TYPE] ?? []).filter((node) => tools.has(node.nodeId)) }];
+				Object.entries(answer?.interfaces ?? {}).map(([at, byClass]) => {
+					const tools = new Set(byClass?.[TOOL_CLASS_TYPE]?.map((node) => node.nodeId));
+					return [at, { ...byClass, [STORE_CLASS_TYPE]: (byClass?.[STORE_CLASS_TYPE] ?? []).filter((node) => tools.has(node.nodeId)) }];
 				}),
 			);
 			return { ...answer, interfaces };

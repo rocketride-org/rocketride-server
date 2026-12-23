@@ -15,6 +15,6 @@ export { readStats, readWriteAccess } from './session';
 export type { VectorStats, WriteAccess } from './session';
 export {
 	connectionFromChoice, deleteSavedConnection, loadSavedConnections,
-	resetSavedConnections, upsertSavedConnection, useSavedConnections, useSavedConnectionsStatus,
+	resetSavedConnections, upsertSavedConnection, useDeletingConnections, useSavedConnections, useSavedConnectionsStatus,
 } from './savedConnections';
 export type { SavedVectorConnection } from './savedConnections';

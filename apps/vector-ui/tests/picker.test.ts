@@ -30,6 +30,13 @@ describe('the picker', () => {
 		assert.deepEqual(offered.map((n) => [n.address, n.nodeId]), [['acme.kb', 'rrvector_1'], ['acme.kb', 'rrvector_2']]);
 	});
 
+	it('an answer that lists no interfaces offers no node', async () => {
+		for (const answer of [{}, { interfaces: null }, { interfaces: { 'acme.kb': null } }, null]) {
+			const client = { interfaces: async () => answer } as unknown as IPipePickerClient;
+			assert.deepEqual(interfaceNodes(await pickerClient(client).interfaces('acme.kb'), STORE_CLASS_TYPE), []);
+		}
+	});
+
 	it('choosing a store node yields {address, storeNodeId}', () => {
 		const choice = { address: 'acme.kb', nodeId: 'rrvector_2', nodeName: 'Questions', pipeName: 'Knowledge base' };
 		assert.deepEqual(connectionFromChoice(choice, 'v1', '  '), { id: 'v1', name: 'Questions', address: 'acme.kb', storeNodeId: 'rrvector_2' });
