@@ -287,7 +287,10 @@ def test_render_joins_the_stored_chunks_in_chunk_order(store_env):
 
 
 def test_render_sends_one_text_per_window_of_chunk_ids(store_env):
-    """A document longer than renderChunkSize is sent window by window, with nothing lost or sent twice."""
+    """A document longer than renderChunkSize is sent window by window, with nothing lost or sent twice.
+
+    That holds for contiguous chunk ids, as here: a window with a missing id is the last one sent.
+    """
     store, _, _ = store_env
     store.addChunks([_doc('a', chunk_id, f'{chunk_id};') for chunk_id in (4, 1, 3, 0, 2)])
     store.renderChunkSize = 2

@@ -27,7 +27,8 @@ Tests for ai.doors.vector: the vector door's backend (R7).
 The SQLite backend runs for real on a file under ``tmp_path``. The Postgres
 one runs against a live PostgreSQL with pgvector (``RR_TEST_PG_DSN``) and is
 skipped without it; its statements are checked against ``pgvector_store.py``'s
-SEARCH_SQL, and its table layout against store_postgres's. The SQL cases of the nodes' live suites
+SEARCH_SQL, and its table layout against store_postgres's in
+``nodes/test/store_postgres/test_table_layout.py``. The SQL cases of the nodes' live suites
 (``test_vector_store_writes_live.py``, ``test_vector_store_listing_live.py``,
 ``test_pgvector_search_live.py``), which no longer run against
 rocketride_vector, are here: their behaviour on both backends.
@@ -2264,19 +2265,6 @@ def test_pg_search_statements_are_pgvector_stores():
             )
             assert statement != SEARCH_SQL[key]
         assert PG_SQL[key] == statement, key
-
-
-def test_pg_door_and_store_postgres_keep_one_table_layout():
-    # A collection the node built is read by the door unchanged, and the other way round: the create statement, the
-    # chunk columns and the order the DDL declares them in are the node's (the door's other statements stay free)
-    node = pytest.importorskip('nodes.store_postgres.postgres', reason='the nodes tree is not on the path')
-
-    assert PG_SQL['create_collection'] == node.SQL_QUERIES['create_collection']
-    assert vector.CHUNK_COLUMNS == node.CHUNK_COLUMNS
-    # 'CREATE TABLE IF NOT EXISTS {collection} (id bigserial PRIMARY KEY, content text, ..., embedding vector({n}));'
-    body = node.SQL_QUERIES['create_collection'].split('{collection} (', 1)[1].rsplit(');', 1)[0]
-    declared = tuple(column.split()[0] for column in body.split(', '))
-    assert declared == ('id',) + node.CHUNK_COLUMNS
 
 
 @pytest.mark.parametrize(
