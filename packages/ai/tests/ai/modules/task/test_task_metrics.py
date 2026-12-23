@@ -6760,6 +6760,61 @@ def test_a_version_that_ran_after_the_last_sample_pays_none_of_it(fake_psutil, m
     assert _split(tm) == ({1: pytest.approx(0.05), 2: pytest.approx(0.05)} if sampled else {1: pytest.approx(0.1)})
 
 
+def test_time_that_passes_while_a_report_works_out_its_charges_stays_for_the_next(fake_psutil, monkeypatch):
+    """The clock moves between the report's read and its commit: control and version keep the same time."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    clock = _monotonic(monkeypatch)
+    one = _usage(1, version=1)
+    tm.open_binding(key, one)
+    first = tm.request_began(key, one)
+    clock.now += 0.1
+    tm.open_binding(key, _usage(2, version=2))
+    bounded = tm._bounded
+
+    def slow(*args, **kwargs):
+        clock.now += 0.2
+        return bounded(*args, **kwargs)
+
+    tm._bounded = slow
+    _busy_cpu(tm, 100.0)
+    _report(tm, monkeypatch)
+    tm._bounded = bounded
+    tm.request_ended(key, first)
+    record = tm._in_flight[key]
+    assert record.window_ms == pytest.approx(200.0)
+    assert record.versions[first].window_ms == pytest.approx(200.0)
+    _busy_cpu(tm, 100.0)
+    _report(tm, monkeypatch)
+    assert set(_split(tm)) == {1}, 'version 2 answered nothing, so it pays nothing'
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_begins_while_a_sample_is_read_is_not_measured_by_it(fake_psutil, monkeypatch):
+    """The final sample's reading is awaited; the time of a frame sent meanwhile is not time it measured."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    clock = _monotonic(monkeypatch)
+    one, two = _usage(1, version=1), _usage(2, version=2)
+    tm.open_binding(key, one)
+    first = tm.request_began(key, one)
+    clock.now += 0.1
+    tm.request_ended(key, first)
+    tm._last_sample_time = 1.0
+
+    async def read_slowly(_read):
+        tm.open_binding(key, two)
+        read_slowly.served = tm.request_began(key, two)
+        clock.now += 0.3
+
+    monkeypatch.setattr(task_metrics.asyncio, 'to_thread', read_slowly)
+    tm._apply_process_tree = lambda tree: True
+    await tm._final_sample()
+    record = tm._in_flight[key]
+    tm._advance(record, clock.now)
+    assert record.versions[first].measured_ms == pytest.approx(100.0)
+    assert record.versions[read_slowly.served].measured_ms == 0.0
+    assert (record.measured_ms, record.window_ms) == (pytest.approx(100.0), pytest.approx(400.0))
+
+
 @pytest.mark.asyncio
 async def test_a_run_removed_before_its_first_report_still_names_its_publication(fake_psutil, mock_billing_rates):
     """The control is registered when monitoring starts, and gone by the only report."""

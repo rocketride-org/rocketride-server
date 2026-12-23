@@ -13,7 +13,7 @@ export const REDACTED = '[redacted]';
  * Field names whose string value is a credential whatever it looks like. A plain `token` is not one of them: in this
  * codebase it is most often a run's control id, which a trace needs; a key stored under it is caught by its value.
  */
-const SECRET_KEY = /^(user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key)$/i;
+const SECRET_KEY = /^(user[-_]?token|(?:x[-_])?(?:access|auth|refresh|id)[-_]?token|(?:x[-_])?api[-_]?key|auth|(?:proxy[-_])?authorization|password|passphrase|credential|secret|client[-_]?secret|code[-_]?verifier|private[-_]?key)$/i;
 
 /**
  * A named string field of JSON written as text, up to the quote that opens its value; nested JSON's quotes carry
@@ -31,6 +31,9 @@ const ERROR_FIELDS = ['name', 'message', 'stack', 'cause'];
 const SECRET_TEXT: Array<[RegExp, string]> = [
 	[/\brr_[A-Za-z0-9_-]{8,}/g, `rr_${REDACTED}`],
 	[/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g, REDACTED],
+	// Of any length after its header's name or as the whole text; elsewhere a short word after `basic` is prose
+	[/(\bauthorization["'\\\s:=]+(?:Bearer|Basic)\s+)[^\s"'\\,;[]+/gi, `$1${REDACTED}`],
+	[/^(\s*(?:Bearer|Basic)\s+)[^\s[]+(\s*)$/i, `$1${REDACTED}$2`],
 	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
 ];
 

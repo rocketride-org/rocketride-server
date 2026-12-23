@@ -1656,7 +1656,28 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
         return busy
 
-    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None) -> None:
+    def _in_flight_mark(self) -> Dict[str, Tuple[float, Dict[Tuple[Any, ...], float]]]:
+        """
+        The in-flight time so far, taken at a sample's end: what that sample measures the CPU of.
+
+        Returns:
+            Per control key, its ``window_ms`` and its versions' ``window_ms``.
+        """
+        mark: Dict[str, Tuple[float, Dict[Tuple[Any, ...], float]]] = {}
+        if not self._in_flight:
+            return mark
+        now = time.monotonic()
+        for key, record in self._in_flight.items():
+            self._advance(record, now)
+            mark[key] = (record.window_ms, {served: version.window_ms for served, version in record.versions.items()})
+        return mark
+
+    def _accumulate_sample(
+        self,
+        interval: float,
+        busy: Optional[bool] = None,
+        mark: Optional[Dict[str, Tuple[float, Dict[Tuple[Any, ...], float]]]] = None,
+    ) -> None:
         """
         Accumulate current sample into totals.
 
@@ -1681,6 +1702,8 @@ class TaskMetrics:
                 sample's end (``_take_busy``) and awaited its reading afterwards:
                 a request that began during the read is the next sample's. None
                 takes it now, for a caller that awaited nothing since the end.
+            mark: The in-flight time at the sample's end (``_in_flight_mark``), taken when ``busy`` was; None takes
+                it now.
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
@@ -1689,14 +1712,17 @@ class TaskMetrics:
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         if busy is None:
             busy = self._take_busy()
-        # The in-flight time so far is time this sample measured the CPU of
-        if self._in_flight:
-            now = time.monotonic()
-            for record in self._in_flight.values():
-                self._advance(record, now)
-                record.measured_ms = record.window_ms
-                for version in record.versions.values():
-                    version.measured_ms = version.window_ms
+        # The in-flight time up to the sample's end is time it measured the CPU of; a request that began while
+        # the reading was awaited is not in it
+        for key, (window_ms, versions) in (self._in_flight_mark() if mark is None else mark).items():
+            record = self._in_flight.get(key)
+            if record is None:
+                continue
+            record.measured_ms = min(window_ms, record.window_ms)
+            for served, version_ms in versions.items():
+                version = record.versions.get(served)
+                if version is not None:
+                    version.measured_ms = min(version_ms, version.window_ms)
         self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
@@ -2052,7 +2078,9 @@ class TaskMetrics:
                 version.window_ms += elapsed_ms
         record.since = now
 
-    def _read_window(self) -> Tuple[Dict[str, float], Dict[str, int]]:
+    def _read_window(
+        self,
+    ) -> Tuple[Dict[str, float], Dict[str, int], Dict[str, Dict[Tuple[Any, ...], float]]]:
         """
         Each control's in-flight milliseconds and admitted bindings since the last report, read but not yet taken.
 
@@ -2063,22 +2091,30 @@ class TaskMetrics:
         window was measured after it.
 
         Returns:
-            ``(in_flight_ms, requests)`` by control key, each holding only the
-            controls with a positive figure.
+            ``(in_flight_ms, requests, version_ms)`` by control key, the first two holding only the
+            controls with a positive figure; ``version_ms`` is each version's part of the in-flight time.
         """
         now = time.monotonic()
         in_flight_ms: Dict[str, float] = {}
         requests: Dict[str, int] = {}
+        version_ms: Dict[str, Dict[Tuple[Any, ...], float]] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
+            version_ms[key] = {served: self._read_ms(version) for served, version in record.versions.items()}
             window_ms = self._read_ms(record)
             if window_ms > 0:
                 in_flight_ms[key] = window_ms
             if record.requests > 0:
                 requests[key] = record.requests
-        return in_flight_ms, requests
+        return in_flight_ms, requests, version_ms
 
-    def _take_window(self, busy_ms: float, in_flight_ms: Dict[str, float], requests: Dict[str, int]) -> None:
+    def _take_window(
+        self,
+        busy_ms: float,
+        in_flight_ms: Dict[str, float],
+        requests: Dict[str, int],
+        version_ms: Dict[str, Dict[Tuple[Any, ...], float]],
+    ) -> None:
         """
         Take what ``_read_window`` read, and the window's busy CPU, off the running figures.
 
@@ -2088,6 +2124,7 @@ class TaskMetrics:
             busy_ms: The busy CPU the report charges.
             in_flight_ms: The in-flight milliseconds it read.
             requests: The admitted bindings it read.
+            version_ms: The versions' in-flight milliseconds it read.
         """
         self._busy_cpu_ms = max(0.0, self._busy_cpu_ms - busy_ms)
         self._idle_cpu_ms = 0.0
@@ -2095,9 +2132,10 @@ class TaskMetrics:
             record.window_ms = max(0.0, record.window_ms - in_flight_ms.get(key, 0.0))
             record.measured_ms = max(0.0, record.measured_ms - in_flight_ms.get(key, 0.0))
             record.requests = max(0, record.requests - requests.get(key, 0))
+            read = version_ms.get(key, {})
             for served, version in list(record.versions.items()):
-                version.window_ms = max(0.0, version.window_ms - self._read_ms(version))
-                version.measured_ms = 0.0
+                version.window_ms = max(0.0, version.window_ms - read.get(served, 0.0))
+                version.measured_ms = max(0.0, version.measured_ms - read.get(served, 0.0))
                 if version.in_flight <= 0 and version.window_ms <= 0:
                     del record.versions[served]
 
@@ -2736,7 +2774,7 @@ class TaskMetrics:
         def commit_window() -> None:
             # The window and what each control has seen of it, taken together; the
             # weights of the trees given up since the last split are this window's alone
-            self._take_window(busy_ms, in_flight_ms, requests)
+            self._take_window(busy_ms, in_flight_ms, requests, version_read)
             for tally, now in tally_seen:
                 tally.seen = now
             self._given_up_weights.clear()
@@ -2746,7 +2784,7 @@ class TaskMetrics:
         # server's own records: read now, taken below once the charges are
         # worked out
         busy_ms = self._busy_cpu_ms
-        in_flight_ms, requests = self._read_window()
+        in_flight_ms, requests, version_read = self._read_window()
         # A control the server admitted a binding for, or forwarded a frame
         # of, is known by its own attribution, though none of its trees has
         # reached a snapshot yet
@@ -3257,9 +3295,9 @@ class TaskMetrics:
                 # event loop for about 12 ms a sample. Other tasks run during the read, so whether
                 # the sample was busy is taken first: a request that begins during the read is the
                 # next sample's, not this one's
-                tree = None
+                tree = mark = None
                 if self._sampler is None:
-                    busy = self._take_busy()
+                    busy, mark = self._take_busy(), self._in_flight_mark()
                     try:
                         tree = await asyncio.to_thread(self._read_process_tree)
                     except asyncio.CancelledError:
@@ -3285,7 +3323,7 @@ class TaskMetrics:
                     # during the wait or the read: only the time after it is billed
                     billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
-                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy)
+                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy, mark)
                         busy = None
                     elif reading is not None:
                         # Shown and kept in the peaks only: whether a request was in
@@ -4244,10 +4282,10 @@ class TaskMetrics:
                 self._accumulate_sample(interval)
                 return
             # As in the loop: whether the sample was busy is taken before the read is awaited
-            busy = self._take_busy()
+            busy, mark = self._take_busy(), self._in_flight_mark()
             if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
                 return
-            self._accumulate_sample(interval, busy)
+            self._accumulate_sample(interval, busy, mark)
         except Exception as e:
             # The final report still runs on what was sampled before
             debug(f'[TaskMetrics] The final sample failed: {e}')

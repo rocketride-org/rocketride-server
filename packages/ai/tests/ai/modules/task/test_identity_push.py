@@ -368,6 +368,27 @@ async def test_a_connection_that_only_listens_is_signed_out_when_its_key_expires
 
 
 @pytest.mark.asyncio
+async def test_an_expired_key_gets_no_event_while_its_sign_out_waits_for_a_sign_in(monkeypatch):
+    """A sign-in under way holds the session lock the sign-out needs; events stop without it, answers do not."""
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() + 3600
+    conn = _connected(server, held)
+    prepared = SimpleNamespace(control=None, control_id='', event_name='apaext_task', body={})
+    await conn.send_event('apaext_task', body={})
+    await conn.send_prepared_event(prepared)
+    assert conn._transport.send.await_count == 2
+
+    async with conn._session_lock:
+        held.credentialExpiresAt = time.time() - 1
+        await conn.send_event('apaext_task', body={})
+        await conn.send_prepared_event(prepared)
+        assert conn._transport.send.await_count == 2
+        await conn.send(conn.build_response({'type': 'request', 'seq': 1, 'command': 'auth'}, body={}))
+        assert conn._transport.send.await_count == 3
+
+
+@pytest.mark.asyncio
 async def test_a_key_with_no_expiry_or_a_later_one_is_left_alone(monkeypatch):
     server, _service, _store = _server_with(monkeypatch, None)
     for ends in (None, time.time() + 3600):

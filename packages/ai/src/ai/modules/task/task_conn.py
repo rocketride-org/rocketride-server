@@ -584,6 +584,10 @@ class TaskConn(
                         await transport.send_text_raw(text)
                         return
 
+        # An expired key's events stop at once, while its sign-out waits for a new sign-in under way
+        if isinstance(message, dict) and message.get('type') == 'event' and self._credential_expired():
+            return
+
         # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
         # is the last check, for a path that does not; the message is the same object when it holds none
         message = run_log_seal.backstop(message)
@@ -600,6 +604,8 @@ class TaskConn(
         Falls back to ``send_event()`` whenever debug protocol logging is active,
         the transport lacks ``send_text_raw``, or a test overrode ``send``/``send_event``.
         """
+        if self._credential_expired():
+            return
         transport = getattr(self, '_transport', None)
         debug_on = getattr(transport, '_debug_protocol_on', None)
         if (
@@ -991,7 +997,7 @@ class TaskConn(
 
     def _credential_expired(self) -> bool:
         """Whether the credential this session authenticated with has passed its expiry."""
-        ends = getattr(self._account_info, 'credentialExpiresAt', None)
+        ends = getattr(getattr(self, '_account_info', None), 'credentialExpiresAt', None)
         return ends is not None and time.time() >= ends
 
     def _watch_expiry(self) -> None:

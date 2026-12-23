@@ -65,3 +65,13 @@ test('an error is shown as its fields without the key they quote, and the error 
 	assert.deepEqual([out.error.name, out.error.apiKey, out.error.code], ['Error', REDACTED, 401]);
 	assert.ok(err.message.includes(KEY));
 });
+
+test('an API key header goes, in an object and in JSON text, and so does a short credential after its scheme', () => {
+	const headers = { 'x-api-key': 'plain', 'Api-Key': 'plain', 'Proxy-Authorization': 'Basic dTpw', accept: '*/*' };
+	const safe = { 'x-api-key': REDACTED, 'Api-Key': REDACTED, 'Proxy-Authorization': REDACTED, accept: '*/*' };
+	assert.deepEqual(redactPayload({ headers }), { headers: safe });
+	assert.equal(redactPayload(JSON.stringify({ headers })), JSON.stringify({ headers: safe }));
+	assert.equal(redactPayload('GET / with Authorization: Basic dTpw and more'), `GET / with Authorization: Basic ${REDACTED} and more`);
+	assert.deepEqual(redactPayload({ header: 'Basic dTpw', other: 'Bearer abc' }), { header: `Basic ${REDACTED}`, other: `Bearer ${REDACTED}` });
+	assert.equal(redactPayload('the Basic plan is on'), 'the Basic plan is on');
+});
