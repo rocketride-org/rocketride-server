@@ -776,15 +776,17 @@ class TestTools:
         assert 'stripe_customer_id' not in json.dumps(res)
         assert seen[0].url.params['search'] == 'Ac'
         assert seen[0].url.params['domains'] == 'acme.test'
-        assert seen[0].url.params['limit'] == '10'
+        assert seen[0].url.params['limit'] == str(wc.MAX_LIMIT)
         assert len(seen) == 2
 
     def test_organizations_list_scoped_pagination_scans_past_disallowed_page_and_uses_allowed_cursor(self):
         seen_cursors: List[str | None] = []
+        seen_limits: List[str | None] = []
 
         def handler(req: httpx.Request) -> httpx.Response:
             cursor = req.url.params.get('after')
             seen_cursors.append(cursor)
+            seen_limits.append(req.url.params.get('limit'))
             if cursor is None:
                 return httpx.Response(
                     200,
@@ -811,6 +813,7 @@ class TestTools:
             http_client.close()
 
         assert seen_cursors == [None, 'org_x']
+        assert seen_limits == [str(wc.MAX_LIMIT), str(wc.MAX_LIMIT)]
         assert res == {
             'success': True,
             'organizations': [{'id': 'org_1', 'name': 'Allowed 1', 'domains': ['acme.test']}],

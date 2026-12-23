@@ -675,6 +675,9 @@ class WorkOSClient:
         collected: List[Tuple[Dict[str, Any], Optional[str], Optional[str]]] = []
         cursor: Optional[str] = params.get('after')
         base_params = {k: v for k, v in params.items() if k != 'after'}
+        # Scan upstream with MAX_LIMIT so small caller limits (e.g. limit=1) do
+        # not exhaust the 10-page budget after only 10 upstream records.
+        base_params['limit'] = MAX_LIMIT
 
         for _ in range(max_pages):
             page_params = dict(base_params)
