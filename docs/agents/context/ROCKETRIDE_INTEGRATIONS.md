@@ -147,13 +147,17 @@ environment variables. Full reference: https://docs.rocketride.ai/connect/mcp/st
 | `ROCKETRIDE_AUTH` | Yes* | API key / auth token |
 | `ROCKETRIDE_APIKEY` | Yes* | Accepted as an alternative to `ROCKETRIDE_AUTH` |
 | `MCP_API_KEY` | SSE variant only: optional on localhost, required on any other bind | Bearer token for the SSE server |
+| `MCP_ALLOWED_DIR` | SSE variant only: required to enable `run_pipeline` | Directory that `run_pipeline` may read from (disabled when unset) |
 
 *One of `ROCKETRIDE_AUTH` / `ROCKETRIDE_APIKEY` must be set.
 
 Claude Code: `claude mcp add rocketride -e ROCKETRIDE_URI=ws://localhost:5565 -e ROCKETRIDE_APIKEY=<key> -- rocketride-mcp`.
 
 The HTTP/SSE variant is `rocketride-mcp-sse --host <host> --port <port>` (install with
-`pip install 'rocketride-mcp[sse]'`). Each tool is named from the top-level `name` of its
+`pip install 'rocketride-mcp[sse]'`). Its `run_pipeline` tool is disabled unless
+`MCP_ALLOWED_DIR` is set; every `MCP_API_KEY` holder can read any readable file inside that
+directory (symlinks are resolved and paths outside it are rejected), so point it at a
+dedicated input directory without `.env` files or secrets. Each tool is named from the top-level `name` of its
 pipeline (falling back to the source component id) and described by the top-level
 `description`.
 

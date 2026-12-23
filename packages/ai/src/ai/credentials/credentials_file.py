@@ -116,6 +116,7 @@ import errno
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import stat
@@ -168,6 +169,8 @@ else:
 
 _T = TypeVar('_T')
 
+_log = logging.getLogger(__name__)
+
 #: The file format this module reads and writes.
 FILE_VERSION = 1
 
@@ -213,9 +216,8 @@ _REPLACE_PAUSE_SECS = 0.05
 # cannot open a folder to flush it (NTFS journals the rename itself)
 _DIRECTORY_FSYNC = os.name != 'nt'
 
-# How long a writer waits for another writer's lock before giving up (Windows;
-# POSIX flock waits for as long as it takes, and is let go when its holder dies)
-_LOCK_WAIT_SECS = 30.0
+# How long a writer waits for another writer's lock before giving up
+_LOCK_WAIT_SECS = 10.0
 _LOCK_PAUSE_SECS = 0.01
 
 # (identity, modification time, size) of a file as it was read
@@ -981,7 +983,8 @@ def _exclusive(lock_path: str, path: str, *, blocking: bool = True) -> Iterator[
     Args:
         lock_path: The lock file, made if it is missing.
         path: The keyring file, for messages.
-        blocking: Wait for another writer when True; fail immediately when False.
+        blocking: Wait up to ``_LOCK_WAIT_SECS`` for another writer when True;
+            fail immediately when False.
 
     Yields:
         Nothing; the lock is held until the block ends.
@@ -995,24 +998,25 @@ def _exclusive(lock_path: str, path: str, *, blocking: bool = True) -> Iterator[
     except OSError as e:
         raise CredentialsFileError(f'The keyring file {path} cannot be locked for writing') from e
     try:
-        if os.name == 'nt':
-            # Byte 0 of the lock file, whether or not it has one. msvcrt's own
-            # blocking mode retries only once a second, so poll instead
-            deadline = time.monotonic() + _LOCK_WAIT_SECS
-            while True:
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if not blocking or time.monotonic() >= deadline:
-                        raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
-                    time.sleep(_LOCK_PAUSE_SECS)
-        else:
-            flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + _LOCK_WAIT_SECS
+        while True:
             try:
-                fcntl.flock(fd, flags)
-            except OSError:
-                raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
+                if os.name == 'nt':
+                    # Byte 0 of the lock file, whether or not it has one. msvcrt's own
+                    # blocking mode retries only once a second, so poll instead
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if os.name != 'nt' and e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise CredentialsFileError(f'The keyring file {path} cannot be locked for writing') from e
+                if not blocking:
+                    raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
+                if time.monotonic() >= deadline:
+                    _log.warning('The keyring file %s is locked by another writer after %gs', path, _LOCK_WAIT_SECS)
+                    raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
+                time.sleep(_LOCK_PAUSE_SECS)
         try:
             yield
         finally:
@@ -1857,12 +1861,12 @@ class FileKeyringBackend:
                 is unknown.
             Exception: Whatever ``change`` raised; nothing was written.
         """
-        with self._lock:
-            try:
-                os.makedirs(os.path.dirname(self._path), mode=0o700, exist_ok=True)
-            except OSError as e:
-                raise CredentialsFileError(f'The folder of the keyring file {self._path} cannot be made') from e
-            with _exclusive(self._lock_path, self._path):
+        try:
+            os.makedirs(os.path.dirname(self._path), mode=0o700, exist_ok=True)
+        except OSError as e:
+            raise CredentialsFileError(f'The folder of the keyring file {self._path} cannot be made') from e
+        with _exclusive(self._lock_path, self._path):
+            with self._lock:
                 # From disk, never the cache: another process may have written since the last read
                 doc, _ = self._read()
                 new_doc, result = change(doc)

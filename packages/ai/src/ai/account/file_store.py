@@ -1344,6 +1344,8 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # Non-None once a write_chunk fails or is cancelled; prevents close_write or teardown from committing partial data.
+    write_error: Optional[str] = None
     # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
     # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
     # discarded write; whichever comes second finds the handle as the first left it
@@ -1514,9 +1516,15 @@ class FileStore:
         async with handle.lock:
             # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                raise StorageError(f'Write handle already failed ({handle.write_error}); cannot write further chunks')
 
             # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
-            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            try:
+                written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            except BaseException as exc:
+                handle.write_error = str(exc) or type(exc).__name__
+                raise
             handle.bytes_written += written
             return written
 
@@ -1540,6 +1548,16 @@ class FileStore:
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
         async with handle.lock:
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                try:
+                    await run_to_end(self._store.discard_write(handle.path, handle.context))
+                except StorageError as e:
+                    raise StorageError(
+                        f'Write failed earlier ({handle.write_error}); discard also failed (file untouched): {e}'
+                    ) from e
+                finally:
+                    self._release_handle(handle)
+                raise StorageError(f'Write failed earlier ({handle.write_error}); handle discarded without committing')
             try:
                 await run_to_end(self._store.close_write(handle.path, handle.context))
             except StorageError as e:

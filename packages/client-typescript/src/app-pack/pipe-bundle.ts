@@ -46,6 +46,7 @@ import { refuseUnsafeIntegers } from '../client/json-integers.js';
 import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub, pipeStoreFiles, validateStoreBlock } from '../client/pipe-store.js';
 import type { PipeStoreBlock } from '../client/pipe-store.js';
 import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
+import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 import { MAX_ICON_BYTES, MAX_README_IMAGE_BYTES } from './scan.js';
 
 // =============================================================================
@@ -111,15 +112,21 @@ const PIPE_ID_RE = /^[A-Za-z0-9_-]+$/;
  */
 function readContained(pipeDir: string, rel: string, cap: number): Buffer {
 	if (rel.split('/')[0] === '..') throw new Error(`${rel} resolves outside the pipe file's directory`);
+	if (isEnvFile(rel)) throw new Error(envFileRefusal(rel));
 	const root = fs.realpathSync(pipeDir);
 	const abs = path.join(pipeDir, ...rel.split('/'));
 	if (!fs.existsSync(abs)) throw new Error(`${rel} does not exist beside the pipe`);
 	const real = fs.realpathSync(abs);
 	if (!real.startsWith(root + path.sep)) throw new Error(`${rel} resolves outside the pipe file's directory`);
+	const realRel = path.relative(root, real).split(path.sep).join('/');
+	if (isEnvFile(realRel)) throw new Error(envFileRefusal(realRel));
 	const stat = fs.statSync(real);
 	if (!stat.isFile()) throw new Error(`${rel} is not a file`);
 	if (stat.size > cap) throw new Error(`${rel} exceeds ${cap} bytes`);
-	return fs.readFileSync(real);
+	const data = fs.readFileSync(real);
+	const npmrcName = isNpmrcFile(realRel) ? realRel : isNpmrcFile(rel) ? rel : undefined;
+	if (npmrcName !== undefined && npmrcHoldsToken(data)) throw new Error(npmrcTokenRefusal(npmrcName));
+	return data;
 }
 
 /**

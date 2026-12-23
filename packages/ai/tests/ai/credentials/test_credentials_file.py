@@ -36,6 +36,7 @@ from __future__ import annotations
 import base64
 import errno
 import json
+import logging
 import os
 import sys
 import threading
@@ -910,6 +911,88 @@ def test_two_writers_lose_nothing(path):
     for account in accounts:
         prefix, n = account.name.split('-')
         assert reader.secret(account.id) == _sealed(f'{prefix}-secret-{n}')
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX flock')
+def test_a_held_write_lock_fails_after_the_wait_and_logs(ring, path, monkeypatch, caplog):
+    import fcntl
+
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 0.05)
+        monkeypatch.setattr(cf, '_LOCK_PAUSE_SECS', 0.005)
+        with caplog.at_level(logging.WARNING, logger=cf.__name__):
+            with pytest.raises(CredentialsFileError, match='locked by another writer') as exc:
+                ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+        assert path in str(exc.value)
+        assert any(
+            path in rec.getMessage() and 'locked by another writer' in rec.getMessage() for rec in caplog.records
+        )
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # A non-contention flock failure refuses right away instead of spinning until the deadline
+    calls = []
+
+    def fail_flock(_fd, _op):
+        calls.append(1)
+        raise OSError(errno.ENOLCK, 'no locks available')
+
+    monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 10.0)
+    monkeypatch.setattr(fcntl, 'flock', fail_flock)
+    with pytest.raises(CredentialsFileError, match='cannot be locked for writing'):
+        ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX flock')
+def test_a_waiting_write_does_not_block_reads_and_finishes_on_release(ring, path, monkeypatch):
+    import fcntl
+
+    existing = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET)
+    waiting = threading.Event()
+    real_flock = fcntl.flock
+
+    def tracked_flock(fd, op):
+        try:
+            return real_flock(fd, op)
+        except BlockingIOError:
+            waiting.set()
+            raise
+
+    monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 2.0)
+    monkeypatch.setattr(cf, '_LOCK_PAUSE_SECS', 0.005)
+    monkeypatch.setattr(fcntl, 'flock', tracked_flock)
+
+    fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    real_flock(fd, fcntl.LOCK_EX)
+    errors = []
+
+    def write():
+        try:
+            ring.create(ORG, 'user', USER, 'openai', 'second', SECRET)
+        except Exception as e:  # reported below
+            errors.append(e)
+
+    writer = threading.Thread(target=write)
+    try:
+        writer.start()
+        assert waiting.wait(timeout=1.0), 'writer did not hit the held lock'
+        # Reads on the same backend proceed while the writer waits for the file lock
+        assert [a.name for a in ring.list()] == ['first']
+        assert ring.get(existing.id) is not None
+        assert writer.is_alive()
+    finally:
+        real_flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    writer.join(timeout=2.0)
+    assert not writer.is_alive()
+    assert errors == []
+    assert [a.name for a in ring.list()] == ['first', 'second']
 
 
 def test_a_change_on_disk_is_seen_without_a_restart(ring, path):

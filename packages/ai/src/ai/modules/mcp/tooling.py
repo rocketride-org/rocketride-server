@@ -24,6 +24,8 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import mcp.types as types
 
+from . import identity
+
 # Claude Code reads this tool _meta key to load a tool upfront under tool search.
 ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad'
 
@@ -84,8 +86,22 @@ def _local_engine_only_refusal(name: str) -> Callable:
         return {
             'ok': False,
             'error_type': 'Unavailable',
-            'message': f'{name} is only available on a local engine (one bound to loopback).',
+            'message': f'{name} is only available for direct loopback requests to a local engine.',
             'hint': 'Call list_tools to see the tools this engine offers.',
+        }
+
+    return _refuse
+
+
+def _endpoints_scoped_refusal() -> Callable:
+    """Build the handler dispatched for a local-engine-only tool under an endpoints-scoped key."""
+
+    async def _refuse(client: Any, tasks: Any, args: Dict[str, Any]) -> dict:
+        return {
+            'ok': False,
+            'error_type': 'CommandException',
+            'message': 'Command not permitted for an API key with an endpoints scope',
+            'hint': None,
         }
 
     return _refuse
@@ -106,7 +122,11 @@ class ToolRegistry:
         self._local_engine = local_engine
 
     def _offered(self, entry: _ToolEntry) -> bool:
-        return self._local_engine or not entry.local_engine_only
+        if not entry.local_engine_only:
+            return True
+        if not self._local_engine:
+            return False
+        return identity.LOCAL_REQUEST.get() is not False and not identity.ENDPOINTS_SCOPED.get()
 
     def register(
         self,
@@ -175,7 +195,11 @@ class ToolRegistry:
         entry = self._entries.get(name)
         if entry is None:
             return None
-        return entry.handler if self._offered(entry) else _local_engine_only_refusal(name)
+        if self._offered(entry):
+            return entry.handler
+        if self._local_engine and identity.LOCAL_REQUEST.get() is not False and identity.ENDPOINTS_SCOPED.get():
+            return _endpoints_scoped_refusal()
+        return _local_engine_only_refusal(name)
 
     def names(self) -> List[str]:
         """Return the names of the tools this registry offers."""

@@ -321,12 +321,25 @@ async def test_the_history_of_a_live_twin_is_deleted_and_the_others_stays(ignori
 
 
 @pytest.mark.parametrize('deleted', [False, True])
-async def test_the_name_is_taken_though_the_live_runs_catalog_could_not_be_stored(ignoring, tmp_path, deleted):
+async def test_the_name_is_taken_though_the_live_runs_catalog_could_not_be_stored(
+    ignoring, tmp_path, deleted, monkeypatch
+):
     ignoring.full = not deleted
     live = await start(ignoring, tmp_path, LOWER)
     ignoring.full = True
     if deleted:
-        await reader_of(ignoring, tmp_path, LOWER).delete(delete_all=True)
+        # The delete stores its tombstone first (a refused one stops it); the disk is full from then on
+        ignoring.full = False
+        put_bytes = ignoring.put_bytes
+
+        async def full_after_the_tombstone(path, data):
+            await put_bytes(path, data)
+            ignoring.full = ignoring.full or path.endswith('.deleted')
+
+        with monkeypatch.context() as filling:
+            filling.setattr(ignoring, 'put_bytes', full_after_the_tombstone)
+            await reader_of(ignoring, tmp_path, LOWER).delete(delete_all=True)
+        assert ignoring.full and ignoring.names() == []
     ignoring.full = False
     twin = await start(ignoring, tmp_path, UPPER)
     live.say('low')
