@@ -270,13 +270,13 @@ export function formatTree(result: CProfileReportTreeResponse, thread?: number):
  * @param name - The task's name from the task list.
  * @returns The task's entry, with its status or the error.
  */
-async function readTaskStatus(client: RocketRideClient, token: string, name: string | null): Promise<ProfileListEntry> {
+async function readTaskStatus(client: RocketRideClient, token: string | null, name: string | null): Promise<ProfileListEntry> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new Error(`no answer within ${LIST_TIMEOUT_SECONDS}s`)), LIST_TIMEOUT_SECONDS * 1000);
 	});
 	try {
-		return { token, name, status: await Promise.race([client.cprofileStatus(token), timeout]) };
+		return { token, name, status: await Promise.race([client.cprofileStatus(token ?? undefined), timeout]) };
 	} catch (err) {
 		return { token, name, error: err instanceof Error ? err.message : String(err) };
 	} finally {
@@ -451,7 +451,7 @@ export function registerProfileCommands(program: Command): void {
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectClient(options);
-				const entries: ProfileListEntry[] = [{ token: null, name: null, status: await client.cprofileStatus() }];
+				const entries: ProfileListEntry[] = [await readTaskStatus(client, null, null)];
 				const tasks = await client.getTasks();
 				entries.push(...(await Promise.all(tasks.map((task) => readTaskStatus(client, String(task.token), task.name == null ? null : String(task.name))))));
 				const activeOnly = options.active === true;

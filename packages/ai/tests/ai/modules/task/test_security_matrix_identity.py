@@ -822,6 +822,66 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
     conn.send_event.assert_awaited_once()
 
 
+def test_s10_scoped_key_permissions_cap_owner_access_on_me_run():
+    """An endpoints-scoped key cannot exceed its own team grants on the owner's user-owned @me run."""
+    ts = _server()
+    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat')
+
+    def _scoped(perms):
+        info = _account(endpoints=['acme.docBrain.chat'])
+        info.organization['teams'][0]['permissions'] = list(perms)
+        return info
+
+    data_only = _scoped(['task.data'])
+    assert ts.control_by_id(me_run.control_id, data_only, 'task.data') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, data_only, 'task.control')
+
+    monitor_only = _scoped(['task.monitor'])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.control')
+
+    empty_perms = _scoped([])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_perms, 'task.data')
+
+    empty_teams = _account(endpoints=['acme.docBrain.chat'])
+    empty_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.control')
+
+    org_admin_no_teams = _account(endpoints=['acme.docBrain.chat'])
+    org_admin_no_teams.organization['permissions'] = ['org.admin']
+    org_admin_no_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.control')
+
+    org_admin_with_teams = _scoped(['task.data'])
+    org_admin_with_teams.organization['permissions'] = ['org.admin']
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.control') is me_run
+
+    multi_team = _account(endpoints=['acme.docBrain.chat'])
+    multi_team.organization['teams'] = [
+        {'id': 'team-1', 'name': 'Dev', 'permissions': ['task.data']},
+        {'id': 'team-2', 'name': 'Ops', 'permissions': ['task.monitor']},
+    ]
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.monitor') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, multi_team, 'task.control')
+
+    # A control-capable scoped key and the unscoped owner still hold task.control.
+    assert ts.control_by_id(me_run.control_id, _scoped(['task.control']), 'task.control') is me_run
+    assert ts.control_by_id(me_run.control_id, _account(), 'task.control') is me_run
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reserved', ['teamId', 'runKind', 'auth', 'token'])
 async def test_s10_reserved_query_names_never_reach_the_door(reserved):

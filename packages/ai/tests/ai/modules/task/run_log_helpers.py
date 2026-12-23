@@ -89,7 +89,8 @@ class Disk:
         return one == other or (self.fold and one.lower() == other.lower())
 
     def names(self):
-        return sorted(name.split('.logs/', 1)[1] for name in self.files)
+        """The log files held; a delete-all's tombstone (startup recovery's evidence) is none of them."""
+        return sorted(name.split('.logs/', 1)[1] for name in self.files if not name.endswith('.deleted'))
 
 
 def writer_of(store, spool, project, source='chat_1', *, kind='dev', version=None, owner=OWNER):

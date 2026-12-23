@@ -238,3 +238,296 @@ async def test_local_engine_clients_send_no_env(monkeypatch, fake_web_server, _s
     for engine_client in _shared_and_per_caller(captured['factory']):
         arguments = await _execute_arguments(engine_client)
         assert 'env' not in arguments
+
+
+# ---------------------------------------------------------------------------
+# Per-request locality: proxied requests to a loopback bind lose send_files
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('scope', 'expected'),
+    [
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, True),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'LOCALHOST:5565')]}, True),
+        ({'client': ('::1', 1), 'headers': [(b'host', b'[::1]:5565')]}, True),
+        ({'client': ('::ffff:127.0.0.1', 1), 'headers': [(b'host', b'localhost')]}, True),
+        (
+            {
+                'client': ('127.0.0.1', 1),
+                'headers': [(b'host', b'localhost:5565'), (b'origin', b'http://localhost:3000')],
+            },
+            True,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'192.168.86.130:25632')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'mcp.example.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost.evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1@evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:bad')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:80\x0b')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': []}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'host', b'localhost')]}, False),
+        ({'client': ('192.168.86.10', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        ({'client': None, 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565'), (b'x-forwarded-for', b'127.0.0.1')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'forwarded', b'for=127.0.0.1')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-host', b'localhost')]},
+            False,
+        ),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-server', b'proxy')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-real-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'cf-connecting-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'via', b'1.1 proxy')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'https://evil.example')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'null')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http://local\thost')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http:// localhost')]}, False),
+    ],
+)
+def test_is_local_request(scope, expected):
+    from ai.modules.mcp import auth
+
+    assert auth.is_local_request(scope) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('base_url', 'extra_headers', 'allowed'),
+    [
+        ('http://127.0.0.1:5565', {}, True),
+        ('http://192.168.86.130:25632', {}, False),
+        ('http://127.0.0.1:5565', {'X-Forwarded-For': '203.0.113.5'}, False),
+    ],
+)
+async def test_proxied_request_to_loopback_bind_hides_and_refuses_send_files(
+    monkeypatch, fake_engine, fake_web_server, base_url, extra_headers, allowed
+):
+    import httpx
+    import ai.modules.mcp as mcp_module
+
+    monkeypatch.setattr(mcp_module, 'make_engine_client', lambda cfg, on_event=None: fake_engine)
+    fake_web_server.config = {'host': '127.0.0.1', 'port': 5565}
+    mcp_module.initModule(fake_web_server, {'mcp_dev_no_auth': True})
+    headers = {'Accept': 'application/json, text/event-stream', **extra_headers}
+
+    def _rpc_body(resp):
+        for line in resp.text.splitlines():
+            if line.startswith('data:'):
+                return json.loads(line[5:])
+        return resp.json()
+
+    try:
+        for h in fake_web_server.app.router.on_startup:
+            await h()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=fake_web_server.app), base_url=base_url) as c:
+            tl = _rpc_body(
+                await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, headers=headers)
+            )
+            names = {t['name'] for t in tl['result']['tools']}
+            assert ('send_files' in names) is allowed
+
+            call = _rpc_body(
+                await c.post(
+                    '/mcp',
+                    json={
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'tools/call',
+                        'params': {'name': 'send_files', 'arguments': {'address': 'tok-1', 'files': ['/etc/hosts']}},
+                    },
+                    headers=headers,
+                )
+            )
+            payload = json.loads(call['result']['content'][0]['text'])
+            if allowed:
+                assert payload['ok'] is True
+            else:
+                assert payload['ok'] is False
+                assert payload['error_type'] == 'Unavailable'
+                assert fake_engine.sent_files == []
+    finally:
+        for h in fake_web_server.app.router.on_shutdown:
+            await h()
+
+
+# ---------------------------------------------------------------------------
+# Endpoints-scoped keys lose send_files even on direct loopback requests
+# ---------------------------------------------------------------------------
+
+
+def _rpc_body(resp):
+    for line in resp.text.splitlines():
+        if line.startswith('data:'):
+            return json.loads(line[5:])
+    return resp.json()
+
+
+class _InjectAccountMiddleware:
+    """Attach a pre-authenticated account to ``scope['state']`` (as AuthMiddleware does)."""
+
+    def __init__(self, app, account):
+        self._app = app
+        self._account = account
+
+    async def __call__(self, scope, receive, send):
+        if scope.get('type') == 'http' and self._account is not None:
+            scope.setdefault('state', {})['account'] = self._account
+        await self._app(scope, receive, send)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('endpoints', 'extra_headers', 'allowed', 'expected_error_type'),
+    [
+        (None, {}, True, None),
+        (['rocketride.p.webhook_1'], {}, False, 'CommandException'),
+        ([], {}, False, 'CommandException'),
+        (['rocketride.p.webhook_1'], {'X-Forwarded-For': '203.0.113.5'}, False, 'Unavailable'),
+    ],
+)
+async def test_endpoints_scoped_key_hides_and_refuses_send_files(
+    monkeypatch, fake_engine, fake_web_server, tmp_path, endpoints, extra_headers, allowed, expected_error_type
+):
+    from types import SimpleNamespace
+
+    import httpx
+    import ai.modules.mcp as mcp_module
+
+    monkeypatch.setattr(mcp_module, 'make_engine_client', lambda cfg, on_event=None: fake_engine)
+    fake_web_server.config = {'host': '127.0.0.1', 'port': 5565}
+    mcp_module.initModule(fake_web_server, {})
+    app = _InjectAccountMiddleware(fake_web_server.app, SimpleNamespace(endpoints=endpoints))
+    headers = {
+        'Accept': 'application/json, text/event-stream',
+        'Authorization': 'Bearer rr_test_key',
+        **extra_headers,
+    }
+    existing = tmp_path / 'secret.txt'
+    existing.write_text('secret')
+    missing = tmp_path / 'missing.txt'
+
+    try:
+        for h in fake_web_server.app.router.on_startup:
+            await h()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://127.0.0.1:5565') as c:
+            tl = _rpc_body(
+                await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, headers=headers)
+            )
+            names = {t['name'] for t in tl['result']['tools']}
+            assert ('send_files' in names) is allowed
+
+            hit_call = _rpc_body(
+                await c.post(
+                    '/mcp',
+                    json={
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'tools/call',
+                        'params': {'name': 'send_files', 'arguments': {'address': 'tok-1', 'files': [str(existing)]}},
+                    },
+                    headers=headers,
+                )
+            )
+            hit = json.loads(hit_call['result']['content'][0]['text'])
+            if allowed:
+                assert hit['ok'] is True
+                assert fake_engine.sent_files == [{'files': [str(existing)], 'token': 'tok-1'}]
+            else:
+                miss_call = _rpc_body(
+                    await c.post(
+                        '/mcp',
+                        json={
+                            'jsonrpc': '2.0',
+                            'id': 3,
+                            'method': 'tools/call',
+                            'params': {
+                                'name': 'send_files',
+                                'arguments': {'address': 'tok-1', 'files': [str(missing)]},
+                            },
+                        },
+                        headers=headers,
+                    )
+                )
+                assert hit_call['result']['isError'] is True
+                assert hit['ok'] is False
+                assert hit['error_type'] == expected_error_type
+                if expected_error_type == 'CommandException':
+                    assert hit['message'] == 'Command not permitted for an API key with an endpoints scope'
+                assert json.loads(miss_call['result']['content'][0]['text']) == hit
+                assert fake_engine.sent_files == []
+    finally:
+        for h in fake_web_server.app.router.on_shutdown:
+            await h()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('cred_result', 'with_authenticator', 'allowed', 'expected_error_type'),
+    [
+        ({'endpoints': None}, True, True, None),
+        ({'endpoints': ['rocketride.p.webhook_1']}, True, False, 'CommandException'),
+        ((401, 'Invalid key'), True, False, 'Unavailable'),
+        (None, False, False, 'Unavailable'),
+    ],
+)
+async def test_dev_no_auth_resolves_bearer_key_before_offering_send_files(
+    monkeypatch, fake_engine, fake_web_server, cred_result, with_authenticator, allowed, expected_error_type
+):
+    from types import SimpleNamespace
+
+    import httpx
+    import ai.modules.mcp as mcp_module
+
+    monkeypatch.setattr(mcp_module, 'make_engine_client', lambda cfg, on_event=None: fake_engine)
+    fake_web_server.config = {'host': '127.0.0.1', 'port': 5565}
+    if with_authenticator:
+
+        async def _auth(credential):
+            return cred_result if isinstance(cred_result, tuple) else SimpleNamespace(**cred_result)
+
+        fake_web_server.authenticate_credential = _auth
+
+    mcp_module.initModule(fake_web_server, {'mcp_dev_no_auth': True})
+    headers = {'Accept': 'application/json, text/event-stream', 'Authorization': 'Bearer rr_caller'}
+
+    try:
+        for h in fake_web_server.app.router.on_startup:
+            await h()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=fake_web_server.app), base_url='http://127.0.0.1:5565'
+        ) as c:
+            tl = _rpc_body(
+                await c.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, headers=headers)
+            )
+            assert ('send_files' in {t['name'] for t in tl['result']['tools']}) is allowed
+
+            call = _rpc_body(
+                await c.post(
+                    '/mcp',
+                    json={
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'tools/call',
+                        'params': {'name': 'send_files', 'arguments': {'address': 'tok-1', 'files': ['/etc/hosts']}},
+                    },
+                    headers=headers,
+                )
+            )
+            payload = json.loads(call['result']['content'][0]['text'])
+            assert payload['ok'] is allowed
+            if not allowed:
+                assert payload['error_type'] == expected_error_type
+                assert fake_engine.sent_files == []
+    finally:
+        for h in fake_web_server.app.router.on_shutdown:
+            await h()
