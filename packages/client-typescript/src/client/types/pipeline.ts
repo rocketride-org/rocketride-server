@@ -313,6 +313,8 @@ export interface PipeParameter {
 	minimum?: number;
 	/** Upper bound, when one is declared. */
 	maximum?: number;
+	/** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+	tool?: boolean;
 	/** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
 	items?: { type: string };
 }
@@ -329,10 +331,20 @@ export interface PipeInterfaces {
 	name?: string;
 	/** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
 	teamId?: string;
+	/** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+	app?: AppPipeRef;
+	/** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+	runKind?: 'dev' | 'deploy';
 	/** The map. */
 	interfaces: PipeInterfaceMap;
 	/** What each source is, by its address; absent on a server that predates it. */
 	sources?: PipeSourceMap;
+	/**
+	 * The most the pipeline can do with any settings: the most permissive of its
+	 * nodes'. A node that declares none, one you are not served, and a node a
+	 * user published count as `destructive`. Absent on a server that predates it.
+	 */
+	permission?: 'read' | 'write' | 'destructive';
 	/** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
 	parameters?: PipeParameter[];
 }

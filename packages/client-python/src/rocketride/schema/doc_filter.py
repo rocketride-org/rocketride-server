@@ -113,6 +113,10 @@ class DocFilter(BaseModel):
 
     parent: Optional[str] = Field(None, description='Filter to documents from a specific parent file or folder path.')
 
+    parents: Optional[List[str]] = Field(
+        None, description='Only return documents whose parent is one of these paths. An empty list returns none.'
+    )
+
     name: Optional[str] = Field(None, description='Filter to documents with names matching this pattern.')
 
     permissions: Optional[List[int]] = Field(
