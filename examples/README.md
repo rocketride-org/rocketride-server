@@ -149,18 +149,21 @@ chat -> RocketRide agent -> response
 
 ### rocketride-vector-explorer.pipe
 
-**Store browser with upload and question flows** on one RocketRide vector collection, `explorer`.
+**Store browser with uploads** on one RocketRide vector collection, `explorer`.
 
 ```text
 Browse:  tools   -> rocketride_vector (tools on, writes allowed)
-Ingest:  dropper -> parse -> preprocessor -> embedding -> the same rocketride_vector
-Ask:     chat    -> embedding -> rocketride_vector (tools off) -> prompt -> LLM -> response
+Upload:  dropper -> parse -> preprocessor -> embedding -> the same rocketride_vector
 ```
 
-- An app calls the store's functions (`stats`, `list_documents`, `get`, `upsert`, `delete`, ...) with `client.tool` on node `rrvector_1`. Writes are allowed, so give access only to callers who may change the collection
-- `"source": "tools_1"` starts the browse flow by default; name `dropper_1` or `chat_1` to start another
+- An app calls the store's functions with `client.tool` on node `rrvector_1`: `stats`, `list_documents`, `objdir` and `get` read; `upsert`, `delete`, `soft_delete` and `restore` write. Writes are allowed, so give access only to callers who may change the collection; with "Allow writes through tools" off, the four write functions are not offered and a call to one fails with `No handler found for tool`
+- For the number of documents, read `document_count` from `stats`; `count` is table rows, one of them the store's own
+- Upload with `client.sendFiles` to the `dropper_1` source. A document is known by its file name: put folders in the name (`docs/sub/notes.txt`), and a file sent again under the same name replaces the document
+- `search` is in the tool list but does not work here: it needs an embedding provider on the store node, and this template has none
+- `"source": "tools_1"` starts the browse flow by default; name `dropper_1` to start the upload flow
+- Asking questions about the documents is not part of this template
 
-**Required connection:** an Anthropic connection named `Anthropic` in Settings > Agent Connections. The server checks it before any of the three flows starts, so browsing and uploading need it too.
+**Required connections:** None (uses a local embedding model)
 
 ---
 
