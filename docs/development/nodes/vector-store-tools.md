@@ -179,6 +179,7 @@ between, so such a driver leaves `supports_purge` off.
 | --- | --- | --- | --- |
 | `store_postgres`, `rocketride_vector` | yes | yes | yes |
 | `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
+| `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
 
 A driver not in the table declares none of them.
 
@@ -192,6 +193,10 @@ A driver not in the table declares none of them.
   `nodes/test/test_vector_store_listing_live.py`: both Postgres drivers on a
   real pgvector database (`RR_TEST_PG_DSN`, `RR_REQUIRE_DB_TESTS=1` to fail
   instead of skip), driver methods and tools alike.
+- `nodes/test/store_milvus/test_store_milvus_live.py` (`RR_TEST_MILVUS_URI`)
+  and `nodes/test/store_chroma/test_store_chroma_live.py`
+  (`RR_TEST_CHROMA_URL`): the driver on a real server; CI starts neither, so
+  they skip there.
 - `nodes/test/test_rocketride_vector_tools_live.py`: the managed node's
   switches and shipped profile on the real store.
 
