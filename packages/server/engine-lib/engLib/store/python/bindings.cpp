@@ -694,13 +694,14 @@ void defineInstanceApi(PyClass &cls) {
         .def("cancel", m(&I::cb_cancel))
 
         // A real-time event for the binding this pipe is serving, stamped
-        // by the engine with its slot and request tree
+        // by the engine with its slot and request tree. Omit py::arg("type")
+        // so the event type stays positional-only without colliding with a
+        // 'type' key in **data (pybind11 checks arg names even with pos_only).
         .def("sendSSE",
              f(+[](I &self, const std::string &type, py::kwargs data) -> void {
                  emitSSE(static_cast<uint32_t>(self.pipeId), self.pipe->traceId,
                          type, data);
-             }),
-             py::arg("type"))
+             }))
 
         // One trace line for the binding this pipe is serving (a tool call
         // on a borrowed pipe), stamped and gated by the pipe like the
@@ -1207,10 +1208,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Publishes a source's notes for the status panel (a `>USR`
-    ///		line): a list of note objects, or None to clear them when
-    ///		the source shuts down. The engine writes the line, so a
-    ///		note list is all a node can put on it
+    ///		Publishes a source's or node's notes for the status panel
+    ///		(a `>USR` line): a list of note objects, or None to clear
+    ///		them. Outside a pipe binding (engine-level sources), emits
+    ///		a bare array; inside a binding (InChain or EndingScope),
+    ///		wraps as `{"traceId": <id>, "notes": [...]}` so the server
+    ///		scopes them to the owning control (R14-C01-18-b2).
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(
         monitorUser,
@@ -1222,7 +1225,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 throw std::invalid_argument(
                     "monitorUser takes a list of notes, or None to clear "
                     "them");
-            MONITOR(other, "USR", value.stringify(false));
+            const auto *pipe = innermostPipeScope();
+            if (pipe && pipe->traceId != 0) {
+                json::Value envelope(json::objectValue);
+                envelope["traceId"] = static_cast<json::UInt64>(pipe->traceId);
+                envelope["notes"] = _mv(value);
+                MONITOR(other, "USR", envelope.stringify(false));
+            } else {
+                MONITOR(other, "USR", value.stringify(false));
+            }
         },
         py::arg("notes") = py::none());
 
@@ -1611,40 +1622,50 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(
         pipelineStack,
         [](py::dict pipeline, std::string source) -> py::dict {
-            // Step 1: the walk over the pipeline as JSON
-            auto result = store::computePipelineStack(
-                pyjson::dictToJson(pipeline), source);
+            // Step 1: convert under the GIL, then release the GIL for the
+            // pure C++ canonical stack walk
+            auto root = pyjson::dictToJson(pipeline);
+            ErrorOr<store::PipelineStack> result;
+            {
+                py::gil_scoped_release release;
+                result = store::computePipelineStack(root, source);
+            }
             if (!result) throw result.ccode();
 
-            // Step 2: the stack as JSON, one entry per component
-            json::Value components(json::arrayValue);
+            // Step 2: build the Python dict directly under the GIL
+            py::list components;
             for (const auto &entry : result->components) {
-                json::Value item(json::objectValue);
+                py::dict item;
                 item["index"] = entry.index;
-                item["id"] = entry.id.c_str();
-                item["provider"] = entry.provider.c_str();
-                item["inputs"] = json::Value(json::arrayValue);
+                item["id"] = py::str(entry.id.data(), entry.id.size());
+                item["provider"] =
+                    py::str(entry.provider.data(), entry.provider.size());
+                py::list inputs;
                 for (const auto &edge : entry.inputs) {
-                    json::Value input(json::objectValue);
+                    py::dict input;
                     input["from"] = edge.first;
-                    input["lane"] = edge.second.c_str();
-                    item["inputs"].append(input);
+                    input["lane"] =
+                        py::str(edge.second.data(), edge.second.size());
+                    inputs.append(input);
                 }
-                item["controls"] = json::Value(json::arrayValue);
+                item["inputs"] = inputs;
+                py::list controls;
                 for (const auto &edge : entry.controls) {
-                    json::Value control(json::objectValue);
+                    py::dict control;
                     control["from"] = edge.first;
-                    control["classType"] = edge.second.c_str();
-                    item["controls"].append(control);
+                    control["classType"] =
+                        py::str(edge.second.data(), edge.second.size());
+                    controls.append(control);
                 }
+                item["controls"] = controls;
                 components.append(item);
             }
 
             // Step 3: with the shape hash
-            json::Value stack(json::objectValue);
+            py::dict stack;
             stack["components"] = components;
-            stack["hash"] = result->hash.c_str();
-            return pyjson::jsonToDict(stack);
+            stack["hash"] = py::str(result->hash.data(), result->hash.size());
+            return stack;
         },
         py::arg("pipeline"), py::arg("source"));
 
@@ -2155,13 +2176,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<BindingStamp>(engLib, "IBindingStamp")
         .def_readonly("pipeId", &BindingStamp::pipeId)
         .def_readonly("traceId", &BindingStamp::traceId)
+        // Omit py::arg("type") so 'type' in **data never collides (see defineInstanceApi)
         .PYBIND_FUNCTION(
             sendSSE,
             [](const BindingStamp &self, const std::string &type,
                py::kwargs data) {
                 emitSSE(self.pipeId, self.traceId, type, data);
-            },
-            py::arg("type"));
+            });
 
     //-------------------------------------------------------------
     /// @details

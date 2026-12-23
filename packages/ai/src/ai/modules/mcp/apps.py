@@ -29,7 +29,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 import mcp.types as types
@@ -234,6 +234,15 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 # runs past it is a status call that got no answer: 503, nonce kept.
 LIVENESS_TIMEOUT_SECONDS = 5
 
+# Wall-clock budget for forwarding one upload part into the engine, matching the
+# execution tools' per-call budget (tools/execution.py: DEFAULT_TIMEOUT_SECONDS).
+FORWARD_TIMEOUT_SECONDS = 120
+
+# Wall-clock budget for awaiting per-request client teardown before returning
+# the HTTP response; any slow close continues in the background so a stalled
+# socket's close handshake cannot hold the response open.
+CLOSE_TIMEOUT_SECONDS = 5
+
 # The code the engine's refusal of a gone control id carries (the task
 # server's ``TaskError.PERMISSION_DENIED``): the one refusal that means the run ended
 _GONE_CODE = 'TASK_PERMISSION_DENIED'
@@ -245,6 +254,10 @@ class UploadTooLarge(Exception):
 
 class LivenessUnknown(Exception):
     """The status lookup did not say the run is gone: no answer, or an engine error other than the coded refusal (answered 503, nonce kept)."""
+
+
+class ForwardUnanswered(Exception):
+    """Every forwarded part failed without an engine answer (transport or timeout); answered 503 without restoring the nonce because processing may have occurred."""
 
 
 def upload_url(base_url: str, nonce: str) -> str:
@@ -361,7 +374,7 @@ def _is_unanswered(exc: BaseException) -> bool:
     if isinstance(exc, (ConnectionError, TimeoutError)) or type(exc).__name__ in HARD_EXC_NAMES:
         return True
     message = str(exc).lower()
-    return isinstance(exc, RuntimeError) and ('not connected' in message or message.startswith('request failed:'))
+    return type(exc) is RuntimeError and ('not connected' in message or message.startswith('request failed:'))
 
 
 def _is_gone_refusal(exc: BaseException) -> bool:
@@ -481,8 +494,9 @@ async def _forward_part(client: Any, control_id: str, part: Tuple[str, str, byte
     """
     unique_key, filename, payload, mimetype = part
     try:
-        outcome = await client.send(
-            control_id, payload, objinfo={'name': filename, 'size': len(payload)}, mimetype=mimetype
+        outcome = await asyncio.wait_for(
+            client.send(control_id, payload, objinfo={'name': filename, 'size': len(payload)}, mimetype=mimetype),
+            timeout=FORWARD_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # noqa: BLE001 - reported per object, as the task data door does
         return unique_key, exc
@@ -505,7 +519,11 @@ async def _forward_upload(client: Any, control_id: str, request: Request) -> Dic
         'resultTypes': {},
         'objects': {},
     }
-    for unique_key, outcome in await asyncio.gather(*(_forward_part(client, control_id, part) for part in parts)):
+    outcomes = await asyncio.gather(*(_forward_part(client, control_id, part) for part in parts))
+    if outcomes and all(isinstance(outcome, Exception) and _is_unanswered(outcome) for _, outcome in outcomes):
+        first_exc = outcomes[0][1]
+        raise ForwardUnanswered(str(first_exc) or type(first_exc).__name__) from first_exc
+    for unique_key, outcome in outcomes:
         if isinstance(outcome, Exception):
             result['objects'][unique_key] = formatException(outcome).model_dump()
             continue
@@ -515,6 +533,30 @@ async def _forward_upload(client: Any, control_id: str, request: Request) -> Dic
         result['objects'][unique_key] = outcome
         result['objectsCompleted'] += 1
     return result
+
+
+_PENDING_CLOSES: Set[asyncio.Task] = set()
+
+
+def _finish_background_close(task: asyncio.Task) -> None:
+    _PENDING_CLOSES.discard(task)
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None:
+            logger.error('failed to close the upload route engine client', exc_info=exc)
+
+
+async def _close_bounded(per_request: Any) -> None:
+    """Await ``per_request.close()`` up to ``CLOSE_TIMEOUT_SECONDS``, shielding teardown."""
+    close_task = asyncio.create_task(per_request.close())
+    _PENDING_CLOSES.add(close_task)
+    close_task.add_done_callback(_finish_background_close)
+    try:
+        await asyncio.wait_for(asyncio.shield(close_task), timeout=CLOSE_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning('timed out closing the upload route engine client; finishing teardown in background')
+    except Exception:  # noqa: BLE001 - logged by _finish_background_close; one failed close must not skip the rest
+        pass
 
 
 async def handle_upload(
@@ -618,6 +660,14 @@ async def handle_upload(
             # this request spent its nonce; while the SAME run is still tracked,
             # hand out the next link with the refusal
             return _too_large(mcp_origin, _replacement_nonce(tasks, address, caller_auth, instance))
+        except ForwardUnanswered as exc:
+            # At least one part was dispatched to the engine and may have already been processed
+            # before the reply was lost or timed out; do not restore the nonce or invite replay.
+            message = (
+                f'could not confirm upload delivery to the engine ({exc}); '
+                'processing may have already occurred, so this upload_url was not restored'
+            )
+            return _refusal(mcp_origin, 503, {'error': message}, None)
         except Exception as exc:  # noqa: BLE001 - the body could not be read or split
             # the door's error envelope (400), plus the same replacement link the
             # 413 branch gives: the nonce is spent, and a widget left without a
@@ -631,10 +681,7 @@ async def handle_upload(
     finally:
         try:
             for per_request in bucket:
-                try:
-                    await per_request.close()
-                except Exception:  # noqa: BLE001 - one failed close must not skip the rest
-                    logger.exception('failed to close the upload route engine client')
+                await _close_bounded(per_request)
         finally:
             identity.REQUEST_CLIENTS.reset(clients_token)
             identity.CALLER_AUTH.reset(auth_token)

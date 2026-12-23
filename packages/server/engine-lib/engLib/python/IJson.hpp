@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <limits>
+
 namespace engine::python {
 namespace py = pybind11;
 
@@ -173,7 +175,7 @@ public:
             // changed under us
             const auto &key = m_keys[m_at++];
             if (!m_value.isMember(key)) throw std::runtime_error(keysChanged());
-            return py::str(std::string(key));
+            return py::str(key.data(), key.size());
         }
 
         throw py::stop_iteration();
@@ -299,6 +301,25 @@ private:
         if (m_snapshot && (val.isObject() || val.isArray()))
             return snapshotChild(val);
         return getPythonValue(val);
+    }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Converts a Python int to an unsigned array index without
+    ///     silent 32-bit truncation, raising out of range for
+    ///     negative values or values above UINT_MAX
+    //-------------------------------------------------------------
+    static unsigned toArrayIndex(const py::int_ &index) {
+        const unsigned long long wide = PyLong_AsUnsignedLongLong(index.ptr());
+        if (wide == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+            if (!PyErr_ExceptionMatches(PyExc_OverflowError))
+                throw py::error_already_set();
+            PyErr_Clear();
+            throw std::invalid_argument("list index out of range");
+        }
+        if (wide > std::numeric_limits<unsigned>::max())
+            throw std::invalid_argument("list index out of range");
+        return static_cast<unsigned>(wide);
     }
 
     /// snapshotChild builds one of these and marks it, so it needs the mark
@@ -446,7 +467,7 @@ public:
 
         // Obtain the key names and copy them over
         for (const auto &member : m_pjson->getMemberNames())
-            keys.push_back(member);
+            keys.emplace_back(member.data(), member.size());
 
         // Return the ketys
         return keys;
@@ -475,8 +496,7 @@ public:
         auto keys = m_pjson->getMemberNames();
 
         // Enumerate all the keys and get their values
-        for (auto it = keys.begin(); it != keys.end(); ++it) {
-            const std::string key = *it;
+        for (const auto &key : keys) {
             const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
@@ -507,12 +527,12 @@ public:
         auto keys = m_pjson->getMemberNames();
 
         // Walk the keys, get the values
-        for (auto it = keys.begin(); it != keys.end(); ++it) {
-            const std::string key = *it;
+        for (const auto &key : keys) {
             const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
-            keyValuePairs.append(py::make_tuple(py::str(key), value));
+            keyValuePairs.append(
+                py::make_tuple(py::str(key.data(), key.size()), value));
         }
 
         // Return the tuples of key/value pairs
@@ -582,9 +602,12 @@ public:
                     // If the parameters is not an integral, skip it
                     if (!py::isinstance<py::int_>(item)) continue;
 
-                    // If this is not it, skip it
-                    if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
+                    int overflow = 0;
+                    const long long wide =
+                        PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                    if (overflow == 0 && wide == -1 && PyErr_Occurred())
+                        throw py::error_already_set();
+                    if (overflow == 0 && wide == arrayItem.asInt())
                         return true;
                 }
 
@@ -596,7 +619,8 @@ public:
                     // Get the item (what we are looking for) and the value
                     // (what this is)
                     std::string itemString = py::str(item);
-                    std::string valueString = arrayItem.asString();
+                    auto rawValue = arrayItem.asString();
+                    std::string valueString(rawValue.data(), rawValue.size());
 
                     // If this is not it, skip it
                     if (valueString == itemString) return true;
@@ -647,8 +671,11 @@ public:
             if (!m_pjson->isMember((Text)key))
                 throw std::invalid_argument("Key not found");
 
-            // Remove the member
-            m_pjson->removeMember((Text)key);
+            // Remove the member (use pointer+end overload so embedded NULs
+            // are preserved; 1-arg removeMember(JSONCPP_STRING) truncates at \0)
+            json::Value removed;
+            m_pjson->removeMember(key.data(), key.data() + key.size(),
+                                  &removed);
             return;
         }
 
@@ -875,16 +902,18 @@ public:
     //-------------------------------------------------------------
     void insert(py::int_ index, py::object value) {
         refuseIfSnapshot();
+        // If this is neither null nor an array, it cannot be inserted into
+        if (!m_pjson->isNull() && !m_pjson->isArray())
+            throw std::invalid_argument("Value must be an an array to insert");
+
+        // Validate the index before mutating null or copying elements
+        const unsigned insertIndex = toArrayIndex(index);
+        if (insertIndex > m_pjson->size())
+            throw std::invalid_argument("list index out of range");
+
         // If the value is null, initialize it as an array
         if (m_pjson->isNull())
             m_pjson->operator=(json::Value(json::arrayValue));
-
-        // If this is an object or an array, it has a size
-        if (!m_pjson->isArray())
-            throw std::invalid_argument("Value must be an an array to insert");
-
-        // Get the index
-        unsigned insertIndex = index;
 
         // Create a value
         auto item = json::Value();
@@ -937,7 +966,7 @@ public:
                 "Value must be an array to remove by index");
 
         // Get the index
-        unsigned removeIndex = index;
+        const unsigned removeIndex = toArrayIndex(index);
 
         // AND THE INDEX MUST BE IN RANGE. Out of range, the loop copied
         // every element and the assignment put back an identical array: the
@@ -976,8 +1005,10 @@ public:
 
         // If this is an object
         if (m_pjson->isObject()) {
-            for (const auto &member : m_pjson->getMemberNames())
-                keys.push_back('\'' + member + '\'');
+            for (const auto &member : m_pjson->getMemberNames()) {
+                auto quoted = '\'' + member + '\'';
+                keys.emplace_back(quoted.data(), quoted.size());
+            }
             return keys;
         }
 
@@ -1063,7 +1094,8 @@ public:
             py::dict result;
             for (const auto &item : json_obj->getMemberNames()) {
                 auto &value = (*json_obj)[item];
-                result[py::str(item)] = toDictRecurse(&value);
+                result[py::str(item.data(), item.size())] =
+                    toDictRecurse(&value);
             }
             return result;
         } else if (json_obj->isArray()) {

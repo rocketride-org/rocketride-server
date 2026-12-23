@@ -53,7 +53,7 @@ from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.task_server import Resolution
+from ai.modules.task.task_server import Resolution, TaskServer
 from ai.modules.task.types import TaskError
 
 from .. import test_task_engine_sharing as sharing
@@ -481,6 +481,27 @@ async def test_a_pipe_that_ends_takes_its_streams_events_out_of_flight(catalog, 
 
 
 @pytest.mark.asyncio
+async def test_a_rejected_stream_frame_settles_the_bracket_it_opened(catalog, engines, monkeypatch):
+    """If the first write_stream fails in _send_data (e.g. STOPPING), its in-flight bracket is not leaked."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+    record = control.open_pipes[slot][0]
+
+    async def fail_send(self, request, *, stream=False):
+        if stream:
+            raise RuntimeError('Task is terminating, cannot process data requests')
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_send)
+    with pytest.raises(RuntimeError, match='terminating'):
+        await _stream_event(conn, slot, 0)
+
+    assert in_flight() == 0
+    assert record.stream_bracket is None and record.stream_timer is None
+
+
+@pytest.mark.asyncio
 async def test_events_nothing_acknowledges_leave_flight_by_the_servers_own_clock(catalog, engines, monkeypatch):
     """A sender that sends events and neither a write nor a close cannot hold an engine in flight for ever."""
     from ai.modules.task.commands import cmd_data as cmd_data_mod
@@ -698,7 +719,7 @@ async def test_the_stamp_names_the_control_and_its_request(catalog, engines, eng
         'user-a',
         'org-1',
         control.address,
-        'spec',
+        'me',
     )
     assert stamp['controlId'] == control.control_id and is_control_id(stamp['controlId'])
     assert stamp['teamId'] == control.env_team
@@ -774,10 +795,10 @@ async def test_an_open_naming_no_level_takes_the_controls_and_a_later_frame_cann
 async def test_a_control_that_asked_no_level_runs_untraced_on_an_engine_another_control_started_traced(
     catalog, engines, engine_log
 ):
-    """One owner's two runs share a private engine: the level the first asked for never reaches the second's pipes."""
+    """One owner's two isolated runs share a private engine: the level the first asked for never reaches the second's."""
     ts = _server()
-    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full')
-    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'))
+    traced = await _start(ts, _pipeline(), pipelineTraceLevel='full', args=['--isolated'])
+    quiet = await _start(ts, _pipeline(project_id='docBrainCopy'), args=['--isolated'])
     assert traced.task is quiet.task and not quiet.task.shared
     assert quiet.trace_level is None
 
@@ -1125,7 +1146,7 @@ def _per_call(call, rounds: int = 500, repeats: int = 3) -> float:
 
 def _stamp_units(prepare) -> float:
     """What one frame's stamp costs through ``prepare``, in reference units timed in this process just before it."""
-    control = MagicMock(address='acme.docBrain.webhook_1', rung='spec', orgId='org-1', env={}, trace_level=None)
+    control = MagicMock(address='acme.docBrain.webhook_1', rung='me', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
@@ -1731,6 +1752,48 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
 
 
 @pytest.mark.asyncio
+async def test_a_dropped_connection_closes_its_open_pipes_and_releases_slots_at_once(
+    catalog, engines, engine_log, session_end
+):
+    """A socket drop without deauth (SIGKILL) retires the connection's open pipes in on_closing and cancels then closes
+    them on the engine; the subsequent _dapbase_on_disconnected is a no-op, and a direct _dapbase_on_disconnected also
+    releases any remaining pipe without touching other connections.
+    """
+    ts = _server()
+    ts.broadcast_server_event = AsyncMock()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    my_record = control.open_pipes[my_slot][0]
+    other_record = control.open_pipes[other_slot][0]
+    failed = control.stats.failedCount
+
+    await mine.on_closing()
+    await _engine_releases()
+
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [my_record.correlation_id]
+    assert ts.trace_owners.opened_by(1) == []
+    _assert_released(engine_log[2:], my_record, my_slot)
+
+    await TaskServer._dapbase_on_disconnected(ts, mine)
+    await _engine_releases()
+
+    assert control.stats.failedCount == failed + 1
+    assert len(engine_log) == 4
+
+    # Direct disconnect (without on_closing) also closes the remaining connection's pipe
+    other = _session_data_conn(ts, control, connection_id=2)
+    await TaskServer._dapbase_on_disconnected(ts, other)
+    await _engine_releases()
+
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 2
+    assert session_end == [my_record.correlation_id, other_record.correlation_id]
+    assert ts.trace_owners.opened_by(2) == []
+    _assert_released(engine_log[4:], other_record, other_slot)
+
+
+@pytest.mark.asyncio
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
 ):
@@ -1938,7 +2001,6 @@ async def _teams_control(ts):
         user_id='user-a',
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',

@@ -13,7 +13,7 @@ connect coroutine); tests exercise the SDK boundary through fake Laser/Memory
 objects instead.
 
 Covers:
-* ``beginGlobal`` — CONFIG-mode skip, required connection string (+ env
+* ``beginGlobal`` — the connection string from the node's connection (no env
   fallback), numeric clamps, boolean guards.
 * the async→sync bridge — real daemon-thread loop, timeout mapping,
   not-open guard, single-flight lazy connect.
@@ -412,20 +412,29 @@ def _depends_stub():
     return mod
 
 
-def _conn_config(flat: dict) -> dict:
-    """Nest a flat test config into the stored shape: the connection string lives under its deployment branch."""
-    profile = flat.get('profile', 'local')
-    nested = {key: value for key, value in flat.items() if key != 'connection_string'}
-    if 'connection_string' in flat:
-        nested[profile] = {'connection_string': flat['connection_string']}
-    return nested
+#: The connection string the node's LaserData connection holds in these tests
+CONNECTION_STRING = 'iggy:laser@localhost:8090'
 
 
-def _real_global(monkeypatch, cfg):
-    """Build a real IGlobal and run beginGlobal on the stored config ``cfg`` (resolved through the engine's schema)."""
+def _real_global(monkeypatch, cfg, connection=None):
+    """
+    Build a real IGlobal and run beginGlobal on the stored config ``cfg`` (resolved through the engine's schema).
+
+    The node's LaserData connection holds ``connection`` (``{'connection_string': CONNECTION_STRING}`` by default);
+    ``{}`` serves none.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer(
+        {'laserdata': {'connection_string': CONNECTION_STRING}} if connection is None else connection
+    )
+    # The class answers self.server (a read-only property on the base), restored after the test
+    monkeypatch.setattr(IGlobal, 'server', served)
     monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
     glb = IGlobal()
-    glb.glb = SimpleNamespace(logicalType='rocketride.tool_laserdata_memory', connConfig=_conn_config(cfg))
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_laserdata_memory', connConfig={'connection': 'LaserData memory', **cfg}
+    )
     glb.beginGlobal()
     return glb
 
@@ -436,7 +445,7 @@ def bridge(monkeypatch):
     glbs = []
 
     def make(cfg=None, **kw):
-        glb = _real_global(monkeypatch, cfg or {'connection_string': 'iggy:laser@localhost:8090'}, **kw)
+        glb = _real_global(monkeypatch, cfg or {}, **kw)
         glbs.append(glb)
         return glb
 
@@ -450,26 +459,16 @@ def bridge(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_requires_connection_string(monkeypatch):
-    """The schema requires the selected deployment's connection string; the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    with pytest.raises(ConfigError, match='"local.connection_string" is required'):
-        _real_global(monkeypatch, {'connection_string': ''})
-
-
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The connection string arrives through the node config only."""
-    from rocketlib.config import ConfigError
-
+    """The connection string arrives through the node's connection only."""
     monkeypatch.setenv('LASER_CONNECTION_STRING', 'iggy:laser@envhost:8090')
-    with pytest.raises(ConfigError, match='connection_string'):
-        _real_global(monkeypatch, {})
+    with pytest.raises(ValueError, match='none could be had'):
+        _real_global(monkeypatch, {}, connection={})
 
 
-def test_begin_global_reads_the_cloud_branch(bridge):
-    glb = bridge(cfg={'profile': 'cloud', 'connection_string': 'u:p@acme.laserdata.cloud:8090'})
-    assert glb.connection_string == 'u:p@acme.laserdata.cloud:8090'
+def test_begin_global_reads_the_connections_string(bridge):
+    glb = bridge()
+    assert glb.connection_string == CONNECTION_STRING
 
 
 def test_begin_global_unset_leaves_mean_the_defaults(bridge):
@@ -525,11 +524,11 @@ def test_begin_global_rejects_values_outside_the_schema(monkeypatch, key, value)
     from rocketlib.config import ConfigError
 
     with pytest.raises(ConfigError, match=f'"{key}"'):
-        _real_global(monkeypatch, {'connection_string': 'iggy:laser@localhost:8090', key: value})
+        _real_global(monkeypatch, {key: value})
 
 
 def test_begin_global_reads_stream(bridge, monkeypatch):
-    glb = bridge(cfg={'connection_string': 'iggy:laser@localhost:8090', 'stream': 'shared-memory'})
+    glb = bridge(cfg={'stream': 'shared-memory'})
     assert glb.stream == 'shared-memory'
     streams = []
 
@@ -740,7 +739,7 @@ def test_run_rejected_while_closing(bridge):
 
 
 def test_end_global_closes_and_clears(bridge, monkeypatch):
-    glb = bridge(cfg={'connection_string': 'iggy:laser@localhost:8090'})
+    glb = bridge()
     state = {'calls': [], 'closed': False}
     monkeypatch.setattr(IGlobalMod, '_connect', lambda _c, _s: _immediate(FakeLaser(state)))
     glb.get_laser(timeout=30)
@@ -751,6 +750,68 @@ def test_end_global_closes_and_clears(bridge, monkeypatch):
     assert glb._laser is None and glb._loop is None
     assert loop.is_closed()
     glb.endGlobal()  # idempotent
+
+
+@pytest.mark.parametrize('starts', ['after the cleanup', 'during the cleanup'])
+def test_a_bridge_loop_that_does_not_start_in_time_fails_the_start(monkeypatch, starts):
+    """A loop whose thread has not started in time fails beginGlobal; the thread, however late, ends and the loop is closed."""
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
+    monkeypatch.setattr(IGlobalMod, '_START_TIMEOUT', 0.1)
+    monkeypatch.setattr(IGlobalMod, '_CLOSE_TIMEOUT', 0.1)
+    # The class answers self.server (a read-only property on the base), restored after the test
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'laserdata': {'connection_string': CONNECTION_STRING}}))
+    glb = IGlobal()
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_laserdata_memory', connConfig={'connection': 'LaserData memory'}
+    )
+    gate = threading.Event()
+    late = {}
+
+    def slow_thread(fn, *args, name=None, daemon=True):
+        # The thread is started, but its body runs only once the test opens the gate
+        def body():
+            gate.wait()
+            try:
+                late['returned'] = fn(*args)
+            except BaseException as exc:
+                late['raised'] = exc
+
+        started = threading.Thread(target=body, name=name, daemon=daemon)
+        started.start()
+        late['loop'] = glb._loop
+        return started
+
+    monkeypatch.setattr(type(glb.process), 'thread', lambda _self, fn, *a, **k: slow_thread(fn, *a, **k))
+    if starts == 'during the cleanup':
+        # The thread takes the loop after the wait gave up, before the cleanup decides who closes it
+        end = glb.endGlobal
+
+        def end_once_the_thread_took_the_loop():
+            gate.set()
+            deadline = time.monotonic() + 5
+            while not glb._loop_owner.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            end()
+
+        monkeypatch.setattr(glb, 'endGlobal', end_once_the_thread_took_the_loop)
+    with pytest.raises(IGlobalMod.LaserdataError, match='did not start'):
+        glb.beginGlobal()
+    assert glb._loop is None and glb._loop_thread is None
+
+    async def noop():
+        return 1
+
+    with pytest.raises(RuntimeError, match='not open'):
+        glb.run(noop(), timeout=30)
+    gate.set()
+    deadline = time.monotonic() + 5
+    while 'returned' not in late and 'raised' not in late and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert late.get('raised') is None
+    assert 'returned' in late
+    assert late['loop'].is_closed()
 
 
 # ---------------------------------------------------------------------------

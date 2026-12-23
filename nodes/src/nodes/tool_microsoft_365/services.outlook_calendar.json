@@ -10,42 +10,16 @@
 	"prefix": "outlook_calendar",
 	"icon": "outlook_calendar.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/outlook_calendar",
-	"description": ["Exposes Microsoft Outlook Calendar operations as agent tools.", "List and read events (including calendarView expansion of recurrences), create/update/delete events, respond to invitations, find meeting times, get free/busy schedules, list and create calendars, and delta-sync a calendar view, on the acting user's calendar via the Microsoft Graph calendar API.", "Authenticates as an Entra app through a Microsoft 365 users connection, or via user OAuth."],
-	"tile": ["Outlook Calendar (${parameters.outlook_calendar.access})"],
+	"description": ["Exposes Microsoft Outlook Calendar operations as agent tools.", "List and read events (including calendarView expansion of recurrences), create/update/delete events, respond to invitations, find meeting times, get free/busy schedules, list and create calendars, and delta-sync a calendar view, on the acting user's calendar via the Microsoft Graph calendar API.", "Signs in with a Microsoft 365 connection."],
+	"tile": ["Outlook Calendar (${parameters.outlook_calendar.outlookCalendarAccess})"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. Authentication comes from the shared Microsoft
-	//		definitions (microsoft.authType selects the app or the signed-in user).
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
 	//
 	"propertyDefinitions": {
-		"outlook_calendar.tenantId": {
-			"type": "string",
-			"title": "Tenant ID",
-			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
-			"required": true
-		},
-		"outlook_calendar.clientId": {
-			"type": "string",
-			"title": "Client ID",
-			"description": "The app registration's Application (client) ID.",
-			"required": true
-		},
-		"outlook_calendar.clientSecret": {
-			"type": "string",
-			"title": "Client secret",
-			"description": "A client secret of the app registration: its Value, not its Secret ID.",
-			"secret": true,
-			"required": true
-		},
-		"outlook_calendar.scopes": {
-			"type": "array",
-			"title": "Users",
-			"description": "The users a node may act as, by user principal name (alice@contoso.com): their mail, calendars and OneDrive. With none listed it reaches none. A node's Acting User must be spelled exactly as it is listed here: the match is letter for letter, while Microsoft ignores case.",
-			"item": { "name": "user", "type": "string", "title": "User (UPN)" },
-			"default": []
-		},
-		"outlook_calendar.access": {
+		"outlook_calendar.outlookCalendarAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": "Graph scopes to request. readonly: list and read events/calendars, find meeting times, get schedules, and delta-sync only. write: full read/write (default): create/update/delete events, respond to invitations, and create calendars.",
@@ -56,24 +30,21 @@
 			]
 		}
 	},
-	"properties": ["type", "microsoft.authType", "outlook_calendar.access"],
+	"properties": ["type", "outlook_calendar.outlookCalendarAccess"],
 	//
-	// Optional:
-	//		The fields of this node's Microsoft 365 connection: the app
-	//		registration (its tenant, client ID and client secret) and the
-	//		users it may act as. They are this node's own fields, defined
-	//		above; beginGlobal reads them with
-	//		self.server.credentials('microsoft_users'). The Acting User must
-	//		be one of these users: the node refuses to start for any other.
-	//		"when": only the app mode (authType "service") asks for a
-	//		connection; the user mode signs in itself.
+	// Required:
+	//		The node's Microsoft 365 sign-in connection: the grant the person
+	//		signed in with and the accesses it allows
+	//		(core/services.common.microsoft.json). beginGlobal reads its token
+	//		with self.server.credentials('microsoft'). What the connection allows
+	//		of outlookCalendarAccess is held by the connection; a node whose level it does not
+	//		allow is refused when the pipeline starts.
 	//
 	"credentials": {
-		"type": "microsoft_users",
-		"label": "Microsoft 365 users (app)",
-		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
-		"properties": ["outlook_calendar.tenantId", "outlook_calendar.clientId", "outlook_calendar.clientSecret", "outlook_calendar.scopes"],
-		"when": { "authType": ["service"] },
-		"scopes": [{ "field": "userPrincipalName" }]
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["microsoft.grant"],
+		"scopes": [{ "field": "outlookCalendarAccess", "title": "Outlook Calendar access" }]
 	}
 }

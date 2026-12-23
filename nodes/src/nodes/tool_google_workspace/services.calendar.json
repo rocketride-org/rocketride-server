@@ -17,12 +17,13 @@
 		"Exposes Google Calendar operations as agent tools.\n",
 		"List, get, create, update, move, and delete events (including recurring-series instances and natural-language ",
 		"quick-add); query free/busy; manage calendars and access-control (ACL) rules.\n",
-		"Supports incremental sync via syncToken and sends attendee invites at the write tier. Authenticates via a Google ",
-		"service account or user OAuth."
+		"Supports incremental sync via syncToken and sends attendee invites at the write tier. Signs in with a Google ",
+		"connection: a person's Google sign-in. For runs with no one signing in (schedules, webhooks), use Google ",
+		"Calendar (app)."
 	],
 	"lanes": {},
 	"propertyDefinitions": {
-		"access": {
+		"calendarAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": [
@@ -30,8 +31,6 @@
 				"(create, update, move, quick-add events; manage calendars and ACLs). Deletion additionally requires the ",
 				"allowDelete flag; public/domain-wide ACL sharing requires allowPublicSharing."
 			],
-			"param": true,
-			"tool": false,
 			"default": "write",
 			"enum": [
 				[
@@ -68,5 +67,21 @@
 			"default": false
 		}
 	},
-	"properties": ["type", "google.authType", "access", "allowDelete", "allowPublicSharing"]
+	"properties": ["type", "calendarAccess", "allowDelete", "allowPublicSharing"],
+	//
+	// Required:
+	//		The node's Google sign-in connection: the grant the person signed in
+	//		with and the accesses it allows (core/services.common.google.json).
+	//		beginGlobal reads its token with self.server.credentials('google').
+	//		What the connection allows of calendarAccess (the Google accesses this
+	//		service may use) is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
+		"properties": ["google.grant"],
+		"scopes": [{ "field": "calendarAccess", "title": "Google Calendar access" }]
+	}
 }

@@ -283,6 +283,26 @@ async def test_usr_message_empty_payload_defaults_to_empty_list():
     assert 'Malformed USR message' in event['body']['output']
 
 
+@pytest.mark.asyncio
+async def test_usr_message_parses_stamped_object_with_trace_id():
+    """Stamped USR object preserves traceId and notes in apaevt_status_user (R14-C01-18-b2)."""
+    notes = [{'nodeId': 'probe_1', 'note': 'A-only'}]
+    events, _ = await _drive('>USR*' + json.dumps({'traceId': 7, 'notes': notes}))
+    event = _single_event(events)
+    assert event['event'] == 'apaevt_status_user'
+    assert event['body'] == {'notes': notes, 'traceId': 7}
+
+
+@pytest.mark.asyncio
+async def test_usr_message_rejects_object_with_non_list_notes():
+    """Stamped USR object with missing or non-list notes is reported as malformed."""
+    for bad in ({'traceId': 7, 'notes': 'bad'}, {'traceId': 7}):
+        events, _ = await _drive('>USR*' + json.dumps(bad))
+        event = _single_event(events)
+        assert event['event'] == 'output'
+        assert 'Malformed USR message' in event['body']['output']
+
+
 # ---------------------------------------------------------------------------
 # >MET — metrics JSON
 # ---------------------------------------------------------------------------

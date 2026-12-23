@@ -119,91 +119,157 @@
 			"tool": false,
 			"type": "string",
 			"title": "Model",
-			"description": "GMI Cloud LLM model. The Llama, Qwen and DeepSeek R1 Distill models run on a dedicated deployment: choose a GMI Cloud connection whose endpoint host is that deployment's. The others run on the serverless API (endpoint host api).",
-			"default": "deepseek-ai/DeepSeek-V3-0324",
+			"description": "GMI Cloud LLM model. The Llama and Qwen models run on a dedicated deployment: choose a GMI Cloud connection whose endpoint host is that deployment's. The others run on the serverless API (endpoint host api).",
+			"default": "deepseek-ai/DeepSeek-V4-Pro",
 			"enum": {
-				"meta-llama/Llama-4-Scout-17B-16E-Instruct": {
-					"title": "Llama 4 Scout",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				"deepseek-ai/DeepSeek-V4-Pro": {
+					"title": "DeepSeek-V4-Pro",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
 				},
-				"meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8": {
-					"title": "Llama 4 Maverick",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				"openai/gpt-5.5": {
+					"title": "GPT-5.5",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
+					]
 				},
-				"Qwen/Qwen3-235B-A22B-FP8": {
-					"title": "Qwen3 235B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				"google/gemma-4-31b-it": {
+					"title": "Gemma 4 31B",
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }]
 				},
-				"Qwen/Qwen3-32B-FP8": {
-					"title": "Qwen3 32B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				"google/gemma-4-26b-a4b-it": {
+					"title": "Gemma 4 26B A4B",
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 256000 }]
 				},
-				"Qwen/Qwen3-30B-A3B": {
-					"title": "Qwen3 30B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				"openai/gpt-5.4-mini": {
+					"title": "GPT-5.4 mini",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
+					]
 				},
-				"Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8": {
-					"title": "Qwen3 Coder 480B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				"anthropic/claude-opus-4.7": {
+					"title": "Claude Opus 4.7",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
+					]
 				},
-				"deepseek-ai/DeepSeek-V3.2": {
-					"title": "DeepSeek V3.2",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }]
+				"openai/gpt-5.4": {
+					"title": "GPT-5.4",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "fixedTemperature", "type": "constant", "default": true }
+					]
 				},
-				"deepseek-ai/DeepSeek-V3-0324": {
-					"title": "DeepSeek V3",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }]
-				},
-				"deepseek-ai/DeepSeek-R1": {
-					"title": "DeepSeek R1",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
-				},
-				"deepseek-ai/DeepSeek-R1-Distill-Qwen-32B": {
-					"title": "DeepSeek R1 Distill 32B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
-				},
-				"deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B": {
-					"title": "DeepSeek R1 Distill 1.5B",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
-				},
-				"deepseek-ai/DeepSeek-Prover-V2-671B": {
-					"title": "DeepSeek Prover V2",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
-				},
-				"openai/gpt-5.2": {
-					"title": "GPT-5.2",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
-				},
-				"openai/gpt-5.1": {
-					"title": "GPT-5.1",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
-				},
-				"openai/gpt-5": {
-					"title": "GPT-5",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
-				},
-				"openai/gpt-4o": {
-					"title": "GPT-4o",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
-				},
-				"anthropic/claude-opus-4.5": {
-					"title": "Claude Opus 4.5",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }]
-				},
-				"anthropic/claude-sonnet-4.5": {
-					"title": "Claude Sonnet 4.5",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }]
+				"anthropic/claude-sonnet-4.6": {
+					"title": "Claude Sonnet 4.6",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }]
 				},
 				"google/gemini-3.1-pro-preview": {
 					"title": "Gemini 3.1 Pro",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"google/gemini-3.1-flash-lite-preview": {
+					"title": "Gemini 3.1 Flash-Lite Preview",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
+				},
+				"anthropic/claude-opus-4.6": {
+					"title": "Claude Opus 4.6",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 }]
+				},
+				"openai/gpt-5.2": {
+					"title": "GPT-5.2",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 400000 }]
 				},
 				"google/gemini-3-flash-preview": {
 					"title": "Gemini 3 Flash",
-					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
 				},
-				"google/gemini-3.1-flash-lite-preview": {
-					"title": "Gemini 3.1 Flash Lite",
+				"deepseek-ai/DeepSeek-V3.2": {
+					"title": "DeepSeek-V3.2",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }]
+				},
+				"anthropic/claude-opus-4.5": {
+					"title": "Claude Opus 4.5",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }]
+				},
+				"openai/gpt-5.1": {
+					"title": "GPT-5.1",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 400000 }]
+				},
+				"anthropic/claude-sonnet-4.5": {
+					"title": "Claude Sonnet 4.5",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }]
+				},
+				"openai/gpt-5": {
+					"title": "GPT-5",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 400000 }]
+				},
+				"Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8": {
+					"title": "Qwen3-Coder-480B-A35B-Instruct-FP8",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				},
+				"deepseek-ai/DeepSeek-Prover-V2-671B": {
+					"title": "DeepSeek-Prover-V2-671B",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				},
+				"Qwen/Qwen3-235B-A22B-FP8": {
+					"title": "Qwen3-235B-A22B-FP8",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				},
+				"Qwen/Qwen3-32B-FP8": {
+					"title": "Qwen3-32B-FP8",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
+				},
+				"meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8": {
+					"title": "Llama 4 Maverick 17B 128E Instruct FP8",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
+				},
+				"deepseek-ai/DeepSeek-V3-0324": {
+					"title": "DeepSeek-V3-0324",
+					"deprecated": true,
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 163840 }]
+				},
+				"openai/gpt-4o": {
+					"title": "GPT-4o",
+					"deprecated": true,
 					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 128000 }]
 				},
 				"custom": {
@@ -226,7 +292,8 @@
 		"type": "gmi",
 		"label": "GMI Cloud",
 		"description": "The GMI Cloud inference API, with an API key.",
-		"properties": ["llm_gmi_cloud.deployment", "llm_gmi_cloud.apikey"]
+		"properties": ["llm_gmi_cloud.deployment", "llm_gmi_cloud.apikey"],
+		"scopes": [{ "field": "model" }]
 	},
 	//
 	// Optional:
@@ -237,9 +304,9 @@
 	//		rrext_credentials create takes them.
 	//
 	"test": {
-		"profiles": ["deepseek-ai/DeepSeek-V3-0324"],
+		"profiles": ["deepseek-ai/DeepSeek-V4-Pro"],
 		// A dummy key: the mocked SDK sends nothing
-		"connection": { "fields": { "deployment": "api" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "fields": { "deployment": "api" }, "secretFields": { "apikey": "sk-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

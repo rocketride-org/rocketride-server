@@ -59,7 +59,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'chat-view': {
-		direct: ['--rr-bg-default', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-default', '--rr-bg-input', '--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget', '--rr-border', '--rr-border-focus', '--rr-border-input', '--rr-brand', '--rr-color-error', '--rr-color-info', '--rr-color-success', '--rr-fg-button', '--rr-font-family', '--rr-font-family-widget', '--rr-font-mono', '--rr-font-size-widget', '--rr-text-caption', '--rr-text-disabled', '--rr-text-link', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			cardFlat: ['--rr-bg-paper', '--rr-border'],
 			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
@@ -72,8 +72,8 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'confirm-dialog': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonDanger: ['--rr-bg-button', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonPrimary: ['--rr-bg-button', '--rr-fg-button', '--rr-font-size-widget'],
 			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
@@ -113,7 +113,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'explorer': {
-		direct: ['--rr-accent', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-bg-toolbar-hover', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-color-warning', '--rr-fg-list-active', '--rr-font-family', '--rr-scm-added', '--rr-scm-deleted', '--rr-scm-modified', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-accent', '--rr-bg-list-active', '--rr-bg-list-hover', '--rr-bg-paper', '--rr-bg-surface-alt', '--rr-bg-toolbar-hover', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-color-warning', '--rr-fg-list-active', '--rr-font-family', '--rr-scm-', '--rr-scm-modified', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			labelUppercase: ['--rr-text-secondary'],
 			paneHeaderButton: ['--rr-text-secondary'],
@@ -141,7 +141,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		},
 	},
 	'input-field': {
-		direct: ['--rr-bg-default', '--rr-text-disabled'],
+		direct: ['--rr-bg-default', '--rr-border-focus', '--rr-color-error', '--rr-text-disabled'],
 		commonStyles: {
 			inputField: ['--rr-bg-input', '--rr-border-input', '--rr-text-primary'],
 		},
@@ -153,8 +153,8 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 	'modal': {
 		direct: ['--rr-font-family', '--rr-text-secondary'],
 		commonStyles: {
-			buttonDanger: ['--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
-			buttonPrimary: ['--rr-brand', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonDanger: ['--rr-bg-button', '--rr-color-error', '--rr-fg-button', '--rr-font-size-widget'],
+			buttonPrimary: ['--rr-bg-button', '--rr-fg-button', '--rr-font-size-widget'],
 			buttonSecondary: ['--rr-bg-paper', '--rr-border', '--rr-font-size-widget', '--rr-text-secondary'],
 			modalDialog: ['--rr-bg-widget', '--rr-border', '--rr-shadow-widget'],
 			modalFooter: ['--rr-border'],
@@ -166,7 +166,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'sidebar-footer': {
-		direct: ['--rr-bg-avatar', '--rr-bg-scrollbar-thumb', '--rr-bg-surface-alt', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-button', '--rr-bg-scrollbar-thumb', '--rr-bg-surface-alt', '--rr-brand', '--rr-color-error', '--rr-color-success', '--rr-fg-button', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {
 			divider: ['--rr-border'],
 			popupMenu: ['--rr-bg-paper', '--rr-border', '--rr-shadow-widget'],
@@ -181,7 +181,7 @@ export const GALLERY_TOKEN_USAGE: Record<string, IGalleryTokenUsage> = {
 		commonStyles: {},
 	},
 	'tab-control': {
-		direct: ['--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget-header', '--rr-border', '--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-scrollbar-thumb', '--rr-text-primary', '--rr-text-secondary'],
+		direct: ['--rr-bg-paper', '--rr-bg-scrollbar-thumb', '--rr-bg-widget-header', '--rr-border', '--rr-border-focus', '--rr-brand', '--rr-color-error', '--rr-fg-button', '--rr-scrollbar-thumb', '--rr-shadow-widget', '--rr-text-primary', '--rr-text-secondary'],
 		commonStyles: {},
 	},
 	'toggle-group': {

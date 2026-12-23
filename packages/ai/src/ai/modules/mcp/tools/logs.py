@@ -3,10 +3,12 @@
 
 Backed by the engine's persisted continuum (``rrext_log``) — works for past
 and live runs, keyed by (projectId, source[, teamId]), never task tokens.
-The scope is the kind: a ``teamId`` addresses that team's deploy continuum,
-omitting it addresses your own dev stream.
-Runs recorded with pipelineTraceLevel 'none' have no flow events: chapters
-and console still exist, but traces come back empty.
+The scope is the kind: a ``teamId`` (a deploy_list row's audience) addresses
+a published run's deploy continuum, the caller's own ``=user/<uid>`` their
+personal (@me) one; omitting it addresses the stream of the pipelines the
+caller sent as a body.
+A run whose chapter says traceLevel 'none' usually has no flow events:
+its chapter and console still exist, but traces come back empty.
 """
 
 import asyncio
@@ -37,7 +39,7 @@ LOG_TRACES_MAX_N = 50
 LOG_TRACES_DEFAULT_N = 20
 
 _RETENTION_HINT = (
-    'runs are evicted after 7 days (dev) / 30 days (deploy), or earlier under '
+    'runs are evicted after 30 days, or earlier under '
     'segment/chapter caps; re-run the pipeline to produce a fresh trace'
 )
 _ADDRESSING_HINT = 'use the projectId and source returned by run_pipeline / run_dropper_pipe'
@@ -46,7 +48,10 @@ _KEY_SCHEMA = {
     'source': {'type': 'string', 'description': 'Source component id (returned by run tools)'},
     'teamId': {
         'type': 'string',
-        'description': "Team id addressing that team's deploy continuum; omit for your own dev runs",
+        'description': 'The scope of a published run: the teamId of its deploy_list row, passed back unchanged '
+        "(a team's id or '=team/<tid>' for that team's run, '=org/<oid>' for the org's, '=user/<your uid>' for "
+        'your personal (@me) publication); omit only for a pipeline you sent as a body (run_pipeline, '
+        'run_dropper_pipe)',
     },
 }
 

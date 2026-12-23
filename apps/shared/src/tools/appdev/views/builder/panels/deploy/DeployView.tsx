@@ -37,10 +37,10 @@
  * states instead of dead chrome.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfirmDialog, EmptyState, InputField, Modal, StatusBadge } from 'shell';
-import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
-import type { IPublishTarget } from 'shared/components/deploy';
+import { DeleteVersionMark, PublishConfirmDialog, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
+import type { IPublishCheckHost, IPublishTarget } from 'shared/components/deploy';
 import type { AppSummary, AppVersionInfo, BuildStatusTick, IAppBuilderHost, RungPin } from '../../../../types';
 import { pinStatusOf, versionBadgeOf } from '../../../../servingStatus';
 
@@ -64,6 +64,12 @@ export interface IDeployViewProps {
 	 * put away and comes back with it. Default true.
 	 */
 	active?: boolean;
+	/**
+	 * The check the Publish confirmation runs for the chosen audience: what
+	 * the version uses and what that audience lacks, and the node "Choose
+	 * another…" opens (its `pipe` names the file). Absent: it checks nothing.
+	 */
+	publishCheck?: IPublishCheckHost;
 }
 
 // =============================================================================
@@ -140,7 +146,7 @@ const styles: Record<string, React.CSSProperties> = {
 		borderRadius: 8,
 		background: 'var(--rr-bg-paper)',
 		padding: '13px 15px',
-		boxShadow: '0 1px 3px rgba(30,40,55,0.06)',
+		boxShadow: '0 1px 3px var(--rr-shadow-widget)',
 		flexShrink: 0,
 		// Column layout so the action row can pin to the card's BOTTOM —
 		// cards vary in content (message, chip count) but the rail stretches
@@ -381,7 +387,7 @@ function formatWhen(unixSeconds?: number): string {
 // by app id.
 const railCache = new Map<string, { versions: AppVersionInfo[] | null; pins: RungPin[] | null }>();
 
-export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, active = true }) => {
+export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, active = true, publishCheck }) => {
 	// ── Data — loaded through the host adapter, seeded from the cache ─────
 	const [versions, setVersions] = useState<AppVersionInfo[] | null>(() => railCache.get(app.id)?.versions ?? null);
 	const [pins, setPins] = useState<RungPin[] | null>(() => railCache.get(app.id)?.pins ?? null);
@@ -581,6 +587,25 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		},
 		[host, teams]
 	);
+
+	/** The confirmation's check: "Choose another…" closes the audience picker
+	 * too, so the node it opens is not under a dialog. */
+	const confirmCheck = useMemo((): IPublishCheckHost | undefined => {
+		if (!publishCheck) return undefined;
+		const openNode = publishCheck.openNode;
+		return {
+			uses: (version, target) => publishCheck.uses(version, target),
+			...(publishCheck.hasNode ? { hasNode: publishCheck.hasNode.bind(publishCheck) } : {}),
+			...(openNode
+				? {
+						openNode: (use) => {
+							setPublishFor(null);
+							openNode(use);
+						},
+					}
+				: {}),
+		};
+	}, [publishCheck]);
 
 	/** Publish: bind a version to the chosen audience — the one verb for
 	 * first publish, update, promote, and rollback. @public needs the
@@ -913,9 +938,10 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				})()}
 
 			{/* ── Publish confirmation — every pointer move is confirmed, as on
-			      pipelines: it changes what an audience gets. ────────────── */}
+			      pipelines: it changes what an audience gets. It lists the
+			      connections the version uses that the audience lacks. ──── */}
 			{pendingPublish && (
-				<ConfirmDialog
+				<PublishConfirmDialog
 					title={`Publish v${pendingPublish.version.registryVersion} to ${pendingPublish.label}?`}
 					message={(() => {
 						// The target finds its pin (pinOf). Unknown pins (loading or failed)
@@ -938,8 +964,10 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 							: `is on v${current.registryVersion} (not serving: ${status.word})`;
 						return `${pendingPublish.label} ${now}; this repoints it to v${pendingPublish.version.registryVersion}. Nothing is rebuilt, and publishing v${current.registryVersion} again is the rollback.`;
 					})()}
-					confirmLabel="Publish"
-					cancelLabel="Cancel"
+					version={pendingPublish.version.registryVersion}
+					target={pendingPublish.target}
+					label={pendingPublish.label}
+					{...(confirmCheck ? { check: confirmCheck } : {})}
 					onConfirm={() => {
 						const move = pendingPublish;
 						setPendingPublish(null);

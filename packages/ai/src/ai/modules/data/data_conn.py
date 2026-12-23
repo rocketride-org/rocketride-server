@@ -72,7 +72,7 @@ STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
 from ai.web.metrics.cpu import _REQUEST_PIPES
-from rocketlib.process import _HELD
+from rocketlib.process import _HELD, _THREADS
 from .caller_context import set_pending_caller
 from rocketlib import (
     APERR,
@@ -300,7 +300,7 @@ TEXT_LANE_FALLBACK_TYPES = frozenset(
 )
 
 
-def _is_text_format(mime_base: str) -> bool:
+def is_text_format(mime_base: str) -> bool:
     """
     Tell whether a MIME type without parameters is a structured text format.
 
@@ -497,7 +497,7 @@ class ToolCall:
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
 
 
-def _declared_charset(mime_type: Optional[str]) -> Optional[str]:
+def declared_charset(mime_type: Optional[str]) -> Optional[str]:
     """
     The charset a MIME type declares (``text/plain; charset=ISO-8859-1``), or None.
 
@@ -541,7 +541,7 @@ REFUSED_TEXT_CODECS = frozenset(
 )
 
 
-def _text_decoder(charset: str) -> Any:
+def text_decoder(charset: str) -> Any:
     """
     An incremental decoder for a body in ``charset``, when it is a plain text charset.
 
@@ -920,6 +920,7 @@ class DataConn(DAPConn):
             ValueError: A frame has no data, or a streamed value passes STREAM_VALUE_MAX_BYTES.
         """
         framed = conn_pipe.lane in STREAM_FRAME_LANES
+        begun = conn_pipe.stream_open
         for data, end in frames:
             if data is None:
                 raise ValueError('No data specified')
@@ -927,7 +928,11 @@ class DataConn(DAPConn):
             if isinstance(data, memoryview):
                 data = bytes(data)
             if framed:
-                self._write_sync(conn_pipe, data)
+                # An empty frame that ends a streamed write only ends it: a sender that learns
+                # of the end after its last piece has no data left to send with it
+                if data or not (end and begun):
+                    self._write_sync(conn_pipe, data)
+                begun = not end
                 continue
             # A lane that takes one write as one value: the frames are kept until the one that ends
             # the streamed write, then written as one write, as an unstreamed send makes it. Only
@@ -1170,7 +1175,7 @@ class DataConn(DAPConn):
         # nobody: no reader on its own lane and none on raw (tags, e.g. parse),
         # but a text listener. A question keeps its own path.
         elif (
-            _is_text_format(mime_base)
+            is_text_format(mime_base)
             and not mime_base.startswith('application/rocketride-question')
             and 'text' in listeners
             and 'tags' not in listeners
@@ -1435,12 +1440,18 @@ class DataConn(DAPConn):
         Everything the step books into ``metrics`` (hold time, model
         timings, counters) lands in that tree's bucket as well as the
         engine's totals. The step's own CPU, read from this thread's CPU
-        clock, is booked as ``cpu_thread``; the clock stands still while the
-        thread waits (on a provider, a lock, a child process), so waiting
-        books nothing. Pool threads are reused, so the binding is always
-        restored. The step also marks its thread (``_metrics._begin_step``):
-        work it runs in a context of its own on this thread is still the
-        request's (R389).
+        clock, is booked as ``cpu_thread`` as it is used: the step is a frame
+        of its request on this thread (``rocketlib.process._THREADS``), so
+        every snapshot carries what it used so far, and a step that runs for
+        minutes weighs in each window's split, not only in the one after it
+        ends. The clock stands still while the thread waits (on a provider, a
+        lock, a child process), so waiting books nothing. A node global built
+        or ended inside the step (``beginGlobal``, ``endGlobal``) runs as
+        engine work, a frame of no request (``rocketlib.process._engine_work``):
+        it serves every control that shares it, so its CPU is not the step's.
+        Pool threads are reused, so the binding is always restored. The step
+        also marks its thread (``_metrics._begin_step``): work it runs in a
+        context of its own on this thread is still the request's (R389).
 
         Args:
             trace_id: The engine's bare traceId of the binding's tree.
@@ -1450,15 +1461,13 @@ class DataConn(DAPConn):
             Whatever ``work`` returns.
         """
         step = _metrics._begin_step(trace_id)
-        # Engine work an earlier step left on this pool thread is not this step's
-        _metrics._take_excluded_thread_cpu()
-        started = time.thread_time()
+        frame = _THREADS.begin(trace_id)
         try:
             # The engine work the step triggers names the step's binding (R396)
             with _step_binding(_TRACE_BINDINGS.get(trace_id, '') if trace_id is not None else ''):
                 return work()
         finally:
-            DataConn._book_step_cpu(started)
+            _THREADS.end(frame)
             _metrics._end_step(step)
 
     @staticmethod
@@ -1481,21 +1490,6 @@ class DataConn(DAPConn):
         with _step_binding(binding):
             return fn(*args)
 
-    @staticmethod
-    def _book_step_cpu(started: float) -> None:
-        """
-        Book a request step's thread CPU since ``started`` as ``cpu_thread``, less the engine work it ran.
-
-        A node global built or ended inside the step (``beginGlobal``,
-        ``endGlobal``) runs as engine work (``rocketlib.process._engine_work``):
-        it serves every control that shares it, so its CPU is not the step's.
-
-        Args:
-            started: ``time.thread_time()`` when the step began.
-        """
-        used = (time.thread_time() - started) * 1000 - _metrics._take_excluded_thread_cpu()
-        _metrics._add_engine_time({'cpu_thread': max(0.0, used)})
-
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
         """
         Decode one text-lane chunk and keep it until the body is complete.
@@ -1508,7 +1502,7 @@ class DataConn(DAPConn):
         a character split between chunks intact, and invalid bytes still fail
         this write. A charset name Python does not know at all is read as
         UTF-8; a codec Python knows that is no plain text charset (``zlib``,
-        ``base64``, ``unicode_escape``, ...: see _text_decoder) fails the first
+        ``base64``, ``unicode_escape``, ...: see text_decoder) fails the first
         write, naming it (LookupError).
 
         A body larger than TEXT_LANE_HOLD_BYTES is not held whole: the chunk that
@@ -1525,7 +1519,7 @@ class DataConn(DAPConn):
         """
         if conn_pipe.text_decoder is None:
             # The charset the sender declared with the type, else UTF-8: a body is decoded the way it was encoded
-            conn_pipe.text_decoder = _text_decoder(_declared_charset(conn_pipe.mime_type) or 'utf-8')
+            conn_pipe.text_decoder = text_decoder(declared_charset(conn_pipe.mime_type) or 'utf-8')
             conn_pipe.text_parts = []
             conn_pipe.text_bytes = 0
 
@@ -1695,7 +1689,7 @@ class DataConn(DAPConn):
         before its hand-off, an idle reap, a disconnect), so the nodes' close
         hooks run there, and it ends the binding on every node
         (``endInstance``). That is the request's own work, so it runs bound
-        to the request's tree on the step stopwatch (``_exec_request``). The
+        to the request's tree as one of its steps (``_exec_request``). The
         caller books the hold after this returns, and the hold closes the
         tree, so the CPU lands before it does. A pipe whose tree is not known
         goes back unbound: there is no request to book it to.
@@ -1742,7 +1736,7 @@ class DataConn(DAPConn):
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out
-            # outside the request's stopwatch. A put-back that fails (a
+            # outside the request's step. A put-back that fails (a
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
@@ -1927,7 +1921,7 @@ class DataConn(DAPConn):
         """
         pipe_instance = None
         hold_started = None
-        stopwatch = None  # set once the thread works for the binding's request tree
+        frame = None  # the thread's frame of the binding's request tree, once it works for it (_THREADS)
         step = None  # the step's mark on this thread (_metrics._begin_step)
 
         try:
@@ -1969,8 +1963,7 @@ class DataConn(DAPConn):
             # runs: the binding its work names (R396)
             _bind_trace(trace_id, caller)
             step = _metrics._begin_step(trace_id)
-            _metrics._take_excluded_thread_cpu()
-            stopwatch = time.thread_time()
+            frame = _THREADS.begin(trace_id)
             lane = self._determine_lane(mime_type, pipe_instance)
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
@@ -2028,19 +2021,23 @@ class DataConn(DAPConn):
                 except Exception:
                     failed_trace_id = None
                 try:
+                    failed_pipe_id = pipe_instance.pipeId
+                except Exception:
+                    failed_pipe_id = None
+                try:
                     self._require_target().putPipe(pipe_instance)
-                    self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
+                    self.debug_message(f'Returned pipe {failed_pipe_id} due to error')
                 except Exception as cleanup_error:
                     self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                 # The step's CPU goes to the tree before the hold closes it
-                if stopwatch is not None:
-                    self._book_step_cpu(stopwatch)
-                    stopwatch = None
+                if frame is not None:
+                    _THREADS.end(frame)
+                    frame = None
                 self._record_hold(hold_started, 0, failed_trace_id)
             raise
         finally:
-            if stopwatch is not None:
-                self._book_step_cpu(stopwatch)
+            if frame is not None:
+                _THREADS.end(frame)
             if step is not None:
                 _metrics._end_step(step)
             _metrics._set_current_trace(None)
@@ -2056,7 +2053,7 @@ class DataConn(DAPConn):
             ValueError: The request has no data, the lane is unknown, or the data does not parse for its lane.
             UnicodeDecodeError: Text-lane data is not valid in its declared charset (UTF-8 when none is declared).
             LookupError: The text lane's declared charset is a codec Python knows that is not a text charset
-                (_text_decoder); a name Python does not know is read as UTF-8.
+                (text_decoder); a name Python does not know is read as UTF-8.
         """
         # Get the data to write
         if data is None:
@@ -2192,6 +2189,7 @@ class DataConn(DAPConn):
         # we still need to extract whatever results and error info
         # the pipeline produced — so result extraction is OUTSIDE
         # the try/except.
+        close_error: Optional[Exception] = None
         try:
             try:
                 # End the pipe (sends END action to finalize streams)
@@ -2210,7 +2208,24 @@ class DataConn(DAPConn):
             # Pipeline error during end/close — log it but continue
             # to extract results so the error info reaches the client
             conn_pipe.has_failed = True
+            close_error = e
             self.debug_message(f'Error in close_sync end/close: {e}')
+
+        # Mark pipe as closed
+        conn_pipe.is_open = False
+
+        # When end/close fails because the engine is stopping (SIGTERM / global
+        # cancel tears down the pipe before close runs, raising outside the
+        # binder without setting entry.objectFailed), refuse to return a bare
+        # success dict. Caller-initiated cancels stay handled by _close's
+        # RequestCancelled check (TASK_CANCELLED).
+        shutdown = getattr(self, '_shutdown_event', None)
+        stopping = (shutdown is not None and shutdown.is_set()) or isCancelled()
+        if close_error is not None and not conn_pipe.cancelled and stopping:
+            self.debug_message(f'Closed pipe {conn_pipe.pipe_id} (failed=True, stopping=True)')
+            raise RuntimeError(
+                'The task stopped while closing the pipe, so the request did not complete.'
+            ) from close_error
 
         # Extract results regardless of whether end/close succeeded.
         # If the pipeline set a completionCode (via callMethods in
@@ -2222,9 +2237,6 @@ class DataConn(DAPConn):
         # Surface pipeline error to the client if the object failed
         if conn_pipe.entry.objectFailed:
             results['error'] = conn_pipe.entry.completionError
-
-        # Mark pipe as closed
-        conn_pipe.is_open = False
 
         self.debug_message(f'Closed pipe {conn_pipe.pipe_id} (failed={conn_pipe.has_failed})')
         return results
@@ -2962,10 +2974,18 @@ class DataConn(DAPConn):
             # and the object closes with its real result
             handed_off = True
 
-            # Execute close operations in thread
-            results = await asyncio.to_thread(
-                self._exec_request, conn_pipe.trace_id, lambda: self._close_sync(conn_pipe)
-            )
+            # Execute close operations in thread; if _close_sync raises after a
+            # cancel was accepted on this loop (before _cancel set
+            # conn_pipe.cancelled), resolve to RequestCancelled so the cancel
+            # still wins on the event loop.
+            try:
+                results = await asyncio.to_thread(
+                    self._exec_request, conn_pipe.trace_id, lambda: self._close_sync(conn_pipe)
+                )
+            except Exception as exc:
+                if conn_pipe.cancelled:
+                    raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
+                raise
 
             # A cancel the engine accepted before its close pass began: the
             # object was failed before any close hook ran, so the close
@@ -3408,7 +3428,8 @@ class DataConn(DAPConn):
         max_depth = args.get('max_depth', 50)
         min_pct = args.get('min_pct', 0.1)
         include_system = args.get('include_system', True)
-        result = profiler.report_tree(
+        result = await asyncio.to_thread(
+            profiler.report_tree,
             max_depth=max_depth,
             min_pct=min_pct,
             include_system=include_system,

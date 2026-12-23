@@ -127,6 +127,7 @@ public:
     virtual Error open(Entry &object) noexcept override;
     virtual Error writeTag(const TAG *pTag) noexcept override;
     virtual Error closing() noexcept override;
+    virtual Error close() noexcept override;
     virtual Error endFilterInstance() noexcept override;
 
 private:
@@ -293,6 +294,13 @@ private:
 
     //-----------------------------------------------------------------
     /// @details
+    ///		Did this object receive any tag via writeTag()? Reset in
+    ///		open(); gates the empty-file warning in closing().
+    //-----------------------------------------------------------------
+    bool m_sawTag = false;
+
+    //-----------------------------------------------------------------
+    /// @details
     ///		Did the end cut this object's data short? Set where that
     ///		fails a write, reset in open(). closing() then drops what
     ///		tika parsed from the part it got.
@@ -310,6 +318,14 @@ private:
     ///		Determine the max file size we are going to parse
     //-----------------------------------------------------------------
     uint64_t m_maxFileSize = 0;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Primary-stream bytes received for the current object. Reset in
+    ///		open(); enforces m_maxFileSize even when declared size is unset
+    ///		or zero.
+    //-----------------------------------------------------------------
+    uint64_t m_streamedBytes = 0;
 };
 
 //-------------------------------------------------------------------------

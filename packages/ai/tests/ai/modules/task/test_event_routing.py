@@ -43,6 +43,7 @@ from ai.constants import CONST_BINDING_GRACE_SECONDS
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.task_control import ControlStats, TaskControl
+from ai.modules.task.task_credentials import CredentialDecl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
@@ -61,7 +62,7 @@ engines = sharing.engines
 async def _two_holders(ts, *, shared=False):
     """Two controls on ONE engine.
 
-    Private: one owner Plays one shape under two project ids. ``shared``: two
+    Private: one owner Plays one shape isolated under two project ids. ``shared``: two
     users' controls on the published rung hold the shape's one bare-keyed
     engine (plan 7.2), so the routing rules of a shared engine (plan 7.5) are
     exercised on a real one.
@@ -70,8 +71,8 @@ async def _two_holders(ts, *, shared=False):
         a = await _publish(ts, _pipeline(), user='user-a')
         b = await _publish(ts, _pipeline(project_id='docBrainCopy'), user='user-b')
     else:
-        a = await _start(ts, _pipeline(), user='user-a')
-        b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a')
+        a = await _start(ts, _pipeline(), user='user-a', args=['--isolated'])
+        b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a', args=['--isolated'])
     assert a.task is b.task and a.task.shared is shared
     return a, b
 
@@ -181,7 +182,9 @@ async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_
 async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, engines):
     """A scan source's own getPipe has no record: on a (hash, owner) engine its events are the owner's."""
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     assert not control.task.shared
     task_events, ops = _capture(ts)
     _unlogged(control.task)
@@ -213,9 +216,68 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 
 
 @pytest.mark.asyncio
+async def test_stamped_status_user_on_a_shared_engine_is_ops_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a shared engine go only to ops, never to the holder or its run log."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+
+    appended = []
+
+    class CaptureWriter:
+        last_offered_seq = 0
+        is_live = True
+        seal_scope = ('', '')
+
+        def append(self, event):
+            appended.append(event)
+
+    async def run_log_for(_key):
+        return CaptureWriter()
+
+    a.task._run_log_for = run_log_for
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'internal'}]}},
+    )
+
+    task_events.assert_not_awaited()
+    assert appended == []
+    assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_user']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_private_engine_routes_to_trace_owner_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a private engine still route only to the owning control."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=False)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {
+            'event': 'apaevt_status_user',
+            'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'owner-only'}]},
+        },
+    )
+
+    assert [c.kwargs['key'] for c in task_events.await_args_list] == [a.key]
+    ops.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, ops = _capture(ts)
     _unlogged(control.task)
 
@@ -931,7 +993,10 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     from ai.modules.task import credential_scrub, run_log_seal
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     for log in logs:
@@ -1083,7 +1148,10 @@ async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_
             """No reader diagnostics are asserted."""
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1143,7 +1211,10 @@ async def test_a_value_ending_in_blanks_printed_last_on_its_line_reaches_no_read
             """No reader diagnostics are asserted."""
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [BLANK_ENDED])
@@ -1512,11 +1583,17 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
         'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
     }
     monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (control, None))
-    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials, '_declaration', lambda control, node_id, type_name: (CredentialDecl(type_name), {})
+    )
     monkeypatch.setattr(
         node_credentials,
         '_read_row',
-        lambda row_id, type_name, hosted=False: ({'user': 'svc-writer', 'password': password}, frozenset({'password'})),
+        lambda row_id, type_name, hosted=False: (
+            {'user': 'svc-writer', 'password': password},
+            frozenset({'password'}),
+            {'scopes': {}, 'name': 'Prod', 'level': 'user'},
+        ),
     )
     try:
         reply = await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})

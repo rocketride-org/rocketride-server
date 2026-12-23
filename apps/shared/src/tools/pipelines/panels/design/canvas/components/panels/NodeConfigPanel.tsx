@@ -32,7 +32,10 @@
  *
  * Body:
  *   1. **Details** — node name (or, for annotations, content + colours).
- *   2. **Configuration** — the shared NodeConfigForm over the service's
+ *   2. **Connection** — for a node that takes one, the shell's Connection
+ *      field over the config's `connection` name; it and the Save message
+ *      open the shell's connection pane, which stacks over this panel.
+ *   3. **Configuration** — the shared NodeConfigForm over the service's
  *      resolved `properties` (plan §5.6.5): ghost defaults, selector
  *      recursion, inline descriptor validation, the expose chip.
  *
@@ -42,20 +45,28 @@
  *
  * On save:
  *   1. The form validates with the server's rules; a failure stays in the form.
- *   2. The config is written to the node and validated server-side
- *      (single-component payload).
- *   3. On success, the host is notified and the panel closes.
+ *   2. The config, with the connection name when the node takes one, is
+ *      written to the node and validated server-side (single-component
+ *      payload). The server's word on the node's connection is kept for its
+ *      gear.
+ *   3. When the node's connection cannot serve it (the one check the gear
+ *      uses, `nodeSaveVerdictOf`), the panel stays open with the sentence and
+ *      the button that opens the connection pane; a raised refusal of the
+ *      validation is read the same way, from its entries. Then the
+ *      validation's errors keep it open in the error banner. A warning
+ *      refuses nothing: the host is notified and the panel closes.
+ * A node that takes a connection and has no other setting still shows the
+ * panel, with the Connection field and Save.
+ *
  * A value still stored under a credential's field (a config from before the
  * field moved to the connection) fails neither check: the node keeps it, and
  * its red gear stays, as the server's resolver refuses it, until the pipeline
- * file no longer holds it.
+ * file no longer holds it. The connection's own fields are never drawn here.
  *
- * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
- * in VS Code) and are written to the node's `oauth2` leaf by PATH.
- *
- * A node that declares a `credentials` block shows none of the connection's
- * fields here: the connection it uses is chosen in Settings › Agent
- * Connections, per person, team and workspace.
+ * The connection pane signs in a sign-in connection with the canvas's OAuth
+ * environment, provided around the Connection field; a sign-in's return that
+ * VS Code pushes down (`pendingOAuthTokens`) is handed to the sign-in waiting
+ * for it there.
  */
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
@@ -67,12 +78,17 @@ import { useFlowGraph } from '../../context/FlowGraphContext';
 import type { FlowNode } from '../../context/FlowGraphContext';
 import { useFlowProject } from '../../context/FlowProjectContext';
 import { useFlowPreferences } from '../../context/FlowPreferencesContext';
+import { useFlowConnections } from '../../context/FlowConnectionsContext';
 import { getComponentFromNode } from '../../util/graph';
 
-import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
+import { useSignInReturns } from './useSignInReturns';
 import { formProblemsText } from './formProblemsText';
-import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
-import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
+import { NodeConnectionField } from './NodeConnectionField';
+import { allowedFor, connectionActionOf, connectionNameOf, credentialEntryOf, credentialsOf, nodeConnectionProblem, nodeSaveVerdictOf, standingRefusal, withConnectionDefaults, withConnectionName } from '../../../../../connectionCheck';
+import { sentenceOf } from '../../../../../authRequired';
+import type { IConnectionAction, IServerWord } from '../../../../../connectionCheck';
+import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, takesConnection, validateConfig, withoutCredentialFields, withoutStaleCredentialValues } from 'shell';
+import type { ConnectionPaneRequest, IConfigProblem, IConfigTree, IConnection, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
 // =============================================================================
 // Constants
@@ -107,6 +123,18 @@ const styles = {
 	// Spacing wrapper for the in-panel error Banner at the top of the body.
 	bannerWrap: {
 		marginBottom: 12,
+	} as CSSProperties,
+
+	// The connection's sentence beside the button that opens the pane.
+	noticeRow: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 12,
+	} as CSSProperties,
+
+	noticeText: {
+		flex: 1,
+		minWidth: 0,
 	} as CSSProperties,
 
 	// One labelled field block.
@@ -178,24 +206,28 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	// --- Context ------------------------------------------------------------
 	const { nodes, updateNode, onContentUpdated, parameters, setParameters } = useFlowGraph();
-	const { servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink } = useFlowProject();
+	const { servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, oauth2RootUrl, oauthReturnUrl, onOpenExternal } = useFlowProject();
 
-	// The OAuth environment the form's consent-flow widgets consume — the
-	// canvas bridges its project context into the form's minimal contract.
-	const oauthEnv = useMemo(() => ({ oauth2RootUrl: oauth2RootUrl ?? '', oauthReturnUrl: oauthReturnUrl ?? '', ...(onOpenExternal ? { onOpenExternal } : {}), ...(onOpenLink ? { onOpenLink } : {}) }), [oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink]);
+	// The OAuth environment a sign-in connection's Sign in reads in the
+	// connection pane, from the flow project context
+	const oauthEnv = useMemo(() => ({ oauth2RootUrl: oauth2RootUrl ?? '', oauthReturnUrl: oauthReturnUrl ?? '', ...(onOpenExternal ? { onOpenExternal } : {}) }), [oauth2RootUrl, oauthReturnUrl, onOpenExternal]);
+
+	// A sign-in's return VS Code pushes down reaches the sign-in waiting for it
+	useSignInReturns(pendingOAuthTokens, clearPendingOAuthTokens);
 
 	// The drawer width rides the shared PrefsContext (provided by the canvas) via
 	// DetailPanel's persistKey — the same workspace store, no per-panel adapter.
-	const { isLocked } = useFlowPreferences();
+	const { isLocked, isReadonly } = useFlowPreferences();
+
+	// The connections the person can see, and where the server's word on this
+	// node's connection is kept for its gear
+	const { connections, noteValidation } = useFlowConnections();
 
 	// --- Annotation detection -----------------------------------------------
 	const isAnnotation = node.data.provider === 'annotation';
 
 	// --- Service lookup -----------------------------------------------------
 	const service: IService | undefined = (servicesJson as IServiceCatalog)?.[node.data.provider];
-
-	// --- OAuth callback helpers (context-free) ------------------------------
-	const { readGrantFromUrl, clearSecureParamsFromUrl } = useOAuthCallbacks();
 
 	// --- Schema from the service catalog ------------------------------------
 	// The bulk catalog is summary-only: request the full definition and render
@@ -217,16 +249,50 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// --- Form state ---------------------------------------------------------
 	const [name, setName] = useState(node.data.name ?? '');
 	const [config, setConfig] = useState<IConfigTree>(node.data.config ?? {});
-	// The latest local config for the asynchronous OAuth callbacks: a grant
-	// lands on top of edits made while the sign-in was pending, never under them
-	const configRef = useRef(config);
-	configRef.current = config;
 	const [isDirty, setIsDirty] = useState(false);
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [validationError, setValidationError] = useState<string | null>(null);
 	// Footer-Cancel discard confirm (the DetailPanel guards X / Escape itself;
 	// the footer Cancel routes through this local gate per the standard).
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+	// --- Connection state -----------------------------------------------------
+	// The name the node gives, held beside the form's tree (the form edits the
+	// node's own settings only); the connection pane's screen while it is
+	// open; the config a Save wrote and the server's word on it.
+	const [connectionName, setConnectionName] = useState<string | undefined>(() => connectionNameOf(node.data.config));
+	const [paneRequest, setPaneRequest] = useState<ConnectionPaneRequest | null>(null);
+	// The server's own refusal rides along when the check could not word it (connections still loading), with
+	// the connections that Save saw
+	const [savedCheck, setSavedCheck] = useState<{ config: IConfigTree; word?: IServerWord; refusal?: { text: string; action: IConnectionAction | null }; seen?: readonly IConnection[] | null } | null>(null);
+
+	// The node's service as the connection rules read it, and its config as
+	// the panel holds it, the name included
+	const connectionService = useMemo(() => credentialsOf(service), [service]);
+	const liveConfig = useMemo(() => withConnectionName(config, connectionName), [config, connectionName]);
+	const takesOne = !isAnnotation && takesConnection(connectionService, liveConfig);
+	// What the named connection allows: the node's fields offer only that
+	const allowed = useMemo(() => (takesOne ? allowedFor(connectionService, liveConfig, connections) : undefined), [takesOne, connectionService, liveConfig, connections]);
+
+	// What stops the saved connection from serving the node, by the one check
+	// the gear uses: it clears as the gear does when the connections change
+	const checked = savedCheck ? nodeConnectionProblem(connectionService, savedCheck.config, connections, savedCheck.word) : null;
+	// Its sentence and button, else the server's refusal the check could not word, until the connections change
+	const connectionNotice = checked ? { text: sentenceOf(checked.text), action: connectionActionOf(checked, connectionService?.credentials?.type ?? '', connectionName, node.data.provider) } : standingRefusal(savedCheck, connections);
+
+	/**
+	 * The Connection field (or the pane) chose a name: the node gives it once
+	 * saved, and its untouched defaults move into what that connection allows.
+	 */
+	const onConnectionChange = useCallback(
+		(name: string) => {
+			setConnectionName(name);
+			setConfig((was) => withConnectionName(withConnectionDefaults(connectionService, withConnectionName(was, name), connections), undefined));
+			setSavedCheck(null);
+			setIsDirty(true);
+		},
+		[connectionService, connections]
+	);
 
 	// --- Annotation-specific state ------------------------------------------
 	const [annotationContent, setAnnotationContent] = useState(() => {
@@ -236,28 +302,14 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const [bgColor, setBgColor] = useState<string>((node.data.config?.bgColor as string) || 'var(--rr-annotation-bg-default)');
 	const [fgColor, setFgColor] = useState<string>((node.data.config?.fgColor as string) || 'var(--rr-text-primary)');
 
-	// --- Persist an OAuth grant to the node and notify the host -------------
-	// The grant is written straight to the node (no Save step: the user just
-	// came back from the broker) and its validity recomputed, so a node that
-	// was red only for the missing grant clears. The local form gets the same
-	// grant over its unsaved edits, which stay unsaved. onContentUpdated runs
-	// after React has flushed the node update so the serializer snapshots it.
-	const persistGrant = useCallback(
-		(apply: (config: IConfigTree) => IConfigTree) => {
-			const persisted = apply(node.data.config ?? {});
-			const problems = schema ? validateConfig(schema, persisted, node.data.provider) : [];
-			setConfig(apply(configRef.current));
-			updateNode(node.id, { config: persisted, formDataErrors: problems.length > 0 ? problems : undefined, formDataValid: problems.length === 0 });
-			queueMicrotask(() => requestAnimationFrame(() => onContentUpdated()));
-		},
-		[node.id, node.data.config, schema, updateNode, onContentUpdated]
-	);
-
 	// --- Initialise state when a different node is selected -----------------
 	useEffect(() => {
 		const stored = node.data.config ?? {};
 		setName(node.data.name ?? '');
 		setConfig(stored);
+		setConnectionName(connectionNameOf(stored));
+		setPaneRequest(null);
+		setSavedCheck(null);
 		setIsDirty(false);
 		setValidationError(null);
 
@@ -270,60 +322,6 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [node.id]);
-
-	// --- Apply a grant returned in the page URL (web hosts) ------------------
-	// Needs the schema (the grant is written by the oauth2 leaf's path), so it
-	// waits for the full definition when the panel opened on a summary.
-	const urlGrantApplied = useRef(false);
-	useEffect(() => {
-		if (urlGrantApplied.current || !schema) return;
-		const grant = readGrantFromUrl();
-		if (!grant) return;
-		// A grant the broker addressed to another node stays in the URL for
-		// that node's panel; malformed or absent state falls through to this one
-		if (grant.nodeId && grant.nodeId !== node.id) return;
-		// updateNode silently no-ops on a locked graph: keep the grant in the
-		// URL and say so; unlocking re-runs this effect and applies it
-		if (isLocked) {
-			setValidationError('The canvas is locked. Unlock it to apply the sign-in tokens.');
-			return;
-		}
-		setValidationError(null);
-		urlGrantApplied.current = true;
-		// Consume the callback NOW: the panel is keyed by node, so a node switch
-		// before a deferred cleanup would hand the same grant to the next panel
-		clearSecureParamsFromUrl();
-		persistGrant((current) => applyGrantToConfig(schema, current, grant));
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [schema, node.id, isLocked]);
-
-	// --- Apply a grant delivered out-of-band by the host (VS Code) ----------
-	// Web hosts return tokens in the page URL (handled above); VS Code can't
-	// receive a web redirect, so the host intercepts the broker's deep link and
-	// pushes the tokens down via `pendingOAuthTokens`. Apply them to the node
-	// that started the login, then clear so they aren't re-applied.
-	useEffect(() => {
-		if (!pendingOAuthTokens || !schema) return;
-		const { tokens, state } = pendingOAuthTokens;
-
-		// Brokers echo the originating node_id in `state`; ignore tokens meant
-		// for another node. Malformed state falls through to the open panel.
-		const targetNodeId = nodeIdFromState(state);
-		if (targetNodeId && targetNodeId !== node.id) return;
-
-		// updateNode silently no-ops on a locked graph — surface it and keep
-		// the tokens pending; unlocking re-runs this effect and applies them.
-		if (isLocked) {
-			setValidationError('The canvas is locked. Unlock it to apply the sign-in tokens.');
-			return;
-		}
-		setValidationError(null);
-
-		const grant = buildGoogleGrant(tokens, state, oauth2RootUrl ?? '');
-		if (grant) persistGrant((current) => applyGrantToConfig(schema, current, grant));
-		clearPendingOAuthTokens?.();
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [pendingOAuthTokens, node.id, isLocked, schema]);
 
 	// --- Form change handler --------------------------------------------------
 	const onChange = useCallback((next: IConfigTree) => {
@@ -399,11 +397,20 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 			setIsSubmitting(true);
 			try {
 				setValidationError(null);
+				setSavedCheck(null);
 
 				// The root constant markers (`mode: Source`) ride beneath the
 				// submitted config: a panel opened before the full definition
 				// arrived started from a config without them
-				const next = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
+				const marked = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
+
+				// The connection name rides the config while the node takes a
+				// connection; a node whose condition for one no longer holds
+				// gives none (the server refuses the key on such a node). An
+				// untouched default its connection does not allow is saved as
+				// the allowed default the form showed
+				const named = withConnectionName(marked, connectionName);
+				const next = takesConnection(connectionService, named) ? withConnectionDefaults(connectionService, named, connections) : withConnectionName(marked, undefined);
 
 				// Write to node. The flags take the canvas's own verdict: a value
 				// left under a credential's field passed the form but the
@@ -419,7 +426,9 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				// Server-side validation — a single-component payload (the
 				// validate endpoint accepts it alongside a full pipeline). The
 				// server checks the config without the values left under a
-				// credential's fields, which it would refuse as unknown keys
+				// credential's fields, which it would refuse as unknown keys.
+				// Its word on the node's connection is kept for the gear
+				let resp: unknown;
 				if (handleValidatePipeline && updatedNode) {
 					const component = getComponentFromNode(updatedNode);
 					const payload: IValidatePipelinePayload = {
@@ -427,14 +436,23 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 						component: { ...component, config: withoutStaleCredentialValues(schema, component.config) },
 					};
 
-					const resp = await handleValidatePipeline(payload);
-					const problem = validationProblemFromResponse(resp);
-					if (problem) throw new Error(problem);
+					resp = await handleValidatePipeline(payload);
+					noteValidation(node.id, credentialEntryOf(resp, node.id));
 				}
+
+				// The node's connection first, by the one check the gear uses with
+				// the server's word just given: one that cannot serve the node keeps
+				// the panel open with its sentence and the button that opens the
+				// pane; then the validation's errors. A warning refuses nothing
+				const verdict = nodeSaveVerdictOf(resp, node.id, connectionService, next, connections, node.data.provider);
+				if (verdict.kind === 'connection') {
+					setSavedCheck({ config: next, ...(verdict.word ? { word: verdict.word } : { refusal: { text: verdict.text, action: verdict.action }, seen: connections }) });
+					return;
+				}
+				if (verdict.kind === 'errors') throw new Error(verdict.text);
 
 				// Success
 				setIsDirty(false);
-				clearSecureParamsFromUrl();
 				onContentUpdated();
 				onClose();
 			} catch (e: unknown) {
@@ -443,19 +461,21 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				setIsSubmitting(false);
 			}
 		},
-		[node.id, name, schema, updateNode, handleValidatePipeline, clearSecureParamsFromUrl, onContentUpdated, onClose]
+		[node.id, name, schema, connectionName, connectionService, connections, updateNode, handleValidatePipeline, noteValidation, onContentUpdated, onClose]
 	);
 
 	// --- Save / Cancel routing ----------------------------------------------
 
-	/** Footer [Save]: submit the form when there is a schema, else write details. */
+	/** Footer [Save]: submit the form when there is a schema; a node that takes a connection and has no other setting saves its name the same way; else write details. */
 	const handleSaveClick = useCallback(() => {
 		if (schema) {
 			formRef.current?.submit();
+		} else if (takesOne) {
+			void onSubmit(config);
 		} else {
 			handleSaveDetailsOnly();
 		}
-	}, [schema, handleSaveDetailsOnly]);
+	}, [schema, takesOne, config, onSubmit, handleSaveDetailsOnly]);
 
 	/** Footer [Cancel]: discard-confirm when dirty (the standard's ban on silent discard), else close. */
 	const handleCancelClick = useCallback(() => {
@@ -467,6 +487,10 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	const title = isAnnotation ? 'Note' : (service?.title ?? node.data.provider);
 	const saveDisabled = isSubmitting || isLocked;
+
+	// The button the connection notice offers: Add for a missing name or one
+	// nothing has, View or Edit for the connection the name found; it opens on this node's choices
+	const noticeAction = connectionNotice?.action ?? null;
 
 	return (
 		<>
@@ -501,6 +525,22 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				{validationError && (
 					<div style={styles.bannerWrap}>
 						<Banner variant="error">{validationError}</Banner>
+					</div>
+				)}
+
+				{/* What stops the saved connection from serving the node, and the one action that fixes it. */}
+				{connectionNotice && (
+					<div style={styles.bannerWrap}>
+						<Banner variant="error">
+							<div style={styles.noticeRow}>
+								<span style={styles.noticeText}>{connectionNotice.text}</span>
+								{noticeAction && !isReadonly && (
+									<Button variant="secondary" small onClick={() => setPaneRequest(noticeAction.request)}>
+										{noticeAction.label}
+									</Button>
+								)}
+							</div>
+						</Banner>
 					</div>
 				)}
 
@@ -578,30 +618,45 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 					</>
 				)}
 
+				{/* The Connection field first, for a node that takes one, and the
+				    connection pane it and the notice open (it stacks over this
+				    panel in the same contained scope), under the canvas's OAuth
+				    environment so a sign-in connection signs in there. */}
+				{!isAnnotation && (
+					<OAuthEnvProvider value={oauthEnv}>
+						<NodeConnectionField
+							service={service}
+							provider={node.data.provider}
+							config={liveConfig}
+							onChange={onConnectionChange}
+							paneRequest={paneRequest}
+							onPaneRequest={setPaneRequest}
+							disabled={isSubmitting || isLocked}
+							readOnly={isReadonly}
+						/>
+					</OAuthEnvProvider>
+				)}
+
 				{/* The full definition is still on its way from the host. */}
 				{schemaPending && <div style={styles.loading}>Loading configuration…</div>}
 
 				{/* Configuration form — the context-free core (also embeddable by
-				    other apps, e.g. sql-ui's connection editor). Its one host
-				    coupling is fed here: the OAuth env from the flow project
-				    context so the consent-flow widgets work on the canvas. */}
+				    other apps, e.g. sql-ui's connection editor). */}
 				{schema && (
-					<OAuthEnvProvider value={oauthEnv}>
-						<NodeConfigForm
-							key={node.id}
-							ref={formRef}
-							schema={schema}
-							config={config}
-							onChange={onChange}
-							onSubmit={(next) => { void onSubmit(next); }}
-							onError={onError}
-							disabled={isSubmitting || isLocked}
-							provider={node.data.provider}
-							nodeId={node.id}
-							nodeName={name || undefined}
-							exposure={exposure}
-						/>
-					</OAuthEnvProvider>
+					<NodeConfigForm
+						key={node.id}
+						ref={formRef}
+						schema={schema}
+						config={config}
+						onChange={onChange}
+						onSubmit={(next) => { void onSubmit(next); }}
+						onError={onError}
+						disabled={isSubmitting || isLocked}
+						provider={node.data.provider}
+						nodeId={node.id}
+						exposure={exposure}
+						allowed={allowed}
+					/>
 				)}
 			</DetailPanel>
 
