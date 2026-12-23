@@ -41,7 +41,8 @@ export function keepKeyboard(win: Window, frame: () => HTMLIFrameElement | null)
 	const onPress = (): void => void (inApp = false);
 	const onBlur = (): void => {
 		const taken = frame();
-		if (!taken || doc.activeElement !== taken || inApp) return;
+		// aborted: an older browser ignores the listeners' signal
+		if (signal.aborted || !taken || doc.activeElement !== taken || inApp) return;
 		// step: after the event, once the browser has finished moving the focus
 		win.setTimeout(() => {
 			if (doc.activeElement !== taken || inApp) return;

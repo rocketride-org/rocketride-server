@@ -98,16 +98,20 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		if (!on || !folder) return;
 		let live = true;
 		const vfs = getWorkspaceVfs();
-		const read = (): void =>
+		let latest = 0;
+		const read = (): void => {
+			const mine = ++latest;
 			void vfs
 				.read(`apps/${folder}/src/App.tsx`)
 				.then((text) => {
-					if (!live) return;
+					// a read that a newer one overtook holds the older file
+					if (!live || mine !== latest) return;
 					const is = String(text).includes(STARTER_MARK);
 					setStarter(is);
 					if (is && !shown.current) setCovered(true);
 				})
 				.catch(() => undefined); // no App.tsx, or unreadable mid-write: what it was stays
+		};
 		read();
 		const off = vfs.subscribe(read);
 		return () => {
@@ -197,7 +201,7 @@ const STARS: Record<'far' | 'near', readonly (readonly [x: number, y: number])[]
 };
 
 const styles = {
-	root: { position: 'absolute', inset: 0, zIndex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 22, padding: 24, overflow: 'hidden', background: 'var(--rr-bg-default)', color: 'var(--rr-text-primary)' },
+	root: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 22, padding: 24, overflow: 'hidden', background: 'var(--rr-bg-default)', color: 'var(--rr-text-primary)' },
 	planet: { position: 'relative', width: 200, height: 184, flexShrink: 0 },
 	mascot: { position: 'absolute', left: 36, top: 28 },
 	orbit: { position: 'absolute', inset: 0, overflow: 'visible', transform: 'rotate(-12deg)', transformOrigin: '100px 92px' },

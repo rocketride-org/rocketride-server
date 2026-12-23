@@ -564,6 +564,7 @@ export class WebDevSession {
 	private readonly errorListeners = new Set<(row: AppErrorRow) => void>();
 	private watchStatus: WatchStatus = { state: 'idle' };
 	private readonly watchListeners = new Set<(status: WatchStatus) => void>();
+	private readonly unbuiltListeners = new Set<() => void>();
 
 	/**
 	 * The working tree as a caching VFS: the FULL inventory (binary assets
@@ -1453,10 +1454,16 @@ export class WebDevSession {
 		else this.noteUnbuilt();
 	}
 
-	/** The files are ahead of what the preview runs: the watch listeners are told, though the build's own state stands. */
+	/** The files are ahead of what the preview runs. Not said on the watch feed: check_app takes each status there as a build's result. */
 	private noteUnbuilt(): void {
 		this.unbuilt = true;
-		this.setWatch(this.watchStatus);
+		for (const listener of this.unbuiltListeners) listener();
+	}
+
+	/** Calls `listener` when the files get ahead of what the preview runs (hasUnbuiltChanges); the watch feed says when a build starts. */
+	subscribeUnbuilt(listener: () => void): () => void {
+		this.unbuiltListeners.add(listener);
+		return () => this.unbuiltListeners.delete(listener);
 	}
 
 	/** Queues/coalesces a full rebuild from the models as they stand; a relink a reload asked for is dropped, since this build supersedes it. */

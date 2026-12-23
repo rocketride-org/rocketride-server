@@ -293,12 +293,15 @@ const AppBuilderProvider: React.FC<{
 			setUnbuilt(false);
 			return;
 		}
-		const off = session.subscribeWatch(() => {
+		const read = (): void => {
 			setAwaitingApproval(session.awaitingApproval);
 			setUnbuilt(session.hasUnbuiltChanges);
-		});
+		};
+		const off = session.subscribeWatch(read);
+		const offUnbuilt = session.subscribeUnbuilt(read);
 		return () => {
 			off();
+			offUnbuilt();
 		};
 	}, [session]);
 

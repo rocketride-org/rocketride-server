@@ -50,7 +50,10 @@ const sameRect = (a?: Rect, b?: Rect): boolean => a === b || (!!a && !!b && a.le
 const styles = {
 	stage: {
 		position: 'absolute',
-		inset: 0,
+		top: 0,
+		right: 0,
+		bottom: 0,
+		left: 0,
 		visibility: 'visible',
 		display: 'flex',
 		background: 'var(--rr-bg-default)',
@@ -334,7 +337,8 @@ export function useBuilderStage(docs: Documents, state: DocumentsState, on: bool
 		const flights: Animation[] = [];
 		for (const [id, a] of Object.entries(start)) {
 			const el = editorEl(id);
-			if (!el) continue;
+			// an older browser without it lands at once
+			if (!el?.getAnimations) continue;
 			for (const running of el.getAnimations()) running.cancel();
 			if (reducedMotion()) continue;
 			const b = rectOf(el);
