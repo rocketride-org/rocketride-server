@@ -68,15 +68,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
-from ai.account.app_deploy import publish_block_of
+from ai.account.app_deploy import _UPLOADING_VERSIONS, is_withdrawn_version, publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
-from ai.account.file_store import normalize_path, parse_scope
+from ai.account.file_store import normalize_path, parse_scope, roots_problem
 from ai.account.roots import KIND_TEAM
 from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
+from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from .cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED, _RUN_SESSION_CHANGED, _DeployBase
 from .. import connection_uses
 from ..task_control import DeploymentRef, unattended_attribution
@@ -273,6 +274,9 @@ class DeployPipeCommands(_DeployBase):
 
         # Step 3: an unattended run resolves no team name
         if unattended:
+            problem = roots_problem(pipeline.get('roots'))
+            if problem:
+                raise ValueError(f'Version {dep["version"]} of {project_id} can never start: {problem}')
             named = [text for text in pipeline.get('roots') or [] if isinstance(text, str) and _names_a_team(text)]
             if named:
                 raise ValueError(
@@ -356,18 +360,31 @@ class DeployPipeCommands(_DeployBase):
         # and never resolve
         billing_team = self._billing_team_of(team_id)
 
+        # A start refuses a version whose stored artifact is gone or changed, so no rung is moved to one. The read may
+        # take long, so it comes before the gate, and what the rung served before it is kept for the last check
+        # (@public's gate reads the artifact itself)
+        before = await look_at_rung(account, org_id, team_id, project_id)
+        if team_id != PUBLIC_AUDIENCE:
+            await require_whole_artifact(account, org_id, project_id, version)
+
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
         # any version that did not fail. The internal rungs ('@me', a team,
         # '@org') take the same gate's internal rule: any version that did
         # not fail, since a failed one's content never fully landed and no
-        # rung serves or runs it. A version missing from the rail is left
-        # to the pointer write, which refuses it by name
+        # rung serves or runs it; plus refusing versions whose content is
+        # still uploading (and explicit 'private' rows on a ladder-less
+        # server, where finished deploys promote to 'ready'). A version
+        # missing from the rail is refused here on an internal rung so a
+        # concurrent publish cannot slip past these checks
         entries = await account.deployments_versions(org_id, project_id)
-        entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
+        entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
+            entry = entry or {}
         else:
+            if entry is None:
+                raise ValueError(f'version {version} is not published for {project_id}')
             refusal = publish_block_of(
                 project_id,
                 version,
@@ -375,10 +392,27 @@ class DeployPipeCommands(_DeployBase):
                 False,
                 bool(account.review_ladder),
             )
+            if not refusal and (org_id, project_id, version) in _UPLOADING_VERSIONS:
+                refusal = (
+                    f'Version {version} of {project_id} is still uploading — '
+                    'wait for the upload to finish before deploying'
+                )
+            elif (
+                not refusal
+                and not account.review_ladder
+                and entry.get('state') == 'private'
+                and not await is_withdrawn_version(account, org_id, project_id, version)
+            ):
+                refusal = (
+                    f'Version {version} of {project_id} is not ready to deploy (state {entry["state"]!r}): '
+                    'its deploy did not finish, so deploy it again'
+                )
             if refusal:
                 raise ValueError(refusal)
 
+        now = await look_at_rung(account, org_id, team_id, project_id)
         self._require_same_session(standing)
+        require_not_overtaken(project_id, version, before, now)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)
         self._scheduler.sync(org_id, dep)
         await account.audit(

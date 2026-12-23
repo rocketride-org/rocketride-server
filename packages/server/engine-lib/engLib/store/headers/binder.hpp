@@ -219,6 +219,9 @@ private:
     // The binding generation that pipe held when this mark counted in (0 for
     // none): refused() judges the binding the driver entered
     uint64_t m_generation = 0;
+    uint64_t m_seq = 0;
+
+    friend const IServiceFilterInstancePipe *innermostPipeScope() noexcept;
 };
 
 //-------------------------------------------------------------------------
@@ -252,5 +255,12 @@ private:
     const IServiceFilterInstancePipe *m_pipe;
     uint64_t m_generation;
     EndingScope *m_outer;
+    uint64_t m_seq = 0;
+
+    friend const IServiceFilterInstancePipe *innermostPipeScope() noexcept;
 };
+
+/// The pipe of whichever scope (`InChain` or `EndingScope`) was entered most
+/// recently on the calling thread, or nullptr when outside both.
+const IServiceFilterInstancePipe *innermostPipeScope() noexcept;
 }  // namespace engine::store

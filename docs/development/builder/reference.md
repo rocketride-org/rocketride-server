@@ -280,6 +280,11 @@ engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
 A `Sanitize` engine is for tests only: never deploy it, and never run untrusted
 pipelines on it.
 
+A `Sanitize` build does not check `container-overflow` (a read of the unused
+capacity of a `vector` or `deque`): the vcpkg libraries are built
+without ASan, so the C++ code here turns off the libc++ container annotations
+(`-D_LIBCPP_HAS_NO_ASAN`) to agree with them.
+
 A `Sanitize` build needs these variables in **every** call, the build call too
 (the build already runs the new engine, for example to set up pip). The report
 directory must exist and its path must be absolute:
@@ -288,7 +293,11 @@ directory must exist and its path must be absolute:
 mkdir -p "$PWD/sanitizer-reports"
 export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:log_path=$PWD/sanitizer-reports/report"
 export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1:report_error_type=1:log_path=$PWD/sanitizer-reports/report"
-export ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer
+if [ -x "$HOME/toolchains/llvm-18/bin/llvm-symbolizer" ]; then
+  export ASAN_SYMBOLIZER_PATH="$HOME/toolchains/llvm-18/bin/llvm-symbolizer"
+else
+  export ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer
+fi
 export RR_SUBPROCESS_ENV="ASAN_* UBSAN_*"
 
 ./builder server:build --cmake-config=Sanitize --nodownload
@@ -304,14 +313,23 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
   prefix, and each process that reports writes all its reports to
   `<log_path>.<pid>`.
 - `ASAN_SYMBOLIZER_PATH`: the path to `llvm-symbolizer`, which adds file and
-  line to the reports. The apt `llvm-18` package puts no unversioned
-  `llvm-symbolizer` on `PATH`.
+  line to the reports. The LLVM release that `scripts/compiler-unix.sh`
+  downloads ships it; with a system clang the apt `llvm-18` package provides it
+  (it puts no unversioned `llvm-symbolizer` on `PATH`).
 - `RR_SUBPROCESS_ENV`: the engine runs each task in its own engine process and
   passes it only an allowlist of variables. A trailing `*` passes every variable
   with that prefix, so these processes keep the sanitizer options.
 - The exit code stays `0` after a report under `halt_on_error=0`.
   `node scripts/ci/sanitizer-report.mjs <dir>` counts and groups the reports in
   the directory and exits `1` when there is any.
+
+The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
+`alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
+`std::range_error` is destroyed; the LLVM release does not. CI therefore builds
+without `--system-compiler`. The Sanitizers job runs on a runner with no usable
+system clang, so `scripts/compiler-unix.sh` downloads the release (checked against
+a pinned sha256) into `~/toolchains/llvm-18`, and the job fails if that directory
+is missing. On a machine whose system clang the build takes, expect these reports.
 
 CI runs this build and these tests in a separate job, on pull requests that
 change C++ files and carry the `ci:sanitize` label (add the label, then push),
@@ -333,12 +351,16 @@ Ubuntu, and macOS**:
      those two tools read the LLVM bitcode of the embedded Python, which is built
      with ThinLTO) → used as-is; otherwise the script says which is missing or
      older and what to install;
-  2. otherwise, by default, a **self-contained LLVM 18 toolchain** (latest 18.x
-     `clang+llvm` release, bundles its own libc++) is unpacked into
+  2. otherwise, by default, a **self-contained LLVM 18 toolchain** (the pinned 18.1.8
+     `clang+llvm` release, checked against a sha256 in `scripts/compiler-unix.sh`;
+     bundles its own libc++) is unpacked into
      **`~/toolchains/llvm-18`** — **user-local, no root, system compiler untouched**.
      The builder points the build at it via `PATH`/`CC`/`CXX`/`LD_LIBRARY_PATH`.
 - **`dump_syms`** (crash-symbol generator) is fetched into `~/toolchains/bin`
-  (root-free) and added to the build `PATH`.
+  (root-free, checked against a pinned sha256) and added to the build `PATH`.
+- To move to another LLVM or `dump_syms` release, change the version and its
+  sha256 digests together in `scripts/compiler-unix.sh`: an archive with no
+  pinned digest is refused.
 
 ### `--autoinstall` vs `--autoinstall --system-compiler`
 

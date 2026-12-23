@@ -576,6 +576,16 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 			'SEND: {"type":"request","seq":4,"command":"tracedBinary","arguments":{"data":"<3 bytes>","userToken":"<redacted>"}}',
 		]);
 
+		await transport.send({
+			type: 'request',
+			seq: 5,
+			command: 'rrext_validate',
+			arguments: { pipeline: { components: [{ id: 'tool_guild_1', config: { apiKeySecret: 'guild-secret-val', owner: 'o' } }] } },
+		});
+		expect(traces[2]).toContain('"apiKeySecret":"<redacted>"');
+		expect(traces[2]).not.toContain('guild-secret-val');
+		expect(String(socket.sent[socket.sent.length - 1])).toContain('"apiKeySecret":"guild-secret-val"');
+
 		redactSpy.mockRestore();
 		await transport.disconnect();
 	});

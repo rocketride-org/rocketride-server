@@ -365,18 +365,22 @@ class _FakeExec:
     def __init__(self):
         self.calls: List[Dict[str, Any]] = []
         self.install_hook = None  # optional callable(cwd) run at install
+        self.install_exit = 0
         self.typecheck_exit = 0
         self.typecheck_out = ''
+        self.bundle_exit = 0
 
     async def __call__(self, argv: List[str], cwd: str, timeout: int, on_line=None) -> 'tuple[int, str]':
         self.calls.append({'argv': list(argv), 'cwd': cwd, 'timeout': timeout})
         if 'install' in argv:
             if self.install_hook:
                 self.install_hook(cwd)
-            return 0, 'install ok'
+            return self.install_exit, '' if self.install_exit < 0 else 'install ok'
         if any('tsc' in str(a) for a in argv):
-            return self.typecheck_exit, self.typecheck_out or 'typecheck ok'
+            return self.typecheck_exit, self.typecheck_out or ('' if self.typecheck_exit < 0 else 'typecheck ok')
         if 'build' in argv:
+            if self.bundle_exit < 0:
+                return self.bundle_exit, 'Rsbuild v2.0.15\n'
             # The bundler writes the out tree: --config <jobdir>/.build/... ->
             # the out dir is the jobdir's .out (the emitted config's distPath).
             config = argv[argv.index('--config') + 1]
@@ -584,6 +588,38 @@ async def test_job_infra_failure_requeues_then_exhausts(monkeypatch, build_store
     assert 'errors' not in final
     home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
     assert 'registry unreachable' in (home / 'build.log').read_text(encoding='utf-8')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('phase', ('install', 'typecheck', 'bundle'))
+async def test_job_signal_killed_tool_requeues_then_fails_reasoned(monkeypatch, build_store, toolchain, phase):
+    """A signal-killed toolchain process (negative exit code, e.g. OOM SIGKILL)
+    is a platform failure: requeued while attempts remain, then failed with the
+    signal named in build.log rather than blamed on the user's code.
+    """
+    import signal
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    setattr(fake, f'{phase}_exit', -signal.SIGKILL if os.name != 'nt' else -9)
+    monkeypatch.setattr(app_build, '_exec', fake)
+    worker = AppBuildWorker(server=None)
+
+    for _ in range(app_build._MAX_ATTEMPTS - 1):
+        assert await worker._run_job('org1', 'acme.brandy', 1) is True
+        assert (rail.stamps[-1]['status'], rail.stamps[-1]['phase']) == ('queued', phase)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase'], final['attempt']) == ('failed', phase, app_build._MAX_ATTEMPTS)
+    assert 'errors' not in final
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log_text = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'signal 9' in log_text and 'exit -9' in log_text
+    if os.name != 'nt':
+        assert 'SIGKILL' in log_text
+    assert 'no output captured' not in log_text
 
 
 @pytest.mark.asyncio
