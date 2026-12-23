@@ -9,9 +9,9 @@
 //
 // Inline styles cannot do hover, press, media queries or keyframes, so the
 // Catalog's pieces share one small stylesheet, injected once per document.
-// Every class starts `rr-dk-ct`. Colours come from the theme (`--rr-*`) and
-// the Desktop's plain colour set (`--k-*`, light values as the fallback), so
-// the page follows light and dark. Written for older browsers too: no flex
+// Every class starts `rr-dk-ct`. Colours come from the theme's `--rr-*`
+// tokens only, so the page follows light, dark and any other theme with one
+// rule each. Written for older browsers too: no flex
 // gap, no color-mix, no :has, no :focus-visible (keyboard rings key off the
 // `data-rr-kbd` attribute on the root, set while the keyboard is in use).
 
@@ -22,13 +22,16 @@ export const CATALOG_STYLES_ID = 'rr-dk-ct-styles';
 
 const INK = 'var(--rr-text-primary)';
 const SEC = 'var(--rr-text-secondary)';
-const SOFT = 'var(--k-soft,rgba(10,10,10,.05))';
-const LINE = 'var(--k-line,rgba(10,10,10,.1))';
-const LINE2 = 'var(--k-line-2,rgba(10,10,10,.2))';
-const TILE = 'var(--k-tile,#fff)';
+const SOFT = 'var(--rr-bg-toolbar-hover)';
+const LINE = 'var(--rr-border)';
+const LINE2 = 'var(--rr-border-hover)';
+const TILE = 'var(--rr-bg-card, var(--rr-bg-default))';
+const PANEL = 'var(--rr-bg-panel, var(--rr-bg-paper))';
+const FOCUS = 'var(--rr-border-focus)';
+const SHADOW = 'var(--rr-shadow-widget)';
+// The shell's copies are themes/styles.ts LIFT_LG and EASE (not exported from 'shell')
+const LIFT_LG = '0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget)';
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
-const FOCUS = 'var(--rr-border-focus,#0089b8)';
-const DARK = ":root[data-rr-mode='dark']";
 
 /** The stylesheet's text. */
 export const CATALOG_CSS = [
@@ -65,14 +68,11 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-ct-seg{display:inline-flex;height:36px;padding:2px;border-radius:12px;background:${SOFT}}`,
 	`.rr-dk-ct .rr-dk-ct-seg>button{height:32px;padding:0 16px;border-radius:10px;font:600 13px/1 var(--rr-font-family);color:${SEC};white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}`,
 	`.rr-dk-ct .rr-dk-ct-seg>button:hover{color:${INK}}`,
-	`.rr-dk-ct .rr-dk-ct-seg>button.is-on{background:${TILE};color:${INK};box-shadow:0 1px 2px rgba(0,0,0,.12)}`,
-	`${DARK} .rr-dk-ct .rr-dk-ct-seg{background:rgba(255,255,255,.06)}`,
-	`${DARK} .rr-dk-ct .rr-dk-ct-seg>button.is-on{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}`,
+	`.rr-dk-ct .rr-dk-ct-seg>button.is-on{background:${TILE};color:${INK};box-shadow:0 1px 2px ${SHADOW}}`,
 	`[data-rr-kbd] .rr-dk-ct .rr-dk-ct-seg>button:focus{outline-offset:0}`,
 	`.rr-dk-ct .rr-dk-ct-search{display:flex;align-items:center;width:320px;height:36px;padding:0 6px 0 12px;border-radius:12px;background:${TILE};border:1px solid ${LINE2};color:${SEC};transition:border-color .15s,box-shadow .15s}`,
 	`.rr-dk-ct .rr-dk-ct-search>*+*{margin-left:8px}`,
-	`.rr-dk-ct .rr-dk-ct-search.is-focus{border-color:${FOCUS};box-shadow:0 0 0 3px rgba(0,163,217,.13)}`,
-	`${DARK} .rr-dk-ct .rr-dk-ct-search.is-focus{box-shadow:0 0 0 3px rgba(0,185,236,.16)}`,
+	`.rr-dk-ct .rr-dk-ct-search.is-focus{border-color:${FOCUS};box-shadow:0 0 0 3px var(--rr-bg-widget-hover)}`,
 	`.rr-dk-ct .rr-dk-ct-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;font:inherit;color:${INK};-webkit-appearance:none;appearance:none}`,
 	`.rr-dk-ct .rr-dk-ct-search input::placeholder{color:${SEC}}`,
 	`.rr-dk-ct .rr-dk-ct-search input::-webkit-search-cancel-button{-webkit-appearance:none;display:none}`,
@@ -99,8 +99,7 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-ct-tname{max-width:100%;font:600 13px/1.25 var(--rr-font-family);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}`,
 	`.rr-dk-ct .rr-dk-ct-tact{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 12px;border-radius:14px;background:${SOFT};font:600 13px/1 var(--rr-font-family);color:${INK};transition:background .15s,transform .15s ${EASE}}`,
 	`.rr-dk-ct .rr-dk-ct-tact>svg{margin-right:4px}`,
-	`.rr-dk-ct .rr-dk-ct-tact:hover{background:rgba(10,10,10,.1)}`,
-	`${DARK} .rr-dk-ct .rr-dk-ct-tact:hover{background:rgba(240,239,233,.1)}`,
+	`.rr-dk-ct .rr-dk-ct-tact:hover{background:${SOFT}}`,
 	`.rr-dk-ct .rr-dk-ct-tact:active{transform:scale(.97)}`,
 	`.rr-dk-ct .rr-dk-ct-tact.is-on{background:none;box-shadow:inset 0 0 0 1px ${LINE2}}`,
 	`.rr-dk-ct .rr-dk-ct-tact.is-new,.rr-dk-ct .rr-dk-ct-act.is-new{animation:rr-dk-ct-pop .45s ${EASE} both}`,
@@ -124,8 +123,7 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-ct-st.is-act:hover>span{text-decoration:underline}`,
 	`.rr-dk-ct .rr-dk-ct-ra{display:flex;justify-content:flex-end}`,
 	`.rr-dk-ct .rr-dk-ct-act{display:inline-flex;align-items:center;justify-content:center;min-width:72px;height:32px;padding:0 14px;border-radius:10px;background:${SOFT};font:600 13px/1 var(--rr-font-family);color:${INK};white-space:nowrap;text-align:center;transition:background .15s,transform .15s ${EASE}}`,
-	`.rr-dk-ct .rr-dk-ct-act:hover{background:rgba(10,10,10,.1)}`,
-	`${DARK} .rr-dk-ct .rr-dk-ct-act:hover{background:rgba(240,239,233,.1)}`,
+	`.rr-dk-ct .rr-dk-ct-act:hover{background:${SOFT}}`,
 	`.rr-dk-ct .rr-dk-ct-act:active{transform:scale(.97)}`,
 	`.rr-dk-ct .rr-dk-ct-act.is-asked{background:none;color:${SEC};box-shadow:inset 0 0 0 1px ${LINE}}`,
 	`.rr-dk-ct .rr-dk-ct-act.is-asked>svg{margin-right:6px}`,
@@ -148,16 +146,16 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-ct-empty .rr-dk-ct-btn{margin-top:16px;color:${SEC}}`,
 
 	// The tile icon
-	`.rr-dk-ct .rr-dk-ct-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;overflow:hidden;box-shadow:0 0 0 1px ${LINE},0 1px 2px rgba(0,0,0,.06)}`,
+	`.rr-dk-ct .rr-dk-ct-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;overflow:hidden;box-shadow:0 0 0 1px ${LINE},0 1px 2px ${SHADOW}}`,
 	`.rr-dk-ct .rr-dk-ct-ic.is-paper{background:${TILE};color:${INK}}`,
-	`.rr-dk-ct .rr-dk-ct-ic.is-ink{background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);box-shadow:none}`,
+	`.rr-dk-ct .rr-dk-ct-ic.is-ink{background:${INK};color:var(--rr-bg-default);box-shadow:none}`,
 	`.rr-dk-ct .rr-dk-ct-ic>img{width:100%;height:100%;object-fit:cover;display:block}`,
 
 	// The sheet (How the Catalog works): the right side on a computer, the bottom on a phone
 	`.rr-dk-ct-sheet{position:fixed;top:0;right:0;bottom:0;left:0;z-index:1300;font:400 13px/1.5 var(--rr-font-family);color:${INK}}`,
 	`.rr-dk-ct-sheet *{box-sizing:border-box}`,
-	`.rr-dk-ct .rr-dk-ct-scrim{position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(10,10,10,.28);opacity:0;transition:opacity .2s}`,
-	`.rr-dk-ct .rr-dk-ct-panel{position:absolute;top:8px;right:8px;bottom:8px;width:380px;max-width:calc(100% - 16px);border-radius:12px;background:var(--k-panel,#f6f5f1);box-shadow:0 0 0 1px ${LINE},var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));transform:translateX(24px);opacity:0;transition:transform .24s ${EASE},opacity .2s;display:flex;flex-direction:column;outline:none}`,
+	`.rr-dk-ct .rr-dk-ct-scrim{position:absolute;top:0;right:0;bottom:0;left:0;background:${SHADOW};opacity:0;transition:opacity .2s}`,
+	`.rr-dk-ct .rr-dk-ct-panel{position:absolute;top:8px;right:8px;bottom:8px;width:380px;max-width:calc(100% - 16px);border-radius:12px;background:${PANEL};box-shadow:0 0 0 1px ${LINE},${LIFT_LG};transform:translateX(24px);opacity:0;transition:transform .24s ${EASE},opacity .2s;display:flex;flex-direction:column;outline:none}`,
 	`.rr-dk-ct-sheet.is-open .rr-dk-ct-scrim{opacity:1}`,
 	`.rr-dk-ct-sheet.is-open .rr-dk-ct-panel{transform:none;opacity:1}`,
 	`.rr-dk-ct-sheet button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}`,
@@ -209,8 +207,8 @@ export const CATALOG_CSS = [
 		`.rr-dk-ct .rr-dk-ct-tmain:hover{background:none}` +
 		`.rr-dk-ct .rr-dk-ct-tmain:active{background:${SOFT}}` +
 		`.rr-dk-ct .rr-dk-ct-panel{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;max-height:88%;border-radius:20px 20px 0 0;transform:translateY(100%);opacity:1}` +
-		`.rr-dk-ct-sheet .rr-dk-ct-scrim{background:rgba(10,10,10,.32)}` +
-		`.rr-dk-ct .rr-dk-ct-grab{display:block;position:absolute;top:8px;left:50%;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:rgba(10,10,10,.2)}` +
+		`.rr-dk-ct-sheet .rr-dk-ct-scrim{background:${SHADOW}}` +
+		`.rr-dk-ct .rr-dk-ct-grab{display:block;position:absolute;top:8px;left:50%;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:${LINE2}}` +
 		`.rr-dk-ct-sheet-x{width:44px;height:44px;top:6px;right:6px}` +
 		`.rr-dk-ct-sheet-body{padding:24px 16px calc(24px + env(safe-area-inset-bottom))}` +
 		'}',
@@ -226,15 +224,14 @@ export const CATALOG_CSS = [
 	`.rr-dk-ct .rr-dk-pp-maker{display:inline-flex;align-items:center;font-weight:600;color:${INK}}`,
 	`.rr-dk-ct .rr-dk-pp-maker>.rr-dk-pp-av{margin-right:8px}`,
 	`.rr-dk-ct .rr-dk-pp-made>b{font-weight:400;color:${INK}}`,
-	`.rr-dk-ct .rr-dk-pp-av{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:50%;background:#e7e5dc;color:${INK};font:600 11px/1 var(--rr-font-family);letter-spacing:.01em}`,
+	`.rr-dk-ct .rr-dk-pp-av{display:inline-flex;align-items:center;justify-content:center;flex:none;border-radius:50%;background:var(--rr-bg-surface-alt);color:${INK};font:600 11px/1 var(--rr-font-family);letter-spacing:.01em}`,
 	`.rr-dk-ct .rr-dk-pp-av.is-big{font:700 16px/1 var(--rr-font-family)}`,
-	`${DARK} .rr-dk-ct .rr-dk-pp-av{background:#2a2a28}`,
 	`.rr-dk-ct .rr-dk-pp-main{grid-area:main;min-width:0}`,
 
 	// The action card: no box; one main button, the line under it, the second actions under a hairline
 	`.rr-dk-ct .rr-dk-pp-card{grid-area:card;position:-webkit-sticky;position:sticky;top:24px;display:flex;flex-direction:column}`,
 	`.rr-dk-ct .rr-dk-pp-card>*+*{margin-top:12px}`,
-	`.rr-dk-ct .rr-dk-pp-big{display:flex;align-items:center;justify-content:center;width:100%;height:44px;padding:0 20px;border-radius:12px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font:600 13px/1 var(--rr-font-family);white-space:nowrap;text-align:center;transition:opacity .15s,transform .15s ${EASE}}`,
+	`.rr-dk-ct .rr-dk-pp-big{display:flex;align-items:center;justify-content:center;width:100%;height:44px;padding:0 20px;border-radius:12px;background:${INK};color:var(--rr-bg-default);font:600 13px/1 var(--rr-font-family);white-space:nowrap;text-align:center;transition:opacity .15s,transform .15s ${EASE}}`,
 	`.rr-dk-ct .rr-dk-pp-big>svg{margin-right:6px}`,
 	`.rr-dk-ct .rr-dk-pp-big:hover{opacity:.88}`,
 	`.rr-dk-ct .rr-dk-pp-big:active{transform:scale(.97)}`,
@@ -261,15 +258,15 @@ export const CATALOG_CSS = [
 	// An open request, for an admin: who asked, their team and the day, Approve and Decline
 	`.rr-dk-ct .rr-dk-pp-req{display:flex;align-items:flex-start;margin-top:32px;padding:12px 16px;border-radius:12px;background:${SOFT}}`,
 	`.rr-dk-ct .rr-dk-pp-req>*+*{margin-left:12px}`,
-	`.rr-dk-ct .rr-dk-pp-req-av{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--rr-bg-surface-alt,#e7e5dc);color:${INK};font:600 11px/1 var(--rr-font-family)}`,
+	`.rr-dk-ct .rr-dk-pp-req-av{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--rr-bg-surface-alt);color:${INK};font:600 11px/1 var(--rr-font-family)}`,
 	`.rr-dk-ct .rr-dk-pp-req-main{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;margin-bottom:-2px}`,
 	`.rr-dk-ct .rr-dk-pp-req-main>*{margin:0 8px 2px 0}`,
 	`.rr-dk-ct .rr-dk-pp-req-main>b{font-weight:600;color:${INK}}`,
 	`.rr-dk-ct .rr-dk-pp-req-main>span{color:${SEC}}`,
 	`.rr-dk-ct .rr-dk-pp-req .rr-dk-ct-btn{flex:none;height:32px}`,
 	`.rr-dk-ct .rr-dk-pp-req .rr-dk-ct-btn+.rr-dk-ct-btn{margin-left:8px}`,
-	`.rr-dk-ct .rr-dk-ct-btn.is-ink{background:var(--k-ink,#0a0a0a);border-color:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}`,
-	`.rr-dk-ct .rr-dk-ct-btn.is-ink:hover{background:var(--k-ink,#0a0a0a);opacity:.88}`,
+	`.rr-dk-ct .rr-dk-ct-btn.is-ink{background:${INK};border-color:${INK};color:var(--rr-bg-default)}`,
+	`.rr-dk-ct .rr-dk-ct-btn.is-ink:hover{background:${INK};opacity:.88}`,
 	`.rr-dk-ct .rr-dk-ct-btn[disabled]{opacity:.5;cursor:default;transform:none}`,
 	`.rr-dk-ct .rr-dk-pp-hint{margin:-4px 0 12px;color:${SEC}}`,
 
@@ -346,7 +343,7 @@ export const CATALOG_CSS = [
 		'}',
 
 	// Share with...: the lists an app can go to, under the button that opened it
-	`.rr-dk-ct-pop{box-sizing:border-box;min-width:200px;max-width:300px;padding:4px;border-radius:12px;background:var(--k-panel,#f6f5f1);box-shadow:0 0 0 1px ${LINE},var(--k-lift-lg,0 2px 6px rgba(10,10,10,.08),0 24px 60px rgba(10,10,10,.18));font:400 13px/1.5 var(--rr-font-family);color:${INK};outline:none;animation:rr-dk-ct-pop-in .14s ${EASE} both}`,
+	`.rr-dk-ct-pop{box-sizing:border-box;min-width:200px;max-width:300px;padding:4px;border-radius:12px;background:${PANEL};box-shadow:0 0 0 1px ${LINE},${LIFT_LG};font:400 13px/1.5 var(--rr-font-family);color:${INK};outline:none;animation:rr-dk-ct-pop-in .14s ${EASE} both}`,
 	`@keyframes rr-dk-ct-pop-in{from{opacity:0;transform:scale(.96)}}`,
 	`.rr-dk-ct-pop-head{padding:8px 12px 4px;font:600 12px/1.45 var(--rr-font-family);color:${SEC};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
 	`.rr-dk-ct-pop-row{display:flex;align-items:center;width:100%;height:34px;margin:0;padding:0 12px;border:0;border-radius:8px;background:transparent;color:inherit;font:400 13px/1.5 var(--rr-font-family);text-align:left;white-space:nowrap;cursor:pointer;outline:none}`,
