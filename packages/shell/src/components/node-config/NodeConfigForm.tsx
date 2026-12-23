@@ -68,12 +68,13 @@
  * `"advanced": true` on a field, a group or a selector marks a setting few
  * people change. Its field is drawn under one closed "More options" line
  * below the others, a selector with its chosen branch and a group with its
- * children. The line starts open when a setting under it holds a value or
- * shows a problem, and a refused submit opens it again, so nothing a person
- * set or must fix stays out of sight. A flagged field that must be given
- * (required with no default, or left to choose by the connection) stays
- * above the line. The flag changes where a field is drawn and nothing else:
- * its value, its default and its validation are those of any other field.
+ * children. The line starts open when a setting under it holds a value
+ * other than its declared default or shows a problem, and a refused submit
+ * opens it again, so nothing a person set or must fix stays out of sight.
+ * A flagged field that must be given (required with no default, or left to
+ * choose by the connection) stays above the line. The flag changes where a
+ * field is drawn and nothing else: its value, its default and its
+ * validation are those of any other field.
  *
  * What the node's connection allows (`allowed`, by the path of each setting
  * it narrows) goes through the same rule: a choice is offered when it is
@@ -285,7 +286,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const [exposingPath, setExposingPath] = useState<string | null>(null);
 	// "More options" as the person left it; null until they click it, and again after a refused submit
 	const [moreToggled, setMoreToggled] = useState<boolean | null>(null);
-	// Whether a setting under "More options" has held a value or shown a problem: once open for that, it stays open
+	// Whether a setting under "More options" has held a value other than its default, or shown a problem: once open for that, it stays open
 	const moreNeeded = useRef(false);
 
 	// The config the form edits: a root key an old pipe may still carry
@@ -435,7 +436,8 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const rendered = new Set<string>();
 
 	// The fields drawn under "More options" THIS render (`"advanced": true`),
-	// and whether one of them holds a value or shows a problem. Plain locals
+	// and whether one of them holds a value other than its declared default
+	// (a connection stores each field at its default) or shows a problem. Plain locals
 	// filled by render(), for the reason `rendered` is one.
 	const more: ReactNode[] = [];
 	let moreHolds = false;
@@ -482,7 +484,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			const down = advanced && choose === null && !(isFlagged(property, 'required') && (property.default === undefined || property.default === null));
 			const under = inMore || down;
 			const sink = down ? more : out;
-			if (under && stored !== undefined && stored !== null) moreHolds = true;
+			if (under && stored !== undefined && stored !== null && JSON.stringify(stored) !== JSON.stringify(property.default)) moreHolds = true;
 			const value = choose ? undefined : effectiveValue(config, property, dotted, allowance);
 			const title = String(property.title ?? property.name ?? path);
 
@@ -638,8 +640,8 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const fields = render(ownSchema.properties, '');
 
 	// "More options" is open as the person left it; untouched, it is open once
-	// a setting under it has held a value or shown a problem, and stays open
-	// while they clear that value
+	// a setting under it has held a value other than its default, or shown a
+	// problem, and stays open while they clear that value
 	if (moreHolds || moreProblem) moreNeeded.current = true;
 	const moreOpen = moreToggled ?? moreNeeded.current;
 
