@@ -119,6 +119,9 @@ async def test_probe_reads_again_once_a_version_it_named_is_refused(monkeypatch)
     old, new = [{'id': 'a', 'registryVersion': 7}], [{'id': 'a', 'registryVersion': 8}]
     probe, _ = _probe_over([old, new], monkeypatch)
     assert await probe() == old
+    data_sources.drop_public_apps_naming('a', 7)
+    assert await probe() == old, 'a list just read stands, so repeated refusals cannot force a walk each'
+    monkeypatch.setattr(data_sources, 'REFUSAL_SECONDS', 0)
     data_sources.drop_public_apps_naming('a', 99)
     assert await probe() == old
     data_sources.drop_public_apps_naming('a', 7)

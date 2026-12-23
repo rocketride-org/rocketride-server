@@ -84,6 +84,10 @@ TTL_SECONDS = 300.0
 # How long the anonymous app list is answered from memory.
 PUBLIC_APPS_SECONDS = 60.0
 
+# A list younger than this survives a refused version: the refusal can also mean "not subscribed", and
+# requests anyone can repeat must not cost a registry walk each.
+REFUSAL_SECONDS = 5.0
+
 # (account layer, when the walk started, the walk), or None. The task is the
 # value: callers that arrive while it runs wait for the same walk.
 _public_apps: Optional[Tuple[Any, float, asyncio.Task]] = None
@@ -149,9 +153,9 @@ def drop_public_apps() -> None:
 
 
 def drop_public_apps_naming(app_id: str, version: int) -> None:
-    """Forget the held list if it names a version that is no longer served (another process moved the app on)."""
+    """Forget the held list if it names a version just refused: another process may have moved the app on."""
     held = _public_apps[2] if _public_apps else None
-    if held is None or not held.done() or held.cancelled() or held.exception():
+    if held is None or monotonic() - _public_apps[1] < REFUSAL_SECONDS or not held.done() or held.cancelled() or held.exception():
         return
     if any(entry.get('id') == app_id and entry.get('registryVersion') == version for entry in held.result()):
         drop_public_apps()
