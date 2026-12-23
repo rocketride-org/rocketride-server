@@ -58,11 +58,19 @@ after a price change; a deployment change of an app some page names calls
 Those events are in-process, so bound responses also expire after
 ``TTL_SECONDS`` on pods that miss one, and are sent ``public`` with a
 ``max-age`` of what is left of that time, so no cache keeps them longer.
+
+``public_apps`` keeps the anonymous app list the public probe answers with, for
+``PUBLIC_APPS_SECONDS``. Every ``invalidate`` and every app deployment change
+(``public_pages.app_changed``) drops it; a pod that misses the event answers
+with the old list until the time is up, or until a version it names is refused.
 """
 
+import asyncio
+import copy
 import re
+from time import monotonic
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import warning
 
@@ -72,6 +80,17 @@ from .contract import Page
 
 # How long a response bound to a source may be served from cache.
 TTL_SECONDS = 300.0
+
+# How long the anonymous app list is answered from memory.
+PUBLIC_APPS_SECONDS = 60.0
+
+# A list younger than this survives a refused version: the refusal can also mean "not subscribed", and
+# requests anyone can repeat must not cost a registry walk each.
+REFUSAL_SECONDS = 5.0
+
+# (account layer, when the walk started, the walk), or None. The task is the
+# value: callers that arrive while it runs wait for the same walk.
+_public_apps: Optional[Tuple[Any, float, asyncio.Task]] = None
 
 _listeners: List[Callable[[str], None]] = []
 
@@ -109,6 +128,8 @@ def invalidate(name: str) -> None:
     Args:
         name: The changed source, ``plans`` or ``app``.
     """
+    # The app list carries prices, so either source changes it.
+    drop_public_apps()
     names = [name]
     if name == 'app':
         # A named app's plans show only while the app is visible.
@@ -120,6 +141,59 @@ def invalidate(name: str) -> None:
             except Exception as exc:
                 # The render cache's listener is what drops a now-private app's data.
                 warning(f'[public_pages] data-source listener failed on {changed!r}: {exc}')
+
+
+def drop_public_apps() -> None:
+    """Forget the anonymous app list: the next ``public_apps`` reads it again.
+
+    A walk still running answers the callers already waiting for it and is not kept.
+    """
+    global _public_apps
+    _public_apps = None
+
+
+def drop_public_apps_naming(app_id: str, version: int) -> None:
+    """Forget the held list if it names a version just refused: another process may have moved the app on."""
+    held = _public_apps[2] if _public_apps else None
+    if held is None or monotonic() - _public_apps[1] < REFUSAL_SECONDS or not held.done() or held.cancelled() or held.exception():
+        return
+    if any(entry.get('id') == app_id and entry.get('registryVersion') == version for entry in held.result()):
+        drop_public_apps()
+
+
+def _forget_unusable(task: asyncio.Task) -> None:
+    """Drop a finished walk that failed or found nothing (a registry that did not answer reads as an empty list)."""
+    if (task.cancelled() or task.exception() or not task.result()) and _public_apps and _public_apps[2] is task:
+        drop_public_apps()
+
+
+async def public_apps(acct: Any) -> List[Dict[str, Any]]:
+    """The apps anyone may see (``AccountBase.get_public_apps``), from memory for ``PUBLIC_APPS_SECONDS``.
+
+    Only the anonymous answer is kept: a signed-in caller's apps never pass through here.
+
+    Args:
+        acct: The account layer.
+
+    Returns:
+        The app entries, the caller's own copy.
+
+    Raises:
+        Exception: the account layer could not list them (nothing is kept).
+    """
+    global _public_apps
+    held = _public_apps
+    loop = asyncio.get_running_loop()
+    if (
+        held is None
+        or held[0] is not acct
+        or held[2].get_loop() is not loop
+        or monotonic() - held[1] >= PUBLIC_APPS_SECONDS
+    ):
+        held = _public_apps = (acct, monotonic(), loop.create_task(acct.get_public_apps()))
+        held[2].add_done_callback(_forget_unusable)
+    # Shielded: one caller hanging up must not end the walk the others wait for.
+    return copy.deepcopy(await asyncio.shield(held[2]))
 
 
 def _https(url: str) -> str:
