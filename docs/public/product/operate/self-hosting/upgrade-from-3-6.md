@@ -260,6 +260,12 @@ naming the component and the field.
   are gone, and a key in the query string (`?auth=`) is refused: send
   `Authorization: Bearer rr_...`. [Run RocketRide with curl](/connect/curl)
   shows the calls.
+- **A refused HTTP call answers 400.** On `/webhook` and `/task/data`, a call
+  the server refuses (no such pipeline, no access, no subscription or credits)
+  answers `400` with the code in `error.code`; it used to answer `200` with the
+  error inside `data`. A body with a `Content-Encoding` other than `gzip` is
+  refused with `400`. See
+  [Webhook Pipeline](/examples/webhook-pipeline#when-a-call-is-refused).
 
 ## Engine settings
 

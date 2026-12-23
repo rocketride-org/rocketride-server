@@ -115,7 +115,7 @@ curl -s -X POST "$RR/task/data/$TOKEN" \
 
 The response has one entry for `file` (named `notes.txt`) and one for `question`, each with its own `text`.
 
-Other query parameters are passed to the pipeline as per-call parameters. The pipeline must declare each one. A name it does not declare fails the item, not the request: the response is still HTTP 200, and the entry has `"status": "Error"`, the message `params rejected on '<address>': <name>` and the code `TASK_PARAM_REJECTED`.
+Other query parameters are passed to the pipeline as per-call parameters. The pipeline must declare each one. A name it does not declare fails the item, not the request: the response is still HTTP 200, and the entry has `"status": "Error"`, the message `params rejected on '<address>' (<which copy>): <name>`, where `<which copy>` is `your sent pipeline on @me` or the publication's rung and version (for example `@team team-1, version 3`), and the code `TASK_PARAM_REJECTED`.
 
 ### Address forms
 
@@ -164,7 +164,7 @@ After that, the control id no longer works: `GET /task` with it gets HTTP 400 wi
 
 A request the key check refuses gets HTTP 401. On `/task`, `/task/data` and `/webhook` the body follows the `Accept` header, or the `Content-Type` when `Accept` is missing or `*/*` (curl's default): plain text `Access denied` for `text/plain`, an HTML page for `text/html`, and otherwise `{"status":"Error","error":{"error":"Access denied"}}`. The step 2 request is sent as `text/plain`, so its 401 body is the plain text; add `-H "Accept: application/json"` to get the JSON body. The body does not say why, so check both causes: no `Authorization` header (or an empty key), or a key that does not match the engine's `RR_APIKEY` on a self-hosted engine. A key sent only as `?auth=` gets this 401 too.
 
-A query value FastAPI rejects before the handler runs (for example `threads=65` on `POST /task`, whose range is 1 to 64) gets HTTP 422 with FastAPI's `{"detail": [...]}` list. Other errors get HTTP 400 with `{"status": "Error", "error": {"message": "..."}}`; `error` also names the source `file` and `lineno` where the server raised it. These are the ones you are most likely to see:
+A query value FastAPI rejects before the handler runs (for example `threads=65` on `POST /task`, whose range is 1 to 64) gets HTTP 422 with FastAPI's `{"detail": [...]}` list. Other errors get HTTP 400 with `{"status": "Error", "error": {"message": "..."}}`; `error` also names the source `file` and `lineno` where the server raised it, and has a `code` when the server gives one. A body sent in chunks or with gzip that grows past 250 MiB, as sent or once unpacked, gets HTTP 413 and nothing runs. These are the ones you are most likely to see:
 
 | The message includes | Cause and fix |
 | --- | --- |
@@ -173,8 +173,9 @@ A query value FastAPI rejects before the handler runs (for example `threads=65` 
 | `This pipeline was saved without its format marker` | The pipeline has no `"schema": 2` at its root. Add it. |
 | `A task address is required` | `POST /webhook` with no address and a key that is not scoped to one endpoint. Add the address to the path. |
 | `=user/<uid> is not a task root` | You cannot address another user's run. Use `@me/<address>`. |
+| `Your pipeline is not running` | The address names no live run or publication you can reach (`TASK_NOT_REGISTERED`). A call refused before any node sees it answers 400 with the code in `error.code` (others include `TASK_PERMISSION_DENIED`, `SUBSCRIPTION_REQUIRED`, `OUT_OF_CREDITS`, `TASK_ENGINE_UNAVAILABLE` and `TASK_ENGINE_START_FAILED`); the refused items are also under `data.objects`, and nothing ran. |
 
-A failure inside the pipeline while it handles your data does not fail the whole request: the response still has `"status": "OK"`, and the failing item in `objects` has `"status": "Error"`, an `error` with a `message`, and a machine-readable `code` when the server gives one. A pipeline whose node names a connection that none of your levels has is refused at `POST /task` with HTTP 400 and a message that names the node, for example `The pipeline needs a credential for "llm_1" (anthropic: no Anthropic connection called "Anthropic" is available to you)`. The SDKs see the same refusal with the code `TASK_AUTH_REQUIRED`. Add a connection by that name in Settings > Agent Connections.
+A failure inside the pipeline while it handles your data does not fail the whole request: the response is still HTTP 200 with `"status": "OK"`, and the failing item in `objects` has an `error` with a `message`, and a machine-readable `code` when the server gives one. The item's own `status` can be `"OK"` or `"Error"`, so check for `error`, not `status`. A pipeline whose node names a connection that none of your levels has is refused at `POST /task` with HTTP 400 and a message that names the node, for example `The pipeline needs a credential for "llm_1" (anthropic: no Anthropic connection called "Anthropic" is available to you)`. The SDKs see the same refusal with the code `TASK_AUTH_REQUIRED`. Add a connection by that name in Settings > Agent Connections.
 
 ## Related
 
