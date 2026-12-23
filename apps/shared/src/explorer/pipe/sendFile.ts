@@ -76,13 +76,22 @@ async function cancelQuietly(pipe: { isOpened: boolean; cancel: () => Promise<vo
  * @param file - The file.
  * @param params - Settings values by public name, when any were changed.
  * @param callbacks - Opened, progress and thinking.
+ * @param signal - Stops it. A cancel the server is too late for changes nothing: the file went through, and its result is returned.
  * @returns The close body.
+ * @throws When it was stopped (`signal.aborted`), or failed.
  */
-export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks): Promise<Record<string, unknown>> {
+export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks, signal?: AbortSignal): Promise<Record<string, unknown>> {
+	const stopped = (): void => {
+		if (signal?.aborted) throw new Error('Cancelled.');
+	};
+	stopped();
 	const mime = file.type || 'application/octet-stream';
 	const pipe = await client.pipe(address, { name: file.name, size: file.size || 1 }, mime, undefined, sseHandler(callbacks.onThinking), undefined, params);
+	// Also while the server works on the whole file: the close is then what fails.
+	const stop = (): void => void cancelQuietly(pipe);
 	try {
 		await pipe.open();
+		signal?.addEventListener('abort', stop);
 		callbacks.onOpened?.();
 
 		// step: the file's bytes, chunk by chunk, with the running total
@@ -90,6 +99,7 @@ export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: st
 		let sent = 0;
 		try {
 			for (;;) {
+				stopped();
 				const { done, value } = await reader.read();
 				if (done) break;
 				await pipe.write(value);
@@ -105,6 +115,7 @@ export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: st
 		}
 		return (await pipe.close()) ?? {};
 	} finally {
+		signal?.removeEventListener('abort', stop);
 		await closeQuietly(pipe);
 	}
 }

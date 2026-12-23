@@ -145,9 +145,9 @@ shell's `Banner`, which announces assertively.
 ## Sending files
 
 `explorer/pipe/sendFile.ts` sends a file to a pipeline's source:
-`sendFile(client, address, file, params, callbacks)` streams it over one pipe
-and reports the bytes sent, and `runLimited(items, limit, task)` runs several
-at once. The Playground uses both. It is not in the barrel: import it by its
+`sendFile(client, address, file, params, callbacks, signal?)` streams it over
+one pipe, reports the bytes sent and stops when `signal` is aborted, and `runLimited(items, limit, task)` runs several
+at once. The Playground and Vector Explorer use both. It is not in the barrel: import it by its
 path, `shared/explorer/pipe/sendFile`.
 
 ## Tests

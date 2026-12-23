@@ -24,8 +24,11 @@ function clientOf(on: Partial<Record<'open' | 'write' | 'cancel' | 'close', () =
 		write: async (bytes: Uint8Array) => { await step('write', `write ${bytes.length}`); },
 		cancel: async () => { await step('cancel'); },
 		close: async () => {
-			pipe.isOpened = false;
-			return step('close');
+			try {
+				return await step('close');
+			} finally {
+				pipe.isOpened = false;
+			}
 		},
 	};
 	const client = { pipe: async (...args: unknown[]) => { opened.push(args); return pipe; } } as unknown as Pick<ExplorerClient, 'pipe'>;
@@ -73,6 +76,43 @@ test('a pipe that does not open sends nothing', async () => {
 	const { client, log } = clientOf({ open: () => { throw new Error('no such source'); } });
 	await assert.rejects(sendFile(client, 'a.b.c', fileOf([3]), undefined, {}), /no such source/);
 	assert.deepEqual(log, ['open']);
+});
+
+test('a stopped file is cancelled where it is, and nothing more of it is sent', async () => {
+	const { client, log } = clientOf({ close: () => { throw new Error('the request was cancelled'); } });
+	const stop = new AbortController();
+	await assert.rejects(sendFile(client, 'a.b.c', fileOf([3, 2]), undefined, { onProgress: () => stop.abort() }, stop.signal));
+	assert.deepEqual([log.filter((s) => s.startsWith('write')), log.includes('cancel'), log.at(-1)], [['write 3'], true, 'close']);
+});
+
+test('a file that is stopped before it starts opens no pipe', async () => {
+	const { client, opened } = clientOf();
+	const stop = new AbortController();
+	stop.abort();
+	await assert.rejects(sendFile(client, 'a.b.c', fileOf([3]), undefined, {}, stop.signal), /Cancelled/);
+	assert.equal(opened.length, 0);
+});
+
+test('a file is stopped while the server works on it, or its result stands when that is too late', async () => {
+	for (const late of [false, true]) {
+		const stop = new AbortController();
+		const { client, log } = clientOf({
+			cancel: () => { if (late) throw new Error('too late'); },
+			close: () => {
+				stop.abort();
+				if (!late) throw new Error('the request was cancelled');
+				return { objectId: 'o1' };
+			},
+		});
+		// The pipe is open until the close has answered, as the real one is.
+		const sent = sendFile(client, 'a.b.c', fileOf([3]), undefined, {}, stop.signal);
+		if (late) assert.deepEqual(await sent, { objectId: 'o1' });
+		else await assert.rejects(sent, /cancelled/);
+		assert.deepEqual(log, ['open', 'write 3', 'close', 'cancel']);
+		// What is stopped once it is over is not cancelled again.
+		stop.signal.dispatchEvent(new Event('abort'));
+		assert.equal(log.length, 4);
+	}
 });
 
 test('no more than the limit run at once, in order, and one that fails stops no other', async () => {
