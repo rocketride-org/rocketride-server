@@ -50,7 +50,8 @@ import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSes
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { askedTurn, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, OPEN_CONNECTIONS, SAVE_KEY, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, OPEN_CONNECTIONS, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { STEP_CHUNK } from './wave/stepLabel';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 export { AGENTS_DIR } from './sessions';
@@ -62,11 +63,15 @@ export { AGENTS_DIR } from './sessions';
 /** Streaming callback: one (type, content) pair per agent output chunk. */
 export type AgentCallback = (type: string, content: string) => void;
 
-/** Routes a run's chunks: `thinking` goes live to `onStatus` when given; the rest is collected in `results`. */
+/**
+ * Routes a run's chunks: `thinking` and `step` go live to `onStatus` when given; the rest is collected in `results`.
+ * A `step` label is for the live status only, so with no `onStatus` it is dropped, never returned as a row.
+ */
 function routeChunks(onStatus?: AgentCallback): { callback: AgentCallback; results: TextResult[] } {
 	const results: TextResult[] = [];
 	const callback: AgentCallback = (type, content) => {
-		if (onStatus && type === 'thinking') onStatus(type, content);
+		if (type === STEP_CHUNK) onStatus?.(type, content);
+		else if (onStatus && type === 'thinking') onStatus(type, content);
 		else results.push({ text: content, key: type === 'content' ? '' : type });
 	};
 	return { callback, results };
@@ -601,10 +606,11 @@ export class AgentSession {
 					record = undo;
 				}
 			);
-			result = ended;
-			return { results, turn: ended };
+			// step: the turn's wall time, measured once here, so the card, the saved turn and the event all show one number
+			result = { ...ended, durationMs: Math.round(performance.now() - began) };
+			return { results, turn: result };
 		} catch (err) {
-			result = err instanceof TurnError ? err.turn : failedTurn(turnId, err, !started, this.scopeKey);
+			result = { ...(err instanceof TurnError ? err.turn : failedTurn(turnId, err, !started, this.scopeKey)), durationMs: Math.round(performance.now() - began) };
 			throw err;
 		} finally {
 			this.running--;
@@ -621,7 +627,7 @@ export class AgentSession {
 			this.keepUndo(turnId, record);
 			if (result) {
 				const recorded = this.ended(result, opening);
-				report('agent_turn:end', turnEvent(recorded, { ms: performance.now() - began, mode: findAgentHost()?.approvals?.run.read().mode ?? 'ask' }));
+				report('agent_turn:end', turnEvent(recorded, { ms: recorded.durationMs ?? performance.now() - began, mode: findAgentHost()?.approvals?.run.read().mode ?? 'ask' }));
 			}
 			// step: a turn's card shows once it ends, which can come after the chat closed the turn (Stop's grace), so every tab redraws
 			this.changed();
@@ -678,6 +684,7 @@ export class AgentSession {
 		if (pasted) return this.keyTurn(turnId, pasted, offers);
 		// step: no model connection can serve, so the turn asks for a key, before any model, and keeps the message for when one is added
 		if (offers && offers.length > 0 && !offers.some((offer) => offer.connection?.ready)) {
+			// a model key's re-send after the key is added lands here too, so it never stores the message as an answer
 			this.takeRequest(turnId);
 			const service = offers.find((offer) => offer.id === choice?.provider)?.service;
 			return askedTurn(turnId, { id: requestId(), kind: 'model_key', question: KEY_NEEDED, message: text, ...(service ? { service } : {}) }, this.scopeKey);
@@ -685,7 +692,7 @@ export class AgentSession {
 		// step: a conversation with no model of its own, when no model could be read to give it one, asks nothing
 		if (!choice) throw new Error(offers ? PICK_MODEL_MESSAGE : NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which
-		const answering = this.takeRequest(turnId);
+		const answering = this.takeRequest(turnId, text);
 		starting();
 		const { callback, results } = routeChunks(onStatus);
 		const message = answering ? `${text}\n\n${answeringNote(answering)}` : text;
@@ -770,17 +777,40 @@ export class AgentSession {
 
 	/**
 	 * Marks every open needs-you request answered by this turn: only the next user message answers it.
+	 *
+	 * @param answer - The reply, on the plain path to the model only: a model's request (question, connection) keeps it, one line
+	 *   (briefAnswer), so its card can fold to "Answered: …". A model key or a pasted key never keeps one: the reply may be the key.
 	 * @returns The id of the model's request it answers, or null when none was open; a request the session asked itself (a model key, a pasted key) is answered but never named to the model.
 	 */
-	private takeRequest(turnId: string): string | null {
+	private takeRequest(turnId: string, answer?: string): string | null {
 		this.claimed = null;
 		let answered: string | null = null;
 		for (const turn of [...this.turns, ...this.pending.map((p) => p.turn)]) {
 			if (!turn.request || turn.request.answeredBy !== undefined) continue;
-			turn.request = { ...turn.request, answeredBy: turnId };
-			if (turn.request.kind !== 'model_key' && turn.request.kind !== 'pasted_key') answered = turn.request.id;
+			const own = turn.request.kind === 'model_key' || turn.request.kind === 'pasted_key';
+			const kept = !own && answer !== undefined ? briefAnswer(redactText(answer)) : '';
+			turn.request = { ...turn.request, answeredBy: turnId, ...(kept ? { answer: kept } : {}) };
+			if (!own) answered = turn.request.id;
 		}
 		return answered;
+	}
+
+	/**
+	 * The turn a row closes, as the session keeps it: the row's outcome (TurnRecord.outcome, error, checks, files with their line
+	 * counts, request, undoAvailable, durationMs, waitMs). Undefined for a row no ended turn is linked to (yet).
+	 */
+	turnFor(messageId: number): TurnRecord | undefined {
+		return this.turns.find((t) => t.messageId === messageId);
+	}
+
+	/**
+	 * The Undo a row's card offers, as decorate() draws it: only the latest turn's row has one. 'ready' (the button enabled),
+	 * 'waiting' (shown disabled: the chat is busy or a change is still landing), or why it is unavailable; undefined for any
+	 * other row. A press goes through cardAction with the UNDO action.
+	 */
+	undoFor(messageId: number): 'ready' | 'waiting' | { unavailable: string } | undefined {
+		const latest = this.undoState();
+		return latest && this.turnFor(messageId)?.turnId === latest.turnId ? latest.state : undefined;
 	}
 
 	/**
@@ -827,7 +857,8 @@ export class AgentSession {
 		for (const { turn, opening } of this.pending) {
 			const rows = this.messages;
 			if (rows[opening]?.sender !== 'user' || rows.slice(opening + 1).some((m) => m.sender === 'bot' && !m.resultKey && !m.queued)) continue;
-			const progress = rows.slice(opening).filter((m) => m.sender === 'status' && !m.queued);
+			// step labels are the chat's own view of the work; the progress quoted to the model keeps only the thinking it wrote
+			const progress = rows.slice(opening).filter((m) => m.sender === 'status' && !m.queued && m.sseType !== STEP_CHUNK);
 			const text = turn.finalText || [CLOSED_TAB, ...(progress.length ? ['Progress before the stop:', ...progress.map((m) => m.text)] : [])].join('\n\n');
 			const row = rowAfter(rows, text, 'bot');
 			const at = rows.findIndex((m) => m.queued);
@@ -881,7 +912,8 @@ export class AgentSession {
 			const own = request?.kind === 'pasted_key' ? this.pastedKeyCard(turnCard(shown), request) : turnCard(shown);
 			const card = latest && latest.turnId === turn.turnId ? withUndo(own, latest.state) : own;
 			const meta = usageMeta(turn);
-			return { ...m, card, ...(meta ? { meta } : {}) };
+			const elapsed = thinkMs(turn);
+			return { ...m, card, ...(meta ? { meta } : {}), ...(elapsed !== undefined ? { elapsedMs: elapsed } : {}) };
 		});
 	}
 

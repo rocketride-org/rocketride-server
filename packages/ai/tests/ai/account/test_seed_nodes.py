@@ -32,6 +32,7 @@ import glob
 import json
 import os
 import time
+import types
 
 import pytest
 
@@ -987,8 +988,12 @@ def test_a_newer_seed_that_failed_does_not_block_an_older_mints_ok(env):
 def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
     """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
     Store.reset()
-    # Long enough that a stalled CI runner does not outlast the lease; it renews every third of this
-    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 3.0)
+    # The short TTL brings the background renewal (every TTL/3, on the event loop's clock) round at once.
+    # The lease's expiry clock stands still: this test is about the order of the renewals, and a runner that
+    # spends the TTL between two of them (a slow store write on macOS) would lose the lease for real (#3531)
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.3)
+    frozen = time.time()
+    monkeypatch.setattr(seed_nodes, 'time', types.SimpleNamespace(time=lambda: frozen, monotonic=time.monotonic))
 
     async def run():
         raw = Store.instance().raw_store()

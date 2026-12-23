@@ -138,8 +138,9 @@ export function useChatMessages(options: UseChatMessagesOptions = {}): UseChatMe
 			asks: snap.asks,
 			answerAsk: (id, answer) => controller.answerAsk(id, answer),
 			draft: controller.draft,
+			...(snap.startedAt === undefined ? {} : { startedAt: snap.startedAt }),
 		}),
-		[controller, snap.phase, snap.returned, snap.asks]
+		[controller, snap.phase, snap.returned, snap.asks, snap.startedAt]
 	);
 	return { messages: snap.messages, isTyping: snap.phase !== 'idle', sendMessage, clearMessages, addSystemMessage, turn, controller };
 }
