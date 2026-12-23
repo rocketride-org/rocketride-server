@@ -16,7 +16,7 @@
 
 ## Read the log
 
-1. `{"method":"log.streams","params":[{"projectId":"<project_id>","source":"<source id>"}]}` lists the logs you may read, each a `stream`.
+1. `{"method":"log.streams","params":[{"projectId":"<project_id>","source":"<source id>"}]}` lists the logs you may read. A `<stream>` below is `{"projectId":"<project_id>","source":"<source id>","owner":"<the entry's owner>","runKind":"<the entry's runKind>"}`, with the entry's `version` added when it has one.
 2. `{"method":"log.chapters","params":[<stream>]}` shows each run with its time and outcome.
 3. `{"method":"log.read","params":[<stream>,{"fromSeq":<beginSeq>}]}` shows the events. Look for `error` and failed counts.
 

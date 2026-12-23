@@ -90,6 +90,8 @@ function verdictOf(m: HubModel): string {
 	if (m.config?.auto_map || m.tags?.includes('custom_code')) no.push('runs its own code');
 	if (total && total > MAX_PARAMETERS) no.push(`${(total / 1e6).toFixed(0)}M parameters, over the ${MAX_PARAMETERS / 1e6}M limit`);
 	if (no.length) return `CANNOT RUN HERE: ${no.join('; ')}`;
+	// the starter cannot send audio to a model server, which is what runs the model on RocketRide Cloud
+	if (m.pipeline_tag === 'automatic-speech-recognition') return 'runs only where the engine loads the model itself, not on RocketRide Cloud: use audio_transcribe for speech there';
 	return total ? 'can run here' : 'may run here: its size is not stated, so test it';
 }
 
@@ -100,12 +102,10 @@ function factsOf(m: HubModel): string {
 	return `${m.id} | task ${m.pipeline_tag ?? 'not stated'} | ${m.downloads ?? 0} downloads last month | ${m.library_name ?? 'library not stated'} | license ${license}${m.gated ? ' | gated: needs approval on Hugging Face' : ''}${size} | ${verdictOf(m)}`;
 }
 
-/** Text in lowercase words of letters and digits only, so two spellings of a label compare equal. */
+/** Text in lowercase words of letters and digits only, in any script, so two spellings of a label compare equal; a label with neither (an emoji) stays as it is. */
 function plain(text: string): string {
-	return text
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
+	const lower = text.trim().toLowerCase();
+	return lower.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || lower;
 }
 
 /**

@@ -349,7 +349,7 @@ export class CheckRecord implements FinishRule {
 
 	/** The pipeline file a run call is about: the one it starts, or the one the run it sends to was started from. */
 	private pipelineOf(method: unknown, params: unknown): string | undefined {
-		if (RUN_METHODS.has(String(method))) return canonical(fileOf(Array.isArray(params) ? params[0] : undefined)) ?? undefined;
+		if (RUN_METHODS.has(String(method))) return fileOf(Array.isArray(params) ? params[0] : undefined);
 		return this.runs.find((run) => run.token === sentTo(method, params))?.path;
 	}
 
@@ -445,7 +445,8 @@ export class CheckRecord implements FinishRule {
 
 	/**
 	 * Builds the checks line from the newest result per target: an app says its
-	 * check's step summaries, a pipeline what validate found on its latest save.
+	 * check's step summaries, a pipeline what validate found on its latest save
+	 * and how its test run went.
 	 * @returns The line, or '' when there is nothing to report.
 	 */
 	checksLine(): string {
@@ -458,8 +459,7 @@ export class CheckRecord implements FinishRule {
 				.join(' · ');
 			groups.push({ target: report.target, text });
 		}
-		// a save that changed nothing that runs has no trial, and no test to speak of
-		for (const [path, v] of this.pipelines) groups.push({ target: path, text: [validateSummary(v), ...(this.trials.has(path) ? [trialSummary(this.trials.get(path))] : [])].join(' · ') });
+		for (const { path, saved, trial } of this.pipelineResults()) groups.push({ target: path, text: [...(saved ? [validateSummary(saved)] : []), ...(trial ? [trialSummary(trial)] : [])].join(' · ') });
 		const said = groups.filter((g) => g.text.length > 0);
 		if (said.length === 0) return '';
 		if (said.length === 1) return `${CHECKED}${said[0].text}`;
@@ -481,13 +481,22 @@ export class CheckRecord implements FinishRule {
 			}
 			for (const e of app.report.evidence) out.push({ target: app.report.target, step: e.step, status: e.status, summary: e.summary });
 		}
-		for (const [path, v] of this.pipelines) {
-			out.push({ target: path, step: 'validate', status: 'failed' in v ? 'not_run' : v.errors.length === 0 ? 'pass' : 'fail', summary: validateSummary(v) });
-			const trial = this.trials.get(path);
+		for (const { path, saved, trial } of this.pipelineResults()) {
+			if (saved) out.push({ target: path, step: 'validate', status: 'failed' in saved ? 'not_run' : saved.errors.length === 0 ? 'pass' : 'fail', summary: validateSummary(saved) });
 			// step: the card draws these in place of the checks line, so the test run's verdict goes with them
 			if (trial) out.push({ target: path, step: 'test run', status: trial.error === NO_RESULT ? 'not_run' : trial.answered ? 'pass' : trial.error ? 'fail' : 'not_run', summary: trialSummary(trial) });
 		}
 		return out;
+	}
+
+	/**
+	 * Each pipeline with a result to show: what validate found on its save, and its test run. A save that changed
+	 * nothing that runs has no test run to speak of, and a pipeline this turn ran and did not save has one only
+	 * once a run of it answered or failed.
+	 */
+	private pipelineResults(): Array<{ path: string; saved?: SaveValidation; trial?: Trial }> {
+		const ran = [...this.trials].filter(([path, t]) => !this.pipelines.has(path) && (t.answered || t.error !== undefined));
+		return [...[...this.pipelines].map(([path, saved]) => ({ path, saved, trial: this.trials.get(path) })), ...ran.map(([path, trial]) => ({ path, trial }))];
 	}
 
 	/** The record of an app, made on first use. */
@@ -539,11 +548,9 @@ export class CheckRecord implements FinishRule {
 	/** Forgets every app folder and pipeline at or under a deleted path. */
 	private drop(path: string): void {
 		for (const folder of [...this.apps.keys()]) if (within(`apps/${folder}`, path)) this.apps.delete(folder);
-		for (const pipe of [...this.pipelines.keys()]) {
-			if (!within(pipe, path)) continue;
-			this.pipelines.delete(pipe);
-			this.trials.delete(pipe);
-		}
+		for (const pipe of [...this.pipelines.keys()]) if (within(pipe, path)) this.pipelines.delete(pipe);
+		// a pipeline run and not saved has a test run alone
+		for (const pipe of [...this.trials.keys()]) if (within(pipe, path)) this.trials.delete(pipe);
 	}
 
 	/**
@@ -558,14 +565,16 @@ export class CheckRecord implements FinishRule {
 			const moved = APP_FOLDER.exec(to + path.slice(from.length))?.[1];
 			if (moved) this.apps.set(moved, { ...app, changed: this.wave });
 		}
-		for (const [pipe, validation] of [...this.pipelines]) {
+		// a pipeline run and not saved has a test run alone, so the test runs name what moves
+		for (const pipe of new Set([...this.pipelines.keys(), ...this.trials.keys()])) {
 			if (!within(pipe, from)) continue;
-			this.pipelines.delete(pipe);
+			const validation = this.pipelines.get(pipe);
 			const trial = this.trials.get(pipe);
+			this.pipelines.delete(pipe);
 			this.trials.delete(pipe);
 			const moved = to + pipe.slice(from.length);
 			if (!moved.endsWith('.pipe')) continue;
-			this.pipelines.set(moved, validation);
+			if (validation) this.pipelines.set(moved, validation);
 			if (trial) this.trials.set(moved, trial);
 			for (const run of this.runs) if (run.path === pipe) run.path = moved;
 		}
@@ -759,6 +768,8 @@ export async function runAgent(request: string, callback: (type: string, content
 		}
 	};
 	const runs = options.runs ?? [];
+	// step: a pipeline changed since the last turn left it is not what its runs loaded, so their answers no longer test it
+	for (const run of runs) if (run.path !== undefined && options.carried?.files.has(run.path) && host.vfs.version(run.path) !== options.carried.files.get(run.path)) run.path = undefined;
 	const checks = new CheckRecord(appFolderOf, runs);
 
 	// step: the workspace; every save that works returns the types of an app's TypeScript file

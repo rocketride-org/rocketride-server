@@ -62,6 +62,7 @@ import { AskUserToolkit } from './askUser';
 import { SampleToolkit, deleteSamples } from './sample';
 import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
+import { FindModelToolkit } from './findModel';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { TRACE_MARK, requestTrace, tracedWires } from './runTrace';
@@ -1794,14 +1795,17 @@ test('the finish rule asks once for a test run of a saved pipeline, and takes on
 	assert.match(rule.unchecked() ?? '', /its last run failed: 404 from the API/);
 	assert.match(rule.checksLine(), /test run failed/);
 	await send({ text: ['ok'], error: null });
+	const next = new CheckRecord(async (ref) => ref, runs);
+	await next.endWave([{ tool: 'rocketride_client', args: { method: 'send', params: [MINE, 'hi'] }, result: '{"error": "boom"}' }]);
+	assert.match(next.checksLine(), /test run failed/, 'a turn that saved nothing still shows what a run of the file answered');
 	save(pipe(2, 'c'));
 	assert.equal(rule.unchecked(), null, 'a save that only moves or renames keeps the test run');
 	assert.match(rule.checksLine(), /test run OK/);
 	save(pipe(2, 'd'));
 	assert.match(rule.unchecked() ?? '', /no test run has answered/);
 	await use({ ignored: ['threads'] });
-	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'submit', params: [{ filepath: path, data: 'hi' }] }, result: JSON.stringify({ token: MINE, answers: ['yes'] }) }]);
-	assert.equal(rule.unchecked(), null, 'a submit runs and tests at once');
+	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'submit', params: [{ filepath: `./${path}`, data: 'hi' }] }, result: JSON.stringify({ token: MINE, answers: ['yes'] }) }]);
+	assert.equal(rule.unchecked(), null, 'a submit runs and tests at once, by any spelling of the file the run reads');
 	save(pipe(2, 'e'));
 	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'use', params: [{ filepath: path }] }, error: 'use failed: the user did not allow the run to use their connections, so nothing ran. Do not start it again unless they ask' }]);
 	assert.equal(rule.unchecked(), null, 'a run the user declined in the consent dialog is not asked for again');
@@ -1911,13 +1915,14 @@ function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER
 test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a gone status, another team", async () => {
 	const runs = new Map([[OTHER, OTHER_RUN]]);
 	let during = (): unknown => undefined;
+	let reading = (): unknown => undefined;
 	const { client, calls } = scriptedClient({
 		use: () => {
 			during();
 			runs.set(MINE, MINE_RUN);
 			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
-		getTaskStatus: (token: string) => (runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
+		getTaskStatus: (token: string) => (reading(), runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
 		terminate: (token: string) => runs.delete(token),
 	});
 	const scope = { now: '' };
@@ -1949,6 +1954,10 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 	during = () => vfs.write('pipelines/chat.pipe', '{}');
 	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 	assert.equal(ledger.owned({ token: MINE })?.path, undefined, 'a file saved while use was out is not the one its run loaded');
+	during = () => undefined;
+	reading = () => vfs.write('pipelines/chat.pipe', '{"schema":2}');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.equal(ledger.owned({ token: MINE })?.path, undefined, 'nor is one saved while the status of its run was read');
 });
 
 test('with runStops on in Ask mode, terminate stops its own run with no card after a fresh status read and shows a card for any other; Auto still refuses the other', async () => {
@@ -4192,10 +4201,10 @@ test('every starter passes check_node as created, and what the checker finds is 
 		);
 	}
 
-	// step: a tags node whose handler's signature spans lines is read right, with its return type and its try/finally; the undeclared import and the wrong config are reported
+	// step: a tags node whose handler's signature spans lines is read right, with its return type, its try/finally and its except that only raises again; the undeclared import and the wrong config are reported
 	const root = 'nodes/acme__my_web_api';
 	ws.files.set(`${root}/services.json`, (ws.files.get(`${root}/services.json`) as string).replace('"lanes": { "text"', '"lanes": { "tags"'));
-	ws.files.set(`${root}/IInstance.py`, 'import yaml\nfrom rocketlib import IInstanceBase\n\n\nclass IInstance(IInstanceBase):\n    def writeTag(\n        self,\n        tag,\n    ) -> dict[str, str]:\n        try:\n            self.instance.writeText(self.config.url)\n            self.preventDefault()\n        finally:\n            pass\n');
+	ws.files.set(`${root}/IInstance.py`, 'import yaml\nfrom rocketlib import IInstanceBase\n\n\nclass IInstance(IInstanceBase):\n    def writeTag(\n        self,\n        tag,\n    ) -> dict[str, str]:\n        try:\n            try:\n                self.instance.writeText(self.config.url)\n                self.preventDefault()\n            finally:\n                pass\n        except Exception:\n            raise\n');
 	const said = await toolOf(nodes, 'publish_node').execute({
 		folder: root,
 		message: 'Tags',
@@ -4218,6 +4227,16 @@ test("the upload rules check_node repeats are still the server's", () => {
 	assert.ok(ours.includes('MAX_UNPACKED_BYTES = 100 * 1024 * 1024;') && /^_ZIP_MAX_UNPACKED = 100 \* 1024 \* 1024\b/m.test(guard));
 });
 
+test('find_model says a speech model does not run on RocketRide Cloud, and compares labels in any script', async (t) => {
+	const replies: Record<string, unknown> = { '/api/models/a/b': { id: 'a/b', pipeline_tag: 'automatic-speech-recognition', library_name: 'transformers', safetensors: { total: 1e6 } }, '/config.json': { id2label: { 0: '猫', 1: '😺' } } };
+	t.mock.method(globalThis, 'fetch', async (url: string) => {
+		const hit = Object.keys(replies).find((end) => url.endsWith(end));
+		return hit ? Response.json(replies[hit]) : new Response('', { status: 404 });
+	});
+	const said = await toolOf(new FindModelToolkit(), 'find_model').execute({ model: 'a/b', needs: ['犬', '猫', '😀'] });
+	assert.match(said, /not on RocketRide Cloud: use audio_transcribe/);
+	assert.match(said, /NOT among its labels: 犬, 😀\./, 'a label in another script is found, and one with no letters is never called covered');
+});
 
 const BOT_PIPE = 'pipelines/bot/bot.pipe';
 const BOT_RUN = controlId('b07');
@@ -4226,11 +4245,10 @@ const useBot = ['rocketride_client', { method: 'use', params: [{ filepath: BOT_P
 const askWhich = ['ask_user', { question: 'Which text should it answer?' }] as const;
 
 /** A conversation whose turns run on one workspace: each runs `steps` and returns the notes its first request opened with. */
-function carriedChat(): (steps: Step[], o?: { answer?: ChatAskAnswer; stopAt?: number }) => Promise<string> {
+function carriedChat(ws = new MemoryWorkspace({}), runs: RunRecord[] = []): (steps: Step[], o?: { answer?: ChatAskAnswer; stopAt?: number }) => Promise<string> {
 	const { client } = scriptedClient({ getServices: { services: {} }, validate: { errors: [], warnings: [] }, getAccountInfo: {}, getTasks: [], use: { token: BOT_RUN, converged: 'started' }, getTaskStatus: {}, chat: { answers: ['yes'] } });
-	const host = hostFor(new MemoryWorkspace({}));
+	const host = hostFor(ws);
 	const carried: CarriedWork = { files: new Map(), left: new Map() };
-	const runs: RunRecord[] = [];
 	return async (steps, { answer = 'approve', stopAt } = {}) => {
 		const stop = new AbortController();
 		const model = scriptedModel(steps, { onSend: (step) => (step === stopAt ? stop.abort() : undefined) });
@@ -4249,6 +4267,14 @@ test("a conversation's next turn is told what the last one wrote and left untest
 	const after = await turn([done('Hi.')]);
 	assert.match(after, /still holds: pipelines\/bot\/bot\.pipe/);
 	assert.doesNotMatch(after, /when the last turn ended/);
+
+	const ws = new MemoryWorkspace({});
+	const runs: RunRecord[] = [];
+	const edited = carriedChat(ws, runs);
+	await edited([plan(writeBot), plan(useBot), plan(askWhich)]);
+	await ws.write(BOT_PIPE, '{}');
+	await edited([done('Hi.')]);
+	assert.equal(runs[0].path, undefined, 'a run of a file the user saved between turns no longer tests the file');
 });
 
 test('an untested pipeline is not mentioned after the user stopped the turn or declined its run, and is after they declined something else', async () => {

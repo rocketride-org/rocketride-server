@@ -45,7 +45,7 @@ import { consentQuestionOf, refusalDialogOf } from '../../../tools/pipelines/aut
 import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../../tools/pipelines/developerRequired';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
-import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
+import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, workspacePath, type ClientGetter, type JsonObject } from './common';
 import { envRefusal } from './filesystem';
 import { AGENT_TRACE_LEVEL, requestTrace, tracedWires } from './runTrace';
 
@@ -379,8 +379,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 				const from = run?.logSeq;
 				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
 				// step: a file saved since it was read is not what the run loaded, so the run is recorded as a run of no file
-				const loaded = path === undefined || this.vfs.version(path) === version ? actParams : clientParams;
-				await this.runs?.afterCall(method, loaded, result);
+				const unsaved = (): boolean => path === undefined || this.vfs.version(path) === version;
+				await this.runs?.afterCall(method, unsaved() ? actParams : clientParams, result, unsaved);
 				return resultText(method, result, this.hide) + (await this.traceNote(run, from, result));
 			},
 		};
@@ -511,9 +511,14 @@ export function sentTo(method: unknown, params: unknown): unknown {
 	return method === 'send' ? first : method === 'chat' && isJsonObject(first) ? first.token : undefined;
 }
 
-/** The workspace file a use, submit or restart names in its options; undefined for an app's own pipe. */
+/** The workspace file a use, submit or restart names in its options, spelled as its read spells it (`./pipelines/a.pipe` is `pipelines/a.pipe`); undefined for an app's own pipe, and for a path the read refuses. */
 export function fileOf(o: unknown): string | undefined {
-	return isJsonObject(o) && typeof o.filepath === 'string' ? o.filepath : undefined;
+	if (!isJsonObject(o) || typeof o.filepath !== 'string') return undefined;
+	try {
+		return workspacePath(o.filepath.trim());
+	} catch {
+		return undefined;
+	}
 }
 
 /** What the approvals ask about runs. */
@@ -606,9 +611,11 @@ export class RunLedger implements RunOwnership {
 	 * Hears a rocketride_client call that worked: a `use`, or a `submit` that sent a pipeline, is recorded
 	 * when its reply names a control that is this conversation's (recordStart), and a restart refreshes the
 	 * record of the run it named.
+	 *
+	 * @param unsaved - Whether the file the call read is still as it read it (recordStart).
 	 */
-	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
-		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result, params[0]);
+	async afterCall(method: string, params: readonly unknown[], result: unknown, unsaved: () => boolean = () => true): Promise<void> {
+		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result, params[0], unsaved);
 		if (method === 'restart') {
 			const record = this.owned(restartTarget(params[0]));
 			if (record) await this.refresh(record, params[0]);
@@ -624,8 +631,10 @@ export class RunLedger implements RunOwnership {
 	 * that ignored the pipeline sent goes on running another one, so it is no run of the file.
 	 *
 	 * @param options - The call's first argument, as its act names it: with the `filepath` it read.
+	 * @param unsaved - Whether that file is still as the call read it. Asked again once the status is read: a save
+	 *   that lands in that wait finds no record to take the file off.
 	 */
-	private async recordStart(result: unknown, options: unknown): Promise<void> {
+	private async recordStart(result: unknown, options: unknown, unsaved: () => boolean): Promise<void> {
 		if (!isJsonObject(result) || typeof result.token !== 'string') return;
 		const { token } = result;
 		const earlier = this.owned(byToken(token));
@@ -636,7 +645,7 @@ export class RunLedger implements RunOwnership {
 		let record: RunRecord;
 		try {
 			const status = await this.status(token);
-			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path, wires, logSeq: earlier?.logSeq };
+			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq };
 		} catch (err) {
 			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written: ${messageOf(err)}`);
 			return;

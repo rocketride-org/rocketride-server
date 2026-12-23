@@ -558,10 +558,11 @@ export function checkNode(facts: NodeFacts, files: NodeFiles): NodeProblem[] {
 				if (/^\s*(except|else|finally)\b/.test(l.code) && tries.length && l.indent === tries[tries.length - 1]) tries.pop();
 				if (/^\s*try\s*:/.test(l.code)) tries.push(l.indent);
 				if (/\bpreventDefault\s*\(/.test(l.code)) {
-					// a try with no except (try/finally) lets the raise through
+					// a try with no except (try/finally) lets the raise through, and so does an except that only raises it again
 					const caught = tries.some((indent) => {
-						const after = m.body.slice(i + 1).find((x) => x.indent >= 0 && x.indent <= indent && !/^\s*(else|finally)\b/.test(x.code));
-						return after?.indent === indent && /^\s*except\b/.test(after.code);
+						const rest = m.body.slice(i + 1).filter((x) => x.indent >= 0);
+						const end = rest.findIndex((x) => x.indent < indent || (x.indent === indent && !/^\s*(except|else|finally)\b/.test(x.code)));
+						return rest.slice(0, end < 0 ? rest.length : end).some((x, at, own) => x.indent === indent && /^\s*except\b/.test(x.code) && !/^\s*except\b[^:]*:\s*raise\s*$/.test(x.code) && !/^\s*raise\s*$/.test(own[at + 1]?.code ?? ''));
 					});
 					if (caught) error('Y6', ifile, l.n, `${ifile} line ${l.n}: self.preventDefault() is inside a try block. It works by raising, so "except" swallows it and the input is passed on too. Move it after the try/except, as the last line of ${m.name}.`);
 					const next = m.body.slice(i + 1).find((x) => x.indent >= 0);
