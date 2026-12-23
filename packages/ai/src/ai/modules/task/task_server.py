@@ -4619,26 +4619,6 @@ class TaskServer(DAPBase):
             if queues is not None and queues.get(conn_id) is state:
                 queues.pop(conn_id, None)
 
-    async def _send_within(self, conn_id: Any, send: Awaitable[None], what: str) -> None:
-        """
-        One connection's delivery of one one-off event, within ``CONST_EVENT_SEND_TIMEOUT`` (R220).
-
-        For an event sent outside the per-connection queues (``push_services_changed``). A connection that does
-        not take the event in time loses it, with a log line naming it, and the caller goes on to the next. The
-        connection is not closed: its own transport handles a dead peer. Any other failure reaches the caller.
-
-        Args:
-            conn_id: The connection's id, for the log line.
-            send: The delivery.
-            what: The event, for the log line.
-        """
-        try:
-            await asyncio.wait_for(send, CONST_EVENT_SEND_TIMEOUT)
-        except asyncio.TimeoutError:
-            self.debug_message(
-                f'Dropped {what} for connection {conn_id}: it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
-            )
-
     async def _wait_inline_deliveries(self, waiters: List[asyncio.Event]) -> None:
         """Wait briefly for idle connections to finish inline without blocking on slow subscribers."""
         if not waiters:
@@ -7192,21 +7172,33 @@ class TaskServer(DAPBase):
 
         The types first, so a screen that fetches at once is served the new nodes with their types. Each
         signed-in connection of this process gets one ``rrext_servicesChanged`` event, which the shell answers by
-        fetching the list again after a short random wait (``SERVICES_CHANGED_EVENT``). A connection the event
-        cannot reach is skipped, and one that does not take the event within ``CONST_EVENT_SEND_TIMEOUT`` loses it
-        (``_send_within``), so a stalled one never holds back the rest. Never raises.
+        fetching the list again after a short random wait (``SERVICES_CHANGED_EVENT``). The event goes onto each
+        connection's own delivery queue (``_enqueue_delivery``, as ``broadcast_server_event`` sends), so the
+        connections are sent it at once, side by side: one that does not take it within
+        ``CONST_EVENT_SEND_TIMEOUT`` loses it and never holds back the rest. Never raises.
         """
         from . import node_store
 
         await node_store.refresh_declarations()
         what = f'server event {SERVICES_CHANGED_EVENT!r}'
+        waiters: List[asyncio.Event] = []
         for conn_id, conn in list(self._connections.items()):
             if not getattr(conn, '_account_info', None):
                 continue
             try:
-                await self._send_within(conn_id, conn.send_event(SERVICES_CHANGED_EVENT, body={}), what)
+                done = self._enqueue_delivery(
+                    conn_id,
+                    conn,
+                    what=what,
+                    deliver=lambda c=conn: c.send_event(SERVICES_CHANGED_EVENT, body={}),
+                    error_prefix='push_services_changed failed for connection',
+                )
             except Exception as e:  # noqa: BLE001 - one connection's failure tells the others still
                 self.debug_message(f'push_services_changed failed for conn {conn_id}: {e}')
+                continue
+            if done is not None:
+                waiters.append(done)
+        await self._wait_inline_deliveries(waiters)
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
