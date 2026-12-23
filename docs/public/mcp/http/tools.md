@@ -291,6 +291,8 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
 - **Parameters:** `pipeline` (object, required); plus the shared start
   parameters (no `inputs`).
 - **Returns:** `{ok, address, reused, upload_url, dropper_url, projectId, source}`.
+  Send only file parts in a multipart POST to `upload_url`. Each extra form
+  field creates another pipeline item.
   `upload_url` is the MCP server's own one-time upload link,
   `/mcp/upload/<nonce>`: a multipart `POST` to it (no `Authorization`
   header, no query credential) forwards the files into the task as the
@@ -620,7 +622,9 @@ lane data, plus node narration.
 - **Parameters:** the key parameters; `beginSeq` (integer, required: a trace
   id from `log_traces`).
 - **Returns:** `{ok, beginSeq, summary, events, context}`.
-- **Errors:** a trace below the retention horizon returns
+- **Errors:** a missing or invalid `beginSeq` returns a retry example with the
+  same log address. Use the chosen summary’s `beginSeq` from `log_traces`.
+  A trace below the retention horizon returns
   `{ok: false, error_type: 'TraceExpired', ...}`.
 
 ## Annotations
