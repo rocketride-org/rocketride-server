@@ -287,6 +287,24 @@ async def test_a_new_type_uploaded_with_no_target_comes_in_when_public_is_pointe
 
 
 @pytest.mark.asyncio
+async def test_public_on_another_org_brings_in_no_new_type(served, platform):
+    """
+    Validate reads the types of the platform org's public nodes only (``refresh_declarations``): another org's
+    ``@public`` would store a binding whose node every validate refuses.
+    """
+    moved = platform(False, False)
+    conn = _conn()
+    await _add(conn, _with_credentials(OWN_TYPE))
+    assert [entry['version'] for entry in await _versions()] == [1]
+
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        await _point(conn, '@public', 1)
+    assert "'qa_acme_own', which is no credential type the server knows" in str(refused.value)
+    assert await account.deployments_get('org-1', '@public', 'acme.echo') is None
+    assert moved == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'binding',
     [None, 'enabled', 'errored', 'removed', 'disabled'],
@@ -351,6 +369,33 @@ async def test_a_public_rollback_to_a_form_another_public_node_no_longer_shares_
         await _point(conn, '@public', 1)
     assert (await account.deployments_get('org-1', '@public', 'acme.echo'))['version'] == 2
     await _point(conn, '@public', 2)
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_disabled_public_version_whose_form_another_public_node_does_not_share_is_refused(
+    platform_rail,
+):
+    """
+    ``@public`` is bound to v1 (field token) but disabled, so it serves nothing, and another public node of the type
+    has field apikey: enabling it would serve two forms of one type.
+    """
+    conn = _conn()
+    token = {**KEY, 'title': 'Token'}
+    await _add(
+        conn, _with_credentials({**ROLL_TYPE, 'properties': ['echo.token']}, {'echo.token': token}), deployTo='@public'
+    )
+    await _pointer(conn)._deploy_disable({}, {'projectId': 'acme.echo', 'teamId': '@public'})
+    await _add(
+        conn, _other_node({**ROLL_TYPE, 'properties': ['other.apikey']}, {'other.apikey': KEY}), deployTo='@public'
+    )
+
+    with pytest.raises(
+        node_deploy.NodePackageInvalid,
+        match='The engine refuses the credential form of acme.echo v1: .*declared one way',
+    ):
+        await _pointer(conn)._deploy_enable({}, {'projectId': 'acme.echo', 'teamId': '@public'})
+    binding = await account.deployments_get('org-1', '@public', 'acme.echo')
+    assert (binding['state'], binding['version']) == ('disabled', 1)
 
 
 @pytest.mark.asyncio

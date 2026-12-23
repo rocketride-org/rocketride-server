@@ -967,7 +967,12 @@ the first has stopped.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
-  without reviewers, any version that did not fail).
+  without reviewers, any version that did not fail). A node that brings a new
+  credential type (one no node the server serves declares) is refused on `@me`
+  or a team until `@public` on the platform's organization points at a version
+  of it: upload it with no target or straight to `@public` there, then point
+  the other rungs at it (see
+  [`credentials`](services-schema.md#credentials-the-nodes-connection-type-and-every-place-a-type-is-pinned)).
 - **Catalogue.** The node catalogue and pipeline validation list a published
   node, at the version its rungs serve, only to the people it is published to;
   a node on `@public`, to everyone.
