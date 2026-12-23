@@ -39,7 +39,7 @@ Never print the key, commit it, or paste it into a chat log.
 
 `rocketride login --uri https://api.rocketride.ai` opens the sign-in page in a browser on the same machine, and after sign-in saves a new `rr_` key to `.env`. Against a local engine, `rocketride login` takes the engine's API key instead of a browser sign-in.
 
-A headless agent has no browser, so it passes the key it was given: `rocketride login --uri https://api.rocketride.ai --apikey rr_...`. The flag skips the browser sign-in and the prompt. The command connects once with the key to check it, and only then saves the address and key to `.env` (the development pair, copied into the deployment pair unless `--no-deploy` is set). It does not save them if git tracks `.env` or does not ignore it. Without `--apikey`, a headless run fails with "An API key is required in non-interactive mode".
+A headless agent has no browser, so it passes the key it was given: `rocketride login --uri https://api.rocketride.ai --apikey rr_...`. The flag skips the browser sign-in and the prompt. The command connects once with the key to check it, and only then saves the address and key to `.env` (the development pair, copied into the deployment pair unless `--no-deploy` is set). It does not save them if git tracks `.env` or does not ignore it. Without `--apikey`, a headless run against a self-hosted engine fails with "An API key is required in non-interactive mode"; against RocketRide Cloud it starts the browser sign-in, which a headless agent cannot finish.
 
 An agent does not trade a claim token for a key, because RocketRide offers no such endpoint today.
 

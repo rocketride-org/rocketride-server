@@ -15,7 +15,7 @@ The RocketRide team writes and maintains the documentation. The source is in the
 
 ## How changes are checked
 
-The docs build runs in CI on every pull request into develop that changes the docs. The build checks internal links, that every page belongs to the site navigation, that node READMEs and client docs follow their schemas, and that the copies exported to the packages match their source. See [Contributing](/support/contributing) to add or fix a page.
+The docs build runs in CI when a change to the docs is pushed to develop, and can be started by hand from Actions. The build checks internal links, that every page belongs to the site navigation, that node READMEs and client docs follow their schemas, and that the copies exported to the packages match their source. See [Contributing](/support/contributing) to add or fix a page.
 
 ## Report a mistake
 
