@@ -32,6 +32,7 @@ The tests run on a real node over a SQLite file, rocketride_sql's side on the st
 """
 
 import os
+import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -42,7 +43,7 @@ from sqlalchemy.pool import NullPool
 
 from ai.common.database.db_connection import TRANSACTION_NOT_COMMITTED, TransactionAbortedError
 from ai.common.database.door_session import DoorSqlSession
-from ai.common.database.sql_session import transaction_control
+from ai.common.database.sql_session import several_with_an_end, transaction_control
 
 from ._pipe_harness import SqliteGlobal, committed, make_global, pipe
 from .test_door_session import SqliteDoor
@@ -177,16 +178,45 @@ def test_mariadb_is_read_as_mysql_and_an_unknown_database_as_postgresql():
     assert transaction_control('END', 'cockroachdb') == ('commit', True)
 
 
-@pytest.mark.full
+def _steps(read, text):
+    """The Python lines run while ``read(text)`` runs, in every function it calls: its work, counted, not timed.
+
+    The count is the same on any machine. A refusal is part of the work and is counted too.
+    """
+    count = 0
+
+    def trace(frame, event, arg):
+        nonlocal count
+        count += event == 'line'
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        read(text)
+    except ValueError:
+        pass
+    finally:
+        sys.settrace(before)
+    return count
+
+
+def _grows_linearly(read, text_of):
+    """Twice the text costs at most 2.5 times the steps, at two sizes: a reader that read it again per part would
+    cost 4 times (quadratic). Returns the step counts for the assertion message.
+    """
+    counts = [_steps(read, text_of(size)) for size in (10_000, 20_000, 40_000)]
+    return all(large <= 2.5 * small + 200 for small, large in zip(counts, counts[1:])), counts
+
+
 @pytest.mark.parametrize('dialect', ALL)
 @pytest.mark.parametrize('shape', ['/*', '/* /* */', '-- \n', '/*!', '/**/', 'begin ', ' ', '#\n', ';'])
 def test_reading_a_long_text_takes_linear_time(shape, dialect):
-    """A long text costs its length: 1 MB of any shape is read at once (quadratic would take minutes)."""
-    import time
-
-    started = time.process_time()
-    transaction_control('begin ' + shape * (1_000_000 // len(shape)) + '!', dialect)
-    assert time.process_time() - started < 5
+    """A long text costs its length, whatever its shape: the steps grow with the text, never with its square."""
+    linear, counts = _grows_linearly(
+        lambda text: transaction_control(text, dialect), lambda size: 'begin ' + shape * (size // len(shape)) + '!'
+    )
+    assert linear, counts
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +446,10 @@ SEVERAL_WITH_AN_END = [
     'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; COMMIT',
     # A parameter named begin opens no body: only the BEGIN outside the parentheses does
     'CREATE FUNCTION f(begin int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; COMMIT',
+    # Nor does a function or a column named begin: only BEGIN ATOMIC opens a body, as the server reads it
+    'CREATE FUNCTION begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; COMMIT',
+    'CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql BEGIN /* c */ ATOMIC SELECT 1; END; COMMIT',
+    'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin FROM t; END; COMMIT',
 ]
 
 #: Texts of several statements that start and end no transaction: each is sent as written, as before
@@ -514,32 +548,17 @@ def test_on_other_databases_several_statements_are_the_databases_to_refuse(glb, 
     a.endInstance()
 
 
-@pytest.mark.full
 @pytest.mark.parametrize('shape', ['SELECT 1;', 'BEGIN ATOMIC ', '/* ; */', "'x;'", 'CASE ', 'END; '])
 def test_reading_a_long_text_for_an_end_takes_linear_time(glb, monkeypatch, shape):
-    """Doubling the text three times at most doubles the time it takes each time (pairs, CI machines are busy)."""
-    import time
-
+    """Inside a transaction, the whole of execute's reading costs steps that grow with the text, never its square."""
     a, sent = _postgres_pipe(glb, monkeypatch)
     _run(a, 'BEGIN')
     session = a._sqlSession()
-
-    def timed(size):
-        text = 'CREATE FUNCTION f() ' + shape * (size // len(shape)) + ' SELECT 1'
-        started = time.perf_counter()
-        try:
-            session.execute(text, None, 'object', 10)
-        except ValueError:
-            pass
-        return time.perf_counter() - started
-
-    ratios = []
-    for size in (100_000, 200_000, 400_000, 800_000):
-        small, large = timed(size // 2), timed(size)
-        ratios.append(large / max(small, 1e-6))
-        if ratios[-1] < 3:
-            break
-    assert min(ratios) < 3, ratios
+    linear, counts = _grows_linearly(
+        lambda text: session.execute(text, None, 'object', 10),
+        lambda size: 'CREATE FUNCTION f() ' + shape * (size // len(shape)) + ' SELECT 1',
+    )
+    assert linear, counts
     a.endInstance()
 
 
@@ -812,6 +831,9 @@ def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgr
             _run(a, db.insert('a'))
             with pytest.raises(ValueError, match='several statements'):
                 _run(a, f'{db.insert("b")}; COMMIT')
+            # A function named begin opens no body: the COMMIT after it is a statement of its own
+            with pytest.raises(ValueError, match='several statements'):
+                _run(a, 'CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; COMMIT')
             _run(a, f'{db.insert("c")}; SELECT 1')
             _run(a, f'CREATE FUNCTION {routine}() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END')
             assert _run(a, f'SELECT {routine}() AS v')['rows'] == [{'v': 2}]
@@ -823,3 +845,36 @@ def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgr
             assert db.rows() == ['b']
         finally:
             a.endInstance()
+
+
+@pytest.mark.parametrize(
+    ('text', 'ends'),
+    [
+        ('CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; ROLLBACK', True),
+        ('CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; ROLLBACK', True),
+        (
+            'CREATE FUNCTION pg_temp.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; END',
+            False,
+        ),
+    ],
+)
+def test_live_postgres_splits_a_routine_as_the_reader_does(text, ends):
+    """What the reader follows: the server opens a body at BEGIN ATOMIC only, so it runs an end after a function
+    named begin and leaves the transaction; the reader says so for the same text.
+    """
+    dsn = os.environ.get('RR_TEST_PG_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_PG_DSN to run against a live server')
+    engine = create_engine(dsn, poolclass=NullPool)
+    try:
+        with engine.connect() as conn:
+            raw = conn.connection.dbapi_connection
+            cursor = raw.cursor()
+            cursor.execute('SELECT 1')
+            cursor.execute(text)
+            # psycopg2's status: 0 is idle (no transaction open), 2 is inside one
+            assert (raw.get_transaction_status() == 0) is ends
+            raw.rollback()
+    finally:
+        engine.dispose()
+    assert several_with_an_end(text) is ends

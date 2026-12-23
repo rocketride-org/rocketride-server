@@ -198,7 +198,8 @@ def transaction_control(sql: str, dialect: str) -> Optional[Tuple[str, bool]]:
 _CONTROL_WORDS = frozenset(('begin', 'start', 'commit', 'end', 'abort'))
 
 # CREATE FUNCTION or PROCEDURE, with OR REPLACE or without: a body of PostgreSQL 14 (BEGIN ATOMIC ... END) holds
-# statements of its own, so a ; inside it ends no statement of the text
+# statements of its own, so a ; inside it ends no statement of the text. Only BEGIN ATOMIC opens one, as the
+# server's grammar reads it: psql opens one at any BEGIN of the head, so a function named begin would hide the rest
 _ROUTINE_HEADS = (('create', 'function'), ('create', 'procedure'))
 _REPLACING_HEADS = (('create', 'or', 'replace', 'function'), ('create', 'or', 'replace', 'procedure'))
 
@@ -225,7 +226,8 @@ def several_with_an_end(sql: str) -> bool:
     """Read a PostgreSQL text as the server splits it: several statements, one of which starts or ends a transaction?
 
     Statements are split at a ; outside strings, comments, dollar quotes and parentheses, and outside the body of a
-    CREATE FUNCTION or PROCEDURE (BEGIN ATOMIC ... END, CASE ... END inside it), as psql splits them.
+    CREATE FUNCTION or PROCEDURE (BEGIN ATOMIC ... END, CASE ... END inside it), as the server splits them. The
+    text is read as the server reads it with ``standard_conforming_strings`` on, its default.
 
     Args:
         sql: What a caller sent with ``execute``.
@@ -233,11 +235,12 @@ def several_with_an_end(sql: str) -> bool:
     Returns:
         True for more than one statement with such a statement among them. False otherwise, and for a text the
         scanner cannot read: PostgreSQL reads the whole of a text before it runs any of it, so one it cannot read
-        runs nothing.
+        runs nothing (with ``standard_conforming_strings`` off it reads a backslash in a string as an escape, which
+        the scanner does not).
     """
     heads: List[List[str]] = []
     words: List[str] = []
-    began, routine, depth, parens = False, False, 0, 0
+    began, routine, depth, parens, last = False, False, 0, 0, ''
     try:
         _check_text(sql)
         for kind, start, end in _lex(sql, True):
@@ -246,9 +249,11 @@ def several_with_an_end(sql: str) -> bool:
                 if began and not (depth or parens):
                     heads.append(words)
                     words, began, routine, depth, parens = [], False, False, 0, 0
+                last = ''
                 continue
             began = True
             if kind != _W:
+                last = ''
                 # Parentheses as psql counts them: a ) with none open closes nothing
                 if sql[start:end] == '(':
                     parens += 1
@@ -260,12 +265,13 @@ def several_with_an_end(sql: str) -> bool:
             if len(words) < 4:
                 words.append(word)
                 routine = routine or tuple(words[:2]) in _ROUTINE_HEADS or tuple(words) in _REPLACING_HEADS
-            # Inside a routine's head, BEGIN opens a body, CASE within it another level, and END closes one
+            # Inside a routine's head, BEGIN ATOMIC opens a body, CASE within it another level, and END closes one
             if routine and not parens:
-                if word == 'begin' or (word == 'case' and depth):
+                if (word == 'atomic' and last == 'begin') or (word == 'case' and depth):
                     depth += 1
                 elif word == 'end' and depth:
                     depth -= 1
+            last = word
     except StatementError:
         return False
     if began:
