@@ -36,6 +36,7 @@ import type { PreviewApp } from 'shared/modules/agent/host';
 import type { WatchStatus } from 'shared/tools/appdev';
 import { createDevPreviewPage } from '../surfaces/preview/session/devPreviewPage';
 import { WebDevSession } from '../surfaces/preview/session/devSession';
+import { keepKeyboard } from '../surfaces/preview/releaseFocus';
 import { answerPreviewMessage } from '../surfaces/preview/session/previewHandshake';
 import { answerDialogs } from './pageDom';
 
@@ -92,10 +93,13 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 	let revokePage: (() => void) | undefined;
 	let onMessage: ((e: MessageEvent) => void) | undefined;
 	let disposed = false;
+	// step: nobody can be at an offscreen app, so it never holds the keyboard
+	const { stop: stopKeeping } = keepKeyboard(window, () => frame);
 
 	const dispose = (): void => {
 		if (disposed) return;
 		disposed = true;
+		stopKeeping();
 		if (onMessage) window.removeEventListener('message', onMessage);
 		frame.remove();
 		revokePage?.();

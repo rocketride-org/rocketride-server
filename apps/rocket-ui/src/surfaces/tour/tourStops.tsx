@@ -33,9 +33,9 @@ export const BUILDER_APPS = '[data-rr-tour="builder-apps"]';
 export const BUILDER_SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
 /**
  * What opens the sessions list while the panel is closed: the rail's Agent
- * tab, or the sidebar's expand button where there is no rail. At most one shows.
+ * tab, the Sessions entry of Builder's menu (the menu itself while the sidebar is open on another list), or the sidebar's expand button where there is neither. At most one shows.
  */
-export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][aria-label="Agent"], #rr-shell-sidebar [aria-label="Expand sidebar"]';
+export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][aria-label="Agent"], #rr-shell-sidebar [data-rr-tour="builder-menu"] [aria-label="Sessions"], #rr-shell-sidebar [data-rr-tour="builder-menu"]:not(:has([aria-label="Sessions"])), #rr-shell-sidebar:not(:has([data-rr-tour="builder-menu"])) [aria-label="Expand sidebar"]';
 /**
  * A shell overlay (Settings, Account) or a modal dialog that is not the tour's
  * own: a tour waits until none is on view. The compact sidebar is a dialog
@@ -165,7 +165,7 @@ const SESSIONS_CLOSED_STOP: IGuidedTourStop = {
 	id: 'sessions',
 	selector: BUILDER_SESSIONS_CLOSED,
 	title: 'Your sessions',
-	text: 'Each chat is a session. They are in the Agent panel: open it here to start a new one or go back.',
+	text: 'Each chat is a session. Open the list here to start a new one, or to go back to an earlier one.',
 	icon: <MessagesSquare size={ICON} />,
 };
 
