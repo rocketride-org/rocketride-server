@@ -15,7 +15,7 @@
 	"--rr-fg-titleBar-active": "#0a0a0a",
 	"--rr-fg-titleBar-inactive": "rgba(10,10,10,0.66)",
 	"--rr-bg-titleBar-active": "#e2e2e0",
-	"--rr-bg-titleBar-inactive": "#f1f1ef",
+	"--rr-bg-titleBar-inactive": "#ebebe9",
 	"--rr-bg-widget": "#f1f1ef",
 	"--rr-fg-widget": "#0a0a0a",
 	"--rr-bg-widget-header": "#e2e2e0",
