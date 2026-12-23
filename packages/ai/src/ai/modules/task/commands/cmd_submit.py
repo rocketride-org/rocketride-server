@@ -165,6 +165,10 @@ class SubmitCommands(DAPConn):
                 'Pass exactly one of name, pipeline (or filepath) or app',
                 field='name',
             )
+        # An endpoints-scoped key may only submit by name (never the @spec or app-pipe execute path),
+        # matching TaskConn.on_receive's refusal of execute before permission or payload checks.
+        if name is None and getattr(info, 'endpoints', None) is not None:
+            raise PermissionError('Command not permitted for an API key with an endpoints scope')
         refuse_team_option(args)
 
         # Step 2: the inline payload fits, or the SDK streams it
@@ -464,6 +468,7 @@ class SubmitCommands(DAPConn):
             owners = self._server.trace_owners
             team, version = control.publication()
             trace_id = task.trace_ref(trace_number)
+            trace_level = caller_stamp.level_of(process_arguments, control)
             owners.claim(
                 trace_id,
                 control.key,
@@ -475,6 +480,7 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
                 request_seq=request_seq,
+                trace_level=trace_level,
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
@@ -498,6 +504,7 @@ class SubmitCommands(DAPConn):
                         team=team,
                         version=version,
                         app_id=control.app_id,
+                        trace_level=trace_level,
                     )
                     owners.release(ran_as)
                     task.bind_tree(correlation_id, ran_as)

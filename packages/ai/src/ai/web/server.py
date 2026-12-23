@@ -51,6 +51,7 @@ Usage::
 import os
 import secrets
 import signal
+import socket
 import sys
 import threading
 import urllib.parse
@@ -234,6 +235,14 @@ def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], A
         # Step 2: the sockets exist; a startup that bound none has nothing to publish
         if getattr(server, 'servers', None):
             on_bound()
+
+        # Step 3: uvicorn skips "Uvicorn running on" when given pre-bound sockets
+        # (assuming a worker manager already logged it); log it here once started
+        sockets = kwargs.get('sockets') if 'sockets' in kwargs else (args[0] if args else None)
+        if sockets and getattr(server, 'started', False):
+            log_started = getattr(server, '_log_started_message', None)
+            if callable(log_started):
+                log_started(sockets)
 
     return startup_then_publish
 
@@ -1335,7 +1344,7 @@ class WebServer:
         # Start the Uvicorn server
         self.server.run()
 
-    async def serve(self):
+    async def serve(self, sockets: Optional[List[socket.socket]] = None):
         """
         Start the FastAPI server with the pre-configured Uvicorn instance.
 
@@ -1361,4 +1370,7 @@ class WebServer:
         print(logo)
 
         # Start the Uvicorn server; this coroutine blocks until the server exits
-        await self.server.serve()
+        if sockets is not None:
+            await self.server.serve(sockets=sockets)
+        else:
+            await self.server.serve()

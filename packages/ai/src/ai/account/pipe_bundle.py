@@ -37,11 +37,11 @@ exactly one ``.pipe`` at the zip root (the artifact) plus the files the block
 declares (``icon``, ``readme``) and the files the readme references, with
 their layout relative to the pipe's directory (``docs/README.md``,
 ``images/a.png``). :func:`read_pipe_bundle` parses and guards the zip,
-:func:`write_pipe_content` stores every non-pipe entry under the version's
-content dir (``<content dir>/store/``, the serving root ``/pipelines/<id>/
-v<N>/<path>`` maps to), compensating like the app door. A file the block
-declares but the zip lacks fails the write, so the version lands on
-``failed`` with a message naming the file. The zip guards are the app
+:func:`write_pipe_content` stores only declared and README-referenced entries
+under the version's content dir (``<content dir>/store/``, the serving root
+``/pipelines/<id>/v<N>/<path>`` maps to), compensating like the app door. A
+file the block declares but the zip lacks fails the write, so the version
+lands on ``failed`` with a message naming the file. The zip guards are the app
 door's (``app_deploy._zip_guard``): one bomb rule for every kind.
 """
 
@@ -480,12 +480,12 @@ async def write_pipe_content(
     failure every path written so far is deleted, best effort, and the
     error is raised for the door to flip the version 'failed'.
 
-    What is stored is what the block declares. The files it names (``icon``,
-    ``readme``) always; every other entry only beside a declared ``readme``,
-    whose references they are (the packers pack nothing else). Without a
-    ``readme`` the zip's other entries are nobody's declaration and are not
-    stored: the serving dir is public for a published version, and a pipe
-    deployed without a block gets one that declares no file.
+    What is stored is what the block accounts for: the files it names
+    (``icon``, ``readme``) and, when a ``readme`` is declared, the files that
+    ``readme`` actually references (resolved relative to the ``readme`` using
+    the same scanner as the SDK packers). Every other zip entry is left out,
+    because the serving dir is public for a published version and a hand-made
+    zip may carry unreferenced files.
 
     Args:
         org_id: The publisher org.
@@ -498,8 +498,9 @@ async def write_pipe_content(
         The store paths written.
 
     Raises:
-        ValueError: The entry carries no usable artifact path, or a declared
-            file is missing from the bundle.
+        ValueError: The entry carries no usable artifact path, a declared
+            file is missing from the bundle, or the declared readme stream
+            exceeds :data:`MAX_PIPE_README_BYTES`.
         Exception: A store write failed (after the compensation delete).
     """
     from ai.account.models import RequestContext
@@ -516,7 +517,17 @@ async def write_pipe_content(
 
     # Step 2: the entries the block accounts for (see the docstring)
     named = set(declared.values())
-    names = bundle.entries if declared.get('readme') else [name for name in bundle.entries if name in named]
+    readme = declared.get('readme')
+    if readme:
+        from rocketride._pipe_bundle import pipe_store_files
+
+        with bundle.archive.open(readme) as handle:
+            raw = handle.read(MAX_PIPE_README_BYTES + 1)
+        if len(raw) > MAX_PIPE_README_BYTES:
+            raise ValueError(f'{readme} exceeds {MAX_PIPE_README_BYTES} bytes')
+        readme_text = raw.decode('utf-8', errors='replace')
+        named.update(pipe_store_files(block, readme_text, readme)['referenced'])
+    names = [name for name in bundle.entries if name in named]
     if not names:
         return []
 

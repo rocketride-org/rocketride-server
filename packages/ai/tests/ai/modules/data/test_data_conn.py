@@ -2188,6 +2188,52 @@ async def test_close_still_closes_the_pipe_when_end_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_close_raises_when_pipe_close_fails_during_engine_stop(monkeypatch):
+    """If the engine stops and tears down the pipe during close without failing the entry, _close must fail instead of returning a bare dict."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    with pytest.raises(RuntimeError, match='The task stopped while closing the pipe'):
+        await conn._close({}, {'pipeId': 1})
+
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_close_raises_request_cancelled_when_close_sync_raises_before_cancel_flag_visible(monkeypatch):
+    """If _close_sync raises during stop before seeing conn_pipe.cancelled, _close still resolves to RequestCancelled on the event loop."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    async def _run_then_mark_cancelled(func, *args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except RuntimeError:
+            conn_pipe.cancelled = True
+            raise
+
+    monkeypatch.setattr(data_conn.asyncio, 'to_thread', _run_then_mark_cancelled)
+
+    with pytest.raises(RequestCancelled, match='Pipe 1: the request was cancelled') as exc_info:
+        await conn._close({}, {'pipeId': 1})
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_runs(monkeypatch):
     """Tool functions are invoked directly, without the binder: the dispatch reads the record's flag itself."""
     from ai.modules.data.data_conn import DataConnPipe, RequestCancelled
