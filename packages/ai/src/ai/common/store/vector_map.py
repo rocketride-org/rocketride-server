@@ -9,7 +9,9 @@ A seeded sample of a collection's chunks, and their positions on a 2-D map.
 What the vector door (``ai.doors.vector``) and ``store_postgres`` share: the
 Postgres statements, the limits, and the projection, a principal component
 analysis (PCA) in numpy. A vector is read, used and dropped here: what is
-returned names chunks and gives numbers between about -1 and 1.
+returned names chunks and gives numbers between about -1 and 1. Those numbers
+still say how the vectors lie to each other: for three chunks, they give the
+ratios of the distances between them exactly.
 """
 
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -33,9 +35,6 @@ BATCH_VALUES = 1_000_000
 #: The fewest chunks that make a map.
 MIN_CHUNKS = 3
 
-#: The most chunks one call may name to be placed.
-MAX_NAMED = 1000
-
 #: The database's time limit for one sample or map, in seconds.
 STATEMENT_SECONDS = 30
 
@@ -46,10 +45,6 @@ PG_SQL = {
     'sample_chunks': (
         'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause} ORDER BY '
         "pg_catalog.hashtextextended(pg_catalog.concat(objectId, ':', chunkId), %s), id LIMIT %s"
-    ),
-    'named_chunks': (
-        'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause} AND (objectId, chunkId) IN '
-        '(SELECT k->>0, (k->>1)::bigint FROM jsonb_array_elements(%s::jsonb) AS k) ORDER BY objectId, chunkId, id'
     ),
     'chunk_vectors': 'SELECT id, vector_send(embedding) FROM {collection} WHERE id = ANY(%s)',
 }
@@ -100,7 +95,9 @@ class _Axes:
             NoMap: The rows are all the same.
         """
         if (matrix == matrix[0]).all():
-            raise NoMap('every sampled chunk has the same vector, so there is nothing to tell apart on a map')
+            raise NoMap(
+                f'the {len(matrix)} chunks a map would be drawn from all have the same vector, so there is nothing to tell apart'
+            )
         self.center = matrix.mean(axis=0)
         matrix = matrix - self.center
         # The smaller of the two products has the same leading values; eigh gives them in ascending order
@@ -126,16 +123,14 @@ class _Axes:
 
 def project(
     sample: Sequence[Row],
-    named: Optional[Sequence[Row]],
     read: Callable[[List[Any]], Dict[Any, Any]],
     dims: int,
 ) -> Dict[str, Any]:
     """
-    Place chunks on the map of a sample.
+    Place a sample on a map.
 
     Args:
         sample: The sample, at most ``sample_size`` rows; the axes are fitted to its first ones.
-        named: The chunks to place instead of the sample's own.
         read: Returns the vectors of some row ids, by id; a row without one is left out or None.
         dims: The width of the collection's vectors; a row of another width is skipped.
 
@@ -155,11 +150,8 @@ def project(
     del fitted
     axes = _Axes(matrix)
 
-    points: List[Tuple[Any, ...]] = []
-    if named is None:
-        points += [(*row[1:], *spot) for row, spot in zip(rows, axes.place(matrix))]
+    points: List[Tuple[Any, ...]] = [(*row[1:], *spot) for row, spot in zip(rows, axes.place(matrix))]
     del matrix
-    for batch, part in _batches(sample[len(fit) :] if named is None else named, read, dims):
+    for batch, part in _batches(sample[len(fit) :], read, dims):
         points += [(*row[1:], *spot) for row, spot in zip(batch, axes.place(part))]
-    placed = len(sample if named is None else named)
-    return {'points': points, 'skipped': placed - len(points), 'explained': round(axes.explained, 4)}
+    return {'points': points, 'skipped': len(sample) - len(points), 'explained': round(axes.explained, 4)}

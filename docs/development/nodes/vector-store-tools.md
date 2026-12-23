@@ -220,8 +220,8 @@ between, so such a driver leaves `supports_purge` off.
 
 ## Map: `sampleChunks` and `projectChunks`
 
-`sample` names a random sample of the active chunks; `project` places that sample,
-or chunks the caller names, on a 2-D map. Both are reads, offered on a driver
+`sample` names a random sample of the active chunks; `project` places that sample
+on a 2-D map. Both are reads, offered on a driver
 that sets `supports_vector_map = True` and implements both methods. Neither answer
 carries a vector or a chunk's text: `sample` gives `object_id`, `chunk_id` and
 `parent`, `project` adds `x` and `y`. Like every tool, they are visible to agents
@@ -242,16 +242,27 @@ on the server, `store_postgres` in the node. Its limits:
 | Chunks in one sample | 5,000 (default 500); a larger `limit` is cut to it |
 | Vector values one map reads | 16 million, so 1,000 chunks at 16,000 dimensions |
 | Chunks the axes are fitted to | the first 2,000 of the sample and at most 8 million values; the rest is placed on those axes |
-| Chunks named in `chunks` | 1,000 |
+| Maps at once on `rocketride_vector` | 2 in the server process, for all callers together; one more is refused with a request to try again |
 | Database time | 30 seconds a statement |
 | Reply of `rocketride_vector` | 1 MiB; 5,000 chunks fit while an object ID and its path come to about 130 characters, and past that the call is refused with a request for a smaller limit |
 | Chunks a SQLite database samples from | 200,000 |
 
-Positions are divided by the largest one among the fitted chunks, so most lie
-between -1 and 1, and a chunk outside the sample may lie beyond. `explained` is
+The positions tell how the vectors lie to each other. For three chunks they give
+the ratios of the distances between the vectors exactly; for more, `explained`
+says how much of the variation they show. Whoever may call `project` learns that
+much about the embeddings, which `get` and `search` do not return.
+
+A map at the limits holds about 350 MB and one of the server's 16 door workers for
+about a second, which is why the server computes only two at a time. In
+`store_postgres` the node's own process does the work, one map at a time per store.
+
+Positions are divided by the largest one among the fitted chunks, so those lie
+between -1 and 1; in a sample of more than 2,000 one of the others may lie a
+little beyond. `explained` is
 the share of the variation the two axes show. A driver answers what cannot be a
 map with a `ValueError`, whose text the tool returns: no collection, fewer than 3
-chunks with a vector, or vectors that are all the same. A row without a finite
+chunks with a vector, or vectors that are all the same, judged on the chunks the
+axes are fitted to. A row without a finite
 vector of the collection's width is left out and counted in `skipped`.
 
 A driver qualifies when it draws a repeatable sample without passing the

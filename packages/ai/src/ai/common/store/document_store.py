@@ -338,17 +338,14 @@ class DocumentStoreBase(ABC):
         """
         raise NotImplementedError(f'{type(self).__name__} does not sample chunks')
 
-    def projectChunks(
-        self, parent: str | None, limit: int, seed: int, chunks: Optional[List[Tuple[str, int]]] = None
-    ) -> Dict[str, Any]:
+    def projectChunks(self, parent: str | None, limit: int, seed: int) -> Dict[str, Any]:
         """
-        Return where chunks lie on a 2-D map (PCA) of the sample that sampleChunks draws for these arguments.
+        Return where the chunks that sampleChunks draws for these arguments lie on a 2-D map (PCA).
 
         Args:
             parent: As for sampleChunks.
             limit: As for sampleChunks; a driver may sample fewer chunks with very wide vectors.
             seed: As for sampleChunks.
-            chunks: The (object ID, chunk ID) to place on that map; None for the sample's own.
 
         Returns:
             ``points``: a sampleChunks row with ``x`` and ``y`` for each chunk placed; ``total``; ``sampled``: the
@@ -865,7 +862,6 @@ _VECTORDB_TOOL_MAX_LIST_LIMIT = 1000
 _VECTORDB_TOOL_DEFAULT_LIST_LIMIT = 100
 _VECTORDB_TOOL_MAX_SAMPLE_LIMIT = 5000
 _VECTORDB_TOOL_DEFAULT_SAMPLE_LIMIT = 500
-_VECTORDB_TOOL_MAX_PLACED = 1000
 _VECTORDB_DEFAULT_SERVER_NAME = 'vectordb'
 
 # What the schemas of `sample` and `project` share
@@ -1905,21 +1901,7 @@ class VectorStoreToolMixin:
     @tool_function(
         input_schema={
             'type': 'object',
-            'properties': {
-                **_VECTORDB_SAMPLE_INPUTS,
-                'chunks': {
-                    'type': 'array',
-                    'items': {
-                        'type': 'object',
-                        'required': ['object_id', 'chunk_id'],
-                        'properties': {'object_id': {'type': 'string'}, 'chunk_id': {'type': 'integer'}},
-                    },
-                    'description': (
-                        'Optional: place these stored chunks (at most 1000) on the map of the sample, instead of '
-                        'returning the sample itself. One that is not stored, or not under parent, is left out.'
-                    ),
-                },
-            },
+            'properties': _VECTORDB_SAMPLE_INPUTS,
         },
         output_schema={
             'type': 'object',
@@ -1950,8 +1932,8 @@ class VectorStoreToolMixin:
         description=(
             'Place a sample of the active chunks on a 2-D map, where chunks with similar vectors lie close '
             'together: x and y between about -1 and 1 for each, by principal component analysis, without text or '
-            'vector. The same seed gives the same map while the chunks stay the same. With chunks, places those '
-            'on the map instead. Needs at least 3 chunks. Offered only by stores that support it.'
+            'vector. The same seed gives the same map while the chunks stay the same. Needs at least 3 chunks. '
+            'Offered only by stores that support it.'
         ),
     )
     def project(self, args):
@@ -1977,32 +1959,13 @@ class VectorStoreToolMixin:
             limit = min(limit, _VECTORDB_TOOL_MAX_SAMPLE_LIMIT)
             seed = optional_int(args, 'seed', default=0, lo=0, hi=2**63 - 1, tool_name=tool)
             if tool == 'project':
-                answer = store.projectChunks(parent, limit, seed, self._vectordb_chunk_keys(args.get('chunks', None)))
+                answer = store.projectChunks(parent, limit, seed)
             else:
                 answer = store.sampleChunks(parent, limit, seed)
         except ValueError as exc:
             text = str(exc)
             return {'success': False, 'error': text if text.startswith(f'{tool}: ') else f'{tool}: {text}'}
         return {'success': True, **answer, 'seed': seed}
-
-    @staticmethod
-    def _vectordb_chunk_keys(chunks: Any) -> Optional[List[Tuple[str, int]]]:
-        """
-        Return the distinct (object ID, chunk ID) pairs of ``project``'s ``chunks``, exactly as given.
-
-        Raises:
-            ValueError: It is no list of such chunks, or too long a one.
-        """
-        if chunks is None:
-            return None
-        if not isinstance(chunks, list) or not chunks or len(chunks) > _VECTORDB_TOOL_MAX_PLACED:
-            raise ValueError(f'chunks must be a list of 1 to {_VECTORDB_TOOL_MAX_PLACED} chunks')
-        keys = [(c.get('object_id'), c.get('chunk_id')) if isinstance(c, dict) else (None, None) for c in chunks]
-        for object_id, chunk_id in keys:
-            # A NUL, or a number past 64 bits, is in no store and would fail the whole statement
-            if not isinstance(object_id, str) or chr(0) in object_id or type(chunk_id) is not int or chunk_id >> 63:
-                raise ValueError('each of chunks needs an object_id (a string) and a chunk_id (an integer from 0)')
-        return list(dict.fromkeys(keys))
 
     @tool_function(
         input_schema={

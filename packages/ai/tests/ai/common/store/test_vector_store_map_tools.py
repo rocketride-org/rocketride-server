@@ -43,12 +43,7 @@ def test_defaults_and_caps():
     tools.sample({'parent': '/a ', 'limit': '99999', 'seed': 7})
     assert [call.args for call in store.sampleChunks.call_args_list] == [(None, 500, 0), ('/a ', 5000, 7)]
     assert tools.project({'seed': 7})['seed'] == 7
-    chunk = {'object_id': 'a ', 'chunk_id': 2}
-    tools.project({'chunks': [chunk, chunk]})
-    assert [call.args for call in store.projectChunks.call_args_list] == [
-        (None, 500, 7, None),
-        (None, 500, 0, [('a ', 2)]),
-    ]
+    store.projectChunks.assert_called_once_with(None, 500, 7)
 
 
 @pytest.mark.parametrize('tool', ['sample', 'project'])
@@ -60,31 +55,6 @@ def test_a_wrong_argument_is_answered_before_the_driver_is_asked(tool, args):
     assert answer['success'] is False and answer['error'].startswith(f'{tool}: ')
     assert answer['error'].count(f'{tool}:') == 1
     assert not store.sampleChunks.called and not store.projectChunks.called
-
-
-@pytest.mark.parametrize(
-    'chunks',
-    [
-        [],
-        'a',
-        ['a'],
-        [{'object_id': 'a'}],
-        [{'object_id': 1, 'chunk_id': 0}],
-        [{'object_id': 'a', 'chunk_id': True}],
-        [{'object_id': 'a', 'chunk_id': '0'}],
-        [{'object_id': 'a', 'chunk_id': -1}],
-        [{'object_id': 'a', 'chunk_id': 2**63}],
-        [{'object_id': 'a' + chr(0), 'chunk_id': 0}],
-        [{'object_id': 'a', 'chunk_id': i} for i in range(1001)],
-    ],
-    ids=str,
-)
-def test_chunks_to_place_must_be_named_in_full(chunks):
-    """At most 1,000, each an object ID and a chunk number a store can hold."""
-    store = _store()
-    answer = Tools(store).project({'chunks': chunks})
-    assert answer['success'] is False and answer['error'].startswith('project: ')
-    store.projectChunks.assert_not_called()
 
 
 def test_what_the_driver_refuses_is_the_answer():

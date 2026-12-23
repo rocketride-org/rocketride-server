@@ -328,8 +328,8 @@ def test_the_vector_door_writes_and_searches_a_collection_on_pgvector(rig):
         assert vec.render(name, 'a') == 'apple pie'
         drawn = vec.sample(name, seed=3)
         assert drawn['total'] == 3 and set(drawn['chunks'][0]) == {'objectId', 'chunkId', 'parent'}
-        [point] = vec.project(name, chunks=[('b', 0)])['points']
-        assert (point['objectId'], set(point)) == ('b', {'objectId', 'chunkId', 'parent', 'x', 'y'})
+        points = vec.project(name)['points']
+        assert len(points) == 3 and set(points[0]) == {'objectId', 'chunkId', 'parent', 'x', 'y'}
 
         # A transaction rolled back leaves nothing; one committed stays
         vec.begin()

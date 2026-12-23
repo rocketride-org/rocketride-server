@@ -6,12 +6,11 @@ from ai.common.store import vector_map
 from ai.common.store.vector_map import NoMap, pg_vector_values, project, sample_size
 
 
-def _map(matrix, named=None, dims=None):
+def _map(matrix):
     """Project the rows of a matrix, their row number as the id and the object ID; return the answer."""
     vectors = {i: np.asarray(row, dtype=np.float32) for i, row in enumerate(matrix)}
     rows = [(i, i, 0, None) for i in vectors]
-    chosen = None if named is None else [rows[i] for i in named]
-    return project(rows, chosen, lambda ids: {i: vectors[i] for i in ids}, dims or len(matrix[0]))
+    return project(rows, lambda ids: {i: vectors[i] for i in ids}, len(matrix[0]))
 
 
 def _xy(answer):
@@ -64,18 +63,9 @@ def test_vectors_of_one_value_and_vectors_on_a_line_have_no_second_axis():
 
 @pytest.mark.parametrize('value', [0.0, 0.1, 3e38])
 def test_chunks_that_are_all_the_same_make_no_map(value):
-    """Zero vectors too; the sentence names no number of them."""
-    with pytest.raises(NoMap, match='every sampled chunk has the same vector'):
+    """Zero vectors too; the sentence says how many were looked at."""
+    with pytest.raises(NoMap, match='the 7 chunks a map would be drawn from all have the same vector'):
         _map([[value] * 5] * 7)
-
-
-def test_a_named_chunk_that_is_far_away_is_placed_outside_the_sample():
-    """The scale is the sample's; a chunk that was not in it may lie beyond 1."""
-    matrix = [[0, 0], [1, 0], [2, 0.5], [50, 0]]
-    rows = [(i, i, 0, None) for i in range(4)]
-    vectors = {i: np.asarray(row, dtype=np.float32) for i, row in enumerate(matrix)}
-    answer = project(rows[:3], [rows[3]], lambda ids: {i: vectors[i] for i in ids}, 2)
-    assert _xy(answer)[0, 0] > 10
 
 
 def test_usable_vectors_after_unusable_ones_count():

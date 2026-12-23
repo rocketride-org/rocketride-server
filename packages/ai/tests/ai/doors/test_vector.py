@@ -2968,12 +2968,6 @@ def test_a_map_operation_refuses_a_malformed_argument(lite, op, args):
         lite.call(op, {'collection': 'docs', **args}, None)
 
 
-@pytest.mark.parametrize('chunks', ['a', [['a']], [['a', '0']], [['a', True]], [[0, 0]], [('a', 0)], [['a', 0]] * 1001])
-def test_project_refuses_malformed_chunks(lite, chunks):
-    with pytest.raises(ValueError, match='chunks must be'):
-        lite.call('project', {'collection': 'docs', 'chunks': chunks}, None)
-
-
 def test_sqlite_refuses_to_sample_more_chunks_than_it_reads(lite, monkeypatch):
     """The cap counts what the filter leaves: under one parent there may be few enough."""
     monkeypatch.setattr(vector, 'SQLITE_MAX_CHUNKS', 5)

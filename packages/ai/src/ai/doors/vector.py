@@ -63,6 +63,7 @@ import logging
 import math
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -157,6 +158,11 @@ DEFAULT_GET_LIMIT = 100
 DEFAULT_LIST_LIMIT = 100
 DEFAULT_PATHS_LIMIT = 1000
 DEFAULT_SAMPLE_LIMIT = 500
+
+#: The maps this process computes at once, for every caller together: one at the caps holds about 350 MB and a
+#: doors worker for about a second, and there are 16 workers. One more is refused, never queued.
+MAX_MAPS = 2
+_MAPS = threading.BoundedSemaphore(MAX_MAPS)
 
 #: The writable columns of a collection, in ``create_collection``'s order.
 CHUNK_COLUMNS = (
@@ -361,10 +367,6 @@ SQLITE_SQL = {
     'collection_columns': 'SELECT name FROM pragma_table_info(?)',
     'count_chunks': vector_map.PG_SQL['count_chunks'],
     'chunk_keys': 'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause}',
-    'named_chunks': (
-        'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause} AND (objectId, chunkId) IN '
-        "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)) ORDER BY objectId, chunkId, id"
-    ),
     'chunk_vectors': 'SELECT id, embedding FROM {collection} WHERE id IN (SELECT value FROM json_each(?))',
 }
 
@@ -880,8 +882,8 @@ class VectorBackend:
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
     render       collection, objectId, offset=0, length?, version?     {text, offset, total, next, version}
     sample       collection, parent, limit=500, seed=0                 {chunks: [{objectId, chunkId, parent}], total}
-    project      collection, parent, limit=500, seed=0,                {points: [{objectId, chunkId, parent, x, y}],
-                 chunks: [[objectId, chunkId]]?                        total, sampled, skipped, explained}
+    project      collection, parent, limit=500, seed=0                 {points: [{objectId, chunkId, parent, x, y}],
+                                                                       total, sampled, skipped, explained}
     drop         collection                                            {}
     begin        -                                                     {inTransaction: true}
     commit       -                                                     {inTransaction: false}
@@ -1219,15 +1221,17 @@ class VectorBackend:
         return {'chunks': [dict(zip(('objectId', 'chunkId', 'parent'), row[1:])) for row in rows], 'total': total}
 
     def _project(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        """The sample's chunks, or the live ones named, on a 2-D map of the sample; never a vector."""
+        """The sample's chunks on a 2-D map; never a vector. At most :data:`MAX_MAPS` run at once, one more is refused."""
         collection, where_sql, params, limit, seed = self._sample_args(args)
-        chunks = args.get('chunks')
-        if chunks is not None and not (
-            isinstance(chunks, list)
-            and len(chunks) <= vector_map.MAX_NAMED
-            and all(isinstance(key, list) and [type(part) for part in key] == [str, int] for key in chunks)
-        ):
-            raise ValueError(f'chunks must be a list of at most {vector_map.MAX_NAMED} [objectId, chunkId] pairs')
+        if not _MAPS.acquire(blocking=False):
+            raise DoorRefusal('the server is computing as many maps as it does at once; try again in a few seconds')
+        try:
+            return self._mapped(collection, where_sql, params, limit, seed)
+        finally:
+            _MAPS.release()
+
+    def _mapped(self, collection: str, where_sql: str, params: List[Any], limit: int, seed: int) -> Dict[str, Any]:
+        """The answer of :meth:`_project`."""
         with self._unit(write=False) as cur:
             if not self._exists(cur, collection):
                 raise DoorRefusal(f'the collection {collection} does not exist yet')
@@ -1240,14 +1244,8 @@ class VectorBackend:
                     f'the collection {collection} has no setup record that gives the width of its vectors'
                 )
             limit = vector_map.sample_size(limit, dims)
-            # Step 2: the sample, and the chunks named
+            # Step 2: the sample
             rows, total = self._sampled(cur, collection, where_sql, params, limit, seed)
-            named = None
-            if chunks is not None:
-                cur.execute(
-                    self._format('named_chunks', collection, where_clause=where_sql), [*params, json.dumps(chunks)]
-                )
-                named = cur.fetchall()
 
             def read(ids: List[Any]) -> Dict[Any, Optional[np.ndarray]]:
                 """The vectors of some rows, by id."""
@@ -1257,7 +1255,7 @@ class VectorBackend:
 
             # Step 3: the map
             try:
-                placed = vector_map.project(rows, named, read, dims)
+                placed = vector_map.project(rows, read, dims)
             except vector_map.NoMap as exc:
                 raise DoorRefusal(str(exc)) from None
         points = [dict(zip(('objectId', 'chunkId', 'parent', 'x', 'y'), point)) for point in placed.pop('points')]

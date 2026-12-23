@@ -59,9 +59,9 @@
 # node's Table setting, which IInstance hands the Store from the control.
 # ------------------------------------------------------------------------------
 import json
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from rocketlib import DoorQueryError, DoorRefused, warning
+from rocketlib import DoorError, DoorQueryError, DoorRefused, warning
 from ai.common.schema import Doc, DocFilter, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
@@ -883,11 +883,9 @@ class Store(DocumentStoreBase):
         answer = self._mapped(self.door.sample, parent=parent, limit=limit, seed=seed)
         return {'chunks': [_reference(chunk) for chunk in answer['chunks']], 'total': answer['total']}
 
-    def projectChunks(
-        self, parent: Optional[str], limit: int, seed: int, chunks: Optional[List[Tuple[str, int]]] = None
-    ) -> Dict[str, Any]:
+    def projectChunks(self, parent: Optional[str], limit: int, seed: int) -> Dict[str, Any]:
         """Return positions on a map of that sample; see DocumentStoreBase."""
-        answer = self._mapped(self.door.project, parent=parent, limit=limit, seed=seed, chunks=chunks)
+        answer = self._mapped(self.door.project, parent=parent, limit=limit, seed=seed)
         points = [{**_reference(point), 'x': point['x'], 'y': point['y']} for point in answer.pop('points')]
         return {'points': points, **answer}
 
@@ -896,8 +894,8 @@ class Store(DocumentStoreBase):
         Run one of the server's map operations.
 
         Raises:
-            ValueError: The server refused it (an older one has neither operation), or it was too much for
-                one reply or for the time limit; the text is the server's.
+            ValueError: The server refused it, or it was too much for one reply or for the time limit; the
+                text is the server's. Or the server is older than the operation.
         """
         try:
             return operation(self.collection, **arguments)
@@ -907,6 +905,11 @@ class Store(DocumentStoreBase):
             if e.kind not in ('overflow', 'timeout'):
                 raise
             raise ValueError(str(e)) from None
+        except DoorError as e:
+            # What a server's channel answers to a command it does not have, before any door is asked
+            if 'command not allowed' not in str(e):
+                raise
+            raise ValueError('the server this pipeline runs on is too old for it; update the server') from None
 
     def _set_deleted(self, objectIds: List[str], deleted: bool) -> Optional[int]:
         """

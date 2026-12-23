@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 from uuid import uuid4
@@ -182,9 +183,28 @@ def test_only_live_chunks_of_exactly_the_parent_are_drawn(store):
     """Neither the trash, nor another path that starts the same, nor the setup record."""
     store.addChunks([_doc(o, 0, [i, 1, 0], p) for i, (o, p) in enumerate([('a', '/x'), ('b', '/x/y'), ('c', '/x')])])
     store.markDeleted(['c'])
+    # The setup record is marked deleted too, but it is left out by its name
+    store.execute("UPDATE {table} SET isDeleted = FALSE WHERE objectId = 'schema'")
     answer = _tools(store).sample({'parent': '/x'})
     assert (answer['chunks'], answer['total']) == ([{'object_id': 'a', 'chunk_id': 0, 'parent': '/x'}], 1)
     assert {row['object_id'] for row in _tools(store).sample({})['chunks']} == {'a', 'b'}
+
+
+def test_a_map_has_only_live_chunks_of_exactly_the_parent(store):
+    """What the sample leaves out, ``project`` neither shows nor lets change the map."""
+    docs = [_doc(f'd{i}', 0, [i, i * i, 1], '/x') for i in range(4)]
+    store.addChunks(docs)
+    before = _tools(store).project({'parent': '/x'})
+    store.addChunks(
+        [_doc('gone', 0, [9, 9, 9], '/x'), _doc('below', 0, [8, 0, 5], '/x/y'), _doc('other', 0, [7, 1, 1])]
+    )
+    store.markDeleted(['gone'])
+    after = _tools(store).project({'parent': '/x'})
+    assert after == before and {point['object_id'] for point in after['points']} == {'d0', 'd1', 'd2', 'd3'}
+    assert {point['object_id'] for point in _tools(store).project({})['points']} == {
+        *('d0', 'd1', 'd2', 'd3'),
+        *('below', 'other'),
+    }
 
 
 def test_the_map_keeps_groups_apart_and_repeats(store):
@@ -204,21 +224,6 @@ def test_the_map_keeps_groups_apart_and_repeats(store):
     assert tools.project({}) == answer
     # The points are the sample's chunks, in its order
     assert [_key(point) for point in answer['points']] == [_key(row) for row in tools.sample({})['chunks']]
-
-
-def test_a_stored_chunk_is_placed_where_the_sample_has_it(store):
-    """Named chunks land on the map of the sample, in it or not; one that is not there is left out."""
-    store.addChunks(_clusters())
-    tools = _tools(store)
-    whole = {_key(point): point for point in tools.project({'limit': 20})['points']}
-    inside = next(iter(whole))
-    outside = next(_key(row) for row in tools.sample({})['chunks'] if _key(row) not in whole)
-    chunks = [{'object_id': o, 'chunk_id': c} for o, c in (inside, outside, ('d0', 99), ('never', 0))]
-    answer = tools.project({'limit': 20, 'chunks': chunks})
-    placed = {_key(point): point for point in answer['points']}
-    assert set(placed) == {inside, outside}
-    assert placed[inside] == whole[inside]
-    assert (answer['sampled'], answer['skipped']) == (20, 0)
 
 
 def test_no_answer_carries_a_text_or_a_vector(store):
@@ -253,7 +258,7 @@ def test_chunks_that_make_no_map_are_answered_with_a_sentence(store):
     assert few['error'] == 'project: a map needs at least 3 chunks with a vector; the sample holds 2'
     store.addChunks([_doc(o, 0, [1, 0, 0]) for o in 'abcd'])
     same = tools.project({})
-    assert same['error'].startswith('project: every sampled chunk has the same vector')
+    assert same['error'].startswith('project: the 4 chunks a map would be drawn from all have the same vector')
     store.addChunks([_doc(o, 0, [0, 0, 0]) for o in 'abcd'])
     assert tools.project({})['error'] == same['error']
     # One zero vector among others is a point like any other, and one line has no second axis
@@ -273,8 +278,6 @@ def test_a_row_without_a_usable_vector_is_left_out_and_counted(store):
     gone = 3 if store.on_postgres else 12
     answer = _tools(store).project({})
     assert (len(answer['points']), answer['skipped'], answer['sampled']) == (60 - gone, gone, 60)
-    named = _tools(store).project({'chunks': [{'object_id': 'd0', 'chunk_id': 0}, {'object_id': 'd9', 'chunk_id': 0}]})
-    assert ([_key(point) for point in named['points']], named['skipped']) == ([('d9', 0)], 1)
 
 
 def test_wide_vectors_are_sampled_less(store, monkeypatch):
@@ -320,24 +323,80 @@ def test_a_database_that_takes_too_long_is_answered_with_a_sentence(store, monke
         patched.setattr(vector_map, 'STATEMENT_SECONDS', 0.2)
         store.execute('BEGIN')
         store.execute('LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE')
+        # Without a time limit the calls would wait for ever: the lock goes after 5 seconds, and they succeed
+        unlock = threading.Timer(5, store.execute, ('ROLLBACK',))
+        unlock.start()
         answers = [tools.sample({}), tools.project({})]
+        unlock.cancel()
         store.execute('ROLLBACK')
     assert all(answer['success'] is False and '0.2 seconds' in answer['error'] for answer in answers)
     assert tools.project({})['success'] is True
 
 
-def test_a_server_without_the_operation_is_refused_with_its_sentence(store):
-    """A node on an older server: the tool answers, and nothing raises."""
-    if not hasattr(store, 'door'):
-        pytest.skip('store_postgres asks no server')
-    from ai.doors.vector import VectorBackend
+@pytest.mark.parametrize('tool', ['sample', 'project'])
+def test_an_older_server_is_refused_with_a_sentence(monkeypatch, tool):
+    """Its channel has no such command and answers before any door does; the engine raises that as a ChannelError."""
+    import asyncio
 
-    store.addChunks(_clusters())
-    operations = {name: run for name, run in VectorBackend._OPS.items() if name not in ('sample', 'project')}
-    original, VectorBackend._OPS = VectorBackend._OPS, operations
+    from ai.doors import channel  # noqa: F401 - registers the doors' commands
+    from ai.modules.data.channel import ChannelError
+    from ai.modules.task import task_channel
+    from rocketlib import DoorError
+    from rocketlib.doors import NodeVector, setNodeChannel
+
+    older = {name: run for name, run in task_channel._commands.items() if name not in ('vec.sample', 'vec.project')}
+    assert len(older) == len(task_channel._commands) - 2
+    monkeypatch.setattr(task_channel, '_commands', older)
+    client = types.SimpleNamespace(build_error=lambda message, text: {'success': False, 'message': text})
+
+    def request(command, arguments, data):
+        """What the engine sends: the door opens, everything else goes to the server's real dispatch."""
+        if command == 'door.open':
+            return {'handle': 'h', 'dialect': 'postgresql', 'inTransaction': False}, None
+        message = {'command': command, 'arguments': arguments}
+        handling = task_channel.handle(types.SimpleNamespace(id='t'), client, None, message, startup_open=False)
+        raise ChannelError(command, asyncio.run(handling)['message'])
+
+    module = _load(monkeypatch, 'rocketride_vector', 'IValidator', 'rocketride_vector')
+    config = {'collection': 'docs', 'score': 0.0, 'similarity': 'cosine', 'hnsw_m': 16, 'hnsw_ef_construction': 64}
+    store = module.Store(NodeVector('binding'), config)
+    setNodeChannel(request)
     try:
-        for tool in ('sample', 'project'):
-            answer = getattr(_tools(store), tool)({})
-            assert answer == {'success': False, 'error': f"{tool}: the vector door has no operation '{tool}'"}
+        answer = getattr(_tools(store), tool)({})
     finally:
-        VectorBackend._OPS = original
+        setNodeChannel(None)
+    sentence = 'the server this pipeline runs on is too old for it; update the server'
+    assert answer == {'success': False, 'error': f'{tool}: {sentence}'}
+    # Any other failure of the channel is a fault, not an answer
+    store.door = types.SimpleNamespace(sample=_broken, project=_broken)
+    with pytest.raises(DoorError, match='closed'):
+        getattr(_tools(store), tool)({})
+
+
+def _broken(*args, **kwargs):
+    """Fail as a door does whose channel went away."""
+    from rocketlib import DoorError
+
+    raise DoorError('closed')
+
+
+def test_the_server_computes_a_few_maps_at_a_time_and_refuses_one_more(store):
+    """All callers share the server process; the one refused can ask again, and a failed map frees its place."""
+    if not hasattr(store, 'door'):
+        pytest.skip('store_postgres computes in its own node')
+    from ai.doors import vector
+
+    tools = _tools(store)
+    for _ in range(vector.MAX_MAPS + 1):
+        assert 'does not exist yet' in tools.project({})['error']
+    store.addChunks(_clusters())
+    held = [vector._MAPS.acquire(blocking=False) for _ in range(vector.MAX_MAPS)]
+    try:
+        assert all(held)
+        answer = tools.project({})
+        assert answer['success'] is False and 'try again in a few seconds' in answer['error']
+        assert tools.sample({})['success'] is True
+    finally:
+        for _ in held:
+            vector._MAPS.release()
+    assert tools.project({})['success'] is True
