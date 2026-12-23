@@ -206,8 +206,10 @@ re-reads it for you. The shared explorer history store does so by the server
 address and user id its client reads: when it notices another one (on a
 connection status, a new bag, a run or a write) it drops its entries, its
 unwritten batch and its recording switches, and reads the next bag it is given.
-In a frame that can be the empty one, if another pref is written during the
-read; a run saved then replaces the history in the file, as any write does. Until it notices, a VS Code frame still lists the earlier entries.
+In a frame that can be the empty one, if another pref is written or the
+explorer is opened during the read: a run saved then replaces the history in
+the file, and a recording-switch flip replaces the history and the switches.
+Until it notices, a VS Code frame still lists the earlier entries.
 The same user at another server address counts as another one.
 
 ---

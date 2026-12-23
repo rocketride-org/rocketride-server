@@ -140,9 +140,11 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
 - Limit, in a frame: the bag is empty while the new file is being read, and
   the store cannot tell that from a user with no history. If any pref is
   written in the frame, or a bridge is mounted, during the read, the store
-  takes the empty bag as the new owner's, and a run of theirs written before
-  the file lands replaces the history saved there. With no such run the file
-  is left alone and its entries are listed when it lands.
+  takes the empty bag as the new owner's, and any history write of theirs
+  before the file lands replaces what is saved there: a run replaces the
+  history, a recording-switch flip replaces the history and the switches.
+  With no such write the file is left alone and its entries are listed when
+  it lands.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
