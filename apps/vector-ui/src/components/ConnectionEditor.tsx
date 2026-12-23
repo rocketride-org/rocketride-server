@@ -14,7 +14,7 @@ import { Banner, Button, ContentHeader, useShellConnection } from 'shell';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import { newConnectionId } from 'shared/explorer';
-import { STORE_CLASS_TYPE, connectionFromChoice, pickerClient, upsertSavedConnection } from '../connect';
+import { STORE_CLASS_TYPE, connectionFromChoice, pickerClient, upsertSavedConnection, useDeletingConnections } from '../connect';
 import type { SavedVectorConnection } from '../connect';
 
 const styles = {
@@ -60,6 +60,8 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, o
 	const [saving, setSaving] = useState(false);
 	// One id per editor: a save retried after a failed write replaces, never duplicates.
 	const [recordId] = useState(() => editing?.id ?? newConnectionId());
+	// A save queued behind the delete would bring the connection back.
+	const beingDeleted = useDeletingConnections().has(recordId);
 	// Set before the first await, so a second click in the same render sends nothing.
 	const inFlight = useRef(false);
 
@@ -68,7 +70,7 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, o
 		: editing && { ...editing, name: name.trim() || editing.name };
 
 	const save = async (): Promise<void> => {
-		if (!record || inFlight.current) return;
+		if (!record || beingDeleted || inFlight.current) return;
 		inFlight.current = true;
 		setSaving(true);
 		setError('');
@@ -87,7 +89,7 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, o
 
 	const actions = (
 		<>
-			<Button onClick={() => { void save(); }} disabled={saving || !record}>{saving ? 'Saving…' : 'Save'}</Button>
+			<Button onClick={() => { void save(); }} disabled={saving || beingDeleted || !record}>{saving ? 'Saving…' : 'Save'}</Button>
 			<Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
 		</>
 	);
@@ -96,6 +98,7 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, o
 		<div style={styles.root}>
 			<ContentHeader title={editing ? `Edit ${editing.name}` : 'New Connection'} subtitle="Connect to a vector store in one of your pipelines" actions={actions} />
 			<div style={styles.scroll}>
+				{beingDeleted && <div style={styles.banner}><Banner variant="info">This connection is being deleted, so it cannot be saved.</Banner></div>}
 				{error && <div style={styles.banner}><Banner variant="error">{error}</Banner></div>}
 				<label style={styles.field}>
 					<span style={styles.label}>Name</span>
