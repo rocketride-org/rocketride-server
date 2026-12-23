@@ -65,8 +65,10 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
         ret = py::cast(IJson(val));
     else if (val.isArray())
         ret = py::cast(IJson(val));
-    else if (val.isString())
-        ret = py::cast(val.asString().c_str());
+    else if (val.isString()) {
+        auto s = val.asString();
+        ret = py::str(s.data(), s.size());
+    }
     else if (val.isBool())
         ret = py::cast(val.asBool());
     // STORED AS AN INTEGER: at any width, which is what R569 was for.
@@ -124,31 +126,9 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
     else if (py::isinstance<py::bool_>(value))
         target = value.cast<bool>();
     else if (py::isinstance<py::int_>(value)) {
-        // The OTHER half of R569. Reading was not the only direction that
-        // lost big integers: this cast to int threw outright for anything
-        // above int32, so a node that put a file size, a row count, an
-        // epoch in milliseconds or an id into engine JSON got "Unable to
-        // cast Python instance of type int" rather than a number.
-        //
-        // Narrowest first, so a small number keeps the compact
-        // representation it always had; then int64; then the top half of
-        // the uint64 range, which no int64 holds. Past that it genuinely
-        // does not fit and Python's own error says so. The overflow flag is
-        // read rather than caught, so the ordinary case costs no exception
-        int overflow = 0;
-        const long long wide = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
-        if (overflow == 0) {
-            if (wide >= (long long)json::Value::minInt
-                && wide <= (long long)json::Value::maxInt)
-                target = (int)wide;
-            else
-                target = (json::Int64)wide;
-        } else {
-            const unsigned long long unsignedWide =
-                PyLong_AsUnsignedLongLong(value.ptr());
-            if (PyErr_Occurred()) throw py::error_already_set();
-            target = (json::UInt64)unsignedWide;
-        }
+        // Fit into int64, then uint64, then double (matching JsonCpp's parser
+        // and pyjson::dictToJson), raising Python's OverflowError past double.
+        target = pyIntToJson(value);
     }
     else if (py::isinstance<py::float_>(value))
         target = value.cast<double>();
@@ -179,7 +159,7 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
                 setJsonValueDepth(objectValue, val, depth + 1);
 
             // Insert the key-value pair into the object
-            target[key.cast<std::string>()] = objectValue;
+            target[key.cast<std::string>()] = _mv(objectValue);
         }
     } else if (py::isinstance<py::list>(value)) {
         checkJsonDepth(depth, SetJsonValueStackLimit);
@@ -203,7 +183,7 @@ static void setJsonValueDepth(json::Value &target, const py::object &value,
                 setJsonValueDepth(arrayValue, val, depth + 1);
 
             // Append it
-            target.append(arrayValue);
+            target.append(_mv(arrayValue));
         }
     } else
         throw std::invalid_argument("Unsupported value type");

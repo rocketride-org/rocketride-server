@@ -1,0 +1,264 @@
+{
+	"$comment": [
+		"Which test suites a pull request runs, by the files it changes. Read by scripts/ci/select-tests.mjs.",
+		"",
+		"Every changed file goes to the FIRST area whose paths match it. An area runs its own `suites`; `usedBy`",
+		"names the areas whose code imports this one, so their suites run too (and theirs, up the tree). A suite",
+		"listed in `suites` runs without its area's closure: the client suites run for a change to ai or the nodes",
+		"because their tests start a server, not because the client code changed. `nodes` is `all` (every node's",
+		"tests) or `common` (only the node checks that belong to no node). `full: true` runs everything, as does a",
+		"file no area matches: a new folder runs everything until it gets an area here.",
+		"",
+		"An area with `node: source` or `node: tests` takes the node's name from the path (nodes/src/nodes/<node>/...,",
+		"nodes/test/<node>/..., nodes/test/test_<node>*.py); a path that names no node goes on to the next area. A",
+		"changed node also runs the nodes that import it, and every suite in `nodes.references` whose tests run it",
+		"(`provider: rocketride.<name>`, `rocketride.<name>://`, `nodes.<name>`; the bare <name> counts too), also through",
+		"the data files those tests mention; a change to a file of the node but its Python also runs the suites whose",
+		"tests only name it (`'rocketride.<name>'`, `'<name>'` when the name has an underscore, nodes/<name>).",
+		"Within nodes:test the same holds for each node's own tests: a changed node runs the tests of every other node",
+		"that run it (or name it, as above), and a node `nodes.framework` puts into every node's pipeline runs them all.",
+		"`nodes` goes to `builder nodes:test --nodes=<list>`: a test that belongs to no node runs on every list.",
+		"",
+		"`container` is the node image's file list: a match also runs container:test (Linux only).",
+		"",
+		"`reads` is what a suite's tests read outside its own areas: a test that names a file or a folder of the",
+		"checkout by its path (quoted, or joined from quoted parts, as `REPO / 'nodes' / 'src' / 'nodes'`), a glob",
+		"included, or imports a module of `reads.modules`, runs its suite for a change there, whatever that file's",
+		"area. `reads.suites` gives the folders of each suite's tests; `reads.scans` what tests read without naming",
+		"it (a walk over the whole checkout). In nodes:test the test that reads the file runs with its node."
+	],
+	"suites": ["nodes:test", "explorer-ui:test", "playground-ui:test", "rocket-ui:test", "shared:test", "sql-ui:test", "vscode:test", "docs:test", "ai:test", "client-mcp:test", "client-python:test", "client-typescript:test", "server:test", "shell:test", "check-externals:test", "mcp-widgets:test"],
+	"full": {
+		"labels": ["ci:full"],
+		"baseBranches": ["main", "stage", "release/**"]
+	},
+	"container": ["docker/**", "nodes/scripts/tasks.js", "nodes/scripts/container-checks.js", "nodes/**/requirement*.txt", "nodes/**/overrides.txt", "packages/ai/**/requirement*.txt", "packages/ai/**/overrides.txt", "packages/rocketlib/lib/depends.py", "packages/rocketlib/requirements.txt", "packages/server/scripts/tasks.js", ".github/workflows/_build.yaml", "packages/ai/src/ai/modules/task/launcher/**"],
+	"nodes": {
+		"sources": "nodes/src/nodes",
+		"tests": "nodes/test",
+		"framework": "nodes/test/framework",
+		"shared": ["core"],
+		"suites": ["nodes:test", "docs:test"],
+		"references": {
+			"suites": {
+				"ai:test": ["packages/ai/tests"],
+				"client-python:test": ["packages/client-python/tests"],
+				"client-typescript:test": ["packages/client-typescript/tests"],
+				"client-mcp:test": ["packages/client-mcp/tests"]
+			},
+			"data": ["testdata", "examples", "pipelines/src"]
+		}
+	},
+	"reads": {
+		"suites": {
+			"ai:test": ["packages/ai/tests"],
+			"client-python:test": ["packages/client-python/tests"],
+			"client-typescript:test": ["packages/client-typescript/tests"],
+			"client-mcp:test": ["packages/client-mcp/tests"],
+			"server:test": ["packages/rocketlib/tests"],
+			"check-externals:test": ["tools/contract_checks/test"],
+			"nodes:test": ["nodes/test", "tests"],
+			"mcp-widgets:test": ["packages/ai/src/ai/modules/mcp/apps/src", "packages/ai/src/ai/modules/mcp/apps/scripts"],
+			"shell:test": ["packages/shell/src/**/*.test.{ts,tsx}", "packages/shell/scripts/*.test.js"],
+			"shared:test": ["apps/shared/src/**/*.test.{ts,tsx}", "apps/shared/scripts/*.test.mjs"],
+			"rocket-ui:test": ["apps/rocket-ui/src/**/*.test.{ts,tsx}"],
+			"vscode:test": ["apps/vscode/src/test"],
+			"explorer-ui:test": ["apps/explorer-ui/tests"],
+			"playground-ui:test": ["apps/playground-ui/tests"],
+			"sql-ui:test": ["apps/sql-ui/tests"]
+		},
+		"modules": {
+			"ai": "packages/ai/src/ai",
+			"rocketlib": "packages/rocketlib/lib/rocketlib",
+			"depends": "packages/rocketlib/lib/depends.py",
+			"rocketride": "packages/client-python/src/rocketride",
+			"rocketride_mcp": "packages/client-mcp/src/rocketride_mcp"
+		},
+		"scans": {
+			"ai:test": ["**/*.pipe"]
+		}
+	},
+	"areas": [
+		{
+			"name": "build-and-ci",
+			"$comment": "Build and CI files, and the test requirement files every suite's engine environment shares (packages/ai/tests/requirements.txt says why).",
+			"full": true,
+			"paths": [".github/workflows/**", "scripts/**", "builder", "builder.cmd", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pyproject.toml", "patches/**", "docker/**", "nodes/scripts/**", "packages/server/scripts/**", "testdata/**", "nodes/test/requirements.txt", "packages/ai/tests/requirements.txt", "packages/client-python/tests/requirements.txt", "tsconfig.json", "tsconfig.scripts.json", "eslint.config.mjs", ".gitattributes", ".gitignore", ".env.template"]
+		},
+		{
+			"name": "no-suite",
+			"$comment": "No suite of `builder test` tests these (a file a test reads, such as `.config`, still runs that suite through `reads`): editor and agent settings, other workflows' inputs (n8n-nodes, sync_models, the MCP registry), apps with no tests.",
+			"paths": [".github/**", ".agents/**", ".claude/**", ".claude-plugin/**", ".devcontainer/**", ".vscode/**", ".coderabbit.yaml", ".config", ".cursorrules", ".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".gitleaksignore", ".prettierignore", ".prettierrc", "glama.json", "lefthook.yml", "LICENSE", "NOTICE", "renovate.json", "server.json", "user.template.json", "deploy/**", "test/**", "tools/dependabot-smoke/**", "tools/sync_models/**", "packages/client-init/**", "packages/n8n-nodes/**", "nodes/AGENTS.md", "nodes/ruff.toml", "apps/aparavi-ui/**", "apps/events-ui/**", "apps/hello-ui/**", "apps/monitor-ui/**", "apps/profiler-ui/**", "apps/test-ui/**", "apps/world-ui/**"]
+		},
+		{
+			"name": "engine-tests",
+			"suites": ["server:test"],
+			"paths": ["packages/server/engine-core/test/**", "packages/server/engine-lib/test/**", "packages/server/engine-mod/test/**"]
+		},
+		{
+			"name": "engine",
+			"suites": ["server:test"],
+			"usedBy": ["rocketlib"],
+			"paths": ["packages/server/**", "packages/vcpkg/**", "packages/java/**", "nodes/**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,ipp}", "nodes/**/CMakeLists.txt", "nodes/**/*.cmake", "nodes/src/nodes/*/scripts/**"]
+		},
+		{
+			"name": "rocketlib-tests",
+			"suites": ["server:test"],
+			"paths": ["packages/rocketlib/tests/**"]
+		},
+		{
+			"name": "rocketlib",
+			"suites": ["server:test"],
+			"usedBy": ["ai"],
+			"paths": ["packages/rocketlib/**"]
+		},
+		{
+			"name": "mcp-widgets",
+			"$comment": "Served by the ai MCP module; packages/ai/tests/ai/modules/mcp/test_apps.py reads them.",
+			"suites": ["mcp-widgets:test", "ai:test"],
+			"paths": ["packages/ai/src/ai/modules/mcp/apps/**"]
+		},
+		{
+			"name": "ai-tests",
+			"suites": ["ai:test"],
+			"paths": ["packages/ai/tests/**"]
+		},
+		{
+			"name": "ai",
+			"$comment": "rocket-ui's staging test runs the ai store handler in the engine (packages/ai/tests/ai/modules/task/commands/rrext_store_bridge.py).",
+			"suites": ["ai:test", "rocket-ui:test"],
+			"usedBy": ["nodes-all"],
+			"paths": ["packages/ai/**"]
+		},
+		{
+			"name": "client-common-tests",
+			"suites": ["client-python:test", "client-typescript:test"],
+			"paths": ["packages/client-common/tests/**"]
+		},
+		{
+			"name": "client-common",
+			"$comment": "Compiled into both clients.",
+			"suites": ["docs:test"],
+			"usedBy": ["client-python", "client-typescript"],
+			"paths": ["packages/client-common/**"]
+		},
+		{
+			"name": "client-python-tests",
+			"suites": ["client-python:test"],
+			"paths": ["packages/client-python/tests/**"]
+		},
+		{
+			"name": "client-python",
+			"$comment": "ai imports it (rocketride.core: the DAP transport, constants, types); docs:test checks its CLI docs.",
+			"suites": ["client-python:test", "docs:test"],
+			"usedBy": ["ai", "client-mcp"],
+			"paths": ["packages/client-python/**"]
+		},
+		{
+			"name": "client-mcp",
+			"suites": ["client-mcp:test"],
+			"paths": ["packages/client-mcp/**"]
+		},
+		{
+			"name": "client-typescript-tests",
+			"suites": ["client-typescript:test"],
+			"paths": ["packages/client-typescript/tests/**"]
+		},
+		{
+			"name": "client-typescript",
+			"suites": ["client-typescript:test", "docs:test"],
+			"usedBy": ["shell"],
+			"paths": ["packages/client-typescript/**"]
+		},
+		{
+			"name": "shell",
+			"$comment": "Every app imports shell and the TypeScript client.",
+			"suites": ["shell:test"],
+			"usedBy": ["shared", "explorer-ui", "playground-ui", "rocket-ui", "sql-ui", "vscode"],
+			"paths": ["packages/shell/**"]
+		},
+		{
+			"name": "shared",
+			"suites": ["shared:test"],
+			"usedBy": ["explorer-ui", "playground-ui", "rocket-ui", "sql-ui", "vscode"],
+			"paths": ["apps/shared/**"]
+		},
+		{ "name": "explorer-ui", "suites": ["explorer-ui:test"], "paths": ["apps/explorer-ui/**"] },
+		{ "name": "playground-ui", "suites": ["playground-ui:test"], "paths": ["apps/playground-ui/**"] },
+		{ "name": "rocket-ui", "suites": ["rocket-ui:test"], "paths": ["apps/rocket-ui/**"] },
+		{ "name": "sql-ui", "suites": ["sql-ui:test"], "paths": ["apps/sql-ui/**"] },
+		{ "name": "vscode", "suites": ["vscode:test"], "paths": ["apps/vscode/**"] },
+		{
+			"name": "check-externals",
+			"suites": ["check-externals:test"],
+			"paths": ["tools/contract_checks/**"]
+		},
+		{
+			"name": "outbound-docs-page",
+			"$comment": "tests/test_outbound_nodes.py, a node check, reads this page.",
+			"suites": ["docs:test"],
+			"nodes": "common",
+			"paths": ["docs/public/product/operate/self-hosting/production.md"]
+		},
+		{
+			"name": "docs",
+			"suites": ["docs:test"],
+			"paths": ["docs/**", "*.md"]
+		},
+		{
+			"name": "examples",
+			"$comment": "Read by tests of ai, the Python client, the nodes and the docs validators.",
+			"suites": ["ai:test", "client-python:test", "docs:test"],
+			"nodes": "all",
+			"paths": ["examples/**"]
+		},
+		{
+			"name": "pipelines",
+			"$comment": "The shipped pipelines, read by the ai and client tests.",
+			"suites": ["ai:test", "client-python:test", "client-typescript:test", "client-mcp:test"],
+			"paths": ["pipelines/**"]
+		},
+		{
+			"name": "docs-validator-tests",
+			"suites": ["docs:test"],
+			"paths": ["tests/test_validate_cli_docs.py", "tests/test_mcp_install_links.py"]
+		},
+		{
+			"name": "root-tests",
+			"$comment": "The node checks nodes:test runs from tests/ (STATIC_CHECKS), the docs validators' tests, their conftest.",
+			"suites": ["docs:test"],
+			"nodes": "common",
+			"paths": ["tests/**"]
+		},
+		{
+			"name": "nodes-shared",
+			"$comment": "nodes/src/nodes/core: the shared node code and the services.common.* definitions other nodes include; a file beside the node folders (a lock file) is every node's too.",
+			"suites": ["docs:test"],
+			"usedBy": ["nodes-all"],
+			"paths": ["nodes/src/nodes/core/**", "nodes/src/nodes/*"]
+		},
+		{
+			"name": "nodes-all",
+			"$comment": "Reached through usedBy only (ai, nodes-shared): every node, and the client suites, whose tests start a server.",
+			"suites": ["client-python:test", "client-typescript:test", "client-mcp:test"],
+			"nodes": "all",
+			"paths": []
+		},
+		{
+			"name": "node",
+			"node": "source",
+			"paths": ["nodes/src/nodes/*/**"]
+		},
+		{
+			"name": "node-tests",
+			"node": "tests",
+			"paths": ["nodes/test/**"]
+		},
+		{
+			"name": "nodes-test-framework",
+			"$comment": "A file under nodes/test that belongs to no node: conftest.py, the _*.py helpers, framework/, mocks/, requirements.txt, the tests over every node.",
+			"nodes": "all",
+			"paths": ["nodes/test/**"]
+		}
+	]
+}
