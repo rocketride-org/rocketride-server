@@ -3058,6 +3058,50 @@ def test_class_alias_overwrite_and_shared_list_augassign(tmp_path):
     assert rules(list_aug) == ['module-cache']
 
 
+def test_each_module_cache_check_runs_on_its_own():
+    """The three module-cache checks are separate steps: each reads its own tables and reports only its own finding."""
+    tree = ast.parse(
+        textwrap.dedent(
+            """
+            import functools
+
+            _SHARED = {}
+
+            class Holder:
+                tally = _SHARED
+
+            @functools.lru_cache
+            def build(url):
+                return url
+
+            def write(config):
+                global _URL
+                _URL = config['url']
+                build(config['url'])
+
+            class IInstance:
+                def run(self):
+                    self.tally['x'] = 1
+
+            def remember(key):
+                _SHARED[key] = 1
+            """
+        )
+    )
+
+    writes = LINT._ContainerWrites(tree)
+    assert set(writes.containers) == {'_SHARED'}
+    assert writes.class_aliases == {('Holder', 'tally'): ('_SHARED', True)}
+    # IInstance.tally is not Holder's: only the write in remember() reaches the container
+    assert [(node.lineno, name) for node, name in writes.findings()] == [(23, '_SHARED')]
+
+    module_env = LINT._module_env(tree)
+    assert [name for _, name in LINT._global_rebinds(tree, module_env, set(), module_env)] == ['_URL']
+
+    memo = LINT._MemoCalls(tree, frozenset(), set(), set())
+    assert [message.split('"')[1] for _, message in memo.findings()] == ['build']
+
+
 def test_a_function_alias_rebound_in_straight_line_code_no_longer_reaches_the_container(tmp_path):
     # One container a function each, so one function's finding does not hide another's
     node = write_node(
