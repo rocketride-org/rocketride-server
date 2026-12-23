@@ -369,3 +369,25 @@ def _tool_carrier():
             return {key: getattr(self.IGlobal, key) for key in keys if hasattr(self.IGlobal, key)}
 
     return _Carrier()
+
+
+def test_a_document_without_a_parent_is_under_the_empty_path():
+    """Not under '/', where it hid the document stored there, and not under a None key, which JSON writes as "null"."""
+    import json
+    from types import SimpleNamespace
+
+    unset, null = _chunk('unset'), _chunk('explicit-null')
+    del unset['meta']['parent']
+    null['meta']['parent'] = None
+    stored = [_chunk('root', parent='/'), _chunk('text-null', parent='null')]
+    tools = _tool_carrier()
+    for orphan in (unset, null):
+        name = orphan['meta']['objectId']
+        store, client = _in_process_store({_point_id(chunk['meta']['objectId']): chunk for chunk in (*stored, orphan)})
+        try:
+            tools.IGlobal = SimpleNamespace(store=store, expose_tools=True, allow_write=False)
+            paths = tools.objdir({})['paths']
+            assert paths == {'/': 'root', 'null': 'text-null', '': name}
+            assert json.loads(json.dumps(paths)) == paths
+        finally:
+            client.close()

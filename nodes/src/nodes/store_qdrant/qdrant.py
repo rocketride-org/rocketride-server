@@ -494,11 +494,11 @@ class Store(DocumentStoreBase):
             metadata = payload.get('meta', {})
 
             # Get the parent and objectId
-            parent = metadata.get('parent', '/')
+            parent_path = metadata.get('parent')
             object_id = metadata.get('objectId', '')
 
-            # Add it
-            paths[parent] = object_id
+            # Add it. A chunk without a parent is under the empty path: JSON writes a None key as the text "null"
+            paths['' if parent_path is None else parent_path] = object_id
 
         # And return what we found
         return paths
