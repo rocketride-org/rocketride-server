@@ -1474,6 +1474,30 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
+    SECTION("leftover retired 3.6 core files are ignored by name in loadServices and loadNodeFolders") {
+        const char *retired[] = {"core/services.all.json",
+                                 "core/services.common.remote.json"};
+        const char *payloads[] = {R"js({ "fields": { "x": {} } })js",
+                                  R"js({ truncated)js"};
+        int at = 0;
+        for (const auto *file : retired) {
+            for (const auto *payload : payloads) {
+                INFO(file);
+                INFO(payload);
+                const auto node = _ts("fxretired", at);
+                const auto root = writeFixture(
+                    _ts("retired-core-leftover-", at++).c_str(),
+                    {{file, payload},
+                     {"fx_ret/services.json",
+                      formNode(node.c_str(), "Fx Ret",
+                               R"js({ "type": "fxrettype", "properties": ["fxf.url"] })js")}});
+                loadFixture(root);
+                CHECK(IServices::getServiceDefinition((Text) node));
+                REQUIRE_NO_ERROR(IServices::loadNodeFolders(root, {}));
+            }
+        }
+    }
+
     SECTION("a property definition that is not an object is refused, naming it, never read") {
         // In a form, through a walk: the walk is refused, the engine does not stop
         const auto root = writeFixture(
@@ -1713,6 +1737,69 @@ TEST_CASE("store::Services::oldFormat") {
         REQUIRE_ERROR(ccode, Ec::InvalidJson, "declare \"properties\" in");
         REQUIRE(ccode.message().contains("services.json"));
     }
+
+    SECTION("leftover fields alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "fields": {} })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"fields\" is not supported");
+        REQUIRE(ccode.message().contains("propertyDefinitions"));
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover shape alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "shape": [] })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"shape\" is not supported");
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover preconfig alongside properties is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "protocol": "fx://", "properties": [], "preconfig": {} })"_json,
+            path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"preconfig\" is not supported");
+        REQUIRE(ccode.message().contains("services.json"));
+    }
+
+    SECTION("leftover fields alongside propertyDefinitions is rejected") {
+        const auto ccode = IServices::requireNewFormat(
+            R"({ "propertyDefinitions": {}, "fields": {} })"_json, path);
+        REQUIRE_ERROR(ccode, Ec::InvalidJson,
+                      "Old-format \"fields\" is not supported");
+        REQUIRE(ccode.message().contains("propertyDefinitions"));
+    }
+
+    SECTION("preconfig enum reference is rejected during schema expansion") {
+        json::Value defs = R"([{
+            "title": "Preconfig Enum Node",
+            "protocol": "precfg_enum://",
+            "classType": ["text"],
+            "capabilities": [],
+            "register": "filter",
+            "node": "python",
+            "path": "nodes.precfg_enum",
+            "prefix": "precfg_enum",
+            "lanes": {"text": ["text"]},
+            "propertyDefinitions": {
+                "precfg_enum.profile": {
+                    "type": "string",
+                    "title": "Profile",
+                    "enum": ["*>preconfig.profiles.*.title"]
+                }
+            },
+            "properties": ["precfg_enum.profile"]
+        }])"_json;
+        auto scope = IServices::withCustomServices(defs);
+        REQUIRE(!scope);
+        REQUIRE_ERROR(scope.ccode(), Ec::InvalidJson,
+                      "Old-format preconfig enum reference");
+        REQUIRE(scope.ccode().message().contains("*>preconfig.profiles.*.title"));
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -1739,6 +1826,40 @@ TEST_CASE("store::Services::oldFormatFailsLoad") {
 
     // The refused file registered nothing
     REQUIRE_FALSE(IServices::getServiceDefinition((Text) "stale"));
+
+    *file::remove(definition);
+}
+
+TEST_CASE("store::Services::retiredMultitenantCapability") {
+    const auto root = testPath() / "services-retired-multitenant";
+    const auto nodeDir = root / "mt_node";
+    if (!file::exists(root)) REQUIRE_NO_ERROR(file::mkdir(root));
+    if (!file::exists(nodeDir)) REQUIRE_NO_ERROR(file::mkdir(nodeDir));
+
+    const auto definition = nodeDir / "services.json";
+    REQUIRE_NO_ERROR(file::put(
+        definition,
+        R"({
+            "title": "MT Node",
+            "protocol": "mt_node://",
+            "classType": ["text"],
+            "capabilities": ["network", "multitenant"],
+            "register": "filter",
+            "node": "python",
+            "path": "nodes.mt_node",
+            "prefix": "mt_node",
+            "lanes": {"text": ["text"]},
+            "propertyDefinitions": {},
+            "properties": []
+        })"_tv));
+
+    const auto ccode = IServices::loadServices(root, (Text) "*");
+    REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                  "The \"multitenant\" capability is retired");
+    REQUIRE(ccode.message().contains("share by shape"));
+    REQUIRE(ccode.message().contains("mt_node"));
+    REQUIRE(ccode.message().contains("services.json"));
+    REQUIRE_FALSE(IServices::getServiceDefinition((Text) "mt_node"));
 
     *file::remove(definition);
 }
