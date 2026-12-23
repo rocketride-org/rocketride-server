@@ -272,8 +272,8 @@ test('All ticked shows one line for the choices, not each one; unticked, every c
 		shown.map((box) => [box.text, box.checked, box.disabled]),
 		[[ALL_CHOICES_LABEL, true, false]],
 	);
-	// The three offered (the deprecated one is not), in one line
-	assert.equal(words(tree()).includes('3 choices, and any added later'), true);
+	// The three offered (the deprecated one is not), named in one line
+	assert.equal(words(tree()).includes('Claude Haiku 4.5, Claude Sonnet 4.6, Claude Opus 4.6, and any added later'), true);
 	assert.equal(words(tree()).includes(NONE_ALLOWED_LINE), false);
 	shown[0].click(false);
 	assert.deepEqual(changes, [{ model: [] }]);
@@ -295,9 +295,27 @@ test('All ticked shows one line for the choices, not each one; unticked, every c
 	assert.equal(words(tree()).some((text) => /any added later/.test(text) && text !== ALL_CHOICES_LABEL), false);
 });
 
-test('All ticked over two services counts each value once', () => {
+test('All ticked over two services names each value once', () => {
 	// gpt-5 is listed by both services; the deprecated gpt-4 is not offered
-	assert.equal(words(editor([OPENAI_MODEL], { model: '*' }).tree()).includes('3 choices, and any added later'), true);
+	assert.equal(words(editor([OPENAI_MODEL], { model: '*' }).tree()).includes('GPT-5, GPT-5 mini, GPT-5 vision, and any added later'), true);
+});
+
+test('the line under a ticked All names what it covers: every choice up to four, else the first three and how many more', () => {
+	const choice = (value: string, title: string): CredentialScopeChoice => ({ value, title, service: 'tool_gmail', serviceTitle: 'Gmail' });
+	// Two choices (an access level)
+	assert.equal(model.allChoicesLine([choice('readonly', 'Read only'), choice('write', 'Read and write')]), 'Read only, Read and write, and any added later');
+	// Four: all of them, never "+1 more"
+	const four = ['a', 'b', 'c', 'd'].map((value) => choice(value, value.toUpperCase()));
+	assert.equal(model.allChoicesLine(four), 'A, B, C, D, and any added later');
+	// A model list of fifty: the first three, then the rest counted
+	const fifty = Array.from({ length: 50 }, (_, at) => choice(`m${at}`, `Model ${at}`));
+	assert.equal(model.allChoicesLine(fifty), 'Model 0, Model 1, Model 2 +47 more, and any added later');
+	// A choice with no title is named by its value; none offered: only what is added later
+	assert.equal(model.allChoicesLine([choice('readonly', '')]), 'readonly, and any added later');
+	assert.equal(model.allChoicesLine([]), 'Any added later');
+	// Drawn under the ticked All of a long list
+	const many: CredentialTypeScope = { field: 'model', kind: 'choice', title: 'Model', choices: fifty };
+	assert.equal(words(editor([many], { model: '*' }).tree()).includes('Model 0, Model 1, Model 2 +47 more, and any added later'), true);
 });
 
 test('the block is headed "Allowed" with the plural the setting declares, else "Allowed: <title>"', () => {
@@ -305,6 +323,21 @@ test('the block is headed "Allowed" with the plural the setting declares, else "
 	assert.equal(frame(editor([plural], { database: ['sales'] }).tree(), 'Allowed databases').title, 'Allowed databases');
 	const titles = findAll(editor([MODEL, SIZE, DATABASE], { model: '*', size: { min: 1, max: 4 }, database: ['sales'] }).tree(), (element) => element.type === PropertyField).map((element) => (element.props as AnyProps).title);
 	assert.deepEqual(titles, ['Allowed: Model', 'Allowed: Size', 'Allowed: Database']);
+});
+
+test('a setting titled by its product (one type, several products) keeps the product name as written, heading and sentences alike', () => {
+	const drive: CredentialTypeScope = { field: 'driveAccess', kind: 'choice', title: 'Google Drive access', choices: [{ value: 'readonly', title: 'Read only', service: 'tool_google_drive', serviceTitle: 'Google Drive' }] };
+	const gmail: CredentialTypeScope = { field: 'gmailAccess', kind: 'choice', title: 'Gmail access', choices: [{ value: 'readonly', title: 'Read only', service: 'tool_gmail', serviceTitle: 'Gmail' }] };
+	assert.deepEqual(
+		findAll(editor([gmail, drive], { gmailAccess: '*', driveAccess: '*' }).tree(), (element) => element.type === PropertyField).map((element) => (element.props as AnyProps).title),
+		['Allowed: Gmail access', 'Allowed: Google Drive access'],
+	);
+	// A plural is lower-cased but for the product's name
+	assert.equal(model.allowedHeading({ ...gmail, plural: 'Gmail access levels' } as CredentialTypeScope), 'Allowed Gmail access levels');
+	assert.equal(allowedSummary(drive, []), 'allows no Google Drive access yet');
+	assert.equal(model.allowsNothingQuestion([gmail, drive], { gmailAccess: [], driveAccess: [] }), 'Save without allowing any Gmail access or Google Drive access?');
+	// A title holding no product's name reads in lower case, as before
+	assert.equal(allowedSummary(MODEL, []), 'allows no model yet');
 });
 
 test('a text setting that allows nothing says so in its block; one that allows a value says nothing', () => {

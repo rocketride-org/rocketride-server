@@ -311,6 +311,23 @@ export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefi
 	return new Set(leaves.filter((leaf) => leaf === key || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined)).map(({ path }) => path));
 }
 
+/**
+ * A type's fields with the `advanced` flag taken off, at any depth: the fields
+ * an add opened from a need draws under its own "More options", where the
+ * form's second "More options" would hide them again.
+ *
+ * @param fields - The type's fields, as the form draws them.
+ * @returns Copies, every other member kept.
+ */
+export function notAdvanced(fields: readonly ServiceProperty[]): ServiceProperty[] {
+	return fields.map((field) => {
+		const copy: Record<string, unknown> = { ...field };
+		delete copy.advanced;
+		if (Array.isArray(copy.properties)) copy.properties = notAdvanced(copy.properties as ServiceProperty[]);
+		return copy as ServiceProperty;
+	});
+}
+
 // =============================================================================
 // WHAT A CONNECTION ALLOWS
 // =============================================================================
@@ -629,34 +646,52 @@ function pluralOf(scope: CredentialTypeScope): string | undefined {
 
 /**
  * The heading of a setting's block in what a connection allows: `Allowed
- * <plural>` when the setting declares its plural, else `Allowed: <title>`.
+ * <plural>` when the setting declares its plural, else `Allowed: <title>`
+ * (a type serving several products titles each setting by its product on the
+ * scope: `Allowed: Gmail access`).
  *
  * @param scope - The setting.
  * @returns The heading.
  */
 export function allowedHeading(scope: CredentialTypeScope): string {
-	const plural = pluralOf(scope);
-	return plural ? `Allowed ${plural.toLowerCase()}` : `Allowed: ${scope.title}`;
+	return pluralOf(scope) ? `Allowed ${valuesNoun(scope)}` : `Allowed: ${scope.title}`;
 }
 
 /**
- * What a setting's values are called in a sentence: its plural when declared, else its title, in lower case.
+ * What a setting's values are called in a sentence: its plural when declared,
+ * else its title, in lower case but for the name of a service of the setting
+ * it holds, which keeps its capitals (`Gmail access`, `Google Drive access`).
  *
  * @param scope - The setting.
  * @returns The words.
  */
 function valuesNoun(scope: CredentialTypeScope): string {
-	return (pluralOf(scope) ?? scope.title).toLowerCase();
+	const words = pluralOf(scope) ?? scope.title;
+	const name = (scope.choices ?? []).map((choice) => choice.serviceTitle).find((title) => title && words.includes(title));
+	if (!name) return words.toLowerCase();
+	const at = words.indexOf(name);
+	return `${words.slice(0, at).toLowerCase()}${name}${words.slice(at + name.length).toLowerCase()}`;
 }
 
+/** How many choices the line under a ticked "All" names before it counts the rest. */
+export const ALL_CHOICES_SHOWN = 3;
+
 /**
- * The one line a choice setting shows while "All" is ticked, in place of its choices.
+ * The one line a choice setting shows while "All" is ticked, in place of its
+ * choices: what "All" covers, by the choices' titles (a value two services
+ * list named once), every one when there are at most one more than
+ * {@link ALL_CHOICES_SHOWN}, else the first of them and `+N more`.
  *
- * @param count - How many distinct choices are offered.
- * @returns `<n> choices, and any added later`.
+ * @param choices - The choices offered, in the type's order.
+ * @returns `Read-only, Read/write, and any added later`, or `GPT-5, GPT-5 mini, o3 +47 more, and any added later`.
  */
-export function allChoicesLine(count: number): string {
-	return `${count} ${count === 1 ? 'choice' : 'choices'}, and any added later`;
+export function allChoicesLine(choices: readonly CredentialScopeChoice[]): string {
+	const titles = new Map<string, string>();
+	for (const choice of choices) if (!titles.has(choice.value)) titles.set(choice.value, choice.title || choice.value);
+	const named = [...titles.values()];
+	if (named.length === 0) return 'Any added later';
+	const rest = named.length - ALL_CHOICES_SHOWN;
+	return rest > 1 ? `${named.slice(0, ALL_CHOICES_SHOWN).join(', ')} +${rest} more, and any added later` : `${named.join(', ')}, and any added later`;
 }
 
 /**

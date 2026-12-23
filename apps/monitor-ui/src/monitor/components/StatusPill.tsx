@@ -11,10 +11,10 @@ import { commonStyles } from 'shell';
 // =============================================================================
 
 const variantStyles: Record<string, CSSProperties> = {
-	success: { background: 'rgba(34, 153, 84, 0.15)', color: 'var(--rr-color-success)' },
-	warning: { background: 'rgba(232, 185, 49, 0.15)', color: 'var(--rr-color-warning)' },
-	error: { background: 'rgba(250, 60, 60, 0.12)', color: 'var(--rr-color-error)' },
-	info: { background: 'rgba(49, 130, 206, 0.12)', color: 'var(--rr-color-info)' },
+	success: { background: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)', color: 'var(--rr-color-success)' },
+	warning: { background: 'color-mix(in srgb, var(--rr-color-warning) 15%, transparent)', color: 'var(--rr-color-warning)' },
+	error: { background: 'color-mix(in srgb, var(--rr-color-error) 12%, transparent)', color: 'var(--rr-color-error)' },
+	info: { background: 'color-mix(in srgb, var(--rr-color-info) 12%, transparent)', color: 'var(--rr-color-info)' },
 	muted: { background: 'var(--rr-bg-widget-hover)', color: 'var(--rr-text-disabled)' },
 };
 
